@@ -13,6 +13,9 @@ use futures::future::BoxFuture;
 use rpi_agent::{AgentEmitter, AgentEvent, StreamFn};
 use rpi_ai::types::AssistantMessageEvent;
 
+use crate::invocation_telemetry::{
+    InvocationTelemetryRecord, TurnTelemetryCollector,
+};
 use crate::loop_runner::{
     LoopOutcome, ModelRoute, PreToolHook, TurnRequest, VisionDowngradeHook,
     run_turn,
@@ -91,6 +94,8 @@ pub trait TurnObserver: Send + Sync {
         _reason: VisionDowngradeReason,
     ) {
     }
+    /// Live invocation telemetry pushed as each LLM call or tool call settles.
+    fn telemetry(&self, _session: &str, _record: &InvocationTelemetryRecord) {}
 }
 
 /// Everything needed to run a turn in this engine.
@@ -185,8 +190,17 @@ struct PreparedTurn {
     config: EngineConfig,
     submission_id: Option<String>,
     turn_id: String,
+    turn_index: usize,
     origin: SessionOrigin,
     output_root: Option<PathBuf>,
+}
+
+struct CancelSettlementContext<'a> {
+    session_id: &'a str,
+    prompt: &'a str,
+    cancel_trace: &'a Mutex<CancelTrace>,
+    telemetry: &'a TurnTelemetryCollector,
+    ticket: &'a RunTicket,
 }
 
 /// Owns the durable index and the per-session run fences.
@@ -2205,27 +2219,27 @@ impl Engine {
         inner.index.save(&self.root).map(|()| true)
     }
 
-    fn settle_cancelled_run(
-        &self,
-        session_id: &str,
-        prompt: &str,
-        trace: &Mutex<CancelTrace>,
-        ticket: &RunTicket,
-    ) {
+    fn settle_cancelled_run(&self, ctx: &CancelSettlementContext<'_>) {
+        // Flush in-flight LLM/tool telemetry BEFORE locking `self.inner` so
+        // `observer.telemetry` callbacks never run under the engine mutex.
+        ctx.telemetry.flush_in_flight_aborted();
+        let pending_telemetry = ctx.telemetry.drain();
         let (manifest, save_failed) = {
             let mut inner = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(record) = inner.index.get_mut(session_id) else {
+            let Some(record) = inner.index.get_mut(ctx.session_id) else {
                 drop(inner);
-                let _ = ticket.finish();
+                let _ = ctx.ticket.finish();
                 return;
             };
-            let manifest = trace
+            let manifest = ctx
+                .cancel_trace
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .build_manifest(record, prompt);
+                .build_manifest(record, ctx.prompt);
+            record.append_telemetry(pending_telemetry);
             record.status = TurnState::Stopped;
             record.last_stop_handoff = Some(manifest.clone());
             record.updated_at = now_ms();
@@ -2234,10 +2248,10 @@ impl Engine {
             (manifest, save_failed)
         };
         if save_failed {
-            self.observer.storage_error(session_id);
+            self.observer.storage_error(ctx.session_id);
         }
-        self.observer.stop_settled(session_id, &manifest);
-        let _ = ticket.finish();
+        self.observer.stop_settled(ctx.session_id, &manifest);
+        let _ = ctx.ticket.finish();
     }
 
     /// Emit terminal observer callbacks while `ticket` still holds the
@@ -2277,20 +2291,17 @@ impl Engine {
     fn finish_non_commit<F>(
         &self,
         armed: bool,
-        session_id: &str,
-        prompt: &str,
-        cancel_trace: &Mutex<CancelTrace>,
-        ticket: &RunTicket,
+        ctx: &CancelSettlementContext<'_>,
         notify: F,
     ) -> bool
     where
         F: FnOnce(),
     {
         if !armed {
-            self.settle_cancelled_run(session_id, prompt, cancel_trace, ticket);
+            self.settle_cancelled_run(ctx);
             return false;
         }
-        self.finish_after_observer(session_id, ticket, notify)
+        self.finish_after_observer(ctx.session_id, ctx.ticket, notify)
     }
 
     /// Run one turn against the configured provider. The caller spawns this;
@@ -2537,6 +2548,15 @@ impl Engine {
                 turn_id: Some(turn_id.clone()),
                 submission: prompt.submission.clone(),
             });
+            let turn_index = record
+                .messages
+                .iter()
+                .filter(|msg| {
+                    msg.role == Role::User
+                        && matches!(msg.source, MessageSource::User)
+                })
+                .count()
+                .saturating_sub(1);
             record.status = TurnState::Running;
             record.updated_at = now;
             let saved = inner.index.save(&self.root);
@@ -2568,6 +2588,7 @@ impl Engine {
                 config,
                 submission_id,
                 turn_id,
+                turn_index,
                 origin,
                 output_root,
             };
@@ -2594,27 +2615,43 @@ impl Engine {
             mut config,
             submission_id,
             turn_id,
+            turn_index,
             origin,
             output_root,
         } = prepared;
         let cancel_trace = Arc::new(Mutex::new(CancelTrace::default()));
+        let telemetry = Arc::new(TurnTelemetryCollector::new(
+            session_id.to_owned(),
+            turn_index,
+            Some(turn_id.clone()),
+            Arc::clone(&self.observer),
+        ));
+        let cancel_ctx = CancelSettlementContext {
+            session_id,
+            prompt,
+            cancel_trace: &cancel_trace,
+            telemetry: &telemetry,
+            ticket: &ticket,
+        };
         if !ticket.is_current() {
-            self.settle_cancelled_run(
-                session_id,
-                prompt,
-                &cancel_trace,
-                &ticket,
-            );
+            self.settle_cancelled_run(&cancel_ctx);
             return Ok(LoopOutcome::Aborted);
         }
         config.route.turn_id = Some(turn_id.clone());
         config.route.session_id = Some(session_id.to_owned());
-        let stream = stream.unwrap_or_else(|| {
+        let raw_stream = stream.unwrap_or_else(|| {
             crate::transport::openai_stream_fn(
                 &config.route,
                 config.api_key.clone(),
             )
         });
+        let stream = crate::transport::instrument_stream_fn(
+            raw_stream,
+            Arc::clone(&telemetry),
+            turn_index,
+            Some(turn_id.clone()),
+            ticket.signal().clone(),
+        );
         let delivery_committer = config.delivery_committer.clone();
         let artifact_receipts = Arc::new(Mutex::new(Vec::new()));
         let prepared_tools = prepare_turn_tools(
@@ -2668,6 +2705,7 @@ impl Engine {
             observer: Arc::clone(&self.observer),
             publisher: ticket.publisher(),
             trace: Some(Arc::clone(&cancel_trace)),
+            telemetry: Some(Arc::clone(&telemetry)),
             stream_tracker: Arc::clone(&stream_tracker),
         });
         let result = run_turn(request, stream, emitter).await;
@@ -2675,12 +2713,7 @@ impl Engine {
             let mut inner = self.lock_inner();
             if !ticket.is_current() {
                 drop(inner);
-                self.settle_cancelled_run(
-                    session_id,
-                    prompt,
-                    &cancel_trace,
-                    &ticket,
-                );
+                self.settle_cancelled_run(&cancel_ctx);
                 return Ok(LoopOutcome::Aborted);
             }
             let Some(record) = inner.index.get_mut(session_id) else {
@@ -2886,6 +2919,7 @@ impl Engine {
                     Err(RunError::Loop(message))
                 }
             };
+            record.append_telemetry(telemetry.drain());
             if let Err(error) = inner.index.save(&self.root) {
                 // A later successful save must never resurrect this turn's
                 // uncommitted receipts or its DeliveryCommit.
@@ -2898,17 +2932,10 @@ impl Engine {
                     inner.finalizing.insert(session_id.to_owned());
                 }
                 drop(inner);
-                if !self.finish_non_commit(
-                    armed,
-                    session_id,
-                    prompt,
-                    &cancel_trace,
-                    &ticket,
-                    || {
-                        self.observer.storage_error(session_id);
-                        self.observer.finished(session_id, LoopOutcome::Failed);
-                    },
-                ) {
+                if !self.finish_non_commit(armed, &cancel_ctx, || {
+                    self.observer.storage_error(session_id);
+                    self.observer.finished(session_id, LoopOutcome::Failed);
+                }) {
                     return Ok(LoopOutcome::Aborted);
                 }
                 return Err(RunError::Storage(error));
@@ -2927,22 +2954,15 @@ impl Engine {
                         inner.finalizing.insert(session_id.to_owned());
                     }
                     drop(inner);
-                    if !self.finish_non_commit(
-                        armed,
-                        session_id,
-                        prompt,
-                        &cancel_trace,
-                        &ticket,
-                        || {
-                            if !committed_messages.is_empty() {
-                                self.observer.turn_messages_committed(
-                                    session_id,
-                                    &committed_messages,
-                                );
-                            }
-                            self.observer.waiting_for_user(session_id, &card);
-                        },
-                    ) {
+                    if !self.finish_non_commit(armed, &cancel_ctx, || {
+                        if !committed_messages.is_empty() {
+                            self.observer.turn_messages_committed(
+                                session_id,
+                                &committed_messages,
+                            );
+                        }
+                        self.observer.waiting_for_user(session_id, &card);
+                    }) {
                         return Ok(LoopOutcome::Aborted);
                     }
                     return Ok(LoopOutcome::WaitingForUser);
@@ -2958,22 +2978,15 @@ impl Engine {
                         inner.finalizing.insert(session_id.to_owned());
                     }
                     drop(inner);
-                    if !self.finish_non_commit(
-                        armed,
-                        session_id,
-                        prompt,
-                        &cancel_trace,
-                        &ticket,
-                        || {
-                            if !committed_messages.is_empty() {
-                                self.observer.turn_messages_committed(
-                                    session_id,
-                                    &committed_messages,
-                                );
-                            }
-                            self.observer.finished(session_id, outcome);
-                        },
-                    ) {
+                    if !self.finish_non_commit(armed, &cancel_ctx, || {
+                        if !committed_messages.is_empty() {
+                            self.observer.turn_messages_committed(
+                                session_id,
+                                &committed_messages,
+                            );
+                        }
+                        self.observer.finished(session_id, outcome);
+                    }) {
                         return Ok(LoopOutcome::Aborted);
                     }
                     return Ok(outcome);
@@ -2984,17 +2997,9 @@ impl Engine {
                         inner.finalizing.insert(session_id.to_owned());
                     }
                     drop(inner);
-                    if !self.finish_non_commit(
-                        armed,
-                        session_id,
-                        prompt,
-                        &cancel_trace,
-                        &ticket,
-                        || {
-                            self.observer
-                                .finished(session_id, LoopOutcome::Failed);
-                        },
-                    ) {
+                    if !self.finish_non_commit(armed, &cancel_ctx, || {
+                        self.observer.finished(session_id, LoopOutcome::Failed);
+                    }) {
                         return Ok(LoopOutcome::Aborted);
                     }
                     return Err(error);
@@ -3580,6 +3585,7 @@ struct EngineEmitter {
     observer: Arc<dyn TurnObserver>,
     publisher: PublishToken,
     trace: Option<Arc<Mutex<CancelTrace>>>,
+    telemetry: Option<Arc<TurnTelemetryCollector>>,
     stream_tracker: Arc<Mutex<TurnStreamTracker>>,
 }
 
@@ -3589,8 +3595,36 @@ impl AgentEmitter for EngineEmitter {
         let observer = Arc::clone(&self.observer);
         let publisher = self.publisher.clone();
         let trace = self.trace.clone();
+        let telemetry = self.telemetry.clone();
         let stream_tracker = Arc::clone(&self.stream_tracker);
         Box::pin(async move {
+            if let Some(collector) = &telemetry {
+                match &event {
+                    AgentEvent::ToolExecutionStart {
+                        tool_call_id,
+                        tool_name,
+                        ..
+                    } => {
+                        collector.record_tool_start(tool_call_id, tool_name);
+                    }
+                    AgentEvent::ToolExecutionEnd {
+                        tool_call_id,
+                        tool_name,
+                        result,
+                        is_error,
+                    } => {
+                        let aborted = !publisher.is_current() && *is_error;
+                        collector.record_tool_end(
+                            tool_call_id,
+                            tool_name,
+                            &result.details,
+                            *is_error,
+                            aborted,
+                        );
+                    }
+                    _ => {}
+                }
+            }
             let trace_end = match &event {
                 AgentEvent::ToolExecutionEnd {
                     tool_call_id,

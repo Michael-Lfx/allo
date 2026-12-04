@@ -1011,6 +1011,7 @@ async fn cancelled_stream_cannot_publish_into_a_replacement_run() {
         observer: recorder.clone(),
         publisher: old.ticket.publisher(),
         trace: None,
+        telemetry: None,
         stream_tracker: Arc::default(),
     };
     let message = Arc::new(AssistantMessage::empty(
@@ -2326,4 +2327,565 @@ async fn submission_and_committed_messages_survive_callback_and_reopen() {
             ..
         }] if card_id == "c-dis" && persisted_sub.as_ref() == &sub
     ));
+}
+
+#[tokio::test]
+async fn telemetry_persists_multi_step_llm_and_tool_calls_across_reload() {
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryRecord,
+        InvocationTelemetryStatus,
+    };
+    use rpi_ai::types::{Content, Usage};
+
+    #[derive(Default)]
+    struct LiveTelemetryObserver {
+        live: Mutex<Vec<InvocationTelemetryRecord>>,
+    }
+    impl TurnObserver for LiveTelemetryObserver {
+        fn telemetry(
+            &self,
+            _session: &str,
+            record: &InvocationTelemetryRecord,
+        ) {
+            self.live.lock().unwrap().push(record.clone());
+        }
+    }
+
+    let scratch = Scratch::new("telemetry-multi-step");
+    let observer = Arc::new(LiveTelemetryObserver::default());
+    let mut cfg = config();
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(ToolDefinition::new(
+        "probe_ok",
+        "succeeds quickly",
+        serde_json::json!({"type": "object", "properties": {}}),
+        |_args, _ctx| {
+            Box::pin(async {
+                ToolExecutionResult::success_text("ok", serde_json::json!({}))
+            })
+        },
+    )));
+    registry.register(Arc::new(ToolDefinition::new(
+        "probe_fail",
+        "fails with structured error code",
+        serde_json::json!({"type": "object", "properties": {}}),
+        |_args, _ctx| {
+            Box::pin(async {
+                ToolExecutionResult::error("E_BAD_PATH", "file missing")
+            })
+        },
+    )));
+    cfg.registry = registry;
+
+    let observer_trait: Arc<dyn TurnObserver> = observer.clone();
+    let engine = Engine::open(scratch.0.clone(), cfg, observer_trait).unwrap();
+    engine.create_session("s-tel".into(), 1).unwrap();
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_clone = Arc::clone(&step);
+    let scripted: StreamFn = rpi_agent::stream_fn(move |model, _, _| {
+        let call_no = step_clone.fetch_add(1, Ordering::SeqCst);
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.response_id = Some(format!("req-step-{call_no}"));
+        msg.usage = Usage {
+            input: 200,
+            output: 40,
+            cache_read: 800,
+            cache_write: 0,
+            total_tokens: 1040,
+            ..Usage::zero()
+        };
+        let reason = if call_no == 0 {
+            msg.stop_reason = StopReason::ToolUse;
+            msg.content = vec![
+                Content::tool_call(
+                    "call-ok",
+                    "probe_ok",
+                    serde_json::json!({}),
+                ),
+                Content::tool_call(
+                    "call-err",
+                    "probe_fail",
+                    serde_json::json!({}),
+                ),
+            ];
+            DoneReason::ToolUse
+        } else {
+            msg.stop_reason = StopReason::Stop;
+            msg.content = vec![Content::text("done")];
+            DoneReason::Stop
+        };
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Start {
+                    partial: Arc::new(msg.clone()),
+                })
+                .await;
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+
+    let outcome = engine
+        .run_with_stream("s-tel", "run both tools", scripted)
+        .await
+        .unwrap();
+    assert_eq!(outcome, LoopOutcome::Completed);
+
+    // Reverse assertion: live push + disk reload both retain all 4 spans.
+    let live_records = observer.live.lock().unwrap().clone();
+    assert_eq!(live_records.len(), 4);
+
+    let persisted_index = SessionIndex::load(&scratch.0).unwrap();
+    let loaded = persisted_index.get("s-tel").expect("session persisted");
+    assert_ne!(loaded.telemetry.as_slice(), []);
+    assert_eq!(loaded.telemetry.len(), 4);
+
+    assert_eq!(loaded.telemetry[0].kind, InvocationTelemetryKind::LlmCall);
+    assert_eq!(loaded.telemetry[0].status, InvocationTelemetryStatus::Ok);
+    assert_eq!(loaded.telemetry[0].input_tokens, Some(1000));
+    assert_eq!(loaded.telemetry[0].cache_read_tokens, Some(800));
+    assert_eq!(loaded.telemetry[0].stop_reason.as_deref(), Some("toolUse"));
+    assert_eq!(
+        loaded.telemetry[0].request_id.as_deref(),
+        Some("req-step-0")
+    );
+    assert_eq!(loaded.telemetry[0].turn_index, 0);
+
+    assert_eq!(loaded.telemetry[1].kind, InvocationTelemetryKind::ToolCall);
+    assert_eq!(loaded.telemetry[1].status, InvocationTelemetryStatus::Ok);
+    assert_eq!(loaded.telemetry[1].tool_call_id.as_deref(), Some("call-ok"));
+    assert_eq!(loaded.telemetry[1].tool_name.as_deref(), Some("probe_ok"));
+    assert_eq!(loaded.telemetry[1].error_code, None);
+
+    assert_eq!(loaded.telemetry[2].kind, InvocationTelemetryKind::ToolCall);
+    assert_eq!(loaded.telemetry[2].status, InvocationTelemetryStatus::Error);
+    assert_eq!(
+        loaded.telemetry[2].tool_call_id.as_deref(),
+        Some("call-err")
+    );
+    assert_eq!(
+        loaded.telemetry[2].error_code.as_deref(),
+        Some("E_BAD_PATH")
+    );
+
+    assert_eq!(loaded.telemetry[3].kind, InvocationTelemetryKind::LlmCall);
+    assert_eq!(loaded.telemetry[3].status, InvocationTelemetryStatus::Ok);
+    assert_eq!(loaded.telemetry[3].stop_reason.as_deref(), Some("stop"));
+    assert_eq!(
+        loaded.telemetry[3].request_id.as_deref(),
+        Some("req-step-1")
+    );
+}
+
+#[tokio::test]
+async fn telemetry_survives_waiting_for_user_suspend_and_card_resume() {
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryStatus,
+    };
+    use crate::loop_runner::PreToolDecision;
+    use crate::types::PromptTurn;
+    use rpi_ai::types::{Content, Usage};
+
+    let scratch = Scratch::new("telemetry-wait-resume");
+    let mut cfg = config();
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(ToolDefinition::new(
+        "guarded_tool",
+        "requires approval",
+        serde_json::json!({"type": "object", "properties": {}}),
+        |_args, _ctx| {
+            Box::pin(async {
+                ToolExecutionResult::success_text("ran", serde_json::json!({}))
+            })
+        },
+    )));
+    cfg.registry = registry;
+    cfg.pre_tool_hook =
+        Some(Arc::new(|_id, _name, _args| PreToolDecision::Ask {
+            target_summary: "guarded".to_owned(),
+            args_hash: "h1".to_owned(),
+            risk_reason: "needs confirm".to_owned(),
+            command_preview: "guarded_tool".to_owned(),
+        }));
+
+    let engine = Arc::new(
+        Engine::open(
+            scratch.0.clone(),
+            cfg.clone(),
+            Arc::new(Recorder::default()),
+        )
+        .unwrap(),
+    );
+    engine.create_session("s-wait".into(), 1).unwrap();
+
+    let ask_stream: StreamFn = rpi_agent::stream_fn(|model, _, _| {
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.stop_reason = StopReason::ToolUse;
+        msg.content = vec![Content::tool_call(
+            "call-ask",
+            "guarded_tool",
+            serde_json::json!({}),
+        )];
+        msg.usage = Usage {
+            input: 300,
+            output: 20,
+            cache_read: 0,
+            cache_write: 0,
+            total_tokens: 320,
+            ..Usage::zero()
+        };
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+
+    let outcome = engine
+        .run_with_stream("s-wait", "do guarded action", ask_stream)
+        .await
+        .unwrap();
+    assert_eq!(outcome, LoopOutcome::WaitingForUser);
+    let parked = SessionIndex::load(&scratch.0)
+        .unwrap()
+        .get("s-wait")
+        .unwrap()
+        .clone();
+    assert_ne!(parked.telemetry.as_slice(), []);
+    let parked_count = parked.telemetry.len();
+    assert!(parked.telemetry.iter().any(|rec| {
+        rec.kind == InvocationTelemetryKind::LlmCall
+            && rec.status == InvocationTelemetryStatus::Ok
+            && rec.input_tokens == Some(300)
+            && rec.turn_index == 0
+    }));
+
+    // Resume after user approval with pre_tool_hook cleared.
+    let card_id = parked.pending_cards[0].card_id().to_owned();
+    engine
+        .take_pending_card("s-wait", &card_id, TurnState::Idle, None)
+        .unwrap();
+    let mut resume_cfg = cfg;
+    resume_cfg.pre_tool_hook = None;
+    let resume_stream: StreamFn = rpi_agent::stream_fn(|model, _, _| {
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.stop_reason = StopReason::Stop;
+        msg.content = vec![Content::text("resumed ok")];
+        msg.usage = Usage {
+            input: 450,
+            output: 30,
+            cache_read: 100,
+            cache_write: 0,
+            total_tokens: 580,
+            ..Usage::zero()
+        };
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::Stop,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let resume_fut = engine
+        .start_with_config(
+            "s-wait".to_owned(),
+            PromptTurn::card_resume("[ToolApproved]", Some(String::new())),
+            resume_cfg,
+            Some(resume_stream),
+            None,
+        )
+        .unwrap();
+    assert_eq!(resume_fut.await.unwrap(), LoopOutcome::Completed);
+
+    let resumed = SessionIndex::load(&scratch.0)
+        .unwrap()
+        .get("s-wait")
+        .unwrap()
+        .clone();
+    assert_eq!(resumed.telemetry.len(), parked_count + 1);
+    let last = resumed.telemetry.last().expect("resumed llm telemetry");
+    assert_eq!(last.kind, InvocationTelemetryKind::LlmCall);
+    assert_eq!(last.input_tokens, Some(550));
+    assert_eq!(last.turn_index, 0);
+}
+
+#[tokio::test]
+async fn telemetry_persists_aborted_span_when_cancelled_mid_stream() {
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryStatus,
+    };
+
+    let scratch = Scratch::new("telemetry-cancel");
+    let engine = Arc::new(
+        Engine::open(
+            scratch.0.clone(),
+            config(),
+            Arc::new(Recorder::default()),
+        )
+        .unwrap(),
+    );
+    engine.create_session("s-cancel".into(), 1).unwrap();
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered_clone = Arc::clone(&entered);
+    let release_clone = Arc::clone(&release);
+    let slow_stream: StreamFn = rpi_agent::stream_fn(move |model, _, _| {
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let entered = Arc::clone(&entered_clone);
+        let release = Arc::clone(&release_clone);
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.stop_reason = StopReason::Aborted;
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Start {
+                    partial: Arc::new(msg.clone()),
+                })
+                .await;
+            entered.notify_one();
+            release.notified().await;
+            producer
+                .push(AssistantMessageEvent::Error {
+                    reason: rpi_ai::types::ErrorReason::Aborted,
+                    error: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+
+    let run = engine
+        .start_with_config(
+            "s-cancel".to_owned(),
+            "cancel me".into(),
+            config(),
+            Some(slow_stream),
+            None,
+        )
+        .unwrap();
+    let task = tokio::spawn(run);
+    entered.notified().await;
+    assert!(engine.request_cancel("s-cancel").unwrap());
+    release.notify_one();
+    assert_eq!(task.await.unwrap().unwrap(), LoopOutcome::Aborted);
+
+    let persisted = SessionIndex::load(&scratch.0)
+        .unwrap()
+        .get("s-cancel")
+        .unwrap()
+        .clone();
+    let llm_records: Vec<_> = persisted
+        .telemetry
+        .iter()
+        .filter(|rec| rec.kind == InvocationTelemetryKind::LlmCall)
+        .collect();
+    assert_eq!(
+        llm_records.len(),
+        1,
+        "mid-stream cancel must persist exactly one LLM telemetry span"
+    );
+    assert_eq!(llm_records[0].status, InvocationTelemetryStatus::Aborted);
+    assert_eq!(llm_records[0].error_code.as_deref(), Some("aborted"));
+}
+
+#[test]
+fn telemetry_legacy_json_deserializes_and_fifo_cap_trims_oldest() {
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryRecord,
+        InvocationTelemetryStatus, MAX_SESSION_TELEMETRY_RECORDS,
+    };
+
+    let legacy_json = r#"{"id":"legacy-no-tel","messages":[]}"#;
+    let mut record: crate::session::SessionRecord =
+        serde_json::from_str(legacy_json).expect("legacy json loads");
+    assert_eq!(record.telemetry, Vec::<InvocationTelemetryRecord>::new());
+
+    let total = MAX_SESSION_TELEMETRY_RECORDS + 37;
+    let incoming: Vec<InvocationTelemetryRecord> = (0..total)
+        .map(|idx| InvocationTelemetryRecord {
+            kind: InvocationTelemetryKind::ToolCall,
+            status: InvocationTelemetryStatus::Ok,
+            turn_index: idx,
+            turn_id: None,
+            tool_call_id: Some(format!("call-{idx}")),
+            tool_name: Some("read_file".to_owned()),
+            started_at_ms: u64::try_from(idx).unwrap_or(0),
+            duration_ms: Some(1),
+            ttft_ms: None,
+            model_id: None,
+            provider: None,
+            request_id: None,
+            http_status: None,
+            error_code: None,
+            stop_reason: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+        })
+        .collect();
+    record.append_telemetry(incoming);
+    assert_eq!(record.telemetry.len(), MAX_SESSION_TELEMETRY_RECORDS);
+    assert_eq!(record.telemetry[0].turn_index, 37);
+    assert_eq!(
+        record.telemetry.last().map(|r| r.turn_index),
+        Some(total - 1)
+    );
+}
+
+#[tokio::test]
+async fn telemetry_persists_aborted_tool_span_when_cancelled_mid_tool() {
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryStatus,
+    };
+    use rpi_ai::types::Content;
+
+    let scratch = Scratch::new("telemetry-cancel-tool");
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered_tool = Arc::clone(&entered);
+    let release_tool = Arc::clone(&release);
+
+    let mut cfg = config();
+    let registry = ToolRegistry::new();
+    registry.register(Arc::new(ToolDefinition::new(
+        "slow_tool",
+        "waits for cancellation",
+        serde_json::json!({"type": "object", "properties": {}}),
+        move |_args, ctx| {
+            let entered = Arc::clone(&entered_tool);
+            let release = Arc::clone(&release_tool);
+            Box::pin(async move {
+                entered.notify_one();
+                ctx.signal.cancelled().await;
+                release.notified().await;
+                ToolExecutionResult::error("CANCELLED", "tool interrupted")
+            })
+        },
+    )));
+    cfg.registry = registry;
+
+    let engine = Arc::new(
+        Engine::open(
+            scratch.0.clone(),
+            cfg.clone(),
+            Arc::new(Recorder::default()),
+        )
+        .unwrap(),
+    );
+    engine.create_session("s-cancel-tool".into(), 1).unwrap();
+
+    let tool_stream: StreamFn = rpi_agent::stream_fn(|model, _, _| {
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.stop_reason = StopReason::ToolUse;
+        msg.content = vec![Content::tool_call(
+            "call-slow-1",
+            "slow_tool",
+            serde_json::json!({}),
+        )];
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+
+    let run = engine
+        .start_with_config(
+            "s-cancel-tool".to_owned(),
+            "run slow tool".into(),
+            cfg,
+            Some(tool_stream),
+            None,
+        )
+        .unwrap();
+    let task = tokio::spawn(run);
+    entered.notified().await;
+    assert!(engine.request_cancel("s-cancel-tool").unwrap());
+    release.notify_one();
+    assert_eq!(task.await.unwrap().unwrap(), LoopOutcome::Aborted);
+
+    let persisted = SessionIndex::load(&scratch.0)
+        .unwrap()
+        .get("s-cancel-tool")
+        .unwrap()
+        .clone();
+    let llm_records: Vec<_> = persisted
+        .telemetry
+        .iter()
+        .filter(|rec| rec.kind == InvocationTelemetryKind::LlmCall)
+        .collect();
+    assert_eq!(
+        llm_records.len(),
+        1,
+        "mid-tool cancel must retain exactly one preceding LLM span"
+    );
+    assert_eq!(llm_records[0].status, InvocationTelemetryStatus::Ok);
+
+    let tool_records: Vec<_> = persisted
+        .telemetry
+        .iter()
+        .filter(|rec| {
+            rec.kind == InvocationTelemetryKind::ToolCall
+                && rec.tool_call_id.as_deref() == Some("call-slow-1")
+        })
+        .collect();
+    assert_eq!(
+        tool_records.len(),
+        1,
+        "mid-tool cancel must persist exactly one aborted ToolCall span"
+    );
+    assert_eq!(tool_records[0].status, InvocationTelemetryStatus::Aborted);
+    assert_eq!(tool_records[0].tool_name.as_deref(), Some("slow_tool"));
 }

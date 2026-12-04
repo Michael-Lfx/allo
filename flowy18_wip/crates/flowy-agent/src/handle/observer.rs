@@ -4,7 +4,8 @@ use super::{
     AcceptanceQueue, AgentUpdate, AgentWorkspace, Arc, ArtifactStore, BTreeMap,
     BTreeSet, BranchHeartbeat, CancelToken, ChatLine, ChatProjection,
     ContentBlock, DeliveryCommit, Engine, FileChangeKind, HashMap, IndexRecord,
-    Live, LlmConfig, LoopOutcome, Message, MessageSource, Mutex, Path,
+    InvocationTelemetryRecord, Live, LlmConfig, LoopOutcome,
+    MAX_SESSION_TELEMETRY_RECORDS, Message, MessageSource, Mutex, Path,
     PendingCard, ReceiptState, Role, SessionDeletionState, SessionIndex,
     SessionOrigin, SessionRecord, SessionRole, StopHandoffManifest,
     SubmissionOutcome, TITLE_MAX_CHARS, TurnObserver, TurnState, TurnStatus,
@@ -126,6 +127,10 @@ pub(super) fn apply_delivery_commit_to_live(
 
 impl TurnObserver for UiObserver {
     fn saving_files(&self, session_id: &str) {
+        // Durable turn history (including telemetry) already committed before
+        // `saving_files`; drop the in-flight tail now and bump revision so
+        // cached UI views (including Worker Diagnostics) reconcile immediately.
+        let cleared_live_tail = self.state.clear_live_telemetry(session_id);
         if let Some(session) = lock(&self.state.live).get_mut(session_id) {
             session.status = TurnStatus::SavingFiles;
             let hb = session
@@ -136,6 +141,9 @@ impl TurnObserver for UiObserver {
             hb.awaiting_evidence = false;
         }
         self.state.stream_changed(session_id);
+        if cleared_live_tail {
+            self.notify_root_if_worker(session_id);
+        }
     }
 
     fn delivery_committed(&self, commit: &DeliveryCommit) {
@@ -658,7 +666,6 @@ impl TurnObserver for UiObserver {
             true,
         );
     }
-
     fn turn_messages_committed(&self, session: &str, messages: &[Message]) {
         if messages.is_empty() {
             return;
@@ -683,6 +690,32 @@ impl TurnObserver for UiObserver {
             ?reason,
             "multimodal turn fell back to Phase 1 text path references"
         );
+    }
+
+    fn telemetry(&self, session: &str, record: &InvocationTelemetryRecord) {
+        append_live_telemetry(
+            &mut lock(&self.state.live_telemetry),
+            session,
+            record,
+        );
+        self.state
+            .telemetry_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.state.stream_changed(session);
+        self.notify_root_if_worker(session);
+    }
+}
+
+fn append_live_telemetry(
+    map: &mut HashMap<String, Vec<InvocationTelemetryRecord>>,
+    session: &str,
+    record: &InvocationTelemetryRecord,
+) {
+    let entries = map.entry(session.to_owned()).or_default();
+    entries.push(record.clone());
+    if entries.len() > MAX_SESSION_TELEMETRY_RECORDS {
+        let overflow = entries.len() - MAX_SESSION_TELEMETRY_RECORDS;
+        entries.drain(..overflow);
     }
 }
 
@@ -721,6 +754,7 @@ impl UiObserver {
                     .retain(|(sid, _), _| sid != session);
             }
         }
+        self.state.clear_live_telemetry(session);
         lock(&self.state.approved_tool_calls).remove(session);
         lock(&self.state.tool_args)
             .retain(|key, _| !key.starts_with(&format!("{session}\u{1}")));

@@ -5,7 +5,8 @@
 use std::collections::{HashMap, HashSet};
 
 use flowy_agent::{
-    AcceptedMessage, AgentHandle, ChatLine, ReceiptState,
+    AcceptedMessage, AgentHandle, ChatLine, InvocationTelemetryKind,
+    InvocationTelemetryRecord, InvocationTelemetryStatus, ReceiptState,
     SessionInvocationRecord, TurnStatus,
 };
 use serde::Serialize;
@@ -27,7 +28,7 @@ pub const MAX_DIAGNOSTIC_CLIPBOARD_BYTES: usize = 256 * 1024;
 /// [`MAX_DIAGNOSTIC_PAYLOAD_BYTES`].
 pub const DIAGNOSTIC_TRUNCATION_MARKER: &str = "\n... [truncated]";
 
-const MAX_DIAGNOSTIC_SPANS: usize = 256;
+const MAX_DIAGNOSTIC_SPANS: usize = 500;
 
 /// Semantic category for one invocation span inside the session timeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -247,21 +248,144 @@ fn summarize_tool_span(
     }
 }
 
-/// Pure span projection helper taking pre-fetched lines and invocation records
-/// (used directly by `collect_session_diagnostics` and deterministic unit tests).
+fn format_telemetry_tokens(tokens: u64) -> String {
+    if tokens >= 1_000 {
+        format!("{:.1}K", (tokens as f64) / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn to_redacted_telemetry(
+    record: &InvocationTelemetryRecord,
+) -> InvocationTelemetry {
+    InvocationTelemetry {
+        started_at_ms: (record.started_at_ms > 0)
+            .then_some(record.started_at_ms),
+        duration_ms: record.duration_ms,
+        ttft_ms: record.ttft_ms,
+        model_id: record.model_id.as_deref().map(redact_trace_text),
+        provider: record.provider.as_deref().map(redact_trace_text),
+        request_id: record.request_id.as_deref().map(redact_trace_text),
+        http_status: record.http_status,
+        error_code: record.error_code.as_deref().map(redact_trace_text),
+        stop_reason: record.stop_reason.as_deref().map(redact_trace_text),
+        input_tokens: record.input_tokens,
+        output_tokens: record.output_tokens,
+        cache_read_tokens: record.cache_read_tokens,
+        cache_write_tokens: record.cache_write_tokens,
+    }
+}
+
+fn summarize_llm_telemetry(
+    status: InvocationTelemetryStatus,
+    tel: &InvocationTelemetry,
+) -> String {
+    let mut parts = Vec::new();
+    match status {
+        InvocationTelemetryStatus::Error => {
+            if let Some(code) = tel.http_status {
+                parts.push(format!("HTTP {code}"));
+            }
+            if let Some(err_code) = tel
+                .error_code
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                parts.push(err_code.to_owned());
+            }
+            if let Some(ttft) = tel.ttft_ms {
+                parts.push(format!("TTFT {ttft}ms"));
+            }
+            if tel.input_tokens.is_some() || tel.output_tokens.is_some() {
+                let inp =
+                    format_telemetry_tokens(tel.input_tokens.unwrap_or(0));
+                let out =
+                    format_telemetry_tokens(tel.output_tokens.unwrap_or(0));
+                parts.push(format!("{inp} in / {out} out"));
+            }
+            if parts.is_empty()
+                && let Some(reason) = tel.stop_reason.as_deref()
+            {
+                parts.push(reason.to_owned());
+            }
+        }
+        InvocationTelemetryStatus::Aborted => {
+            parts.push("aborted".to_owned());
+            if let Some(ttft) = tel.ttft_ms {
+                parts.push(format!("TTFT {ttft}ms"));
+            }
+            if tel.input_tokens.is_some() || tel.output_tokens.is_some() {
+                let inp =
+                    format_telemetry_tokens(tel.input_tokens.unwrap_or(0));
+                let out =
+                    format_telemetry_tokens(tel.output_tokens.unwrap_or(0));
+                parts.push(format!("{inp} in / {out} out"));
+            }
+        }
+        InvocationTelemetryStatus::Ok | InvocationTelemetryStatus::Warn => {
+            if tel.input_tokens.is_some() || tel.output_tokens.is_some() {
+                let inp =
+                    format_telemetry_tokens(tel.input_tokens.unwrap_or(0));
+                let out =
+                    format_telemetry_tokens(tel.output_tokens.unwrap_or(0));
+                let token_part = match tel.cache_read_tokens.filter(|&n| n > 0)
+                {
+                    Some(cached) => format!(
+                        "{inp} in ({} cached) / {out} out",
+                        format_telemetry_tokens(cached)
+                    ),
+                    None => format!("{inp} in / {out} out"),
+                };
+                parts.push(token_part);
+            }
+            if let Some(ttft) = tel.ttft_ms {
+                parts.push(format!("TTFT {ttft}ms"));
+            }
+            if let Some(reason) = tel
+                .stop_reason
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                parts.push(reason.to_owned());
+            }
+        }
+    }
+    parts.join(" | ")
+}
+
+/// Pure span projection helper taking pre-fetched lines, tool invocation
+/// records, and persisted/live telemetry records (used directly by
+/// `collect_session_diagnostics` and deterministic unit tests).
 #[must_use]
 pub fn project_diagnostic_spans(
     session_id: &str,
     lines: &[ChatLine],
     invocations: &[SessionInvocationRecord],
+    telemetry_records: &[InvocationTelemetryRecord],
     active_status: Option<&TurnStatus>,
 ) -> Vec<InvocationSpan> {
     let mut spans = Vec::new();
+    let mut span_tel_order: Vec<Option<usize>> = Vec::new();
     let mut turn_titles: HashMap<usize, String> = HashMap::new();
     let mut inv_by_id: HashMap<&str, &SessionInvocationRecord> = HashMap::new();
     for rec in invocations {
         if !rec.tool_call_id.is_empty() {
             inv_by_id.insert(rec.tool_call_id.as_str(), rec);
+        }
+    }
+    let mut tool_telemetry_by_id: HashMap<
+        &str,
+        (usize, &InvocationTelemetryRecord),
+    > = HashMap::new();
+    for (tel_idx, rec) in telemetry_records.iter().enumerate() {
+        if rec.kind == InvocationTelemetryKind::ToolCall
+            && let Some(call_id) = rec
+                .tool_call_id
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+        {
+            tool_telemetry_by_id.insert(call_id, (tel_idx, rec));
         }
     }
 
@@ -295,6 +419,11 @@ pub fn project_diagnostic_spans(
                 let inv_rec = (!call_id.is_empty())
                     .then(|| inv_by_id.get(call_id.as_str()).copied())
                     .flatten();
+                let matched_tel = (!call_id.is_empty())
+                    .then(|| {
+                        tool_telemetry_by_id.get(call_id.as_str()).copied()
+                    })
+                    .flatten();
                 if !call_id.is_empty() {
                     seen_call_ids.insert(call_id.clone());
                 }
@@ -327,6 +456,10 @@ pub fn project_diagnostic_spans(
                     InvocationStatus::Running
                 } else if is_error {
                     InvocationStatus::Error
+                } else if matched_tel.is_some_and(|(_, rec)| {
+                    rec.status == InvocationTelemetryStatus::Aborted
+                }) {
+                    InvocationStatus::Warn
                 } else {
                     InvocationStatus::Ok
                 };
@@ -358,8 +491,10 @@ pub fn project_diagnostic_spans(
                     tool_call_id: (!call_id.is_empty())
                         .then(|| call_id.clone()),
                     report_id: None,
-                    telemetry: None,
+                    telemetry: matched_tel
+                        .map(|(_, rec)| to_redacted_telemetry(rec)),
                 });
+                span_tel_order.push(matched_tel.map(|(ord, _)| ord));
             }
             ChatLine::ToolResult { text, is_error } if *is_error => {
                 let redacted = redact_diagnostic_payload(text);
@@ -385,6 +520,7 @@ pub fn project_diagnostic_spans(
                     report_id: None,
                     telemetry: None,
                 });
+                span_tel_order.push(None);
             }
             ChatLine::Verification {
                 report_id,
@@ -451,6 +587,7 @@ pub fn project_diagnostic_spans(
                     report_id: Some(report_id.clone()),
                     telemetry: None,
                 });
+                span_tel_order.push(None);
             }
             ChatLine::TaskReceipt { task_id, goal } => {
                 let redacted_goal = redact_diagnostic_payload(goal);
@@ -472,6 +609,7 @@ pub fn project_diagnostic_spans(
                     report_id: None,
                     telemetry: None,
                 });
+                span_tel_order.push(None);
             }
             _ => {}
         }
@@ -486,12 +624,21 @@ pub fn project_diagnostic_spans(
         {
             continue;
         }
+        let matched_tel = (!rec.tool_call_id.is_empty())
+            .then(|| {
+                tool_telemetry_by_id.get(rec.tool_call_id.as_str()).copied()
+            })
+            .flatten();
         let raw_output = rec.output.as_deref();
         let is_running = raw_output.is_none();
         let status = if is_running {
             InvocationStatus::Running
         } else if rec.is_error {
             InvocationStatus::Error
+        } else if matched_tel.is_some_and(|(_, tel_rec)| {
+            tel_rec.status == InvocationTelemetryStatus::Aborted
+        }) {
+            InvocationStatus::Warn
         } else {
             InvocationStatus::Ok
         };
@@ -535,8 +682,75 @@ pub fn project_diagnostic_spans(
             tool_call_id: (!rec.tool_call_id.is_empty())
                 .then(|| rec.tool_call_id.clone()),
             report_id: None,
-            telemetry: None,
+            telemetry: matched_tel
+                .map(|(_, tel_rec)| to_redacted_telemetry(tel_rec)),
         });
+        span_tel_order.push(matched_tel.map(|(ord, _)| ord));
+    }
+
+    // Interleave LLM invocation spans into their originating turn in true
+    // chronological order relative to tool calls recorded in the same turn.
+    let mut llm_seq_by_turn: HashMap<usize, usize> = HashMap::new();
+    for (tel_idx, rec) in telemetry_records.iter().enumerate() {
+        if rec.kind != InvocationTelemetryKind::LlmCall {
+            continue;
+        }
+        let seq = llm_seq_by_turn.entry(rec.turn_index).or_insert(0);
+        *seq += 1;
+        let telemetry = to_redacted_telemetry(rec);
+        let status = match rec.status {
+            InvocationTelemetryStatus::Ok => InvocationStatus::Ok,
+            InvocationTelemetryStatus::Warn
+            | InvocationTelemetryStatus::Aborted => InvocationStatus::Warn,
+            InvocationTelemetryStatus::Error => InvocationStatus::Error,
+        };
+        let name = telemetry
+            .model_id
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "llm_call".to_owned());
+        let summary = summarize_llm_telemetry(rec.status, &telemetry);
+        let error_message = (status == InvocationStatus::Error
+            && !summary.is_empty())
+        .then(|| summary.clone());
+        let title = turn_titles
+            .get(&rec.turn_index)
+            .cloned()
+            .unwrap_or_default();
+        let llm_span = InvocationSpan {
+            span_id: format!("t{}-llm-{seq}", rec.turn_index + 1),
+            parent_span_id: None,
+            turn_index: rec.turn_index,
+            turn_title: title,
+            agent_id: session_id.to_owned(),
+            kind: InvocationKind::LlmCall,
+            name,
+            status,
+            summary,
+            input_payload: None,
+            output_payload: None,
+            error_message,
+            tool_call_id: None,
+            report_id: None,
+            telemetry: Some(telemetry),
+        };
+        let insert_pos = spans
+            .iter()
+            .enumerate()
+            .find_map(|(idx, existing)| {
+                if existing.turn_index == rec.turn_index
+                    && span_tel_order[idx].is_some_and(|ord| ord > tel_idx)
+                {
+                    return Some(idx);
+                }
+                if existing.turn_index > rec.turn_index {
+                    return Some(idx);
+                }
+                None
+            })
+            .unwrap_or(spans.len());
+        spans.insert(insert_pos, llm_span);
+        span_tel_order.insert(insert_pos, Some(tel_idx));
     }
 
     // Project active turn-level error or delivery failure at the tail.
@@ -618,10 +832,16 @@ pub fn collect_session_diagnostics(
     } else {
         agent.session_invocation_records(session_id)
     };
+    let telemetry_records = if is_unassigned {
+        Vec::new()
+    } else {
+        agent.session_telemetry_records(session_id)
+    };
     let mut spans = project_diagnostic_spans(
         session_id,
         &lines,
         &invocations,
+        &telemetry_records,
         active_status,
     );
 
@@ -756,6 +976,48 @@ pub fn format_span_copy_text(span: &InvocationSpan) -> String {
     if !span.summary.is_empty() {
         parts.push(format!("summary: {}", span.summary));
     }
+    if let Some(tel) = &span.telemetry {
+        let mut fields = Vec::new();
+        if let Some(model) = tel.model_id.as_deref() {
+            fields.push(format!("model={model}"));
+        }
+        if let Some(provider) = tel.provider.as_deref() {
+            fields.push(format!("provider={provider}"));
+        }
+        if let Some(ms) = tel.duration_ms {
+            fields.push(format!("duration_ms={ms}"));
+        }
+        if let Some(ttft) = tel.ttft_ms {
+            fields.push(format!("ttft_ms={ttft}"));
+        }
+        if let Some(inp) = tel.input_tokens {
+            fields.push(format!("input_tokens={inp}"));
+        }
+        if let Some(out) = tel.output_tokens {
+            fields.push(format!("output_tokens={out}"));
+        }
+        if let Some(cached) = tel.cache_read_tokens {
+            fields.push(format!("cache_read_tokens={cached}"));
+        }
+        if let Some(written) = tel.cache_write_tokens {
+            fields.push(format!("cache_write_tokens={written}"));
+        }
+        if let Some(status) = tel.http_status {
+            fields.push(format!("http_status={status}"));
+        }
+        if let Some(code) = tel.error_code.as_deref() {
+            fields.push(format!("error_code={code}"));
+        }
+        if let Some(reason) = tel.stop_reason.as_deref() {
+            fields.push(format!("stop_reason={reason}"));
+        }
+        if let Some(req_id) = tel.request_id.as_deref() {
+            fields.push(format!("request_id={req_id}"));
+        }
+        if !fields.is_empty() {
+            parts.push(format!("telemetry: {}", fields.join(" ")));
+        }
+    }
     if let Some(err) = span.error_message.as_deref()
         && !err.trim().is_empty()
     {
@@ -889,6 +1151,7 @@ mod tests {
             "sess-hostile-perf",
             &[],
             &records,
+            &[],
             Some(&TurnStatus::Error {
                 message: "upstream failed with Bearer sk-live-secret1234567890"
                     .into(),
@@ -1064,6 +1327,7 @@ mod tests {
             "sess-r1-clip",
             &lines,
             &[],
+            &[],
             Some(&TurnStatus::Error {
                 message: long_error_line,
             }),
@@ -1144,5 +1408,151 @@ mod tests {
                 "summary bundle leaked '{forbidden}'"
             );
         }
+    }
+
+    #[test]
+    fn projects_llm_and_joined_tool_telemetry_in_order_and_redacts_secrets() {
+        let lines = vec![
+            ChatLine::User {
+                text: "check metrics".to_owned(),
+                message_id: None,
+                submission: None,
+            },
+            ChatLine::ToolCall {
+                name: "read_file".to_owned(),
+                target: "metrics.csv".to_owned(),
+                call_id: "call-1".to_owned(),
+                running: false,
+            },
+            ChatLine::ToolResult {
+                text: "rows=42".to_owned(),
+                is_error: false,
+            },
+        ];
+        let invocations = vec![SessionInvocationRecord {
+            turn_index: 0,
+            tool_call_id: "call-1".to_owned(),
+            tool_name: "read_file".to_owned(),
+            arguments_json: r#"{"path":"metrics.csv"}"#.to_owned(),
+            output: Some("rows=42".to_owned()),
+            is_error: false,
+        }];
+        let telemetry = vec![
+            InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::LlmCall,
+                status: InvocationTelemetryStatus::Ok,
+                turn_index: 0,
+                turn_id: Some("turn-0".to_owned()),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms: 1000,
+                duration_ms: Some(420),
+                ttft_ms: Some(115),
+                model_id: Some("deepseek-v4".to_owned()),
+                provider: Some("flowy".to_owned()),
+                request_id: Some(
+                    "req-Bearer sk-live-reqsecret1234567890".to_owned(),
+                ),
+                http_status: Some(200),
+                error_code: None,
+                stop_reason: Some("toolUse".to_owned()),
+                input_tokens: Some(1100),
+                output_tokens: Some(50),
+                cache_read_tokens: Some(800),
+                cache_write_tokens: Some(100),
+            },
+            InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::ToolCall,
+                status: InvocationTelemetryStatus::Ok,
+                turn_index: 0,
+                turn_id: Some("turn-0".to_owned()),
+                tool_call_id: Some("call-1".to_owned()),
+                tool_name: Some("read_file".to_owned()),
+                started_at_ms: 1450,
+                duration_ms: Some(18),
+                ttft_ms: None,
+                model_id: None,
+                provider: None,
+                request_id: None,
+                http_status: None,
+                error_code: None,
+                stop_reason: None,
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            },
+            InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::LlmCall,
+                status: InvocationTelemetryStatus::Error,
+                turn_index: 0,
+                turn_id: Some("turn-0".to_owned()),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms: 1500,
+                duration_ms: Some(95),
+                ttft_ms: None,
+                model_id: Some("deepseek-v4".to_owned()),
+                provider: Some("flowy".to_owned()),
+                request_id: None,
+                http_status: Some(429),
+                error_code: Some(
+                    "rate_limit Bearer sk-live-errsecret9876543210".to_owned(),
+                ),
+                stop_reason: Some("error".to_owned()),
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            },
+        ];
+
+        let spans = project_diagnostic_spans(
+            "sess-tel",
+            &lines,
+            &invocations,
+            &telemetry,
+            None,
+        );
+        assert_eq!(spans.len(), 3, "LLM#1 -> ToolCall -> LLM#2 in exact order");
+        assert_eq!(spans[0].kind, InvocationKind::LlmCall);
+        assert_eq!(spans[0].status, InvocationStatus::Ok);
+        assert_eq!(spans[0].name, "deepseek-v4");
+        assert!(spans[0].summary.contains("1.1K in (800 cached) / 50 out"));
+        assert!(spans[0].summary.contains("TTFT 115ms"));
+        let tel0 = spans[0].telemetry.as_ref().expect("llm telemetry");
+        assert_eq!(tel0.duration_ms, Some(420));
+        assert_eq!(tel0.input_tokens, Some(1100));
+        assert!(
+            tel0.request_id
+                .as_deref()
+                .is_some_and(|id| id.contains("[REDACTED]")
+                    && !id.contains("sk-live-reqsecret"))
+        );
+
+        assert_eq!(spans[1].kind, InvocationKind::ToolCall);
+        assert_eq!(spans[1].tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(
+            spans[1].telemetry.as_ref().and_then(|t| t.duration_ms),
+            Some(18)
+        );
+
+        assert_eq!(spans[2].kind, InvocationKind::LlmCall);
+        assert_eq!(spans[2].status, InvocationStatus::Error);
+        assert!(spans[2].summary.contains("HTTP 429"));
+        assert!(!spans[2].summary.contains("sk-live-errsecret"));
+
+        let copied = format_span_copy_text(&spans[0]);
+        assert!(copied.contains("telemetry:"));
+        assert!(copied.contains("duration_ms=420"));
+        assert!(copied.contains("ttft_ms=115"));
+        assert!(copied.contains("input_tokens=1100"));
+        assert!(!copied.contains("sk-live-reqsecret"));
+
+        let jsonl = format_diagnostics_jsonl(&spans, TraceFilter::All);
+        assert!(jsonl.contains("\"kind\":\"llm_call\""));
+        assert!(jsonl.contains("\"ttft_ms\":115"));
+        assert!(!jsonl.contains("sk-live-reqsecret"));
+        assert!(!jsonl.contains("sk-live-errsecret"));
     }
 }

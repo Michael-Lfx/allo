@@ -1302,5 +1302,13 @@
   "chat.copy_error": "คัดลอกข้อผิดพลาด",
   "chat.inspect_call_detail": "ดูรายละเอียดการเรียก",
   "chat.inspect_in_drawer": "ตรวจสอบด้านขวา",
-  "chat.inspect_error_detail": "รายละเอียด"
+  "chat.inspect_error_detail": "รายละเอียด",
+  "diag.llm_call": "การเรียกโมเดล",
+  "diag.tel_model": "โมเดล / ผู้ให้บริการ",
+  "diag.tel_latency": "ระยะเวลา / โทเค็นแรก",
+  "diag.tel_tokens": "การใช้โทเค็น",
+  "diag.tel_stop_reason": "สาเหตุการหยุด",
+  "diag.tel_status": "HTTP / รหัสสถานะ",
+  "diag.tel_request_id": "รหัสคำขอ",
+  "diag.ctx_cache_hit": "ใช้แคช {pct}% ({tokens})"
 }

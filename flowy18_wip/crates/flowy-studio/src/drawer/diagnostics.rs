@@ -18,15 +18,15 @@ use gpui::{
 };
 
 use crate::board::context_report::{
-    AgentContextReport, ContextCategoryKind, context_pressure_color,
-    format_tokens_compact, format_window_k,
+    AgentContextReport, ContextCategoryKind, cache_hit_pct,
+    context_pressure_color, format_tokens_with_accuracy, format_window_k,
 };
 use crate::board::state::ROUTER_AGENT_ID;
 use crate::drawer::shell::{DrawerCollapsibleReveal, effective_motion_policy};
 use crate::panel::{ActivePopover, StudioPanel};
 use crate::ports::{
-    ContextAccuracy, DiagnosticsSubView, InvocationSpan, InvocationStatus,
-    TraceFilter,
+    ContextAccuracy, DiagnosticsSubView, InvocationKind, InvocationSpan,
+    InvocationStatus, InvocationTelemetry, TraceFilter,
 };
 
 const MAX_MODAL_TIMELINE_SPANS: usize = 200;
@@ -607,7 +607,15 @@ impl StudioPanel {
             .is_some_and(|(id, _)| id == &span_id);
         let has_detail = span.error_message.is_some()
             || span.input_payload.is_some()
-            || span.output_payload.is_some();
+            || span.output_payload.is_some()
+            || span.telemetry.is_some();
+        let display_name = if span.kind == InvocationKind::LlmCall
+            && span.name == "llm_call"
+        {
+            self.t("diag.llm_call")
+        } else {
+            span.name.clone()
+        };
 
         let (dot_color, name_color) = match span.status {
             InvocationStatus::Running => {
@@ -677,7 +685,7 @@ impl StudioPanel {
 
         let row_button = theme::interactive(
             SharedString::from(format!("{scope_prefix}-span-row-{span_id}")),
-            SharedString::from(format!("{} | {}", span.name, span.summary)),
+            SharedString::from(format!("{display_name} | {}", span.summary)),
             &self.theme,
         )
         .w_full()
@@ -722,7 +730,7 @@ impl StudioPanel {
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(name_color)
-                                .child(span.name.clone()),
+                                .child(display_name),
                         )
                         .when_some(right_meta, |r, meta| {
                             r.child(
@@ -827,6 +835,184 @@ impl StudioPanel {
         container.into_any_element()
     }
 
+    fn render_diag_telemetry_block(
+        &self,
+        tel: &InvocationTelemetry,
+        span_id: &str,
+        scope_prefix: &'static str,
+    ) -> Option<AnyElement> {
+        let mut rows: Vec<(&'static str, String, String, bool)> = Vec::new();
+
+        let model_provider = match (
+            tel.model_id.as_deref().filter(|s| !s.trim().is_empty()),
+            tel.provider.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(model), Some(provider)) => {
+                Some(format!("{model} ({provider})"))
+            }
+            (Some(model), None) => Some(model.to_owned()),
+            (None, Some(provider)) => Some(provider.to_owned()),
+            (None, None) => None,
+        };
+        if let Some(value) = model_provider {
+            rows.push(("model", self.t("diag.tel_model"), value, false));
+        }
+
+        let latency = match (tel.duration_ms, tel.ttft_ms) {
+            (Some(dur), Some(ttft)) => Some(format!("{dur}ms (TTFT {ttft}ms)")),
+            (Some(dur), None) => Some(format!("{dur}ms")),
+            (None, Some(ttft)) => Some(format!("TTFT {ttft}ms")),
+            (None, None) => None,
+        };
+        if let Some(value) = latency {
+            rows.push(("latency", self.t("diag.tel_latency"), value, false));
+        }
+
+        if tel.input_tokens.is_some() || tel.output_tokens.is_some() {
+            let inp = format_tokens_with_accuracy(
+                tel.input_tokens.unwrap_or(0),
+                ContextAccuracy::ProviderReported,
+            );
+            let out = format_tokens_with_accuracy(
+                tel.output_tokens.unwrap_or(0),
+                ContextAccuracy::ProviderReported,
+            );
+            let mut token_str = format!("{inp} in / {out} out");
+            if let Some(cached) = tel.cache_read_tokens.filter(|&n| n > 0) {
+                let pct = cache_hit_pct(tel.input_tokens.unwrap_or(0), cached);
+                let hit_str = self.tf(
+                    "diag.ctx_cache_hit",
+                    &[
+                        ("pct", &pct.to_string()),
+                        (
+                            "tokens",
+                            &format_tokens_with_accuracy(
+                                cached,
+                                ContextAccuracy::ProviderReported,
+                            ),
+                        ),
+                    ],
+                );
+                token_str = format!("{token_str} | {hit_str}");
+            }
+            if let Some(written) = tel.cache_write_tokens.filter(|&n| n > 0) {
+                token_str = format!(
+                    "{token_str} (+{} cache write)",
+                    format_tokens_with_accuracy(
+                        written,
+                        ContextAccuracy::ProviderReported
+                    )
+                );
+            }
+            rows.push(("tokens", self.t("diag.tel_tokens"), token_str, false));
+        }
+
+        if let Some(reason) =
+            tel.stop_reason.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            rows.push((
+                "stop",
+                self.t("diag.tel_stop_reason"),
+                reason.to_owned(),
+                false,
+            ));
+        }
+
+        let status_parts: Vec<String> = [
+            tel.http_status.map(|code| format!("HTTP {code}")),
+            tel.error_code
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !status_parts.is_empty() {
+            let is_err_status = tel.http_status.is_some_and(|c| c >= 400)
+                || tel.error_code.is_some();
+            rows.push((
+                "status",
+                self.t("diag.tel_status"),
+                status_parts.join(" | "),
+                is_err_status,
+            ));
+        }
+
+        if let Some(req_id) =
+            tel.request_id.as_deref().filter(|s| !s.trim().is_empty())
+        {
+            rows.push((
+                "req",
+                self.t("diag.tel_request_id"),
+                req_id.to_owned(),
+                false,
+            ));
+        }
+
+        if rows.is_empty() {
+            return None;
+        }
+
+        let mut block = div()
+            .debug_selector({
+                let sel = format!("{scope_prefix}-tel-box-{span_id}");
+                move || sel
+            })
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(self.theme.radius_control())
+            .bg(self.theme.canvas())
+            .flex()
+            .flex_col()
+            .gap(px(4.));
+
+        for (field_key, label, value, highlight_err) in rows {
+            let value_color = if highlight_err {
+                self.theme.danger()
+            } else {
+                self.theme.ink()
+            };
+            block = block.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(8.))
+                    .text_size(px(11.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(self.theme.muted())
+                            .child(crate::selectable::text(
+                                SharedString::from(format!(
+                                    "{scope_prefix}-tel-lbl-{field_key}-{span_id}"
+                                )),
+                                label,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_right()
+                            .whitespace_normal()
+                            .text_color(value_color)
+                            .child(crate::selectable::text(
+                                SharedString::from(format!(
+                                    "{scope_prefix}-tel-val-{field_key}-{span_id}"
+                                )),
+                                value,
+                            )),
+                    ),
+            );
+        }
+
+        Some(block.into_any_element())
+    }
+
     fn render_diag_span_detail_box(
         &self,
         span: &InvocationSpan,
@@ -894,6 +1080,16 @@ impl StudioPanel {
                             )),
                     ),
             );
+        }
+
+        if let Some(tel) = span.telemetry.as_ref()
+            && let Some(tel_block) = self.render_diag_telemetry_block(
+                tel,
+                &span.span_id,
+                scope_prefix,
+            )
+        {
+            detail = detail.child(tel_block);
         }
 
         if let Some(input) = span.input_payload.as_deref()
@@ -1046,7 +1242,7 @@ impl StudioPanel {
                 .into_any_element();
         };
 
-        let accuracy = ContextAccuracy::Estimated;
+        let accuracy = report.accuracy;
         let accuracy_label = match accuracy {
             ContextAccuracy::Estimated => self.t("diag.ctx_estimated"),
             ContextAccuracy::ProviderReported => self.t("diag.ctx_reported"),
@@ -1136,7 +1332,8 @@ impl StudioPanel {
         let pressure_color =
             context_pressure_color(report.usage_pct, self.theme);
         let window_k = format_window_k(report.context_window_tokens);
-        let used_compact = format_tokens_compact(report.used_tokens);
+        let used_compact =
+            format_tokens_with_accuracy(report.used_tokens, report.accuracy);
         let free_tokens = report
             .context_window_tokens
             .saturating_sub(report.used_tokens);
@@ -1144,10 +1341,32 @@ impl StudioPanel {
             "board.ctx_usage_summary",
             &[
                 ("used", &used_compact),
-                ("free", &format_tokens_compact(free_tokens)),
+                (
+                    "free",
+                    &format_tokens_with_accuracy(free_tokens, report.accuracy),
+                ),
                 ("window", &window_k),
             ],
         );
+        let cache_hit_line = report
+            .cache_read_tokens
+            .filter(|&cached| cached > 0)
+            .map(|cached| {
+                let pct = cache_hit_pct(report.used_tokens, cached);
+                self.tf(
+                    "diag.ctx_cache_hit",
+                    &[
+                        ("pct", &pct.to_string()),
+                        (
+                            "tokens",
+                            &format_tokens_with_accuracy(
+                                cached,
+                                ContextAccuracy::ProviderReported,
+                            ),
+                        ),
+                    ],
+                )
+            });
 
         let bar_total = report.context_window_tokens.max(1) as f32;
         let visible_cats: Vec<_> = report
@@ -1208,7 +1427,19 @@ impl StudioPanel {
                                 .child(crate::selectable::label(usage_summary)),
                         ),
                 )
-                .child(stacked_bar),
+                .child(stacked_bar)
+                .when_some(cache_hit_line, |col, hit_text| {
+                    col.child(
+                        div()
+                            .debug_selector(|| {
+                                "drawer-diag-ctx-cache-hit".to_owned()
+                            })
+                            .w_full()
+                            .text_size(px(11.))
+                            .text_color(self.theme.muted())
+                            .child(crate::selectable::label(hit_text)),
+                    )
+                }),
         );
 
         // Borderless collapsible 5-category list.
@@ -1226,7 +1457,10 @@ impl StudioPanel {
                 SharedString::from(format!("drawer-diag-ctx-cat-{cat_key}")),
                 SharedString::from(format!(
                     "{cat_label} {}",
-                    format_tokens_compact(cat.tokens)
+                    format_tokens_with_accuracy(
+                        cat.tokens,
+                        ContextAccuracy::Estimated
+                    )
                 )),
                 &self.theme,
             )
@@ -1267,7 +1501,10 @@ impl StudioPanel {
                     .flex_none()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(format_tokens_compact(cat.tokens)),
+                    .child(format_tokens_with_accuracy(
+                        cat.tokens,
+                        ContextAccuracy::Estimated,
+                    )),
             )
             .on_click(cx.listener(move |panel, _, _, cx| {
                 if !panel.diagnostics_expanded_ctx_cats.remove(&toggle_key) {
@@ -1337,7 +1574,10 @@ impl StudioPanel {
                                             "diag-ctx-tok-{}-{cat_key}-{item_ix}",
                                             report.agent_id
                                         )),
-                                        format_tokens_compact(*item_tokens),
+                                        format_tokens_with_accuracy(
+                                            *item_tokens,
+                                            ContextAccuracy::Estimated,
+                                        ),
                                     )),
                             ),
                     );
@@ -1455,10 +1695,13 @@ impl StudioPanel {
         let pressure_color =
             context_pressure_color(report.usage_pct, self.theme);
         let pct_label = format!("{}%", report.usage_pct);
-        let est_label = self.t("diag.ctx_estimated");
+        let accuracy_label = match report.accuracy {
+            ContextAccuracy::Estimated => self.t("diag.ctx_estimated"),
+            ContextAccuracy::ProviderReported => self.t("diag.ctx_reported"),
+        };
         let meta_label = format!(
-            "{} / {} ({est_label})",
-            format_tokens_compact(report.used_tokens),
+            "{} / {} ({accuracy_label})",
+            format_tokens_with_accuracy(report.used_tokens, report.accuracy),
             format_window_k(report.context_window_tokens),
         );
 
@@ -1568,13 +1811,27 @@ impl StudioPanel {
                     .find(|r| r.agent_id == self.diagnostics_context_agent)
                     .or_else(|| list.first())
             })?;
-        Some(format!(
-            "{} {}% ({} / {} est.)",
+        let accuracy_tag = match report.accuracy {
+            ContextAccuracy::Estimated => "est.",
+            ContextAccuracy::ProviderReported => "measured",
+        };
+        let mut summary = format!(
+            "{} {}% ({} / {} {accuracy_tag})",
             report.label,
             report.usage_pct,
-            format_tokens_compact(report.used_tokens),
+            format_tokens_with_accuracy(report.used_tokens, report.accuracy),
             format_window_k(report.context_window_tokens),
-        ))
+        );
+        if let Some(cached) = report.cache_read_tokens.filter(|&n| n > 0) {
+            summary = format!(
+                "{summary} [cached {}]",
+                format_tokens_with_accuracy(
+                    cached,
+                    ContextAccuracy::ProviderReported
+                )
+            );
+        }
+        Some(summary)
     }
 
     /// Default category used when popping `BoardModal::ContextDetail` from

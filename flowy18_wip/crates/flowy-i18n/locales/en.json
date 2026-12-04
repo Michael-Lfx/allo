@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Copy error",
   "chat.inspect_call_detail": "View call details",
   "chat.inspect_in_drawer": "Inspect",
-  "chat.inspect_error_detail": "Details"
+  "chat.inspect_error_detail": "Details",
+  "diag.llm_call": "Model call",
+  "diag.tel_model": "Model / Provider",
+  "diag.tel_latency": "Duration / TTFT",
+  "diag.tel_tokens": "Token usage",
+  "diag.tel_stop_reason": "Stop reason",
+  "diag.tel_status": "HTTP / Code",
+  "diag.tel_request_id": "Request ID",
+  "diag.ctx_cache_hit": "Cache hit {pct}% ({tokens})"
 }

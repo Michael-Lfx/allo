@@ -41,7 +41,9 @@ pub use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, AttachmentReference, BranchHeartbeat,
     ContextReference, DeliveryCommit, DisambiguationOption, DispatchOrigin,
     EffectOutcome, EffectVerification, ExternalEffectVerifier, FactEntry,
-    FactStatus, FailureClass, Lease, MAX_SKILL_INVOCATIONS, MessageSource,
+    FactStatus, FailureClass, InvocationTelemetryKind,
+    InvocationTelemetryRecord, InvocationTelemetryStatus, Lease,
+    MAX_SESSION_TELEMETRY_RECORDS, MAX_SKILL_INVOCATIONS, MessageSource,
     ObjectVerifyState, PendingCard, PendingExternalEffect,
     PendingRouterFollowup, PreToolDecision, PromptQuote, PromptQuoteRole,
     PromptSubmission, QuestionResultRecord, ReceiptState, RequiredDeliverable,
@@ -65,10 +67,11 @@ pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, CancelOutcome, CardAction, CardActionOutcome,
-    CardSelection, ChildWorkSummary, DispatchWorkResult, RoutedPendingCard,
-    SessionInvocationRecord, SessionSearchHit, SessionSummary,
-    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget, WorkStatus,
-    pending_card_summary_title, sanitize_user_facing_text,
+    CardSelection, ChildWorkSummary, DispatchWorkResult, ReportedContextUsage,
+    RoutedPendingCard, SessionInvocationRecord, SessionSearchHit,
+    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
+    TaskTarget, WorkStatus, pending_card_summary_title,
+    sanitize_user_facing_text,
 };
 pub use index::validate_session_index;
 pub use local_path::{

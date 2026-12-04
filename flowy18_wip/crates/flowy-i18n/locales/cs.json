@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Kopírovat chybu",
   "chat.inspect_call_detail": "Zobrazit podrobnosti volání",
   "chat.inspect_in_drawer": "Zkontrolovat",
-  "chat.inspect_error_detail": "Podrobnosti"
+  "chat.inspect_error_detail": "Podrobnosti",
+  "diag.llm_call": "Volání modelu",
+  "diag.tel_model": "Model / Poskytovatel",
+  "diag.tel_latency": "Doba / První token",
+  "diag.tel_tokens": "Spotřeba tokenů",
+  "diag.tel_stop_reason": "Důvod zastavení",
+  "diag.tel_status": "HTTP / Kód chyby",
+  "diag.tel_request_id": "ID požadavku",
+  "diag.ctx_cache_hit": "Zásah mezipaměti {pct}% ({tokens})"
 }

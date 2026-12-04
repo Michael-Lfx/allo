@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Hatayı kopyala",
   "chat.inspect_call_detail": "Çağrı ayrıntılarını gör",
   "chat.inspect_in_drawer": "İncele",
-  "chat.inspect_error_detail": "Ayrıntılar"
+  "chat.inspect_error_detail": "Ayrıntılar",
+  "diag.llm_call": "Model çağrısı",
+  "diag.tel_model": "Model / Sağlayıcı",
+  "diag.tel_latency": "Süre / İlk belirteç",
+  "diag.tel_tokens": "Belirteç kullanımı",
+  "diag.tel_stop_reason": "Durma nedeni",
+  "diag.tel_status": "HTTP / Hata kodu",
+  "diag.tel_request_id": "İstek kimliği",
+  "diag.ctx_cache_hit": "Önbellek isabeti {pct}% ({tokens})"
 }

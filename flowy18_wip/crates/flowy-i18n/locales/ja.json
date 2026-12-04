@@ -1302,5 +1302,13 @@
   "chat.copy_error": "エラーをコピー",
   "chat.inspect_call_detail": "呼び出し詳細を見る",
   "chat.inspect_in_drawer": "右側で確認",
-  "chat.inspect_error_detail": "詳細を見る"
+  "chat.inspect_error_detail": "詳細を見る",
+  "diag.llm_call": "モデル呼び出し",
+  "diag.tel_model": "モデル / プロバイダー",
+  "diag.tel_latency": "所要時間 / 初回応答",
+  "diag.tel_tokens": "トークン使用量",
+  "diag.tel_stop_reason": "終了理由",
+  "diag.tel_status": "HTTP / エラーコード",
+  "diag.tel_request_id": "リクエスト ID",
+  "diag.ctx_cache_hit": "キャッシュ一致 {pct}%（{tokens}）"
 }

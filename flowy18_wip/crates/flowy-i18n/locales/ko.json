@@ -1302,5 +1302,13 @@
   "chat.copy_error": "오류 복사",
   "chat.inspect_call_detail": "호출 상세 보기",
   "chat.inspect_in_drawer": "패널에서 보기",
-  "chat.inspect_error_detail": "상세 보기"
+  "chat.inspect_error_detail": "상세 보기",
+  "diag.llm_call": "모델 호출",
+  "diag.tel_model": "모델 / 공급자",
+  "diag.tel_latency": "소요 시간 / 첫 토큰",
+  "diag.tel_tokens": "토큰 사용량",
+  "diag.tel_stop_reason": "중단 사유",
+  "diag.tel_status": "HTTP / 오류 코드",
+  "diag.tel_request_id": "요청 ID",
+  "diag.ctx_cache_hit": "캐시 적중 {pct}% ({tokens})"
 }

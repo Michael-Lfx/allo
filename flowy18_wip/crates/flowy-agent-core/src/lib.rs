@@ -6,6 +6,7 @@
 
 pub mod acceptance;
 pub mod engine;
+pub mod invocation_telemetry;
 pub mod loop_runner;
 pub mod multimodal;
 pub mod retry_policy;
@@ -22,6 +23,10 @@ pub use acceptance::{
 };
 pub use engine::{
     Engine, EngineConfig, EnqueueOutcome, RunError, TurnObserver,
+};
+pub use invocation_telemetry::{
+    InvocationTelemetryKind, InvocationTelemetryRecord,
+    InvocationTelemetryStatus, MAX_SESSION_TELEMETRY_RECORDS,
 };
 pub use loop_runner::{
     LoopOutcome, ModelRoute, PreToolDecision, PreToolHook, StructuredRequest,

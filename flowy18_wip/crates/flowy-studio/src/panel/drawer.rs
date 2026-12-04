@@ -1144,6 +1144,7 @@ impl StudioPanel {
                 verifications,
                 self.visible_receipts.len(),
                 std::mem::discriminant(&self.status),
+                self.agent.telemetry_revision(),
             );
             if self.cached_diagnostics.is_none()
                 || self.diagnostics_sync_stamp.as_ref() != Some(&stamp)

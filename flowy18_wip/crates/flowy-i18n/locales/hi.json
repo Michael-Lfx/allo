@@ -1302,5 +1302,13 @@
   "chat.copy_error": "त्रुटि कॉपी करें",
   "chat.inspect_call_detail": "कॉल विवरण देखें",
   "chat.inspect_in_drawer": "जांचें",
-  "chat.inspect_error_detail": "विवरण"
+  "chat.inspect_error_detail": "विवरण",
+  "diag.llm_call": "मॉडल कॉल",
+  "diag.tel_model": "मॉडल / प्रदाता",
+  "diag.tel_latency": "अवधि / पहला टोकन",
+  "diag.tel_tokens": "टोकन उपयोग",
+  "diag.tel_stop_reason": "रुकने का कारण",
+  "diag.tel_status": "HTTP / त्रुटि कोड",
+  "diag.tel_request_id": "अनुरोध ID",
+  "diag.ctx_cache_hit": "कैश हिट {pct}% ({tokens})"
 }

@@ -1,7 +1,7 @@
 //! Multi-Agent (`Router` + each `Child Work`) independent local context window
 //! estimator and Context Explorer card for the Single-Session Board.
 
-use flowy_agent::WorkAccessMode;
+use flowy_agent::{ReportedContextUsage, WorkAccessMode};
 use flowy_ui as theme;
 use gpui::{
     AnimationExt as _, AnyElement, Context, FontWeight, Rgba, div, prelude::*,
@@ -11,7 +11,9 @@ use gpui::{
 use crate::board::charts::{DonutSlice, InteractiveDonut};
 use crate::board::state::ROUTER_AGENT_ID;
 use crate::panel::StudioPanel;
-use crate::ports::{AgentContextStats, ChildWorkDelegation, SessionBoardGroup};
+use crate::ports::{
+    AgentContextStats, ChildWorkDelegation, ContextAccuracy, SessionBoardGroup,
+};
 
 /// Default fallback context window size when no catalog model window is loaded.
 pub const DEFAULT_CONTEXT_WINDOW_TOKENS: u64 = 256_000;
@@ -69,7 +71,9 @@ pub struct ContextCategoryBreakdown {
     pub items: Vec<(String, u64)>,
 }
 
-/// Independent estimated context report for one agent (`Router` or `Child Work`).
+/// Independent context report for one agent (`Router` or `Child Work`),
+/// automatically upgrading from local `Estimated` to `ProviderReported` once
+/// provider token telemetry is recorded for that agent's session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentContextReport {
     pub agent_id: String,
@@ -79,6 +83,8 @@ pub struct AgentContextReport {
     pub context_window_tokens: u64,
     pub used_tokens: u64,
     pub usage_pct: u8,
+    pub accuracy: ContextAccuracy,
+    pub cache_read_tokens: Option<u64>,
     pub categories: Vec<ContextCategoryBreakdown>,
 }
 
@@ -103,14 +109,34 @@ pub fn context_pressure_color(pct: u8, theme: theme::ResolvedTheme) -> Rgba {
     }
 }
 
-/// Formats a token count concisely (`~12.4K` or `~840`).
+/// Formats a token count concisely (`~12.4K` when estimated; `12.4K` without
+/// `~` when provider-reported).
 #[must_use]
-pub fn format_tokens_compact(tokens: u64) -> String {
+pub fn format_tokens_with_accuracy(
+    tokens: u64,
+    accuracy: ContextAccuracy,
+) -> String {
+    let prefix = match accuracy {
+        ContextAccuracy::Estimated => "~",
+        ContextAccuracy::ProviderReported => "",
+    };
     if tokens >= 1_000 {
-        format!("~{:.1}K", (tokens as f64) / 1_000.0)
+        format!("{prefix}{:.1}K", (tokens as f64) / 1_000.0)
     } else {
-        format!("~{tokens}")
+        format!("{prefix}{tokens}")
     }
+}
+
+/// Computes integer cache hit percentage (`0..=100`) when cache-read tokens
+/// are present alongside reported input tokens.
+#[must_use]
+pub fn cache_hit_pct(used_tokens: u64, cache_read_tokens: u64) -> u8 {
+    if used_tokens == 0 || cache_read_tokens == 0 {
+        return 0;
+    }
+    let clamped = cache_read_tokens.min(used_tokens);
+    let pct = ((clamped as f64 / used_tokens as f64) * 100.0).round();
+    (pct.clamp(0.0, 100.0)) as u8
 }
 
 /// Formats a context window capacity label (`256K` / `128K`).
@@ -211,6 +237,7 @@ pub fn estimate_router_context(
         labels.router_label.clone(),
         true,
         context_window_tokens,
+        stats.latest_reported_context,
         vec![
             ContextCategoryBreakdown {
                 kind: ContextCategoryKind::SystemPrompt,
@@ -303,6 +330,7 @@ pub fn estimate_child_work_context(
         short_label,
         false,
         context_window_tokens,
+        stats.latest_reported_context,
         vec![
             ContextCategoryBreakdown {
                 kind: ContextCategoryKind::SystemPrompt,
@@ -333,16 +361,107 @@ pub fn estimate_child_work_context(
     )
 }
 
+fn calibrate_categories_to_total(
+    categories: &mut [ContextCategoryBreakdown],
+    target_total: u64,
+) {
+    let estimated_sum: u64 = categories.iter().map(|cat| cat.tokens).sum();
+    if target_total == 0 {
+        for cat in categories {
+            cat.tokens = 0;
+            for (_, tok) in &mut cat.items {
+                *tok = 0;
+            }
+        }
+        return;
+    }
+    if estimated_sum == 0 {
+        if let Some(conv) = categories
+            .iter_mut()
+            .find(|cat| cat.kind == ContextCategoryKind::ConversationHistory)
+        {
+            conv.tokens = target_total;
+        }
+        return;
+    }
+    let denom = u128::from(estimated_sum);
+    let target_u128 = u128::from(target_total);
+    let mut assigned: u64 = 0;
+    let mut remainders: Vec<(usize, u128)> =
+        Vec::with_capacity(categories.len());
+    for (idx, cat) in categories.iter_mut().enumerate() {
+        let numer = u128::from(cat.tokens).saturating_mul(target_u128);
+        let floor_tokens = u64::try_from(numer / denom).unwrap_or(u64::MAX);
+        cat.tokens = floor_tokens;
+        assigned = assigned.saturating_add(floor_tokens);
+        remainders.push((idx, numer % denom));
+    }
+    let mut leftover = target_total.saturating_sub(assigned);
+    remainders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (idx, _) in remainders {
+        if leftover == 0 {
+            break;
+        }
+        categories[idx].tokens = categories[idx].tokens.saturating_add(1);
+        leftover -= 1;
+    }
+    for cat in categories.iter_mut() {
+        let item_sum: u64 = cat.items.iter().map(|(_, tok)| *tok).sum();
+        if item_sum == 0 || cat.items.is_empty() {
+            continue;
+        }
+        let cat_target = u128::from(cat.tokens);
+        let item_denom = u128::from(item_sum);
+        let mut item_assigned: u64 = 0;
+        let mut item_rems: Vec<(usize, u128)> =
+            Vec::with_capacity(cat.items.len());
+        for (idx, (_, tok)) in cat.items.iter_mut().enumerate() {
+            let numer = u128::from(*tok).saturating_mul(cat_target);
+            let floor_tokens =
+                u64::try_from(numer / item_denom).unwrap_or(u64::MAX);
+            *tok = floor_tokens;
+            item_assigned = item_assigned.saturating_add(floor_tokens);
+            item_rems.push((idx, numer % item_denom));
+        }
+        let mut item_leftover = cat.tokens.saturating_sub(item_assigned);
+        item_rems.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (idx, _) in item_rems {
+            if item_leftover == 0 {
+                break;
+            }
+            cat.items[idx].1 = cat.items[idx].1.saturating_add(1);
+            item_leftover -= 1;
+        }
+    }
+}
+
 fn build_report(
     agent_id: String,
     label: String,
     short_label: String,
     is_router: bool,
     context_window_tokens: u64,
-    categories: Vec<ContextCategoryBreakdown>,
+    reported: Option<ReportedContextUsage>,
+    mut categories: Vec<ContextCategoryBreakdown>,
 ) -> AgentContextReport {
     let window = context_window_tokens.max(1_000);
-    let used_tokens: u64 = categories.iter().map(|c| c.tokens).sum();
+    let (used_tokens, accuracy, cache_read_tokens) = if let Some(rep) =
+        reported.filter(|usage| usage.total_input_tokens > 0)
+    {
+        calibrate_categories_to_total(&mut categories, rep.total_input_tokens);
+        let cached = rep
+            .cache_read_tokens
+            .filter(|&n| n > 0)
+            .map(|n| n.min(rep.total_input_tokens));
+        (
+            rep.total_input_tokens,
+            ContextAccuracy::ProviderReported,
+            cached,
+        )
+    } else {
+        let estimated: u64 = categories.iter().map(|c| c.tokens).sum();
+        (estimated, ContextAccuracy::Estimated, None)
+    };
     let pct_raw = ((used_tokens as f64 / window as f64) * 100.0).round();
     let usage_pct = (pct_raw.clamp(0.0, 100.0)) as u8;
     AgentContextReport {
@@ -353,6 +472,8 @@ fn build_report(
         context_window_tokens: window,
         used_tokens,
         usage_pct,
+        accuracy,
+        cache_read_tokens,
         categories,
     }
 }
@@ -446,14 +567,48 @@ impl StudioPanel {
         } else {
             self.tf("board.work_agent_badge", &[("name", &report.short_label)])
         };
-        let header_right = self.tf(
+        let accuracy_label = match report.accuracy {
+            ContextAccuracy::Estimated => self.t("diag.ctx_estimated"),
+            ContextAccuracy::ProviderReported => self.t("diag.ctx_reported"),
+        };
+        let accuracy_color = match report.accuracy {
+            ContextAccuracy::Estimated => self.theme.status_attention(),
+            ContextAccuracy::ProviderReported => self.theme.status_verified(),
+        };
+        let mut header_right = self.tf(
             "board.ctx_usage_summary",
             &[
-                ("used", &format_tokens_compact(report.used_tokens)),
-                ("free", &format_tokens_compact(free_tokens)),
+                (
+                    "used",
+                    &format_tokens_with_accuracy(
+                        report.used_tokens,
+                        report.accuracy,
+                    ),
+                ),
+                (
+                    "free",
+                    &format_tokens_with_accuracy(free_tokens, report.accuracy),
+                ),
                 ("window", &window_k),
             ],
         );
+        if let Some(cached) = report.cache_read_tokens.filter(|&n| n > 0) {
+            let hit_pct = cache_hit_pct(report.used_tokens, cached);
+            let cache_text = self.tf(
+                "diag.ctx_cache_hit",
+                &[
+                    ("pct", &hit_pct.to_string()),
+                    (
+                        "tokens",
+                        &format_tokens_with_accuracy(
+                            cached,
+                            ContextAccuracy::ProviderReported,
+                        ),
+                    ),
+                ],
+            );
+            header_right = format!("{header_right} | {cache_text}");
+        }
 
         let donut_slices: Vec<DonutSlice> = report
             .categories
@@ -468,7 +623,10 @@ impl StudioPanel {
                     label: self.t(cat.kind.label_key()),
                     detail: format!(
                         "{} tokens ({pct}%)",
-                        format_tokens_compact(cat.tokens)
+                        format_tokens_with_accuracy(
+                            cat.tokens,
+                            ContextAccuracy::Estimated
+                        )
                     ),
                     value: cat.tokens as f32,
                     color: cat.kind.color(self.theme),
@@ -630,7 +788,10 @@ impl StudioPanel {
                     .text_right()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(format_tokens_compact(cat.tokens)),
+                    .child(format_tokens_with_accuracy(
+                        cat.tokens,
+                        ContextAccuracy::Estimated,
+                    )),
             )
             .child(
                 theme::icons::chevron_right()
@@ -744,6 +905,16 @@ impl StudioPanel {
                                                 badge_text,
                                             )),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(accuracy_color)
+                                    .child(crate::selectable::label(
+                                        accuracy_label,
+                                    )),
                             ),
                     )
                     .child({
