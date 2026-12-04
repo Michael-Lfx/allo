@@ -40,7 +40,7 @@ import type { Transport, NotificationListener } from "./transport";
 const CONNECTION_HEADER = "x-app-server-connection-id";
 
 /** Protocol version this binding announces on the one-shot handshake. */
-const PROTOCOL_VERSION = "fp-21";
+const PROTOCOL_VERSION = "fp-22";
 
 type Verb = "GET" | "POST" | "DELETE";
 
@@ -292,6 +292,13 @@ const HTTP_ROUTES: Record<string, HttpRoute> = {
     path: "/installs/:snapshot_id/uninstall",
     body: ["component_ids"],
     source: "install_uninstall_route() -> install_uninstall_impl; body `component_ids`",
+  },
+  // Installed-resource manifest (doc 53 §3.3): read-only view of where the
+  // installed bytes already are. Same impl as the WebSocket method.
+  "store/resources": {
+    verb: "GET",
+    path: "/installs/:snapshot_id/resources",
+    source: "resource_manifest_route() -> resource_manifest_impl",
   },
 
   // -- marketplaces ---------------------------------------------------------

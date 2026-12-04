@@ -31,6 +31,12 @@ import {
   type MarketStore,
   type MaterializeOptions,
 } from "./export";
+import {
+  materializeInstalled,
+  type InstalledMaterializeDeps,
+  type MaterializeInstalledOptions,
+  type MaterializeInstalledResult,
+} from "./materialize-installed";
 import { parseReadinessLine, type ReadinessInfo } from "./readiness";
 import {
   assertProtocolCompatible,
@@ -52,10 +58,14 @@ export {
 export {
   exportAgent,
   exportTeam,
+  materializeInstalled,
   materializePack,
   type ExportDeps,
   type ExportOptions,
   type ExportResult,
+  type InstalledMaterializeDeps,
+  type MaterializeInstalledOptions,
+  type MaterializeInstalledResult,
   type MarketStore,
   type MaterializeOptions,
 };

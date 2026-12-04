@@ -94,7 +94,7 @@
  * must never pick an auth affordance from a shape. No method changes, so the
  * documented route split stays `56 / 83`.
  */
-export const APP_SERVER_PROTOCOL_VERSION = "fp-21";
+export const APP_SERVER_PROTOCOL_VERSION = "fp-22";
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -250,6 +250,13 @@ export interface Capabilities {
    * empty `assets` list.
    */
   snapshot_assets: boolean;
+  /**
+   * The installed-resource **manifest** face (`store/resources`, doc 53 §3.3).
+   * Independent of `installs`: a read-only host can publish where installed
+   * bytes already are without running the install pipeline, so a client must
+   * not infer this from `installs`.
+   */
+  resources: boolean;
 }
 
 export interface WorkspaceRef { id: string }
@@ -1316,6 +1323,12 @@ export interface InstallResult {
   /** Per-component outcome. Absent on a host that predates the field — read a
    *  missing value as "no detail available", never as "nothing ran". */
   outcomes?: InstallOutcome[];
+  /**
+   * Where the installed bytes now are (`store/resources`, doc 53 §3.3), when
+   * the host wires the manifest seam. Best effort: an install that succeeded is
+   * never failed because this was unavailable — re-read `store/resources`.
+   */
+  resources?: ResourceManifest | null;
 }
 
 export interface InstallStatus {
@@ -1356,6 +1369,76 @@ export interface InstallOutcome {
    */
   code?: string;
   message?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Resource manifest (docs/agent-store/53 §3.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolved local view of one **installed** snapshot.
+ *
+ * Carries paths, not bytes: `root` is the one absolute path (the immutable
+ * snapshot directory on this host); every other path is POSIX-separated and
+ * relative to `root`. A consumer joins the two and reads the file in place,
+ * which is what lets a caller that runs its own agent avoid downloading a
+ * second copy through `skill/files`.
+ *
+ * Paths never point into the market tree: a market refresh replaces `live/`
+ * atomically. `content_digest` is the snapshot tree digest, so a cached
+ * manifest can be invalidated without stat-ing every file.
+ */
+export interface ResourceManifest {
+  snapshot_id: string;
+  version: string;
+  /** Expert-pack format the snapshot was imported as. */
+  pack_format: number;
+  /** Absolute path of the immutable snapshot root. */
+  root: string;
+  content_digest: string;
+  /** Persona bodies for the expert (agent) or every team member. */
+  personas: ResourcePersona[];
+  /** Installed skills, by directory (`path` is the directory, not `SKILL.md`). */
+  skills: ResourceSkill[];
+  /** Plugin-level assets (`avatars/`, `bin/`, `scripts/`). */
+  assets: ExpertAssetRef[];
+  /**
+   * The asset inventory hit the snapshot-asset ceiling and is incomplete.
+   * Reported rather than silently truncated (same rule as `import/assets`).
+   */
+  assets_truncated: boolean;
+  /** Installed connectors; `id` is what `connector/call` takes. */
+  connectors: ResourceConnector[];
+}
+
+/** One persona body inside the snapshot. */
+export interface ResourcePersona {
+  /** Component id (`wb-<plugin>-<slug>`), stable across snapshot versions. */
+  id: string;
+  name: string;
+  /** Snapshot-relative POSIX path to the Markdown file. */
+  path: string;
+}
+
+/** One installed skill directory. */
+export interface ResourceSkill {
+  id: string;
+  name: string;
+  /** Snapshot-relative POSIX path of the skill **directory**. */
+  path: string;
+  /** Skill-directory-relative icon path, when the author declared one. */
+  icon?: string | null;
+}
+
+/** One installed connector registration. */
+export interface ResourceConnector {
+  /** Connector id — the identifier `connector/*` methods take. */
+  id: string;
+  name: string;
+  /** Host MCP server row id behind this connector, when registered. */
+  mcp_server_id?: string | null;
+  /** `false` when the component is installed-but-disabled. */
+  enabled: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,6 +1757,10 @@ export interface StoreInstallResult {
    *  released. `0` on an install, on a no-op update, and when a failed update
    *  left the previous installation in place. */
   released_count?: number;
+  /** Where the installed bytes now are (`store/resources`, doc 53 §3.3), when
+   *  the host wires the manifest seam. Same best-effort rule as
+   *  `InstallResult.resources`. */
+  resources?: ResourceManifest | null;
 }
 
 // ---------------------------------------------------------------------------

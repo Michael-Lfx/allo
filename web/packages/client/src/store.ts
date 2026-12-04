@@ -28,6 +28,7 @@ import type {
   InstallComponent,
   InstallOutcome,
   InstallStatus,
+  ResourceManifest,
   SkillSummary,
   StoreCategories,
   StoreInstallResult,
@@ -166,6 +167,13 @@ export interface StoreOperationOutcome {
    * that failed, or a no-op.
    */
   releasedCount?: number;
+  /**
+   * Where the installed bytes now are (`store/resources`, doc 53 §3.3), when the
+   * host wires the manifest seam. Absent means "this host does not publish it" —
+   * never "the install produced nothing"; pass `snapshotId` to
+   * {@link StoreClient.resources} to ask explicitly.
+   */
+  resources?: ResourceManifest;
 }
 
 /**
@@ -190,6 +198,12 @@ export interface StoreHost {
   disableInstall(snapshotId: string, componentIds: string[]): Promise<InstallStatus>;
   enableInstall(snapshotId: string, componentIds: string[]): Promise<InstallStatus>;
   uninstallInstall(snapshotId: string, componentIds: string[]): Promise<InstallStatus>;
+  /**
+   * Resolved local view of an installed snapshot (`store/resources`, doc `53`
+   * §3.3). Paths, not bytes: a caller that runs its own agent reads the
+   * installed resources in place instead of downloading a second copy.
+   */
+  resources(snapshotId: string): Promise<ResourceManifest>;
   readonly skills: { list(): Promise<SkillSummary[]> };
   readonly agents: { get(id: string): Promise<AgentDetail> };
   readonly teams: { get(id: string): Promise<TeamDetail> };
@@ -342,6 +356,22 @@ export class StoreClient {
   }
 
   /**
+   * Where the bytes of an installed snapshot already are (`store/resources`,
+   * doc `53` §3.3).
+   *
+   * The manifest carries no file content. `root` is the immutable snapshot
+   * directory on this host and every other path is relative to it, so a caller
+   * that runs its own agent can read `skills/<slug>/SKILL.md`, personas and
+   * plugin assets directly — no `skill/files` round trip, no second copy.
+   *
+   * The view only exists while the snapshot is installed: uninstalling it makes
+   * this throw the protocol's `not_found`.
+   */
+  async resources(snapshotId: string): Promise<ResourceManifest> {
+    return this.host.resources(snapshotId);
+  }
+
+  /**
    * The installed item that owns a given connector, or `null` when none does.
    *
    * A store item carries no field for the connector it installed — its
@@ -460,6 +490,7 @@ export class StoreClient {
       fromVersion: result.previous_version ?? undefined,
       toVersion: result.version,
       releasedCount: result.released_count ?? 0,
+      ...(result.resources ? { resources: result.resources } : {}),
     };
     if (options.waitForReady === false) return outcome;
     return this.awaitReady(outcome, options);
@@ -481,6 +512,7 @@ export class StoreClient {
       errors: result.errors,
       warnings: result.warnings,
       installedCount: result.installed_count,
+      ...(result.resources ? { resources: result.resources } : {}),
     };
     if (options.waitForReady === false) return outcome;
     return this.awaitReady(outcome, options);

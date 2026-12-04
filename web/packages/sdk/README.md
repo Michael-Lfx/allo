@@ -164,3 +164,52 @@ const result = await exportTeam(harness, teamId, dir, undefined, {
 宿主自己的设置文件与技能目录走，是最易变的部分。**技能的读面是例外**：`skill/files` / `skill/file`
 有 typed 方法（`harness.skills.*`），且被上面的导出函数消费。这是可发现性边界，不是权限边界：
 `harness.transport` 是公开的，服务端按磁盘归属判定可写性。要用就直连 `transport.request`，并自担变动。
+
+## 安装后直接读取资源（`harness.store.resources`）
+
+`exportAgent` / `exportTeam` 的用途是**把资产搬走**：它会把技能字节重新取一遍、写进目标目录。
+如果调用方**自带 agent**、只在本机消费，不需要搬走，就用资源清单原地读——不产生第二份副本
+（`docs/agent-store/53` §3.3）：
+
+```ts
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+const manifest = await harness.store.resources(snapshotId);
+// manifest.root         —— 唯一的绝对路径：不可变快照目录
+// manifest.skills[]     —— { id, name, path, icon? }，path 是相对 root 的技能目录
+// manifest.personas[]   —— { id, name, path }，persona Markdown（相对 root）
+// manifest.assets[]     —— { path, kind, size, digest }（相对 root）
+// manifest.connectors[] —— { id, name, mcp_server_id?, enabled }
+
+const skillDir = path.join(manifest.root, manifest.skills[0].path);
+const skillMd = await readFile(path.join(skillDir, "SKILL.md"), "utf8");
+
+// 连接器调用取清单里的 `id`（不是 mcp_server_id）
+const result = await harness.connectors.call(manifest.connectors[0].id, "search", { q: "x" });
+```
+
+- 清单只描述**已安装**视图：卸载后再调用得到 `not_found`；`content_digest` 用来判断缓存是否过期。
+- 路径只是**定位**，不是新的文件读面：宿主的 `skill/files` / `import/asset` 仍是带路径安全校验的
+  读取面；`root` 目录不可写（快照不可变）。
+- 要一个可搬运的副本，仍用 `exportAgent` / `exportTeam`（同卷默认硬链接、跨卷回退复制，结果里
+  `linked` / `copied` 如实上报）。
+- 宿主是否提供该面看握手：`handshake.capabilities.resources`。
+
+## 零拷贝物化（`materializeInstalled`）
+
+`exportAgent` / `exportTeam` 会把字节**搬走**（跨机器、打包交付）。如果调用方就在同一台机器上、只想要一份可用目录，用 `materializeInstalled`：它按 `store/resources` 清单把快照里的技能/persona/资产**硬链接**到目标目录，失败逐文件回退复制，并如实上报计数（`docs/agent-store/53` §3.4）。
+
+```ts
+import { materializeInstalled } from "@flowy-agent-store/sdk";
+
+const result = await materializeInstalled(harness, snapshotId, "./expert", {
+  // link: false 强制复制（目标目录会被原地改写时用）
+});
+// result.dir / result.linked / result.copied / result.assets_truncated
+// 目录保持快照相对布局：skills/<slug>/**、agents/*.md、bin/**、scripts/**
+// 另有 resource-manifest.json；单 persona 时额外写 persona.md
+```
+
+- 硬链接**不影响可移植性**：`cp -r`、zip、`docker COPY` 都会实体化内容；只有原地改写才会写回快照，所以担心改写时传 `{ link: false }`。
+- 拒绝两种危险输入：清单里逃逸快照根的相对路径、以及把目标目录指向快照根本身。

@@ -33,6 +33,7 @@ import {
   type MarketplaceSummary,
   type MarketSettings,
   type MarketSettingsPatch,
+  type ResourceManifest,
   type StoreCategories,
   type StoreInstallResult,
   type StoreList,
@@ -253,6 +254,16 @@ export class AppServerClient {
     return this.transport.request<InstallStatus>("install/uninstall", {
       snapshot_id: snapshotId,
       component_ids: componentIds,
+    });
+  }
+
+  /**
+   * Resolved local view of an installed snapshot (`store/resources`, doc `53`
+   * §3.3): paths into the immutable snapshot, never file content.
+   */
+  async resources(snapshotId: string): Promise<ResourceManifest> {
+    return this.transport.request<ResourceManifest>("store/resources", {
+      snapshot_id: snapshotId,
     });
   }
 

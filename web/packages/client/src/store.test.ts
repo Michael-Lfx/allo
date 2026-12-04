@@ -13,6 +13,7 @@ import type {
   ConnectorStatusView,
   InstallOutcome,
   InstallStatus,
+  ResourceManifest,
   SkillSummary,
   StoreInstallResult,
   StoreItem,
@@ -85,6 +86,7 @@ interface FakeOptions {
   uninstall?: InstallStatus;
   disable?: InstallStatus;
   enable?: InstallStatus;
+  resources?: ResourceManifest;
 }
 
 function fakeHost(options: FakeOptions = {}) {
@@ -147,6 +149,23 @@ function fakeHost(options: FakeOptions = {}) {
     async enableInstall(snapshotId: string, componentIds: string[]) {
       calls.push(`enableInstall:${snapshotId}:${componentIds.join(",")}`);
       return options.enable ?? status([{ id: "comp-1", kind: "agent", name: "Team Tools", state: "installed" }]);
+    },
+    async resources(snapshotId: string) {
+      calls.push(`resources:${snapshotId}`);
+      return (
+        options.resources ?? {
+          snapshot_id: snapshotId,
+          version: "1.0.0",
+          pack_format: 4,
+          root: `C:\\data\\agent-store-imports\\${snapshotId}`,
+          content_digest: "sha256:test",
+          personas: [],
+          skills: [],
+          assets: [],
+          assets_truncated: false,
+          connectors: [],
+        }
+      );
     },
     skills: {
       async list() {
@@ -435,6 +454,25 @@ describe("StoreClient · install", () => {
     // install happened.
     expect(result.ok).toBe(true);
     expect(result.components).toEqual([]);
+  });
+  it("passes the host's resource manifest through an install", async () => {
+    const resources: ResourceManifest = {
+      snapshot_id: "snap-1",
+      version: "2.0.0",
+      pack_format: 4,
+      root: "C:\\data\\agent-store-imports\\snap-1",
+      content_digest: "sha256:abc",
+      personas: [],
+      skills: [{ id: "wb-x-demo", name: "demo", path: "skills/demo" }],
+      assets: [],
+      assets_truncated: false,
+      connectors: [],
+    };
+    const { host } = fakeHost({ install: installResult({ resources }) });
+    const client = new StoreClient(host);
+
+    const outcome = await client.install(item(), { waitForReady: false });
+    expect(outcome.resources).toEqual(resources);
   });
 });
 
@@ -841,5 +879,29 @@ describe("StoreClient.avatarUrl", () => {
       `http://127.0.0.1:54211${relative}`,
     );
     expect(withBase.avatarUrl({ icon_url: null, avatar_url: null })).toBeNull();
+  });
+});
+
+describe("StoreClient · resource manifest", () => {
+  it("returns the installed snapshot's local view unchanged", async () => {
+    const manifest: ResourceManifest = {
+      snapshot_id: "snap-9",
+      version: "1.2.0",
+      pack_format: 4,
+      root: "C:\\data\\agent-store-imports\\snap-9",
+      content_digest: "sha256:abc",
+      personas: [{ id: "wb-x-lead", name: "Lead", path: "agents/lead.md" }],
+      skills: [{ id: "wb-x-demo", name: "demo", path: "skills/demo" }],
+      assets: [],
+      assets_truncated: false,
+      connectors: [
+        { id: "wb-x-gh", name: "github", mcp_server_id: "srv-1", enabled: true },
+      ],
+    };
+    const { host, calls } = fakeHost({ resources: manifest });
+    const client = new StoreClient(host);
+
+    await expect(client.resources("snap-9")).resolves.toEqual(manifest);
+    expect(calls).toContain("resources:snap-9");
   });
 });
