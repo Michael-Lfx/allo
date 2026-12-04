@@ -610,6 +610,28 @@ pub fn structure_floor_wording_enabled() -> bool {
     )
 }
 
+/// verify_math 开写前核算自旋提示开关（ac12，`NOMI_LEARNING_VERIFY_SPIN_HINT`）：
+/// **缺省 off**——「只调 verify_math 且零写入」的连打是 ~6% 罕见形态（ac9
+/// Run 5《雷诺数》38 连击是档案 16 次里的唯一一次），按探针先行纪律缺省
+/// 关、显式开：未设 / off / 0 / false = 关（工具结果逐字节基线——提示句
+/// 零出现）；其它取值（on/1/true/…）= 开（verify-only 连击第 6、12、…
+/// 轮的 verify_math 工具结果尾部追加一句机械批量提示）。缺省值待真机
+/// A/B（自旋连击长度缩短 + 非数值课时轮数不变）达标才翻 on。
+pub const VERIFY_SPIN_HINT_SWITCH_ENV: &str = "NOMI_LEARNING_VERIFY_SPIN_HINT";
+
+/// 核算自旋提示开关判定（**缺省关**——取值注入面，纯函数，测试不触进程
+/// env）：未设 / off / 0 / false = 关；其它取值 = 开。
+pub fn verify_spin_hint_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 核算自旋提示开关的进程读数（[`verify_spin_hint_enabled_value`] 同款语义）。
+pub fn verify_spin_hint_enabled() -> bool {
+    verify_spin_hint_enabled_value(
+        std::env::var(VERIFY_SPIN_HINT_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,6 +1079,23 @@ mod tests {
         }
         for value in ["on", "1", "true", "yes", ""] {
             assert!(scope_self_consistent_enabled_value(Some(value)), "{value:?} = 开（scope 自洽条款在位）");
+        }
+    }
+
+    /// verify_math 开写前核算自旋提示开关（ac12）：**缺省 off**（38 连击是
+    /// ~6% 罕见形态——探针先行，缺省关、显式开）；显式非 off 取值 = 开。
+    /// 纯函数面测试（不触进程 env）。
+    #[test]
+    fn verify_spin_hint_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !verify_spin_hint_enabled_value(None),
+            "未设 = 关（缺省 off——工具结果逐字节基线）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!verify_spin_hint_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(verify_spin_hint_enabled_value(Some(value)), "{value:?} = 开（自旋提示在位）");
         }
     }
 }

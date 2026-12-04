@@ -1031,8 +1031,19 @@ struct RoundTraceState {
     audit_danger_codes: Vec<String>,
     patch_danger_codes: Vec<String>,
     idempotent_skip: bool,
+    /// ac12：本轮是否产生过 patch 报告（四个落库类 handler 单点经
+    /// [`LoopContext::record_patch_report`]）——verify-only 连击判定的
+    /// 「零写入」证据；随每轮 `agent_round` 结算取走清零。
+    patch_report_seen: bool,
     generate_stalled_rounds: usize,
     generate_stall_had_friction: bool,
+    /// ac12：verify-only 连击长度——连续轮数，每轮满足「只调 verify_math 且
+    /// 无 patch 报告且 revision 未动」才 +1，任何其它工具、任何 patch 报告、
+    /// 任何 revision 变动都清零。更新点 = `agent_round` 结算（stall 跟踪同
+    /// 块同锁）：第 N 轮全部工具 handler 跑完之后、第 N+1 轮任何 handler
+    /// 之前——所以 verify_math handler 读到的是「截至上一轮」的连击数，本轮
+    /// 是连击第 `(读数 + 1)` 轮，K=6 的提示恰在第 6、12、… 轮命中。
+    verify_only_streak: usize,
     sticky_patch_findings: BTreeMap<(String, String), usize>,
     total_rounds: usize,
 }
@@ -1199,6 +1210,9 @@ impl LoopContext {
             state.audit_danger_codes.clear();
             state.patch_danger_codes.clear();
             state.idempotent_skip = false;
+            state.patch_report_seen = false;
+            // verify_only_streak 不在轮开始清零——它是跨轮连击计数，只随
+            // `agent_round` 结算更新（见字段注记）。
         }
     }
 
@@ -1265,6 +1279,9 @@ impl LoopContext {
             .cloned()
             .collect();
         if let Ok(mut state) = self.round_trace.lock() {
+            // ac12：patch 报告在场即断 verify-only 连击的「零写入」臂（计数
+            // 本身在 agent_round 结算处清零——这里只留证据位）。
+            state.patch_report_seen = true;
             state
                 .patch_danger_codes
                 .extend(identities.iter().map(|(kind, _)| kind.clone()));
@@ -1291,6 +1308,23 @@ impl LoopContext {
         }
     }
 
+    /// ac12：本次 verify_math 调用应附带的自旋提示（None = 不附带）。在工
+    /// 具 handler 内调用——连击计数由上一轮 `agent_round` 结算（见
+    /// [`RoundTraceState::verify_only_streak`]),故「本轮是否连击第 6k 轮」
+    /// = 截至上一轮的计数 + 1 后按 [`VERIFY_SPIN_HINT_EVERY_ROUNDS`] 取模。
+    /// `enabled` 来自工具构造时的开关读数（u05 同款：契约与行为同点捕获，
+    /// off 臂恒 None——结果逐字节基线）。同轮多次 verify_math 调用各自读到
+    /// 同一计数、各自附提示（同轮重复提示可接受：本轮结束后才结算 +1）。
+    fn verify_spin_hint(&self, enabled: bool) -> Option<String> {
+        if !enabled {
+            return None;
+        }
+        let streak_including_this_round =
+            self.round_trace.lock().ok()?.verify_only_streak + 1;
+        (streak_including_this_round % VERIFY_SPIN_HINT_EVERY_ROUNDS == 0)
+            .then(verify_spin_hint_text)
+    }
+
     fn emit_round_trace(&self, event: &str, fields: &serde_json::Value) {
         match event {
             "agent_round_start" => {
@@ -1304,6 +1338,7 @@ impl LoopContext {
                     audit_danger_codes,
                     mut patch_danger_codes,
                     idempotent_skip,
+                    patch_report_seen,
                 ) = if let Ok(mut state) = self.round_trace.lock() {
                     state.total_rounds += 1;
                     (
@@ -1313,9 +1348,10 @@ impl LoopContext {
                         std::mem::take(&mut state.audit_danger_codes),
                         std::mem::take(&mut state.patch_danger_codes),
                         std::mem::replace(&mut state.idempotent_skip, false),
+                        std::mem::replace(&mut state.patch_report_seen, false),
                     )
                 } else {
-                    (None, None, Vec::new(), Vec::new(), Vec::new(), false)
+                    (None, None, Vec::new(), Vec::new(), Vec::new(), false, false)
                 };
                 // ac9 Q22：patch danger 码 sorted dedup 出口处做（一份报告可
                 // 重复携带同一 kind）——round 行元数据形状与 audit 码对齐。
@@ -1363,6 +1399,21 @@ impl LoopContext {
                         || !tool_errors.is_empty()
                         || idempotent_skip;
                     if let Ok(mut state) = self.round_trace.lock() {
+                        // ac12：verify-only 连击记账（自旋提示的判据面）。本
+                        // 结算点在第 N 轮全部工具 handler 跑完之后、第 N+1 轮
+                        // 任何 handler 之前——verify_math handler 因此能凭
+                        // 「截至上一轮」的计数判出「本轮是连击第 6k 轮」。与
+                        // stall 跟踪不同：revision 恒 0 也照计（开写前自旋正
+                        // 是 stall 判据看不见的形态）；工具错误不清零（38 连
+                        // 击里混着一次 claims 格式错，连击未断）。
+                        let verify_only_round = tool_names.iter().all(|name| name == "verify_math")
+                            && !patch_report_seen
+                            && revision_before == revision_after;
+                        if verify_only_round {
+                            state.verify_only_streak += 1;
+                        } else {
+                            state.verify_only_streak = 0;
+                        }
                         if !published
                             && self.current_draft_id().is_some()
                             && revision_before.is_some_and(|rev| rev > 0)
@@ -1378,6 +1429,16 @@ impl LoopContext {
                         }
                     }
                 }
+                // ac12：轮次行暴露连击长度（观测面——开关只 gate 提示句，读
+                // 数恒开）。修复环行恒 0（连击是生成环概念，修复环不计）。
+                let verify_streak = if loop_name == nomifun_learning::phase::GENERATE {
+                    self.round_trace
+                        .lock()
+                        .map(|state| state.verify_only_streak)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
 
                 let Some(observer) = self.round_observer.as_ref() else {
                     return;
@@ -1400,6 +1461,7 @@ impl LoopContext {
                     "input_chars": fields.get("input_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "output_chars": fields.get("output_chars").and_then(serde_json::Value::as_u64).unwrap_or(0),
                     "elapsed_ms": fields.get("elapsed_ms").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "verify_streak": verify_streak,
                 }));
             }
             // ac3 Step 2 cleanup: loop_core no longer emits `round_retry`
@@ -2607,9 +2669,30 @@ const VERIFY_MATH_BATCH_NOTE: &str = "一节写完后，把本节全部可算量
 /// 单次批量核验的 claim 上限（u05 票面：≤12 条/次，超限可读退稿）。
 const VERIFY_MATH_BATCH_CAP: usize = 12;
 
+/// ac12 自旋提示周期（grill Q40 定案：本波修 A，K = 6）——verify-only 连击
+/// 每满 6 轮提示一次（连击第 6、12、… 轮）。证据面见
+/// `docs/tracker/learning-advanced-course-probe/tickets/ac12-verify-math-prewrite-spin.md`
+/// （ac9 Run 5《雷诺数》38 连击：R3–R40 只调 verify_math、revision 恒 0，
+/// 既有 stall 判据（要求 revision_before > 0）与粘滞 finding（只看 patch
+/// 报告）双双失明）。
+const VERIFY_SPIN_HINT_EVERY_ROUNDS: usize = 6;
+
+/// ac12 自旋提示句（`NOMI_LEARNING_VERIFY_SPIN_HINT` on 臂追加在 verify_math
+/// 工具结果尾部——成功与错误结果都追加，38 连击里混着一次 claims 格式错，
+/// 错误轮同样要被点醒；off 臂零出现——工具结果逐字节基线）。「单次至多 N
+/// 条」与批量 cap 同源（[`VERIFY_MATH_BATCH_CAP`]）。
+fn verify_spin_hint_text() -> String {
+    format!(
+        "claims 是数组：剩余待验算的 claim 请一次批量提交（单次至多 {VERIFY_MATH_BATCH_CAP} 条）；先落 manifest 再继续。"
+    )
+}
+
 fn verify_math_tool(ctx: Arc<LoopContext>) -> OneShotTool {
     // 契约与 handler 读同一份开关值（构造时捕获——工具面与行为面一致）。
     let batch = nomifun_learning::verify_batch_enabled();
+    // ac12：自旋提示开关与契约同点捕获（u05 同款——构造时读 env）。off 臂
+    // 工具结果逐字节基线。
+    let spin_hint_enabled = nomifun_learning::verify_spin_hint_enabled();
     let description = if batch {
         format!("{VERIFY_MATH_BASELINE_DESCRIPTION}{VERIFY_MATH_BATCH_NOTE}")
     } else {
@@ -2644,44 +2727,61 @@ fn verify_math_tool(ctx: Arc<LoopContext>) -> OneShotTool {
         handler: one_shot_handler(move |input| {
             let ctx = Arc::clone(&ctx);
             async move {
-                // u05 批量路径（on 臂且入参带 claims）：逐条核验逐条计数
-                // （calls 按 claim 计，覆盖口径不变），批量调用另记 batches。
-                // 空数组与超上限可读退稿（不产结论、不记批量）。
-                if batch {
-                    if let Some(claims_value) = input.get("claims") {
-                        let claims: Vec<MathClaim> =
-                            serde_json::from_value(claims_value.clone()).map_err(|error| {
-                                format!(
-                                    "verify_math: claims 必须是 claim 数组（每项 {{kind:eval|identity,...}}）——{error}"
-                                )
-                            })?;
-                        if claims.is_empty() {
-                            return Err(
-                                "verify_math: claims 是空数组——提交至少一条 claim，或改用单 claim 形状（kind/expr/... 在顶层）"
-                                    .into(),
-                            );
+                // ac12：自旋提示在调用时判定（读上一轮结算的连击计数），成
+                // 功与错误结果都追加（格式错轮同被点醒）；off 臂 spin_hint
+                // 恒 None——下方两个分支原样返回，逐字节基线。
+                let spin_hint = ctx.verify_spin_hint(spin_hint_enabled);
+                let outcome: Result<String, String> = async {
+                    // u05 批量路径（on 臂且入参带 claims）：逐条核验逐条计数
+                    // （calls 按 claim 计，覆盖口径不变），批量调用另记 batches。
+                    // 空数组与超上限可读退稿（不产结论、不记批量）。
+                    if batch {
+                        if let Some(claims_value) = input.get("claims") {
+                            let claims: Vec<MathClaim> =
+                                serde_json::from_value(claims_value.clone()).map_err(|error| {
+                                    format!(
+                                        "verify_math: claims 必须是 claim 数组（每项 {{kind:eval|identity,...}}）——{error}"
+                                    )
+                                })?;
+                            if claims.is_empty() {
+                                return Err(
+                                    "verify_math: claims 是空数组——提交至少一条 claim，或改用单 claim 形状（kind/expr/... 在顶层）"
+                                        .into(),
+                                );
+                            }
+                            if claims.len() > VERIFY_MATH_BATCH_CAP {
+                                return Err(format!(
+                                    "verify_math: 单次至多 {VERIFY_MATH_BATCH_CAP} 条 claim（收到 {} 条）——拆成多次提交，或只核验本节的可算量",
+                                    claims.len()
+                                ));
+                            }
+                            ctx.math_verify.record_batch();
+                            let verdicts: Vec<ClaimVerdict> =
+                                claims.iter().map(verify_claim).collect();
+                            for verdict in &verdicts {
+                                ctx.math_verify.record(verdict);
+                            }
+                            return Ok(crate::loop_core::json_compact(&verdicts));
                         }
-                        if claims.len() > VERIFY_MATH_BATCH_CAP {
-                            return Err(format!(
-                                "verify_math: 单次至多 {VERIFY_MATH_BATCH_CAP} 条 claim（收到 {} 条）——拆成多次提交，或只核验本节的可算量",
-                                claims.len()
-                            ));
-                        }
-                        ctx.math_verify.record_batch();
-                        let verdicts: Vec<ClaimVerdict> =
-                            claims.iter().map(verify_claim).collect();
-                        for verdict in &verdicts {
-                            ctx.math_verify.record(verdict);
-                        }
-                        return Ok(crate::loop_core::json_compact(&verdicts));
                     }
+                    let claim: MathClaim = serde_json::from_value(input).map_err(|error| {
+                        format!("verify_math: claim 必须是 {{kind:eval|identity,...}} 形状——{error}")
+                    })?;
+                    let verdict = verify_claim(&claim);
+                    ctx.math_verify.record(&verdict);
+                    Ok(crate::loop_core::json_compact(&verdict))
                 }
-                let claim: MathClaim = serde_json::from_value(input).map_err(|error| {
-                    format!("verify_math: claim 必须是 {{kind:eval|identity,...}} 形状——{error}")
-                })?;
-                let verdict = verify_claim(&claim);
-                ctx.math_verify.record(&verdict);
-                Ok(crate::loop_core::json_compact(&verdict))
+                .await;
+                match outcome {
+                    Ok(content) => Ok(match spin_hint {
+                        Some(hint) => format!("{content}\n{hint}"),
+                        None => content,
+                    }),
+                    Err(message) => Err(match spin_hint {
+                        Some(hint) => format!("{message}\n{hint}"),
+                        None => message,
+                    }),
+                }
             }
         }),
     }
@@ -6927,6 +7027,317 @@ mod tests {
             "clean research rounds must not emit early_handoff_repair: {lines:?}"
         );
     }
+
+    // ── ac12：verify_math 开写前核算自旋提示（NOMI_LEARNING_VERIFY_SPIN_HINT）──
+    //
+    // 票面证据（ac9 Run 5《雷诺数》）：generate 段 46 轮里 R3–R40 连打 38 次
+    // verify_math（一次只验一个 claim），revision 恒 0、一个字没写；既有两道
+    // 熔断（stall 判据要求 revision_before > 0；粘滞 finding 只看 patch 报告）
+    // 双双失明。grill Q40 定案修 A、K=6：verify-only 连击第 6、12、… 轮的
+    // verify_math 工具结果尾部追加一句机械批量提示；开关缺省 off（工具结果
+    // 逐字节基线）。
+
+    /// 提示句的独立事实源（票面原文逐字——实现侧文案改动会先在这里红）。
+    const SPIN_HINT_EXPECTED: &str =
+        "claims 是数组：剩余待验算的 claim 请一次批量提交（单次至多 12 条）；先落 manifest 再继续。";
+
+    /// ac12 off 臂的 verify_math 基线成功结果（u05 批量形状单 claim eval 恒
+    /// pass 的 verdict JSON，逐字节钉——提示句恰好 12 条与批量 cap 同源）。
+    const VERIFY_MATH_PASS_VERDICT_JSON: &str = r#"{"kind":"pass","value":5.0}"#;
+
+    /// ac12 自旋测试的 LoopContext（带 round_observer 捕获；其余字段与
+    /// `context()` 同形）。
+    fn spin_ctx(
+        service: Arc<LearningService>,
+        round_observer: Arc<dyn Fn(serde_json::Value) + Send + Sync>,
+    ) -> Arc<LoopContext> {
+        Arc::new(LoopContext {
+            service,
+            context: lesson_context(),
+            draft_slot: Arc::new(Mutex::new(None)),
+            published_slot: Arc::new(Mutex::new(None)),
+            channel: LoopChannel::new(WIRE, BUDGETS.generate_max_rounds),
+            stored_writes: Arc::new(Mutex::new(StoredWrites::default())),
+            math_verify: Arc::new(MathVerifyCounters::default()),
+            resumed: false,
+            round_observer: Some(round_observer),
+            round_trace: Mutex::new(RoundTraceState::default()),
+        })
+    }
+
+    /// N 轮 verify-only 脚本（单 claim eval `2 + 3`，恒 pass——38 连击的
+    /// 最小形态）。
+    fn verify_only_round_script(rounds: usize) -> Vec<Vec<LlmEvent>> {
+        (0..rounds)
+            .map(|_| {
+                vec![
+                    tool_use(
+                        "verify_math",
+                        serde_json::json!({ "kind": "eval", "expr": "2 + 3", "expected": 5.0 }),
+                    ),
+                    done(StopReason::ToolUse),
+                ]
+            })
+            .collect()
+    }
+
+    /// 每次 LLM 请求消息里的提示句 ToolResult 计数（请求 i（0 起）= 第 i+1
+    /// 轮的上下文，携带第 1..=i 轮的工具结果——计数单调不减，相邻差 = 该轮
+    /// 是否新产提示）。
+    fn hint_result_counts(provider: &ScriptedProvider) -> Vec<usize> {
+        provider
+            .seen_messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|messages| {
+                messages
+                    .iter()
+                    .flat_map(|message| message.content.iter())
+                    .filter_map(|block| match block {
+                        ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+                        _ => None,
+                    })
+                    .filter(|content| content.contains(SPIN_HINT_EXPECTED))
+                    .count()
+            })
+            .collect()
+    }
+
+    /// 生成环第 `round` 轮的轮次行（loop 过滤——修复环的行不带本断言面）。
+    fn generate_round_row(lines: &[serde_json::Value], round: u64) -> serde_json::Value {
+        lines
+            .iter()
+            .find(|row| {
+                row["event"] == "round"
+                    && row["loop"] == nomifun_learning::phase::GENERATE
+                    && row["round"] == round
+            })
+            .unwrap_or_else(|| panic!("generate round {round} row missing"))
+            .clone()
+    }
+
+    /// ac12 测试壳：R1 ls_start（建草稿——票据现场的真实开场）+ 自定义轮
+    /// 脚本 + 终轮 EndTurn；终局（finish 门/修复环/脚本耗尽错误）不在断言
+    /// 面，返回 (provider, ctx, 轮次行全集)。
+    async fn run_spin_script(
+        service: Arc<LearningService>,
+        script: Vec<Vec<LlmEvent>>,
+    ) -> (Arc<ScriptedProvider>, Arc<LoopContext>, Vec<serde_json::Value>) {
+        let recorded: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_sink = Arc::clone(&recorded);
+        let ctx = spin_ctx(
+            Arc::clone(&service),
+            Arc::new(move |value| recorded_sink.lock().unwrap().push(value)),
+        );
+        let provider = ScriptedProvider::new(script);
+        let eng = engine(service);
+        let _ = run_loops(
+            &eng,
+            provider.clone(),
+            "test-model",
+            &lesson_user_text(&ctx.context),
+            Arc::clone(&ctx),
+            BUDGETS.round_tokens,
+        )
+        .await;
+        let lines = recorded.lock().unwrap().clone();
+        (provider, ctx, lines)
+    }
+
+    /// (a) off 臂（缺省关）：8 连击 verify-only 的 verify_math 工具结果逐字
+    /// 节基线（verdict JSON 原样，零提示句）；观测面 `verify_streak` 照常
+    /// 计数——开关只 gate 提示句，读数面恒开（与 math_verify 计数同哲学）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn verify_spin_hint_off_arm_keeps_verify_math_results_byte_identical() {
+        let _env = learning_switch_env_guard(nomifun_learning::VERIFY_SPIN_HINT_SWITCH_ENV, "off");
+        let (service, _dir) = test_service().await;
+        let mut script = vec![vec![
+            tool_use("ls_start", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]];
+        script.extend(verify_only_round_script(8));
+        script.push(vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)]);
+        let (provider, _ctx, lines) = run_spin_script(service, script).await;
+
+        for (request_index, messages) in provider.seen_messages.lock().unwrap().iter().enumerate()
+        {
+            for block in messages.iter().flat_map(|message| message.content.iter()) {
+                if let ContentBlock::ToolResult { tool_use_id, content, is_error, .. } = block {
+                    // verify_math 结果逐字节基线（其它工具——ls_start 等——的
+                    // 结果形状不归本测试管）。
+                    if tool_use_id.as_str() == "call_verify_math" {
+                        assert_eq!(
+                            content, VERIFY_MATH_PASS_VERDICT_JSON,
+                            "off 臂 verify_math 结果逐字节基线（request {request_index}）"
+                        );
+                        assert!(!*is_error);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            hint_result_counts(&provider).iter().sum::<usize>(),
+            0,
+            "off 臂零提示句"
+        );
+
+        // 观测面：R1 ls_start = 0；R2..R9 = 1..8（连击计数不被开关 gate）。
+        assert_eq!(generate_round_row(&lines, 1)["verify_streak"], 0);
+        for round in 2..=9u64 {
+            assert_eq!(
+                generate_round_row(&lines, round)["verify_streak"],
+                round - 1,
+                "round {round} 连击读数"
+            );
+        }
+    }
+
+    /// (b) on 臂：verify-only 连击的第 6、12 轮各恰好新增一条提示句（连击
+    /// 第 5/7 轮不新增）；提示句逐字节追加在基线 verdict 之后；轮次行
+    /// `verify_streak` 逐轮 1..12（(e) 的字段钉）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn verify_spin_hint_fires_on_sixth_and_twelfth_verify_only_round() {
+        let _env = learning_switch_env_guard(nomifun_learning::VERIFY_SPIN_HINT_SWITCH_ENV, "on");
+        let (service, _dir) = test_service().await;
+        let mut script = vec![vec![
+            tool_use("ls_start", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]];
+        script.extend(verify_only_round_script(12));
+        script.push(vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)]);
+        let (provider, _ctx, lines) = run_spin_script(service, script).await;
+
+        // R1 = ls_start（非 verify-only，连击从 R2 起数）：连击第 6 轮 = R7、
+        // 第 12 轮 = R13。请求 i 携带第 1..=i 轮结果 → 相邻差即该轮是否新产
+        // 提示（新提示恰好在 i = 7 与 i = 13）。
+        let counts = hint_result_counts(&provider);
+        assert_eq!(counts[5], 0, "连击第 4 轮（R5）为止零提示");
+        assert_eq!(counts[6], 0, "连击第 5 轮（R6）结果无提示");
+        assert_eq!(counts[7], 1, "连击第 6 轮（R7）结果带提示——恰好一条");
+        assert_eq!(counts[8], 1, "连击第 7 轮（R8）无新提示");
+        assert_eq!(counts[12], 1, "连击第 11 轮（R12）仍只有 R7 一条");
+        assert_eq!(counts[13], 2, "连击第 12 轮（R13）结果带提示——累计两条");
+
+        // 提示句逐字节：基线 verdict + \n + 提示句，别无其它改写。取第 14 轮
+        // 请求（携带 R1..R13 全部结果，恰含两条提示结果——R7 与 R13）。
+        let expected_content = format!("{VERIFY_MATH_PASS_VERDICT_JSON}\n{SPIN_HINT_EXPECTED}");
+        let round14_messages = provider.seen_messages.lock().unwrap()[13].clone();
+        let hinted: Vec<&String> = round14_messages
+            .iter()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { content, .. } => Some(content),
+                _ => None,
+            })
+            .filter(|content| content.contains(SPIN_HINT_EXPECTED))
+            .collect();
+        assert_eq!(hinted.len(), 2, "第 14 轮请求恰两条提示结果: {hinted:?}");
+        assert!(
+            hinted.iter().all(|content| **content == expected_content),
+            "提示逐字节追加在 verdict 之后: {:?}",
+            hinted
+        );
+
+        // (e) 轮次行 verify_streak：R1 = 0，R2..R13 = 1..12。
+        assert_eq!(generate_round_row(&lines, 1)["verify_streak"], 0);
+        for round in 2..=13u64 {
+            assert_eq!(
+                generate_round_row(&lines, round)["verify_streak"],
+                round - 1,
+                "round {round} 连击读数"
+            );
+        }
+    }
+
+    /// (c) 连击被 `ls_set_section_manifest`（patch 载体写具，revision 0→1）
+    /// 打断 → 计数清零；重数到 6 才再提示。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn verify_spin_hint_streak_resets_on_manifest_write() {
+        let _env = learning_switch_env_guard(nomifun_learning::VERIFY_SPIN_HINT_SWITCH_ENV, "on");
+        let (service, _dir) = test_service().await;
+        let mut script = vec![vec![
+            tool_use("ls_start", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]];
+        // R2..R7：连击第 1..6 → R7 提示。
+        script.extend(verify_only_round_script(6));
+        // R8：写清单（patch 报告 + revision 推进）→ 清零。
+        script.push(vec![
+            tool_use("ls_set_section_manifest", section_manifest_ops()),
+            done(StopReason::ToolUse),
+        ]);
+        // R9..R14：新连击第 1..6 → R14 提示。
+        script.extend(verify_only_round_script(6));
+        script.push(vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)]);
+        let (provider, _ctx, lines) = run_spin_script(service, script).await;
+
+        // 提示轮 = {R7, R14}：counts 相邻差恰在 i = 7 与 i = 14。
+        let counts = hint_result_counts(&provider);
+        assert_eq!(counts[6], 0, "R6 为止零提示");
+        assert_eq!(counts[7], 1, "R7（连击 6）带提示");
+        for index in 8..=13 {
+            assert_eq!(counts[index], 1, "R8 清零后到 R13 无新提示（counts[{index}]）");
+        }
+        assert_eq!(counts[14], 2, "R14（新连击 6）再提示——累计两条");
+
+        // 计数清零钉：R6=5 → R7=6 → R8=0 → R13=5 → R14=6。
+        for (round, streak) in [(6u64, 5u64), (7, 6), (8, 0), (13, 5), (14, 6)] {
+            assert_eq!(
+                generate_round_row(&lines, round)["verify_streak"],
+                streak,
+                "round {round}"
+            );
+        }
+    }
+
+    /// (d) 混合轮（verify_math + ls_inspect 同轮）不算 verify-only：该轮
+    /// 计数清零，其后重数（第 6 个 verify-only 轮才再提示）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn verify_spin_hint_mixed_round_does_not_count_as_verify_only() {
+        let _env = learning_switch_env_guard(nomifun_learning::VERIFY_SPIN_HINT_SWITCH_ENV, "on");
+        let (service, _dir) = test_service().await;
+        let mut script = vec![vec![
+            tool_use("ls_start", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]];
+        // R2,R3：连击 1..2。
+        script.extend(verify_only_round_script(2));
+        // R4：混合轮（verify_math + 只读 ls_inspect）→ 不计 verify-only。
+        script.push(vec![
+            tool_use(
+                "verify_math",
+                serde_json::json!({ "kind": "eval", "expr": "2 + 3", "expected": 5.0 }),
+            ),
+            tool_use("ls_inspect", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]);
+        // R5..R10：新连击 1..6 → R10 提示。
+        script.extend(verify_only_round_script(6));
+        script.push(vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)]);
+        let (provider, _ctx, lines) = run_spin_script(service, script).await;
+
+        // 提示轮 = {R10}：counts[9] = 0、counts[10] = 1。
+        let counts = hint_result_counts(&provider);
+        assert_eq!(counts[9], 0, "R9 为止零提示（混合轮 R4 不产提示）");
+        assert_eq!(counts[10], 1, "R10（新连击 6）带提示");
+
+        // 计数钉：R3 = 2 → 混合轮 R4 = 0 → R5 = 1 → ... → R10 = 6。
+        assert_eq!(generate_round_row(&lines, 3)["verify_streak"], 2);
+        assert_eq!(generate_round_row(&lines, 4)["verify_streak"], 0, "混合轮清零");
+        for round in 5..=10u64 {
+            assert_eq!(
+                generate_round_row(&lines, round)["verify_streak"],
+                round - 4,
+                "round {round} 重数"
+            );
+        }
+    }
+
 
     // ── ac9 Q22：粘滞 danger finding 的生成环早移交（循环层消费 patch 报告）──
 
