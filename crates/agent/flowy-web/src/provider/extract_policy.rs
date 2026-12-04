@@ -363,6 +363,9 @@ pub fn classify_web_error(error: &WebError) -> LocalExtractFailureKind {
             .map(LocalExtractFailureKind::HttpStatus)
             .unwrap_or(LocalExtractFailureKind::Network),
         WebError::Parse(_) => LocalExtractFailureKind::Parse,
+        // ac16 反爬挑战页：既有的 AccessChallenge 桶（远端回退判定与
+        // AccessChallenge 同缝）。
+        WebError::Challenge(_) => LocalExtractFailureKind::AccessChallenge,
     }
 }
 

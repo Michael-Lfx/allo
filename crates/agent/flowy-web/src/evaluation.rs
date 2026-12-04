@@ -1099,6 +1099,7 @@ fn error_class(error: &WebError) -> String {
         WebError::BlockedUrl(_) => "blocked_url".to_owned(),
         WebError::InvalidArgument(_) => "invalid_argument".to_owned(),
         WebError::Parse(_) => "parse".to_owned(),
+        WebError::Challenge(_) => "challenge".to_owned(),
     }
 }
 

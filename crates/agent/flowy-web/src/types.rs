@@ -64,6 +64,13 @@ pub enum WebError {
     Timeout(String),
     #[error("provider error: {0}")]
     Provider(String),
+    /// 反爬挑战页（ac16）：搜索引擎把请求判成机器人并返回人机验证页
+    /// （DuckDuckGo 实测为 HTTP 202 + 「选出含鸭子的方格」正文，落在
+    /// `is_success()` 之内被解析成零结果）。调用方据此与「零结果」
+    /// （`Ok` 空命中）和传输错误（Network/Timeout）区分开，触发冷却
+    /// 而不是当作「没有资料」。
+    #[error("challenge page: {0}")]
+    Challenge(String),
 }
 
 #[cfg(test)]

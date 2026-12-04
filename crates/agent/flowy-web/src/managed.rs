@@ -876,6 +876,9 @@ fn map_web_error(error: WebError) -> SearchAttemptError {
         WebError::Timeout(_) => SearchAttemptError::Timeout,
         WebError::Network(_) => SearchAttemptError::Network,
         WebError::Parse(_) => SearchAttemptError::MalformedResponse,
+        // ac16 反爬挑战页 = 端点可达但拒答（Forbidden 同款语义）——走
+        // `FORBIDDEN_COOLDOWN`（10 分钟）冷却，不与上游故障混桶。
+        WebError::Challenge(_) => SearchAttemptError::Forbidden,
         WebError::Provider(_) | WebError::BlockedUrl(_) => SearchAttemptError::Upstream,
     }
 }
