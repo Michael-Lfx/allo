@@ -138,12 +138,15 @@ pub fn modelscope_file_url(api_host: &str, repo: &str, path_in_repo: &str) -> St
 pub const FLOWY_CHANNEL_ROOT: &str = "channels";
 pub const UNIBUDDY_CHANNEL_ROOT: &str = "unibuddy_channels";
 pub const UNIBUDDY_IDENTIFIER: &str = "com.unibuddy.desktop";
+pub const PELADNCLAW_CHANNEL_ROOT: &str = "PeladnClaw_channels";
+pub const PELADNCLAW_IDENTIFIER: &str = "com.peladn.claw";
 
 /// Which ModelScope manifest directory this build checks, and whether the
 /// shared GitHub `releases/latest` manifest is included.
 ///
 /// Flowy stays on `allo/channels` plus GitHub latest. UniBuddy uses
-/// `allo/unibuddy_channels` and skips GitHub latest, because that URL always
+/// `allo/unibuddy_channels`; PeladnClaw uses `allo/PeladnClaw_channels`. Both
+/// skip GitHub latest, because that URL always
 /// serves whichever release GitHub currently marks latest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OtaProfile {
@@ -159,13 +162,32 @@ pub fn flowy_profile() -> OtaProfile {
 }
 
 pub fn profile_for_identifier(identifier: &str) -> OtaProfile {
-    if identifier == UNIBUDDY_IDENTIFIER {
-        OtaProfile {
+    match identifier {
+        UNIBUDDY_IDENTIFIER => OtaProfile {
             channel_root: UNIBUDDY_CHANNEL_ROOT,
             include_github_manifest: false,
-        }
+        },
+        PELADNCLAW_IDENTIFIER => OtaProfile {
+            channel_root: PELADNCLAW_CHANNEL_ROOT,
+            include_github_manifest: false,
+        },
+        _ => flowy_profile(),
+    }
+}
+
+pub fn product_channel_for_identifier(identifier: &str) -> Option<&'static str> {
+    match identifier {
+        UNIBUDDY_IDENTIFIER => Some("unibuddy"),
+        PELADNCLAW_IDENTIFIER => Some("Peladn"),
+        _ => None,
+    }
+}
+
+pub fn display_name_for_identifier<'a>(identifier: &str, fallback: &'a str) -> &'a str {
+    if identifier == PELADNCLAW_IDENTIFIER {
+        "Peladn Claw"
     } else {
-        flowy_profile()
+        fallback
     }
 }
 
@@ -416,6 +438,50 @@ mod tests {
         assert!(urls.iter().all(|url| url.contains("allo/unibuddy_channels/macos/latest.json")));
         assert!(urls.iter().all(|url| !url.contains("github.com")));
         assert_eq!(profile_for_identifier("com.nomifun.desktop.dev"), flowy_profile());
+    }
+
+    #[test]
+    fn peladnclaw_checks_its_own_channels_in_every_region() {
+        for bucket in [
+            RegionBucket::MainlandChina,
+            RegionBucket::AsiaRussia,
+            RegionBucket::Rest,
+        ] {
+            for channel in ["windows", "macos", "linux"] {
+                let urls = check_endpoints(
+                    bucket,
+                    channel,
+                    profile_for_identifier(PELADNCLAW_IDENTIFIER),
+                );
+                assert_eq!(urls.len(), 2);
+                assert!(urls.iter().all(|url| {
+                    url.contains(&format!("allo/PeladnClaw_channels/{channel}/latest.json"))
+                        && !url.contains("github.com")
+                        && !url.contains("unibuddy_channels")
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn product_channel_preserves_the_registered_channel_name() {
+        assert_eq!(
+            product_channel_for_identifier(PELADNCLAW_IDENTIFIER),
+            Some("Peladn")
+        );
+        assert_eq!(
+            product_channel_for_identifier(UNIBUDDY_IDENTIFIER),
+            Some("unibuddy")
+        );
+        assert_eq!(product_channel_for_identifier("com.flowy.desktop"), None);
+        assert_eq!(
+            display_name_for_identifier(PELADNCLAW_IDENTIFIER, "PeladnClaw"),
+            "Peladn Claw"
+        );
+        assert_eq!(
+            display_name_for_identifier(UNIBUDDY_IDENTIFIER, "UniBuddy"),
+            "UniBuddy"
+        );
     }
 
     #[test]

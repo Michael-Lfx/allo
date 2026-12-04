@@ -33,7 +33,17 @@ pub struct TrayMenu {
 pub fn install_tray(app: &AppHandle) -> anyhow::Result<()> {
     // The menu surface is the constant list above; keep construction and the
     // regression test reading the same source of truth.
-    let show = MenuItem::with_id(app, TRAY_MENU_ITEM_IDS[0], "Show Flowy", true, None::<&str>)?;
+    let product = crate::ota_mirrors::display_name_for_identifier(
+        &app.config().identifier,
+        "Flowy",
+    );
+    let show = MenuItem::with_id(
+        app,
+        TRAY_MENU_ITEM_IDS[0],
+        format!("Show {product}"),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, TRAY_MENU_ITEM_IDS[1], "Quit", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
 
@@ -47,7 +57,7 @@ pub fn install_tray(app: &AppHandle) -> anyhow::Result<()> {
     }
 
     let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Flowy")
+        .tooltip(product)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

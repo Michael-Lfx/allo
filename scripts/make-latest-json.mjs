@@ -136,7 +136,11 @@ if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(product)) {
   console.error(`✗ --product 非法: ${product}`);
   process.exit(1);
 }
-const knownChannelRoot = product === 'UniBuddy' ? 'unibuddy_channels' : product === 'Flowy' ? 'channels' : null;
+const knownChannelRoot = new Map([
+  ['Flowy', 'channels'],
+  ['UniBuddy', 'unibuddy_channels'],
+  ['PeladnClaw', 'PeladnClaw_channels'],
+]).get(product);
 const channelRootArg = flag('channel-root', knownChannelRoot || 'channels');
 if (typeof channelRootArg !== 'string') {
   console.error('✗ --channel-root 需要目录名。');

@@ -458,6 +458,7 @@ fails on the webkit2gtk link — build on the target architecture's machine/cont
 | `bun run dev` | 启动桌面应用开发（tauri dev，热重载） |
 | `bun run dev:web` | 启动 Web 全栈开发（后端 API + 前端 vite） |
 | `bun run dev:ui` | 仅启动前端开发服务器（纯 vite，无后端） |
+| `bun run dev:peladnclaw` | 启动 allo 的 Peladn Claw 渠道桌面版（Tauri + React，登录渠道 Peladn） |
 | `bun run ensure:voice-companion` | 为源码检出构建/校验本地 voice-companion 守护进程（缺失或过期时自动构建，失败只告警） |
 | `bun run agent-store:dev` | Agent Store 单二进制开发：构建 web/dist + cargo run --features static-webui（debug 从磁盘读前端） |
 | **构建（出制品）** | |
@@ -469,6 +470,7 @@ fails on the webkit2gtk link — build on the target architecture's machine/cont
 | `bun run build:signed` | 打桌面包并签名+公证（仅 macOS） |
 | `bun run build:updater` | 打桌面包并产出自更新 .sig 制品 |
 | `bun run build:unibuddy` | 构建 UniBuddy 品牌 UI，并为当前操作系统打桌面安装包 |
+| `bun run build:peladnclaw` | 构建 Peladn Claw 品牌 UI，使用 PeladnClaw 独立更新渠道打当前系统的桌面安装包 |
 | `bun run build:inspect` | 只读检查构建目录占用与活跃开发会话（支持 --flowy18 / --worktrees / --prune-temp） |
 | `bun run build:inspect:all` | 只读盘点根仓、flowy18_wip、worktree 与 Temp 构建缓存占用 |
 | `bun run build:gc` | 显式回收可证明不再使用的历史构建产物（支持 --flowy18 / --worktrees / --prune-temp） |
@@ -506,7 +508,7 @@ fails on the webkit2gtk link — build on the target architecture's machine/cont
 | `bun run check:market` | Self-test the Agent Store marketplace manifest checker against the invalid samples it must reject. |
 | `bun run check:fingerprint` | Verify the App Server protocol fingerprint is identical at every landing point, here and in the docs site. |
 | `bun run check:release-sync` | Verify the release version is locked across the four npm manifests and the docs site, and that the documented route-table split matches the site guide. |
-| `bun run check:release-product-profiles` | Verify the shared desktop release workflow keeps Flowy and UniBuddy tags, configs, channels, publication targets, and NSIS installer bitmaps isolated. |
+| `bun run check:release-product-profiles` | Verify the shared desktop release workflow keeps Flowy, UniBuddy, and PeladnClaw tags, configs, channels, publication targets, and NSIS installer bitmaps isolated. |
 | `bun run check:release-voice-preparation` | Verify every release build hook still prepares the production voice daemon and never rebuilds the UI. |
 | `bun run release:check` | Agent Store release gate: repo gates + web typecheck/tests + App Server protocol tests (docs/agent-store/25). |
 | `bun run release:check:site` | Agent Store release gate, docs-site half: docs-sync + market gates + typecheck in the sibling agent-store-site checkout. |

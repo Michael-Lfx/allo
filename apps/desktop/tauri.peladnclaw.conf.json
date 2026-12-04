@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PeladnClaw",
+  "mainBinaryName": "PeladnClaw",
+  "identifier": "com.peladn.claw",
+  "bundle": {
+    "icon": [
+      "icons/PeladnClaw/32x32.png",
+      "icons/PeladnClaw/128x128.png",
+      "icons/PeladnClaw/128x128@2x.png",
+      "icons/PeladnClaw/icon.icns",
+      "icons/PeladnClaw/icon.ico"
+    ],
+    "macOS": {
+      "infoPlist": "Info.peladnclaw.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/PeladnClaw/nsis-installer.ico",
+        "uninstallerIcon": "icons/PeladnClaw/nsis-installer.ico",
+        "sidebarImage": "icons/PeladnClaw/nsis-sidebar.bmp",
+        "headerImage": "icons/PeladnClaw/nsis-header.bmp"
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["peladnclaw"]
+      }
+    }
+  }
+}

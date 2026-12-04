@@ -311,6 +311,19 @@
   height: 100%;
 }
 
+/* Longer channel names use the full row; the version sits below the wordmark. */
+.sider-brand-lockup--custom {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
+.sider-brand-lockup--custom .sider-wordmark {
+  width: 100%;
+  height: 24px;
+  flex: 0 0 auto;
+}
+
 .sidebar-app-version {
   flex: 0 0 auto;
   color: var(--flowy-text-3, var(--color-text-3));

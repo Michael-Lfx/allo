@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Contract gate for the shared Flowy / UniBuddy desktop release workflow.
+ * Contract gate for the shared Flowy / UniBuddy / PeladnClaw desktop release workflow.
  *
- * The two products intentionally share one platform pipeline. This checker
- * prevents a later edit from accepting the UniBuddy tag while silently using
+ * The products intentionally share one platform pipeline. This checker
+ * prevents a later edit from accepting a channel tag while silently using
  * Flowy branding, channel pointers, or GitHub publication behavior. It also
  * checks that the UniBuddy NSIS welcome sidebar and header bitmaps are the
  * UniBuddy mark, not the Flowy images inherited from the base Tauri config.
@@ -46,8 +46,11 @@ export function validateReleaseProductProfiles(workflowText) {
   for (const [needle, label] of [
     ['- "v*.*.*"', 'Flowy tag trigger'],
     ['- "unibuddy-v*.*.*"', 'UniBuddy tag trigger'],
+    ['- "peladnclaw-v*.*.*"', 'PeladnClaw tag trigger'],
+    ['- "!peladnclaw-v*.*.*-*"', 'PeladnClaw prerelease exclusion'],
     ['^v([0-9]+\\.[0-9]+\\.[0-9]+)$', 'Flowy tag parser'],
     ['^unibuddy-v([0-9]+\\.[0-9]+\\.[0-9]+)$', 'UniBuddy tag parser'],
+    ['^peladnclaw-v([0-9]+\\.[0-9]+\\.[0-9]+)$', 'PeladnClaw tag parser'],
     ['profile="flowy"', 'Flowy profile'],
     ['product_name="Flowy"', 'Flowy product name'],
     ['product_config=""', 'Flowy base-config preservation'],
@@ -61,11 +64,24 @@ export function validateReleaseProductProfiles(workflowText) {
     ['macos_channel_config="apps/desktop/tauri.channel.unibuddy.macos.conf.json"', 'UniBuddy macOS channel config'],
     ['linux_channel_config="apps/desktop/tauri.channel.unibuddy.linux.conf.json"', 'UniBuddy Linux channel config'],
     ['publish_github="false"', 'UniBuddy GitHub isolation'],
+    ['profile="peladnclaw"', 'PeladnClaw profile'],
+    ['product_name="PeladnClaw"', 'PeladnClaw product name'],
+    ['product_config="apps/desktop/tauri.peladnclaw.conf.json"', 'PeladnClaw Tauri config'],
+    ['channel_root="PeladnClaw_channels"', 'PeladnClaw channel root'],
+    ['windows_channel_config="apps/desktop/tauri.channel.peladnclaw.windows.conf.json"', 'PeladnClaw Windows channel config'],
+    ['macos_channel_config="apps/desktop/tauri.channel.peladnclaw.macos.conf.json"', 'PeladnClaw macOS channel config'],
+    ['linux_channel_config="apps/desktop/tauri.channel.peladnclaw.linux.conf.json"', 'PeladnClaw Linux channel config'],
+    ['bun run --filter=./ui build --mode peladnclaw', 'PeladnClaw UI mode'],
     ['Contents/MacOS/$PRODUCT_NAME', 'product macOS binary check'],
     ['--binary "$PRODUCT_NAME"', 'product macOS universal binary'],
     ['permissions:\n  contents: read', 'read-only workflow default permission'],
   ]) {
     requireText(problems, workflowText, needle, label);
+  }
+
+  const peladnclawProfile = workflowText.match(/elif \[\[ "\$RELEASE_TAG" =~ \^peladnclaw-v[\s\S]*?\n          else/)?.[0] ?? '';
+  if (!peladnclawProfile.includes('publish_github="false"')) {
+    problems.push('PeladnClaw profile must set publish_github=false');
   }
 
   requireStepArgs(problems, blocks, 'make:latest --host modelscope', [
@@ -112,17 +128,29 @@ function readBmpInfo(bytes) {
 }
 
 export function validateUnibuddyInstallerBitmaps(root = ROOT) {
+  return validateInstallerBitmaps(root, 'unibuddy', 'UniBuddy', UNIBUDDY_NSIS_BITMAPS);
+}
+
+export function validatePeladnclawInstallerBitmaps(root = ROOT) {
+  const bitmaps = UNIBUDDY_NSIS_BITMAPS.map(([key, relativePath, flowyPath, width, height]) => [
+    key, relativePath.replace('/unibuddy/', '/PeladnClaw/'), flowyPath, width, height,
+  ]);
+  return validateInstallerBitmaps(root, 'peladnclaw', 'PeladnClaw', bitmaps);
+}
+
+function validateInstallerBitmaps(root, profile, product, bitmaps) {
   const problems = [];
-  const configPath = join(root, 'apps/desktop/tauri.unibuddy.conf.json');
-  if (!existsSync(configPath)) return ['apps/desktop/tauri.unibuddy.conf.json: missing'];
+  const relativeConfigPath = `apps/desktop/tauri.${profile}.conf.json`;
+  const configPath = join(root, relativeConfigPath);
+  if (!existsSync(configPath)) return [`${relativeConfigPath}: missing`];
   const config = JSON.parse(readFileSync(configPath, 'utf8'));
-  if (config.mainBinaryName !== 'UniBuddy') {
-    problems.push('UniBuddy mainBinaryName must be UniBuddy so the installer extracts UniBuddy.exe');
+  if (config.mainBinaryName !== product) {
+    problems.push(`${product} mainBinaryName must be ${product} so the installer extracts ${product}.exe`);
   }
   const nsis = config.bundle?.windows?.nsis ?? {};
-  for (const [key, relativePath, flowyRelativePath, width, height] of UNIBUDDY_NSIS_BITMAPS) {
+  for (const [key, relativePath, flowyRelativePath, width, height] of bitmaps) {
     if (nsis[key] !== relativePath) {
-      problems.push(`UniBuddy nsis.${key} must be ${relativePath}`);
+      problems.push(`${product} nsis.${key} must be ${relativePath}`);
     }
     const filePath = join(root, 'apps/desktop', relativePath);
     if (!existsSync(filePath)) {
@@ -138,6 +166,34 @@ export function validateUnibuddyInstallerBitmaps(root = ROOT) {
     if (existsSync(flowyPath) && bytes.equals(readFileSync(flowyPath))) {
       problems.push(`${relativePath}: still identical to the Flowy installer bitmap`);
     }
+    if (product === 'PeladnClaw') {
+      const unibuddyPath = join(root, 'apps/desktop', relativePath.replace('/PeladnClaw/', '/unibuddy/'));
+      if (existsSync(unibuddyPath) && bytes.equals(readFileSync(unibuddyPath))) {
+        problems.push(`${relativePath}: still identical to the UniBuddy installer bitmap`);
+      }
+    }
+  }
+  return problems;
+}
+
+export function validatePeladnclawEndpoints(root = ROOT) {
+  const problems = [];
+  for (const platform of ['windows', 'macos', 'linux']) {
+    const configPath = `apps/desktop/tauri.channel.peladnclaw.${platform}.conf.json`;
+    if (!existsSync(join(root, configPath))) {
+      problems.push(`${configPath}: missing`);
+      continue;
+    }
+    const config = JSON.parse(readFileSync(join(root, configPath), 'utf8'));
+    const endpoints = config.plugins?.updater?.endpoints;
+    const expected = [
+      ['modelscope.cn', 'flowy2025/flowyaipc'],
+      ['modelscope.ai', 'flowy2025/flowy'],
+    ].map(([host, repo]) =>
+      `https://${host}/api/v1/models/${repo}/repo?Revision=master&FilePath=allo/PeladnClaw_channels/${platform}/latest.json`);
+    if (JSON.stringify(endpoints) !== JSON.stringify(expected)) {
+      problems.push(`${configPath}: updater must use only the PeladnClaw ${platform} channels`);
+    }
   }
   return problems;
 }
@@ -152,6 +208,8 @@ export function validateCheckedInReleaseProfiles(root = ROOT) {
   return problems.concat(
     validateReleaseProductProfiles(readFileSync(workflowPath, 'utf8')),
     validateUnibuddyInstallerBitmaps(root),
+    validatePeladnclawInstallerBitmaps(root),
+    validatePeladnclawEndpoints(root),
   );
 }
 
@@ -161,7 +219,7 @@ function main() {
     for (const problem of problems) console.error(`FAIL: ${problem}`);
     process.exit(1);
   }
-  console.log('PASS: shared release workflow keeps Flowy and UniBuddy product profiles isolated');
+  console.log('PASS: shared release workflow keeps Flowy, UniBuddy, and PeladnClaw product profiles isolated');
 }
 
 if (import.meta.main) main();

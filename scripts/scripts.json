@@ -63,7 +63,7 @@
     },
     "check:release-product-profiles": {
       "group": "check",
-      "desc": "Verify the shared desktop release workflow keeps Flowy and UniBuddy tags, configs, channels, publication targets, and NSIS installer bitmaps isolated."
+      "desc": "Verify the shared desktop release workflow keeps Flowy, UniBuddy, and PeladnClaw tags, configs, channels, publication targets, and NSIS installer bitmaps isolated."
     },
     "check:release-voice-preparation": {
       "group": "check",
@@ -120,6 +120,7 @@
     "dev":           { "group": "dev",   "desc": "启动桌面应用开发（tauri dev，热重载）" },
     "dev:web":       { "group": "dev",   "desc": "启动 Web 全栈开发（后端 API + 前端 vite）" },
     "dev:ui":        { "group": "dev",   "desc": "仅启动前端开发服务器（纯 vite，无后端）" },
+    "dev:peladnclaw": { "group": "dev", "desc": "启动 allo 的 Peladn Claw 渠道桌面版（Tauri + React，登录渠道 Peladn）" },
     "ensure:voice-companion": { "group": "dev", "desc": "为源码检出构建/校验本地 voice-companion 守护进程（缺失或过期时自动构建，失败只告警）" },
     "build":         { "group": "build", "desc": "为当前操作系统打桌面安装包" },
     "build:fast":    { "group": "build", "desc": "快速构建可直接运行的 debug 桌面二进制（不打安装包）" },
@@ -129,6 +130,7 @@
     "build:signed":  { "group": "build", "desc": "打桌面包并签名+公证（仅 macOS）" },
     "build:updater": { "group": "build", "desc": "打桌面包并产出自更新 .sig 制品" },
     "build:unibuddy": { "group": "build", "desc": "构建 UniBuddy 品牌 UI，并为当前操作系统打桌面安装包" },
+    "build:peladnclaw": { "group": "build", "desc": "构建 Peladn Claw 品牌 UI，使用 PeladnClaw 独立更新渠道打当前系统的桌面安装包" },
     "build:inspect": { "group": "build", "desc": "只读检查构建目录占用与活跃开发会话（支持 --flowy18 / --worktrees / --prune-temp）" },
     "build:inspect:all": { "group": "build", "desc": "只读盘点根仓、flowy18_wip、worktree 与 Temp 构建缓存占用" },
     "build:gc": { "group": "build", "desc": "显式回收可证明不再使用的历史构建产物（支持 --flowy18 / --worktrees / --prune-temp）" },

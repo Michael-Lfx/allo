@@ -312,11 +312,11 @@ export function findExpectedBin(root, platform) {
   }
 
   if (platform === 'windows') {
-    // Check if Flowy.exe exists at root or app/
-    if (existsSync(join(root, 'Flowy.exe')) || existsSync(join(root, 'UniBuddy.exe'))) {
+    const executables = ['Flowy.exe', 'UniBuddy.exe', 'PeladnClaw.exe'];
+    if (executables.some((name) => existsSync(join(root, name)))) {
       return join(root, 'bin');
     }
-    if (existsSync(join(root, 'app', 'Flowy.exe')) || existsSync(join(root, 'app', 'UniBuddy.exe'))) {
+    if (executables.some((name) => existsSync(join(root, 'app', name)))) {
       return join(root, 'app', 'bin');
     }
     return join(root, 'bin');
@@ -325,6 +325,8 @@ export function findExpectedBin(root, platform) {
   const discovered = findPackagedDaemonBin(root, 'voice-companion');
   if (discovered) return discovered;
   const linuxCandidates = [
+    join(root, 'usr', 'lib', 'PeladnClaw', 'bin'),
+    join(root, 'usr', 'lib', 'peladnclaw', 'bin'),
     join(root, 'usr', 'lib', 'UniBuddy', 'bin'),
     join(root, 'usr', 'lib', 'unibuddy', 'bin'),
     join(root, 'usr', 'lib', 'Flowy', 'bin'),

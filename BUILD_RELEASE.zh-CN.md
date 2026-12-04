@@ -390,3 +390,42 @@ Secrets：`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（�
 | `scripts/verify-modelscope-release.py` | 发布后校验 |
 
 更详细的 updater 机制说明见 `apps/desktop/updater/README.zh-CN.md`（以本文为准）。
+
+## PeladnClaw 独立渠道
+
+本节在原有 Flowy / UniBuddy 流程上新增 Peladn Claw。渠道标识为
+`Peladn`，界面名称为 `Peladn Claw`，构建模式和 tag 前缀使用 `peladnclaw`。
+
+| 配置项 | 值 |
+| --- | --- |
+| 本地打包命令 | `bun run build:peladnclaw` |
+| 本地开发启动 | `bun run dev:peladnclaw`（allo 的 Tauri + React 桌面版） |
+| UI 模式 | `peladnclaw`（`ui/.env.peladnclaw`） |
+| Tauri 产品配置 | `apps/desktop/tauri.peladnclaw.conf.json` |
+| 平台更新覆盖配置 | `apps/desktop/tauri.channel.peladnclaw.{windows,macos,linux}.conf.json` |
+| 应用标识 | `com.peladn.claw` |
+| 程序名 / 发布产品名 | `PeladnClaw` |
+| 云服务渠道 | `NOMIFUN_PRODUCT_CHANNEL=Peladn`（桌面启动时注入） |
+| 更新清单目录 | `allo/PeladnClaw_channels/{platform}/latest.json` |
+| tag | `peladnclaw-vX.Y.Z`，版本须与根 Cargo workspace 一致 |
+
+推送上述 tag 会复用 `.github/workflows/release-modelscope.yml` 的三平台构建和
+ModelScope 双源发布。沿用现有签名及上传密钥，不新增签名身份。该 profile 跳过
+GitHub Release 发布，客户端只查询两个 ModelScope 源的 PeladnClaw 独立清单，
+不回落到 Flowy、UniBuddy 或 GitHub 的共享 latest。安装包仍放在
+`allo/{platform}/v{version}/`，通过 `PeladnClaw_*` 文件名隔离。
+
+本地手动生成清单示例（先完成对应平台的 updater 构建）：
+
+```bash
+bun run make:latest --host modelscope --channel windows \
+  --product PeladnClaw --channel-root PeladnClaw_channels --collect
+```
+
+手动 updater 构建除基础 `tauri.conf.json` 外，须同时叠加
+`tauri.peladnclaw.conf.json`、`tauri.updater.conf.json`、对应平台的
+`tauri.channel.peladnclaw.<platform>.conf.json`；如果已经构建渠道 SPA，再叠加
+`tauri.ci-skip-ui.conf.json`，避免被默认 UI 覆盖。
+上传、远端验证和回滚命令都须带 `--channel-root PeladnClaw_channels`，其他参数
+和“先产物、后指针”的双源发布顺序与上文一致。签名公钥验证和每平台安装验证
+仍是发版前置要求。此接入只增加渠道配置，不会自动触发发布。
