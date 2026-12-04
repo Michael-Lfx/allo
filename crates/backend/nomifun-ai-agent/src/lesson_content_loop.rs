@@ -98,6 +98,16 @@ const R11_AUDIENCE_CLAUSE_CN: &str = "受众语域（R11）：课程声明面向
 /// 互钉不动）。
 const R11_BASIS_AUDIENCE_CLAUSE_CN: &str = "受众语域（R11）：课程面向已声明该基础的成人学习者——直接使用领域语言，不要求课程外日常经验或生活类比；举例优先取自该领域已熟悉的现象、公式、工程场景或实验事实。";
 
+/// ac7 Q34 适用域声明条款（`NOMI_LEARNING_APPLICABILITY_CLAUSE` on 臂追加
+/// 在写作成色块末尾——R20 行之后恰一行；off 臂零出现——块逐字节回基线）。
+/// 票面裁决（第二遍模型复核「Q34 裁决」）：泛泛「成立前提」条款防不住算术
+/// 崩坏，提示词可防的是前提省略（复核估 69%）——每条规则写明引擎 / 隔离
+/// 级别 / 事务状态前提与失效边界。只在节点难度 ≥ 3 装配（teaches 最深档
+/// 「能教」，铸值单源 [`nomifun_learning::GraphLessonContext::teaches_difficulty`]
+/// ——与题面难度注入同源同律）。条款刻意不带 R 系编号标记、不含内部标记
+/// 词（ac14(1) 泄露门词表口径——条款文本本身保持干净）。
+const APPLICABILITY_CLAUSE_CN: &str = "适用域声明：本节每条规则、判定与例子都写明它在什么条件下成立——哪个实现 / 协议 / 模型、哪个级别或状态、什么时序前提——并用一句话点出条件不满足时它会怎样失效；不同实现或级别行为不同时分别说明，不把某一实现的行为写成通用规则。";
+
 /// u07 档位优先序条款（`NOMI_LEARNING_TIER_PRIORITY` on 臂注入「写作成色」
 /// 段的「档位决定内容形态」行之后；off 臂 = 空串，模板逐字节回基线）。
 /// 票面语义：知道档 = 认识性讲解、不引入需逐步实算的推导、数值例至多 1
@@ -123,7 +133,11 @@ fn tier_priority_clause(enabled: bool) -> &'static str {
 /// `basis_register`（ac6-1）= 课程行基础声明在场 ∩ `NOMI_LEARNING_BASIS_
 /// REGISTER` on——on 臂仅 R11 条款换基础语域版（[`R11_BASIS_AUDIENCE_
 /// CLAUSE_CN`]），其余条款逐字节不动；off/未声明臂 R11 逐字保留基线。
-fn discipline_v2_block(verify_batch: bool, basis_register: bool) -> String {
+/// `applicability_clause`（ac7 Q34）= 节点难度 ≥ 3 ∩ `NOMI_LEARNING_
+/// APPLICABILITY_CLAUSE` on——on 臂在块末尾（R20 行之后）恰追加一行
+/// 适用域声明条款（[`APPLICABILITY_CLAUSE_CN`]），其余字节不动；off/
+/// 低难度臂整行零出现（差分钉测试保证）。
+fn discipline_v2_block(verify_batch: bool, basis_register: bool, applicability_clause: bool) -> String {
     let block = if !verify_batch {
         CONTENT_DISCIPLINE_V2_CN.to_owned()
     } else {
@@ -133,10 +147,16 @@ fn discipline_v2_block(verify_batch: bool, basis_register: bool) -> String {
             1,
         )
     };
-    if !basis_register {
+    let block = if !basis_register {
+        block
+    } else {
+        block.replacen(R11_AUDIENCE_CLAUSE_CN, R11_BASIS_AUDIENCE_CLAUSE_CN, 1)
+    };
+    if !applicability_clause {
         return block;
     }
-    block.replacen(R11_AUDIENCE_CLAUSE_CN, R11_BASIS_AUDIENCE_CLAUSE_CN, 1)
+    // ac7：适用域声明条款追加在块末尾（R20 行之后）——恰一行、无编号标记。
+    format!("{block}- {APPLICABILITY_CLAUSE_CN}\n")
 }
 
 /// 完备性三面的规划面（y06，learnhub #202）：节点规划时过三面并查覆盖缺口
@@ -260,38 +280,75 @@ const EST_LEGACY_CLAUSE_CN: &str = "- 时长预算：用户消息里有「时长
 /// 不回归的机械保证；基础语域臂只在声明在场 ∩ 开关 on 的课时取用
 ///（[`lesson_generate_system`]）。
 static GENERATE_LESSON_AGENT_SYSTEM: LazyLock<String> =
-    LazyLock::new(|| generate_lesson_agent_system(false));
+    LazyLock::new(|| generate_lesson_agent_system(false, false));
 
 /// 基础语域臂 static（ac6-1）：R11 受众条款换基础语域版——其余字节与基线
 /// static 恒同（差分钉测试保证）。
 static GENERATE_LESSON_AGENT_SYSTEM_BASIS: LazyLock<String> =
-    LazyLock::new(|| generate_lesson_agent_system(true));
+    LazyLock::new(|| generate_lesson_agent_system(true, false));
 
-/// ac6-1 基础语域取臂：开关 `NOMI_LEARNING_BASIS_REGISTER` on 且课程行基础
-/// 声明非空（trim 后）→ 基础语域 static；否则基线 static（与既有提示词
-/// 逐字节恒同）。开关读数每循环现取（与生产循环内每轮现取同款）。
+/// 适用域臂 static（ac7 Q34）：写作成色块末尾追加适用域声明条款——其余
+/// 字节与基线 static 恒同（差分钉测试保证）。取臂另受节点难度 ≥ 3 门槛
+/// 约束（[`lesson_generate_system`]）。
+static GENERATE_LESSON_AGENT_SYSTEM_APPLICABILITY: LazyLock<String> =
+    LazyLock::new(|| generate_lesson_agent_system(false, true));
+
+/// ac7 × ac6-1 双臂 static：基础语域换 R11 ∩ 适用域条款追加——两改动
+/// 并存互不吞并（差分钉测试保证）。
+static GENERATE_LESSON_AGENT_SYSTEM_BASIS_APPLICABILITY: LazyLock<String> =
+    LazyLock::new(|| generate_lesson_agent_system(true, true));
+
+/// ac7 适用域门槛（纯函数——开关读数不在此处，见
+/// [`lesson_generate_system`]）：节点难度 ≥ 3（teaches 最深档「能教」，
+/// 铸值单源 [`nomifun_learning::GraphLessonContext::teaches_difficulty`]
+/// ——与题面难度注入同源同律）。无图 / 空 teaches / 档位不可识别 =
+/// 不过门槛。
+fn node_meets_applicability_bar(graph: Option<&nomifun_learning::GraphLessonContext>) -> bool {
+    graph.is_some_and(|graph| {
+        graph
+            .teaches_difficulty()
+            .is_some_and(|difficulty| difficulty >= 3)
+    })
+}
+
+/// ac6-1 基础语域取臂 + ac7 适用域取臂：基础语域臂 = 开关
+/// `NOMI_LEARNING_BASIS_REGISTER` on 且课程行基础声明非空（trim 后）；适用
+/// 域臂 = 开关 `NOMI_LEARNING_APPLICABILITY_CLAUSE` on 且节点难度 ≥ 3
+/// （[`node_meets_applicability_bar`]）。off / 不过门槛的组合回基线 static
+/// （与既有提示词逐字节恒同）。开关读数每循环现取（与生产循环内每轮现取
+/// 同款）。
 fn lesson_generate_system(
     graph: Option<&nomifun_learning::GraphLessonContext>,
 ) -> &'static str {
     let basis_present = graph.is_some_and(|graph| !graph.learner_basis.trim().is_empty());
-    if basis_present && nomifun_learning::basis_register_enabled() {
-        GENERATE_LESSON_AGENT_SYSTEM_BASIS.as_str()
-    } else {
-        GENERATE_LESSON_AGENT_SYSTEM.as_str()
+    let basis_arm = basis_present && nomifun_learning::basis_register_enabled();
+    let applicability_arm =
+        nomifun_learning::applicability_clause_enabled() && node_meets_applicability_bar(graph);
+    match (basis_arm, applicability_arm) {
+        (true, true) => GENERATE_LESSON_AGENT_SYSTEM_BASIS_APPLICABILITY.as_str(),
+        (true, false) => GENERATE_LESSON_AGENT_SYSTEM_BASIS.as_str(),
+        (false, true) => GENERATE_LESSON_AGENT_SYSTEM_APPLICABILITY.as_str(),
+        (false, false) => GENERATE_LESSON_AGENT_SYSTEM.as_str(),
     }
 }
 
 /// 生成循环 system 提示词的装配本体（两臂同源——ac6-1 前是单 static 字面
 /// 体，抽出后基线臂字节形态不变；`basis_register` = 课程行基础声明在场 ∩
-/// 开关 on，已由调用方折好）。
-fn generate_lesson_agent_system(basis_register: bool) -> String {
+/// 开关 on，`applicability_clause`（ac7）= 节点难度 ≥ 3 ∩ 开关 on，均已由
+/// 调用方折好）。
+fn generate_lesson_agent_system(basis_register: bool, applicability_clause: bool) -> String {
     let section_ranges = section_range_rules();
     let content_discipline_v2 = nomifun_learning::content_discipline_v2_enabled();
     // u05：写作成色块的装配走纯函数（R14 行按批量开关追加批量句；off 臂
     // 逐字回基线常量——discipline_v2_block 注记）。ac6-1：基础语域臂在此
-    // 换 R11 条款（其余条款两臂逐字节恒同）。
+    // 换 R11 条款；ac7：适用域臂在此追加适用域条款（其余条款各臂逐字节
+    // 恒同）。
     let discipline_v2 = if content_discipline_v2 {
-        discipline_v2_block(nomifun_learning::verify_batch_enabled(), basis_register)
+        discipline_v2_block(
+            nomifun_learning::verify_batch_enabled(),
+            basis_register,
+            applicability_clause,
+        )
     } else {
         String::new()
     };
@@ -2954,6 +3011,17 @@ mod tests {
         }
     }
 
+    // ac7 测试夹具：带 teaches 档位的图节点上下文（其余字段同
+    // [`graph_context_with_basis`]——适用域门槛差分钉只看 teaches_tiers）。
+    fn graph_context_with_tiers(tiers: &[(&str, &str)]) -> GraphLessonContext {
+        let mut graph = graph_context_with_basis("");
+        graph.teaches_tiers = tiers
+            .iter()
+            .map(|(name, tier)| ((*name).to_owned(), (*tier).to_owned()))
+            .collect();
+        graph
+    }
+
     /// 学习图节点的用户回合：图语义段落（目标/范围/前置路径/后续节点）取代
     /// 课程目录/模块/下一课段；无摘录时以学习图专用「无简报」句兜底。
     #[test]
@@ -3345,8 +3413,8 @@ mod tests {
     // 基线臂做恰一次 R11 替换（其余字节恒同，零基础课不回归）。
     #[test]
     fn lesson_agent_system_r11_register_swaps_audience_clause_on_basis_arm() {
-        let baseline = generate_lesson_agent_system(false);
-        let basis_arm = generate_lesson_agent_system(true);
+        let baseline = generate_lesson_agent_system(false, false);
+        let basis_arm = generate_lesson_agent_system(true, false);
         assert!(baseline.contains(R11_AUDIENCE_CLAUSE_CN), "{baseline}");
         assert!(
             !baseline.contains(R11_BASIS_AUDIENCE_CLAUSE_CN),
@@ -3484,6 +3552,229 @@ mod tests {
             !GENERATE_LESSON_AGENT_SYSTEM
                 .as_str()
                 .contains(R11_BASIS_AUDIENCE_CLAUSE_CN)
+        );
+    }
+
+    // ── ac7 Q34 适用域声明条款（NOMI_LEARNING_APPLICABILITY_CLAUSE）──────────
+    //
+    // 裁决见 docs/tracker/learning-advanced-course-probe/tickets/
+    // ac7-complex-content-accuracy-and-edge-cases.md「Q34 裁决」：泛泛「成立
+    // 前提」条款防不住算术崩坏，提示词可防的是前提省略（复核估 69%）——
+    // 写作成色块末尾追加一行适用域声明，只在节点难度 ≥ 3（teaches 最深档
+    // 「能教」）装配；缺省 off，off / 低难度臂逐字节基线（差分钉）。修复面
+    // 不换臂（ac6-1 同款：审计报告驱动的修复提示词不带语域/难度条款）。
+
+    /// R20 写作面行尾锚（ac7 适用域条款的拼接点——写作成色块内唯一出现，
+    /// 锚漂移即追加落空，锚钉测试会红）。
+    const R20_TAIL_ANCHOR: &str = "只在已教边界内补覆盖缺口，不扩到前提与前置节之外。\n";
+
+    /// ac7 条款锚钉：拼接锚逐字在写作成色块内且块内唯一——漂移即 on 臂
+    /// 追加落空或落错位。
+    #[test]
+    fn r20_tail_anchor_is_pinned_once_in_the_discipline_block() {
+        assert!(
+            CONTENT_DISCIPLINE_V2_CN.contains(R20_TAIL_ANCHOR),
+            "R20 行尾锚漂移——ac7 适用域条款追加会落空"
+        );
+        assert_eq!(
+            CONTENT_DISCIPLINE_V2_CN.matches(R20_TAIL_ANCHOR).count(),
+            1,
+            "R20 行尾锚在写作成色块内必须唯一"
+        );
+    }
+
+    /// ac7 on 臂纯函数差分钉：适用域臂 = 基线臂在写作成色块末尾（R20 行
+    /// 之后）恰追加一行条款（其余字节恒同）；条款恰出现一次、不带编号标记
+    /// 与内部标记词（ac14(1) 泄露门词表口径——条款文本保持干净）。
+    #[test]
+    fn applicability_clause_appends_exactly_one_line_after_r20() {
+        let clause_line = format!("- {APPLICABILITY_CLAUSE_CN}\n");
+        // 块级差分：on = off + 恰一行（拼在块尾）；四条 u05/ac6-1 组合臂
+        // 全部同形（批量句与 R11 换臂不吞并追加）。
+        for verify_batch in [true, false] {
+            for basis_register in [true, false] {
+                let off = discipline_v2_block(verify_batch, basis_register, false);
+                let on = discipline_v2_block(verify_batch, basis_register, true);
+                assert_eq!(
+                    on,
+                    format!("{off}{clause_line}"),
+                    "verify_batch={verify_batch} basis={basis_register}: on 臂 = off 臂 + 恰一行"
+                );
+                assert_eq!(
+                    on.matches(APPLICABILITY_CLAUSE_CN).count(),
+                    1,
+                    "条款在块内恰出现一次"
+                );
+            }
+        }
+        // 系统级落点：条款行紧跟 R20 行（块末尾）、落在【活动契约】之前。
+        let system = generate_lesson_agent_system(false, true);
+        let r20_end = system.find(R20_TAIL_ANCHOR).expect("R20 行在场");
+        let clause_start = system.find(&clause_line).expect("条款行在场");
+        assert_eq!(
+            r20_end + R20_TAIL_ANCHOR.len(),
+            clause_start,
+            "条款行必须紧跟 R20 行之后: {}",
+            &system[r20_end..(clause_start + clause_line.len()).min(system.len())]
+        );
+        let contract_start = system.find("【活动契约】").expect("活动契约段在场");
+        assert!(clause_start < contract_start, "条款落在写作成色块内: {system}");
+        assert!(!APPLICABILITY_CLAUSE_CN.contains('R'), "条款不带 R 系编号标记");
+        assert!(!APPLICABILITY_CLAUSE_CN.contains("分项落点"), "条款不带内部标记词");
+    }
+
+    /// ac7 难度门槛（纯函数面）：条款只在节点难度 ≥ 3（teaches 最深档
+    /// 「能教」——铸值单源 [`GraphLessonContext::teaches_difficulty`]，与
+    /// 题面难度注入 `injected_activity_difficulty` 同源同律）装配。低难度
+    /// /档位不可识别/空 teaches/无图节点不过门槛。
+    #[test]
+    fn applicability_clause_bar_is_node_difficulty_at_least_three() {
+        let deep = graph_context_with_tiers(&[("MVCC", "能教")]);
+        let mixed = graph_context_with_tiers(&[("快照", "知道"), ("写偏斜", "能教")]);
+        assert!(
+            node_meets_applicability_bar(Some(&deep)),
+            "能教档（难度 3）过门槛"
+        );
+        assert!(node_meets_applicability_bar(Some(&mixed)), "混档取最深——能教过门槛");
+        for tiers in [
+            &[("快照", "会用")] as &[(&str, &str)],
+            &[("快照", "知道")],
+            &[("快照", "?")],
+            &[],
+        ] {
+            let shallow = graph_context_with_tiers(tiers);
+            assert!(
+                !node_meets_applicability_bar(Some(&shallow)),
+                "{tiers:?} 不过门槛（难度 < 3 或不可识别）"
+            );
+        }
+        assert!(!node_meets_applicability_bar(None), "无图上下文不过门槛");
+    }
+
+    /// ac7 取臂缝（env 是进程全局态：`#[serial]` + 守卫恢复）：缺省 off
+    /// 恒基线 static（哪怕难度 ≥ 3——off 臂逐字节基线）；显式 on + 难度
+    /// ≥ 3 → 适用域 static（恰一行条款）；on + 低难度 / 无图 → 基线
+    /// static（逐字节不回归）。static 内容面钉：适用域 static 确含条款，
+    /// 基线/基础语域 static 确不含。
+    #[test]
+    #[serial_test::serial]
+    fn lesson_generate_system_selects_applicability_arm_only_for_high_difficulty_and_switch_on() {
+        let deep = graph_context_with_tiers(&[("MVCC", "能教")]);
+        let shallow = graph_context_with_tiers(&[("快照", "会用")]);
+        let _off = nomifun_learning::switch_env_guard(
+            nomifun_learning::APPLICABILITY_CLAUSE_SWITCH_ENV,
+            None,
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&deep)),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "缺省 off（难度 ≥ 3 在场）= 基线 static（逐字节）"
+        );
+        drop(_off);
+        let _on = nomifun_learning::switch_env_guard(
+            nomifun_learning::APPLICABILITY_CLAUSE_SWITCH_ENV,
+            Some("on"),
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&deep)),
+            GENERATE_LESSON_AGENT_SYSTEM_APPLICABILITY.as_str(),
+            "on + 难度 ≥ 3 = 适用域 static"
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&shallow)),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "on + 低难度 = 基线 static（逐字节不回归）"
+        );
+        assert_eq!(
+            lesson_generate_system(None),
+            GENERATE_LESSON_AGENT_SYSTEM.as_str(),
+            "on + 无图上下文 = 基线 static"
+        );
+        assert!(
+            GENERATE_LESSON_AGENT_SYSTEM_APPLICABILITY
+                .as_str()
+                .contains(APPLICABILITY_CLAUSE_CN),
+            "适用域 static 确含条款"
+        );
+        assert!(
+            !GENERATE_LESSON_AGENT_SYSTEM
+                .as_str()
+                .contains(APPLICABILITY_CLAUSE_CN),
+            "基线 static 确不含条款"
+        );
+        assert!(
+            !GENERATE_LESSON_AGENT_SYSTEM_BASIS
+                .as_str()
+                .contains(APPLICABILITY_CLAUSE_CN),
+            "基础语域 static（off 臂）确不含条款"
+        );
+    }
+
+    /// ac7 × ac6-1 组合（纯函数差分钉）：双臂 on → R11 换基础语域条款 +
+    /// 适用域条款恰一行并存，互不吞并、零丢失；双臂组合 static 与纯函数
+    /// 臂逐字节一致；适用域单臂不串味（R11 仍基线条款）。
+    #[test]
+    fn applicability_clause_composes_with_the_basis_register_swap() {
+        let baseline = generate_lesson_agent_system(false, false);
+        let both = generate_lesson_agent_system(true, true);
+        let expected = baseline
+            .replacen(R11_AUDIENCE_CLAUSE_CN, R11_BASIS_AUDIENCE_CLAUSE_CN, 1)
+            .replacen(
+                R20_TAIL_ANCHOR,
+                &format!("{R20_TAIL_ANCHOR}- {APPLICABILITY_CLAUSE_CN}\n"),
+                1,
+            );
+        assert_eq!(
+            both, expected,
+            "双臂 = 基线 + 恰一次 R11 替换 + 恰一行适用域条款"
+        );
+        assert!(both.contains(R11_BASIS_AUDIENCE_CLAUSE_CN), "{both}");
+        assert!(both.contains(APPLICABILITY_CLAUSE_CN), "{both}");
+        assert_eq!(both.matches(APPLICABILITY_CLAUSE_CN).count(), 1);
+        assert_eq!(
+            both,
+            GENERATE_LESSON_AGENT_SYSTEM_BASIS_APPLICABILITY.as_str(),
+            "双臂组合 static 与纯函数臂逐字节一致"
+        );
+        let only_applicability = generate_lesson_agent_system(false, true);
+        assert!(
+            only_applicability.contains(R11_AUDIENCE_CLAUSE_CN),
+            "适用域单臂 R11 仍基线条款: {only_applicability}"
+        );
+        assert!(!only_applicability.contains(R11_BASIS_AUDIENCE_CLAUSE_CN));
+    }
+
+    /// ac7 × ac12 独立性（env 是进程全局态：`#[serial]` + 守卫恢复）：自旋
+    /// 提示开关只改 verify_math 工具结果面，与系统提示词零交集——两开关
+    /// 任意组合下 `lesson_generate_system` 输出恒同（同难度 ≥ 3 图）。
+    #[test]
+    #[serial_test::serial]
+    fn applicability_clause_is_independent_of_the_verify_spin_hint_switch() {
+        let deep = graph_context_with_tiers(&[("MVCC", "能教")]);
+        let _on = nomifun_learning::switch_env_guard(
+            nomifun_learning::APPLICABILITY_CLAUSE_SWITCH_ENV,
+            Some("on"),
+        );
+        let applicability_only = lesson_generate_system(Some(&deep));
+        drop(_on);
+        let _both = (
+            nomifun_learning::switch_env_guard(
+                nomifun_learning::APPLICABILITY_CLAUSE_SWITCH_ENV,
+                Some("on"),
+            ),
+            nomifun_learning::switch_env_guard(
+                nomifun_learning::VERIFY_SPIN_HINT_SWITCH_ENV,
+                Some("on"),
+            ),
+        );
+        assert_eq!(
+            lesson_generate_system(Some(&deep)),
+            applicability_only,
+            "自旋提示开关不触碰系统提示词面——两开关独立"
+        );
+        assert!(
+            applicability_only.contains(APPLICABILITY_CLAUSE_CN),
+            "适用域臂照常装配"
         );
     }
 
@@ -4972,14 +5263,14 @@ mod tests {
     /// 逐字等于基线常量；其余条款两臂逐字一致（纯函数面——env 不进单测）。
     #[test]
     fn discipline_v2_block_batch_sentence_only_on_batch_arm() {
-        let off = discipline_v2_block(false, false);
+        let off = discipline_v2_block(false, false, false);
         assert_eq!(
             off, CONTENT_DISCIPLINE_V2_CN,
             "off 臂 = 基线块逐字（结构保证：直接回基线常量）"
         );
         assert!(!off.contains("claims"), "基线块不提批量: {off}");
 
-        let on = discipline_v2_block(true, false);
+        let on = discipline_v2_block(true, false, false);
         // 其余条款逐字一致：把 R14 行剥掉后两臂全等。
         let strip_r14 = |block: &str| {
             block

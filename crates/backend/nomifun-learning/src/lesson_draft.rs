@@ -350,6 +350,23 @@ pub struct GraphLessonContext {
     pub learner_basis: String,
 }
 
+impl GraphLessonContext {
+    /// 节点难度铸值（ac7 Q34 适用域门槛的输入面）：teaches 档位取最深档
+    /// 映射 1-3（[`crate::learning_graph::ConceptTier::difficulty_value`]）
+    /// ——与装配面题面难度注入 `injected_activity_difficulty` 同源同律
+    /// （同一 `learning_lesson_concepts` teaches 行；`max` 档位即「最深
+    /// teaches 概念决定难度」，any 档「能教」 ⟺ max = Teach ⟺ 难度 3）。
+    /// 空 teaches / 档位标签不可识别（旧档「?」）= None——消费方（ai-agent
+    /// 适用域取臂）按无难度处理，条款不装配。
+    pub fn teaches_difficulty(&self) -> Option<u8> {
+        self.teaches_tiers
+            .iter()
+            .filter_map(|(_, tier)| crate::learning_graph::ConceptTier::try_from_zh(tier.trim()))
+            .max()
+            .map(crate::learning_graph::ConceptTier::difficulty_value)
+    }
+}
+
 /// 概念面读侧投影（二轮 g2 / j07）：首现判定（祖先闭包不动点，零新存储）
 /// + 引用名开讲（j04 ref_name 落库）+ 投影词表（活跃别名池）。结构化承载
 /// ——提示词渲染与审计观察条（用名一致性/首现引入）共用同一事实源。
@@ -3511,6 +3528,45 @@ mod tests {
         );
         // 旧方向措辞退场：「X 又叫 Y」不再出现。
         assert!(!text.contains("又叫"), "{text}");
+    }
+
+    /// 节点难度铸值（ac7 Q34 适用域门槛的输入面）：teaches 档位取最深档
+    /// 映射 1-3（[`crate::learning_graph::ConceptTier::difficulty_value`]——
+    /// 与装配面题面难度注入 `injected_activity_difficulty` 同源同律：同一
+    /// `learning_lesson_concepts` teaches 行，中文档位回铸）。混档取最深；
+    /// 空 teaches / 档位标签不可识别 = None（无难度——适用域条款不装配）。
+    #[test]
+    fn graph_context_teaches_difficulty_casts_deepest_tier() {
+        let difficulty = |tiers: &[(&str, &str)]| {
+            GraphLessonContext {
+                goal: "g".into(),
+                degree_statement: String::new(),
+                prerequisite_path: String::new(),
+                upcoming_nodes: String::new(),
+                concept_faces: None,
+                est_minutes: None,
+                known_names: None,
+                teaches_tiers: tiers
+                    .iter()
+                    .map(|(name, tier)| ((*name).to_owned(), (*tier).to_owned()))
+                    .collect(),
+                precedents: Vec::new(),
+                intent: None,
+                scope: None,
+                learner_basis: String::new(),
+            }
+            .teaches_difficulty()
+        };
+        assert_eq!(difficulty(&[("MVCC", "能教")]), Some(3), "能教 = 难度 3");
+        assert_eq!(
+            difficulty(&[("快照", "知道"), ("写偏斜", "能教")]),
+            Some(3),
+            "混档取最深"
+        );
+        assert_eq!(difficulty(&[("快照", "会用")]), Some(2), "会用 = 难度 2");
+        assert_eq!(difficulty(&[("快照", "知道")]), Some(1), "知道 = 难度 1");
+        assert_eq!(difficulty(&[]), None, "空 teaches = 无难度");
+        assert_eq!(difficulty(&[("快照", "?")]), None, "档位不可识别 = None（宽容降级）");
     }
 
     /// 声明面骨架行（absorb-8 z03，learnhub #205 契约 v2.17）：两字段齐 =

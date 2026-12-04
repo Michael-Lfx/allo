@@ -708,6 +708,32 @@ pub fn internal_marker_gate_enabled() -> bool {
     )
 }
 
+/// 适用域声明条款开关（ac7 Q34，`NOMI_LEARNING_APPLICABILITY_CLAUSE`）：
+/// **缺省 off**——模型可见面（写作成色块追加一行），按探针先行纪律缺省
+/// 关、显式开。取值语义（与 [`LESSON_HISTORY_COMPACT_SWITCH_ENV`] 同款
+/// 缺省关）：未设 / off / 0 / false = 关（写作成色块逐字节基线——适用域
+/// 条款零出现）；其它取值（on/1/true/…）= 开（且仅当节点难度 ≥ 3 时，
+/// 写作成色块末尾追加一行适用域声明条款——难度门槛见 ai-agent 面
+/// `lesson_generate_system` 的取臂，铸值单源
+/// `GraphLessonContext::teaches_difficulty`）。缺省值待真机 A/B（同五
+/// MVCC 节点重生成：前提省略 69% 下降、其余维度不恶化、轮数不升）达标
+/// 才翻 on。
+pub const APPLICABILITY_CLAUSE_SWITCH_ENV: &str = "NOMI_LEARNING_APPLICABILITY_CLAUSE";
+
+/// 适用域声明条款开关判定（**缺省关**——取值注入面，纯函数，测试不触
+/// 进程 env）：未设 / off / 0 / false = 关；其它取值（on/1/true/…）= 开。
+pub fn applicability_clause_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 适用域声明条款开关的进程读数（[`applicability_clause_enabled_value`]
+/// 同款语义）。
+pub fn applicability_clause_enabled() -> bool {
+    applicability_clause_enabled_value(
+        std::env::var(APPLICABILITY_CLAUSE_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1222,5 +1248,41 @@ mod tests {
         for value in ["on", "1", "true", "yes", ""] {
             assert!(internal_marker_gate_enabled_value(Some(value)), "{value:?} = 开（泄露门在位）");
         }
+    }
+
+    /// 适用域声明条款开关（ac7 Q34）：**缺省 off**（模型可见面——探针先行，
+    /// 缺省关、显式开）；显式非 off 取值 = 开（装配另受节点难度 ≥ 3 门槛
+    /// 约束——门槛在 ai-agent 取臂面，不在本判定）。纯函数面测试（不触
+    /// 进程 env）。
+    #[test]
+    fn applicability_clause_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !applicability_clause_enabled_value(None),
+            "未设 = 关（缺省 off——写作成色块逐字节基线）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!applicability_clause_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                applicability_clause_enabled_value(Some(value)),
+                "{value:?} = 开（条款在位——难度门槛另判）"
+            );
+        }
+    }
+
+    /// 适用域声明条款开关的进程读数（env 是进程全局态：`#[serial]` + Drop
+    /// 恢复守卫——仓库铁律）。
+    #[test]
+    #[serial_test::serial]
+    fn applicability_clause_env_reader_follows_switch() {
+        let _on = switch_env_guard(APPLICABILITY_CLAUSE_SWITCH_ENV, Some("on"));
+        assert!(applicability_clause_enabled(), "on = 开");
+        drop(_on);
+        let _off = switch_env_guard(APPLICABILITY_CLAUSE_SWITCH_ENV, Some("off"));
+        assert!(!applicability_clause_enabled(), "显式 off = 关");
+        drop(_off);
+        let _unset = switch_env_guard(APPLICABILITY_CLAUSE_SWITCH_ENV, None);
+        assert!(!applicability_clause_enabled(), "未设 = 关（缺省 off）");
     }
 }

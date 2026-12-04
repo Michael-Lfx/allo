@@ -154,6 +154,18 @@ impl ConceptTier {
         }
     }
 
+    /// 中文显示名 → 档位（[`tier_zh`] 的逆映射）：提示词面的 teaches 档位
+    /// 行存中文档位（`teaches_tiers` 的 (正名, 中文档位)），回铸难度值用；
+    /// 解析失败（旧档「?」/任意串）= None——调用方宽容降级。
+    pub fn try_from_zh(value: &str) -> Option<Self> {
+        match value {
+            "知道" => Some(Self::Know),
+            "会用" => Some(Self::Apply),
+            "能教" => Some(Self::Teach),
+            _ => None,
+        }
+    }
+
     /// 题面难度铸值（e5 difficulty 消解案）：档位依序映射 1-3（知道 = 概念
     /// 辨析 / 会用 = 应用 / 能教 = 综合）。出题模型不再输出 difficulty（5/5
     /// 缺写、缺省合法导致 quiz 难度分层静默退化）——难度由装配面从节点

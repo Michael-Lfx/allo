@@ -41,6 +41,8 @@ pub use switches::{
     verify_spin_hint_enabled, verify_spin_hint_enabled_value, VERIFY_SPIN_HINT_SWITCH_ENV,
     internal_marker_gate_enabled, internal_marker_gate_enabled_value,
     INTERNAL_MARKER_GATE_SWITCH_ENV,
+    applicability_clause_enabled, applicability_clause_enabled_value,
+    APPLICABILITY_CLAUSE_SWITCH_ENV,
     review_candidate_nouns_enabled, review_candidate_nouns_enabled_value,
     REVIEW_CANDIDATE_NOUNS_SWITCH_ENV, review_fragment_compact_enabled,
     review_fragment_compact_enabled_value, REVIEW_FRAGMENT_COMPACT_SWITCH_ENV,
