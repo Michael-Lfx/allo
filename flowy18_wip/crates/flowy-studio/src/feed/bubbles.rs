@@ -1,38 +1,20 @@
-//! Turn-fold capsules, user/assistant message bubbles, hover actions, and line dispatch.
+//! Assistant message bubbles, shared hover action bar, line dispatch, and
+//! public bubble sanitization. User bubbles live in `feed/user_bubble.rs`;
+//! turn-fold capsules and tool blocks live in `feed/process_blocks.rs`.
 
 use flowy_agent::ChatLine;
 use flowy_ui as theme;
-use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{Context, SharedString, div, prelude::*, px};
 
-use super::{ChatFeed, OpenAttention, OpenTask, QuoteMessage};
+use super::process_blocks::tool_result_display_label;
+use super::{
+    ChatFeed, OpenTask, QuoteMessage, is_known_i18n_key,
+    sanitize_user_facing_bubble,
+};
 use crate::markdown;
+use crate::quote::build_quote_from_assistant_line;
 
 impl ChatFeed {
-    pub(super) fn copy_row(
-        &mut self,
-        row_id: u64,
-        text: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.copy_epoch = self.copy_epoch.wrapping_add(1);
-        let epoch = self.copy_epoch;
-        self.copied_row = Some((row_id, epoch));
-        cx.notify();
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(crate::motion::COPY_FEEDBACK)
-                .await;
-            let _ = weak.update(cx, |feed, cx| {
-                if feed.copied_row == Some((row_id, epoch)) {
-                    feed.copied_row = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn contextual_action_label(
         base: String,
         raw_text: &str,
@@ -45,43 +27,44 @@ impl ChatFeed {
         }
     }
 
-    fn bubble_action_bar(
+    pub(super) fn bubble_action_bar(
         &self,
         row_id: u64,
         hover_group: SharedString,
-        role: crate::quote::QuoteRole,
-        action_text: String,
+        copy_payload: String,
+        quote_payload: QuoteMessage,
         align_end: bool,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let is_copied = self.copied_row.is_some_and(|(id, _)| id == row_id);
-        let soft = self.theme.soft();
-        let ink = self.theme.ink();
-        let verified = self.theme.status_verified();
-        let muted = self.theme.muted();
+        let (soft, ink, verified, muted) = (
+            self.theme.soft(),
+            self.theme.ink(),
+            self.theme.status_verified(),
+            self.theme.muted(),
+        );
+        let preview = if copy_payload.trim().is_empty() {
+            quote_payload.text.as_str()
+        } else {
+            copy_payload.as_str()
+        };
         let copy_label = Self::contextual_action_label(
-            if is_copied {
-                self.t("chat.copied")
+            self.t(if is_copied {
+                "chat.copied"
             } else {
-                self.t("chat.copy_reply")
-            },
-            &action_text,
+                "chat.copy_reply"
+            }),
+            preview,
         );
         let copy_icon = if is_copied {
             theme::icons::check().size(px(13.))
         } else {
             theme::icons::copy().size(px(13.))
         };
-        let quote_label = Self::contextual_action_label(
-            self.t("chat.quote_reply"),
-            &action_text,
-        );
+        let quote_label =
+            Self::contextual_action_label(self.t("chat.quote_reply"), preview);
         let hover_fg = if is_copied { verified } else { ink };
-        let (bar_sel, copy_sel, quote_sel): (
-            &'static str,
-            &'static str,
-            &'static str,
-        ) = match role {
+        let (bar_sel, copy_sel, quote_sel) = match quote_payload.role {
             crate::quote::QuoteRole::User => {
                 ("chat-user-action-bar", "chat-user-copy", "chat-user-quote")
             }
@@ -91,7 +74,22 @@ impl ChatFeed {
                 "chat-quote-reply",
             ),
         };
-        let copy_payload = action_text.clone();
+        let make_btn = |id: (&'static str, u64),
+                        sel: &'static str,
+                        label: String,
+                        fg: gpui::Rgba,
+                        hfg: gpui::Rgba| {
+            theme::interactive(id, label, &self.theme)
+                .debug_selector(move || sel.to_owned())
+                .size(px(24.))
+                .rounded(self.theme.radius_control())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(fg)
+                .hover(move |s| s.bg(soft).text_color(hfg))
+        };
         div()
             .debug_selector(move || bar_sel.to_owned())
             .w_full()
@@ -106,20 +104,13 @@ impl ChatFeed {
                 bar.group_hover(hover_group, |style| style.opacity(1.0))
             })
             .child(
-                theme::interactive(
+                make_btn(
                     ("chat-copy-reply", row_id),
+                    copy_sel,
                     copy_label,
-                    &self.theme,
+                    if is_copied { verified } else { muted },
+                    hover_fg,
                 )
-                .debug_selector(move || copy_sel.to_owned())
-                .size(px(24.))
-                .rounded(self.theme.radius_control())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(if is_copied { verified } else { muted })
-                .hover(move |style| style.bg(soft).text_color(hover_fg))
                 .child(copy_icon)
                 .on_click(cx.listener(
                     move |feed, _, _, cx| {
@@ -128,26 +119,16 @@ impl ChatFeed {
                 )),
             )
             .child(
-                theme::interactive(
+                make_btn(
                     ("chat-quote-reply", row_id),
+                    quote_sel,
                     quote_label,
-                    &self.theme,
+                    muted,
+                    ink,
                 )
-                .debug_selector(move || quote_sel.to_owned())
-                .size(px(24.))
-                .rounded(self.theme.radius_control())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(muted)
-                .hover(move |style| style.bg(soft).text_color(ink))
                 .child(theme::icons::quote().size(px(13.)))
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(QuoteMessage {
-                        role,
-                        text: action_text.clone(),
-                    });
+                    cx.emit(quote_payload.clone());
                 })),
             )
     }
@@ -155,600 +136,194 @@ impl ChatFeed {
     pub(super) fn history_line(
         &self,
         index: usize,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> gpui::AnyElement {
         let line = &self.lines[index];
-        let Some(fold) = self.projection.folds.get(&index).copied() else {
-            let is_nested_process =
-                self.projection.process_rows.contains(&index)
-                    || matches!(
-                        line,
-                        ChatLine::Reasoning { .. }
-                            | ChatLine::ToolCall { .. }
-                            | ChatLine::Tool { .. }
-                            | ChatLine::ToolResult {
-                                is_error: false,
-                                ..
-                            }
-                    );
-            if is_nested_process {
-                return div()
-                    .w_full()
-                    .ml(px(8.))
-                    .pl(self.theme.space(12.))
-                    .border_l_1()
-                    .border_color(self.theme.hairline())
-                    .child(self.chat_line(index, line, cx))
-                    .into_any_element();
-            }
-            return self.chat_line(index, line, cx).into_any_element();
-        };
-        let row_id = self.row_ids[index];
-        let meta = self.projection.fold_meta.get(&index);
-        let key = if fold.expanded {
-            "history.hide_work"
-        } else {
-            "history.show_work"
-        };
-        let accessible_title = self.t(key);
-        let show = !fold.expanded;
-        let is_live = meta.is_some_and(|m| m.live);
-        let policy = self.theme.motion_policy();
-
-        let summary_text = meta.map_or_else(
-            || accessible_title.clone(),
-            |m| {
-                let count = m.step_count.max(1).to_string();
-                if m.live {
-                    self.tf("chat.steps_live_summary", &[("count", &count)])
-                } else {
-                    self.tf("chat.steps_done_summary", &[("count", &count)])
-                }
-            },
-        );
-        let active_glimpse = meta
-            .filter(|_| !fold.expanded)
-            .and_then(|m| m.active_step.as_deref())
-            .and_then(|raw| {
-                crate::pending_card::sanitize_public_progress_segment(
-                    raw,
-                    &|k| self.t(k),
-                )
-            });
-
-        let leading_indicator = if is_live {
-            crate::motion::live_dot(
-                ("turn-fold-live-dot", row_id),
-                self.theme.status_active(),
-                policy,
-            )
-        } else {
-            theme::icons::check()
-                .size(px(12.))
-                .text_color(self.theme.status_verified())
-                .into_any_element()
-        };
-
-        // A plain button keeps the standard invoke path (pointer, keyboard and
-        // UIA click all land on the same handler); an expanded a11y state would
-        // turn the node into a menu button whose invoke is never delivered.
-        let capsule = theme::interactive(
-            ("turn-fold", row_id),
-            accessible_title,
-            &self.theme,
-        )
-        .debug_selector(|| "chat-turn-fold".to_owned())
-        .max_w_full()
-        .px(self.theme.space(10.))
-        .py(px(5.))
-        .rounded(self.theme.radius_pill())
-        .border_1()
-        .border_color(if is_live {
-            self.theme.status_active().opacity(0.35)
-        } else {
-            self.theme.control_border()
-        })
-        .bg(if is_live {
-            self.theme.status_active_bg()
-        } else {
-            self.theme.soft().opacity(0.55)
-        })
-        .flex()
-        .items_center()
-        .gap(self.theme.space(6.))
-        .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
-        .child(leading_indicator)
-        .child(
+        if let Some(fold) = self.projection.folds.get(&index).copied() {
+            return self.turn_fold_capsule(index, fold, line, cx);
+        }
+        let is_nested = self.projection.process_rows.contains(&index)
+            || matches!(
+                line,
+                ChatLine::Reasoning { .. }
+                    | ChatLine::ToolCall { .. }
+                    | ChatLine::Tool { .. }
+                    | ChatLine::ToolResult {
+                        is_error: false,
+                        ..
+                    }
+            );
+        if is_nested {
             div()
-                .flex_none()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_live {
-                    self.theme.ink()
-                } else {
-                    self.theme.muted()
-                })
-                .child(summary_text),
-        )
-        .when_some(active_glimpse, |row, glimpse| {
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .truncate()
-                    .text_xs()
-                    .text_color(self.theme.muted().opacity(0.8))
-                    .child(crate::selectable::label(format!(
-                        "\u{00b7} {glimpse}"
-                    ))),
-            )
-        })
-        .child(div().flex_none().text_color(self.theme.muted()).child(
-            if fold.expanded {
-                theme::icons::chevron_down().size(px(12.))
-            } else {
-                theme::icons::chevron_right().size(px(12.))
-            },
-        ))
-        .on_click(cx.listener(move |feed, _, _, cx| {
-            feed.set_turn_expanded(fold.key, show, cx);
-        }));
+                .w_full()
+                .ml(px(8.))
+                .pl(self.theme.space(12.))
+                .border_l_1()
+                .border_color(self.theme.hairline())
+                .child(self.chat_line(index, line, cx))
+                .into_any_element()
+        } else {
+            self.chat_line(index, line, cx)
+        }
+    }
 
-        let turn_ix = self.turn_index_for_row(index);
-        let inspect_label = self.t("chat.inspect_in_drawer");
-        let inspect_btn = theme::interactive(
-            ("turn-fold-inspect", row_id),
-            inspect_label.clone(),
-            &self.theme,
-        )
-        .debug_selector(|| "chat-turn-fold-inspect".to_owned())
-        .flex_none()
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(self.theme.radius_control())
-        .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()).text_color(self.theme.ink()))
-        .flex()
-        .items_center()
-        .gap(px(3.))
-        .text_xs()
-        .text_color(self.theme.muted())
-        .child(inspect_label)
-        .child(theme::icons::chevron_right().size(px(11.)))
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(crate::ports::InspectRequest::Diagnostics {
-                session_id: None,
-                sub_view: crate::ports::DiagnosticsSubView::Calls,
-                filter: None,
-                focus: Some(crate::ports::InspectFocus::Turn(turn_ix)),
-            });
-        }));
-
+    fn assistant_card_bubble(
+        &self,
+        row_id: u64,
+        content: impl IntoElement,
+        max_width: f32,
+        pad_y: f32,
+        selector: &'static str,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
+        let card = div()
+            .debug_selector(move || selector.to_owned())
+            .flex_shrink(1.)
+            .min_w_0()
+            .max_w(px(max_width))
+            .px(self.theme.space(16.))
+            .py(self.theme.space(pad_y))
+            .rounded(self.theme.modal_radius())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
+            .shadow_xs()
+            .child(content);
         div()
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .child(self.wrap_quote_highlight(row_id, card, cx))
+    }
+
+    fn assistant_row(
+        &self,
+        index: usize,
+        line: &ChatLine,
+        text: &str,
+        assistant_message_id: Option<&str>,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let row_id = self.row_ids[index];
+        let is_streaming = self.projection.streaming == Some(index);
+        let is_ack = self.projection.ack_rows.contains(&index);
+        let is_process = self.projection.process_rows.contains(&index);
+        let turn_is_live = self.history.status.is_busy()
+            && self.lines[index + 1..]
+                .iter()
+                .all(|l| !matches!(l, ChatLine::User { .. }));
+        let cleaned;
+        let display_text =
+            if is_process || matches!(line, ChatLine::ArtifactText { .. }) {
+                text
+            } else {
+                cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));
+                cleaned.as_str()
+            };
+        if display_text.trim().is_empty() && (!is_process || is_streaming) {
+            return div()
+                .id(("chat-assistant", row_id))
+                .w_full()
+                .into_any_element();
+        }
+        let markdown_body = div()
             .w_full()
+            .min_w_0()
+            .text_sm()
+            .whitespace_normal()
+            .child(if is_streaming {
+                markdown::render_streaming(display_text, self.theme, &self.i18n)
+            } else {
+                markdown::render(display_text, self.theme, &self.i18n)
+            });
+        if is_process {
+            return div()
+                .id(("chat-assistant", row_id))
+                .w_full()
+                .py(self.theme.space(2.))
+                .flex()
+                .flex_col()
+                .child(markdown_body)
+                .into_any_element();
+        }
+        if is_ack {
+            return div()
+                .id(("chat-assistant", row_id))
+                .w_full()
+                .py(self.theme.space(4.))
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(self.assistant_card_bubble(
+                    row_id,
+                    markdown_body,
+                    580.,
+                    10.,
+                    "chat-ack-bubble",
+                    cx,
+                ))
+                .into_any_element();
+        }
+        let hover_group = SharedString::from(format!("msg-hover-{row_id}"));
+        let show_actions =
+            !is_streaming && !turn_is_live && !display_text.trim().is_empty();
+        let quote_payload = QuoteMessage::from_active_quote(
+            build_quote_from_assistant_line(display_text, assistant_message_id),
+        );
+        div()
+            .id(("chat-assistant", row_id))
+            .when(show_actions, |row| row.group(hover_group.clone()))
+            .w_full()
+            .py(self.theme.space(6.))
             .flex()
             .flex_col()
             .items_start()
-            .gap(self.theme.space(6.))
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(capsule)
-                    .child(inspect_btn),
-            )
-            .when(fold.expanded, |col| {
-                let body = div()
-                    .w_full()
-                    .ml(px(8.))
-                    .pl(self.theme.space(12.))
-                    .border_l_1()
-                    .border_color(self.theme.hairline())
-                    .child(self.chat_line(index, line, cx));
-                col.child(crate::motion::auto_height_reveal(
-                    ("turn-fold-reveal", row_id),
-                    0.0,
-                    policy,
-                    body,
+            .gap(self.theme.space(4.))
+            .child(self.assistant_card_bubble(
+                row_id,
+                markdown_body,
+                640.,
+                12.,
+                "chat-final-bubble",
+                cx,
+            ))
+            .when(show_actions, |col| {
+                col.child(self.bubble_action_bar(
+                    row_id,
+                    hover_group,
+                    display_text.to_owned(),
+                    quote_payload,
+                    false,
+                    cx,
                 ))
             })
             .into_any_element()
     }
 
-    fn assistant_card_bubble(
-        &self,
-        content: impl IntoElement,
-        max_width: f32,
-        pad_y: f32,
-        selector: &'static str,
-    ) -> gpui::Div {
-        div().max_w_full().min_w_0().flex().child(
-            div()
-                .debug_selector(move || selector.to_owned())
-                .flex_shrink(1.)
-                .min_w_0()
-                .max_w(px(max_width))
-                .px(self.theme.space(16.))
-                .py(self.theme.space(pad_y))
-                .rounded(self.theme.modal_radius())
-                .border_1()
-                .border_color(self.theme.hairline())
-                .bg(self.theme.card())
-                .shadow_xs()
-                .child(content),
-        )
-    }
-
-    fn chat_line(
+    pub(super) fn chat_line(
         &self,
         index: usize,
         line: &ChatLine,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
         match line {
-            ChatLine::User { text } => {
-                let row_id = self.row_ids[index];
-                let hover_group =
-                    SharedString::from(format!("msg-hover-{row_id}"));
-                let (quoted, body) = crate::quote::split_quoted_prompt(text);
-                let action_text = if body.is_empty() {
-                    text.clone()
-                } else {
-                    body.clone()
-                };
-                let origin_pills: Vec<_> = self
-                    .user_turn_ordinals
-                    .get(&index)
-                    .and_then(|turn| self.turn_attentions.get(turn))
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, item)| {
-                        let is_err = item.severity
-                            == flowy_agent::AttentionSeverity::Error;
-                        let (dot_fg, pill_bg, pill_border, pill_fg) =
-                            if is_err {
-                                (
-                                    self.theme.danger(),
-                                    self.theme.danger_bg(),
-                                    self.theme.danger().opacity(0.45),
-                                    self.theme.danger(),
-                                )
-                            } else {
-                                (
-                                    self.theme.status_attention(),
-                                    self.theme.status_attention_bg(),
-                                    self.theme.status_attention().opacity(0.45),
-                                    self.theme.status_attention(),
-                                )
-                            };
-                        let state_key = match item.kind {
-                            flowy_agent::AttentionKind::PendingCard => {
-                                "board.state_needs_approval"
-                            }
-                            flowy_agent::AttentionKind::NeedsVerification => {
-                                "chat.status_needs_verification"
-                            }
-                            flowy_agent::AttentionKind::DeliveryFailed => {
-                                "chat.status_delivery_failed"
-                            }
-                            flowy_agent::AttentionKind::Partial => {
-                                "chat.status_partial"
-                            }
-                            flowy_agent::AttentionKind::LegacyCardlessWaiting => {
-                                "notice.legacy_waiting_no_card"
-                            }
-                            flowy_agent::AttentionKind::Failed
-                            | flowy_agent::AttentionKind::VerificationFailed => {
-                                "chat.status_error"
-                            }
-                        };
-                        let state_text = self.t(state_key);
-                        let clean_title = crate::ports::redact_trace_text(
-                            item.title.trim(),
-                        );
-                        let summary = if clean_title.is_empty() {
-                            state_text
-                        } else {
-                            format!("{state_text} · {clean_title}")
-                        };
-                        let a11y = self.i18n.tf(
-                            "a11y.origin_attention_target_titled",
-                            &[("title", summary.as_str())],
-                        );
-                        let nav_target =
-                            crate::work_actions::AttentionNavTarget::from_item(
-                                item,
-                            );
-                        theme::interactive(
-                            ("chat-origin-attn", row_id * 31 + ix as u64),
-                            a11y,
-                            &self.theme,
-                        )
-                        .debug_selector(|| {
-                            "chat-origin-attention-pill".to_owned()
-                        })
-                        .max_w(px(560.))
-                        .px(self.theme.space(10.))
-                        .py(px(3.))
-                        .rounded(self.theme.radius_pill())
-                        .border_1()
-                        .border_color(pill_border)
-                        .bg(pill_bg)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.85))
-                        .flex()
-                        .items_center()
-                        .gap(self.theme.space(6.))
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(dot_fg),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pill_fg)
-                                .child(crate::selectable::label(summary)),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(OpenAttention(nav_target.clone()));
-                        }))
-                        .into_any_element()
-                    })
-                    .collect();
-                let question_status = self.question_status_badge(index, row_id);
-                div()
-                    .id(("chat-user", row_id))
-                    .group(hover_group.clone())
-                    .w_full()
-                    .py(self.theme.space(4.))
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(self.theme.space(4.))
-                    .child(
-                        div()
-                            .max_w_full()
-                            .min_w_0()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .debug_selector(|| {
-                                        "chat-user-bubble".to_owned()
-                                    })
-                                    .flex_shrink(1.)
-                                    .min_w_0()
-                                    .max_w(px(560.))
-                                    .px(self.theme.space(16.))
-                                    .py(self.theme.space(10.))
-                                    .rounded(self.theme.modal_radius())
-                                    .border_1()
-                                    .border_color(self.theme.accent().opacity(
-                                        if self.theme.dark {
-                                            0.36
-                                        } else {
-                                            0.24
-                                        },
-                                    ))
-                                    .bg(self.theme.accent().opacity(
-                                        if self.theme.dark {
-                                            0.22
-                                        } else {
-                                            0.11
-                                        },
-                                    ))
-                                    .shadow_xs()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(6.))
-                                    .when_some(quoted, |bubble, quote| {
-                                        bubble.child(
-                                            div()
-                                                .debug_selector(|| {
-                                                    "chat-user-quote-preview"
-                                                        .to_owned()
-                                                })
-                                                .max_w_full()
-                                                .min_w_0()
-                                                .px(px(8.))
-                                                .py(px(4.))
-                                                .rounded(
-                                                    self.theme.radius_control(),
-                                                )
-                                                .border_1()
-                                                .border_color(
-                                                    self.theme.hairline(),
-                                                )
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(5.))
-                                                .font(theme::ui_font())
-                                                .text_size(
-                                                    self.theme.helper_size(),
-                                                )
-                                                .text_color(self.theme.muted())
-                                                .child(
-                                                    theme::icons::quote()
-                                                        .size(px(11.))
-                                                        .flex_none()
-                                                        .text_color(
-                                                            self.theme.muted(),
-                                                        ),
-                                                )
-                                                .child(div().flex_none().child(
-                                                    crate::selectable::label(format!(
-                                                        "{}:",
-                                                        self.t(
-                                                            "chat.quoted_label"
-                                                        )
-                                                    )),
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .flex_shrink(1.)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .truncate()
-                                                        .child(crate::selectable::label(quote.excerpt)),
-                                                ),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .text_color(self.theme.ink())
-                                            .whitespace_normal()
-                                            .child(crate::selectable::label(body)),
-                                    ),
-                            ),
-                    )
-                    .when(!origin_pills.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .max_w_full()
-                                .flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap(px(6.))
-                                .children(origin_pills),
-                        )
-                    })
-                    .child(self.bubble_action_bar(
-                        row_id,
-                        hover_group,
-                        crate::quote::QuoteRole::User,
-                        action_text,
-                        true,
-                        cx,
-                    ))
-                    .when_some(question_status, |col, status_el| {
-                        col.child(status_el)
-                    })
-                    .into_any_element()
+            ChatLine::User {
+                text,
+                message_id,
+                submission,
+            } => self.user_bubble(
+                index,
+                text,
+                message_id.as_deref(),
+                submission.as_deref(),
+                cx,
+            ),
+            ChatLine::Assistant { text, message_id } => {
+                self.assistant_row(index, line, text, message_id.as_deref(), cx)
             }
-            ChatLine::Assistant { text }
-            | ChatLine::AutomationResult { text }
+            ChatLine::AutomationResult { text }
             | ChatLine::ArtifactText { text } => {
-                let row_id = self.row_ids[index];
-                let is_streaming = self.projection.streaming == Some(index);
-                let is_ack = self.projection.ack_rows.contains(&index);
-                let is_process = self.projection.process_rows.contains(&index);
-                let turn_is_live = self.history.status.is_busy()
-                    && self.lines[index + 1..]
-                        .iter()
-                        .all(|l| !matches!(l, ChatLine::User { .. }));
-                let cleaned;
-                let display_text = if is_process
-                    || matches!(line, ChatLine::ArtifactText { .. })
-                {
-                    text.as_str()
-                } else {
-                    cleaned = sanitize_user_facing_bubble(text, &|k| self.t(k));
-                    cleaned.as_str()
-                };
-                if !is_process
-                    && display_text.trim().is_empty()
-                    && !is_streaming
-                {
-                    return div()
-                        .id(("chat-assistant", row_id))
-                        .w_full()
-                        .into_any_element();
-                }
-                let markdown_body = div()
-                    .w_full()
-                    .min_w_0()
-                    .text_sm()
-                    .whitespace_normal()
-                    .child(if is_streaming {
-                        markdown::render_streaming(
-                            display_text,
-                            self.theme,
-                            &self.i18n,
-                        )
-                    } else {
-                        markdown::render(display_text, self.theme, &self.i18n)
-                    });
-                if is_process {
-                    return div()
-                        .id(("chat-assistant", row_id))
-                        .w_full()
-                        .py(self.theme.space(2.))
-                        .flex()
-                        .flex_col()
-                        .child(markdown_body)
-                        .into_any_element();
-                }
-                if is_ack {
-                    return div()
-                        .id(("chat-assistant", row_id))
-                        .w_full()
-                        .py(self.theme.space(4.))
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .child(self.assistant_card_bubble(
-                            markdown_body,
-                            580.,
-                            10.,
-                            "chat-ack-bubble",
-                        ))
-                        .into_any_element();
-                }
-                if is_streaming && display_text.trim().is_empty() {
-                    return div()
-                        .id(("chat-assistant", row_id))
-                        .w_full()
-                        .into_any_element();
-                }
-                let hover_group =
-                    SharedString::from(format!("msg-hover-{row_id}"));
-                let show_actions = !is_streaming
-                    && !turn_is_live
-                    && !display_text.trim().is_empty();
-                div()
-                    .id(("chat-assistant", row_id))
-                    .when(show_actions, |row| row.group(hover_group.clone()))
-                    .w_full()
-                    .py(self.theme.space(6.))
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(self.theme.space(4.))
-                    .child(self.assistant_card_bubble(
-                        markdown_body,
-                        640.,
-                        12.,
-                        "chat-final-bubble",
-                    ))
-                    .when(show_actions, |col| {
-                        col.child(self.bubble_action_bar(
-                            row_id,
-                            hover_group,
-                            crate::quote::QuoteRole::Assistant,
-                            display_text.to_owned(),
-                            false,
-                            cx,
-                        ))
-                    })
-                    .into_any_element()
+                self.assistant_row(index, line, text, None, cx)
             }
             ChatLine::Reasoning {
                 text,
@@ -787,14 +362,9 @@ impl ChatFeed {
                 .into_any_element()
             }
             ChatLine::Status { text } => {
-                let label = if text.starts_with("chat.")
-                    || text.starts_with("notice.")
-                    || text.starts_with("board.")
-                {
+                let label = if is_known_i18n_key(text) {
                     self.t(text)
-                } else if text.trim().starts_with("USER_CHOICE_REQUIRED:")
-                    || text.trim().starts_with("TOOL_APPROVAL_REQUIRED:")
-                {
+                } else if is_suspension_token(text.trim()) {
                     sanitize_user_facing_bubble(text, &|k| self.t(k))
                 } else {
                     crate::pending_card::sanitize_public_error_summary(
@@ -844,7 +414,7 @@ impl ChatFeed {
                 )
                 .into_any_element(),
             ChatLine::TaskReceipt { task_id, goal } => {
-                let task_id = task_id.clone();
+                let id = task_id.clone();
                 theme::Button::new(
                     ("chat-task-receipt", self.row_ids[index]),
                     self.i18n.tf("chat.task_receipt", &[("goal", goal)]),
@@ -852,7 +422,7 @@ impl ChatFeed {
                 .render(
                     &self.theme,
                     cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenTask(task_id.clone()));
+                        cx.emit(OpenTask(id.clone()));
                     }),
                 )
                 .into_any_element()
@@ -901,94 +471,7 @@ impl ChatFeed {
     }
 }
 
-pub fn tool_result_display_label(
-    text: &str,
-    t: &dyn Fn(&str) -> String,
-) -> String {
-    let trimmed = text.trim();
-    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
-        t("chat.status_waiting_for_user")
-    } else if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
-        t("board.state_needs_approval")
-    } else if trimmed.starts_with("chat.")
-        || trimmed.starts_with("notice.")
-        || trimmed.starts_with("board.")
-    {
-        t(trimmed)
-    } else {
-        crate::ports::redact_trace_text(
-            &flowy_agent::sanitize_user_facing_text(text),
-        )
-    }
-}
-
-/// Sanitize default user-facing assistant bubbles by localizing leaked i18n keys
-/// or suspension control tokens and stripping internal runtime jargon/IDs.
-pub fn sanitize_user_facing_bubble(
-    text: &str,
-    t: &dyn Fn(&str) -> String,
-) -> String {
-    let trimmed = text.trim();
-    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
-        return t("chat.status_waiting_for_user");
-    }
-    if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
-        return t("board.state_needs_approval");
-    }
-    if let Some(fname) =
-        trimmed.strip_prefix("chat.full_text_truncated_open_file:")
-    {
-        return t("chat.full_text_truncated_open_file")
-            .replace("{name}", fname.trim());
-    }
-    if (trimmed.starts_with("chat.")
-        || trimmed.starts_with("notice.")
-        || trimmed.starts_with("board."))
-        && trimmed.split_whitespace().count() == 1
-    {
-        return t(trimmed);
-    }
-    if text.lines().any(|line| {
-        let lt = line.trim();
-        lt.starts_with("chat.full_text_truncated_open_file:")
-            || ((lt.starts_with("chat.")
-                || lt.starts_with("notice.")
-                || lt.starts_with("board."))
-                && lt.split_whitespace().count() == 1)
-    }) {
-        let translated: String = text
-            .lines()
-            .map(|line| {
-                let lt = line.trim();
-                if let Some(fname) =
-                    lt.strip_prefix("chat.full_text_truncated_open_file:")
-                {
-                    t("chat.full_text_truncated_open_file")
-                        .replace("{name}", fname.trim())
-                } else if (lt.starts_with("chat.")
-                    || lt.starts_with("notice.")
-                    || lt.starts_with("board."))
-                    && lt.split_whitespace().count() == 1
-                {
-                    t(lt)
-                } else {
-                    flowy_agent::sanitize_user_facing_text(line)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        return translated;
-    }
-    flowy_agent::sanitize_user_facing_text(text)
-}
-
-/// Sanitize and redact user-facing summary/preview text (Board cards and
-/// Dock preview) so leaked i18n keys, suspension tokens, runtime jargon, and
-/// secrets/long payloads never render raw.
-pub fn sanitize_user_facing_summary(
-    raw: &str,
-    t: &dyn Fn(&str) -> String,
-) -> String {
-    let localized = sanitize_user_facing_bubble(raw, t);
-    crate::ports::redact_trace_text(&localized)
+fn is_suspension_token(trimmed: &str) -> bool {
+    trimmed.starts_with("USER_CHOICE_REQUIRED:")
+        || trimmed.starts_with("TOOL_APPROVAL_REQUIRED:")
 }

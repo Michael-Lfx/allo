@@ -11,8 +11,11 @@ use gpui::{
 use crate::composer::persistence::draft_store::DraftAttachmentRecord;
 use crate::composer::state::ComposerEvent;
 use crate::composer::view::ComposerView;
-use crate::file_kind::{self, FileKind};
-use crate::media::{ThumbnailState, ThumbnailTileSpec, render_thumbnail_tile};
+use crate::file_kind::FileKind;
+use crate::media::{
+    ThumbnailFallbackTone, ThumbnailState, ThumbnailTileSpec,
+    is_image_attachment, render_thumbnail_tile, supports_raster_thumbnail,
+};
 
 const TRAY_CARD_PITCH_PX: f32 = 180.0;
 
@@ -164,16 +167,7 @@ impl AttachmentTrayState {
     }
 }
 
-#[must_use]
-pub fn format_attachment_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
+pub use crate::media::format_attachment_size;
 
 #[must_use]
 pub fn mime_from_path(path: &std::path::Path) -> String {
@@ -196,20 +190,6 @@ pub fn mime_from_path(path: &std::path::Path) -> String {
         _ => "application/octet-stream",
     }
     .to_owned()
-}
-
-fn supports_raster_thumbnail(path: &std::path::Path, mime: &str) -> bool {
-    if matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
-        return true;
-    }
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("png")
-                || ext.eq_ignore_ascii_case("jpg")
-                || ext.eq_ignore_ascii_case("jpeg")
-                || ext.eq_ignore_ascii_case("webp")
-        })
 }
 
 impl ComposerView {
@@ -243,9 +223,7 @@ impl ComposerView {
             let item_id = item.id.clone();
             let remove_id = item.id.clone();
             let invalid = item.missing_or_unsafe;
-            let is_image = file_kind::from_path(&item.attachment.display_name)
-                == Some(FileKind::Image)
-                || item.attachment.mime.starts_with("image/");
+            let is_image = is_image_attachment(&item.attachment);
             let thumb_state = if is_image && !invalid {
                 supports_raster_thumbnail(
                     &item.attachment.path,
@@ -278,6 +256,7 @@ impl ComposerView {
                         fallback_label: SharedString::from(
                             self.t("composer.attachment_invalid"),
                         ),
+                        fallback_tone: ThumbnailFallbackTone::Danger,
                         state: ThumbnailState::Unavailable,
                     },
                     self.theme,
@@ -301,6 +280,7 @@ impl ComposerView {
                         fallback_label: SharedString::from(
                             item.attachment.display_name.clone(),
                         ),
+                        fallback_tone: ThumbnailFallbackTone::Calm,
                         state,
                     },
                     self.theme,

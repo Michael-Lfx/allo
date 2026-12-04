@@ -273,7 +273,7 @@ pub fn project_diagnostic_spans(
     while line_ix < lines.len() {
         let turn_ix = current_turn.unwrap_or(0);
         match &lines[line_ix] {
-            ChatLine::User { text } => {
+            ChatLine::User { text, .. } => {
                 let next_turn = current_turn.map_or(0, |t| t + 1);
                 current_turn = Some(next_turn);
                 current_title = redact_then_clip_label(text, 84);
@@ -1035,7 +1035,11 @@ mod tests {
         );
 
         let lines = vec![
-            ChatLine::User { text: user_text },
+            ChatLine::User {
+                text: user_text,
+                message_id: None,
+                submission: None,
+            },
             ChatLine::ToolCall {
                 name: "http_fetch".into(),
                 target: tool_target,

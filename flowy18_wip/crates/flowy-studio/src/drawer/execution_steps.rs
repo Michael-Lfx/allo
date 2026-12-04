@@ -149,7 +149,7 @@ pub fn collect_step_turns(
 
         for line in &lines[bounds[0]..bounds[1]] {
             match line {
-                ChatLine::User { text } => {
+                ChatLine::User { text, .. } => {
                     if user_prompt.is_empty() {
                         user_prompt = crate::quote::truncate_quote_excerpt(
                             &crate::ports::redact_trace_text(text),
@@ -832,11 +832,10 @@ impl StudioPanel {
                                 Self::localize_step_text_with(output, &|key| {
                                     self.t(key)
                                 });
-                            let snippet =
-                                crate::quote::truncate_quote_excerpt(
-                                    &text,
-                                    STEP_SNIPPET_CHARS,
-                                );
+                            let snippet = crate::quote::truncate_quote_excerpt(
+                                &text,
+                                STEP_SNIPPET_CHARS,
+                            );
                             if snippet.is_empty() {
                                 self.t("chat.status_error")
                             } else {

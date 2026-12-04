@@ -2,6 +2,21 @@ use super::*;
 use flowy_ui as theme;
 use gpui::{ListOffset, TestAppContext};
 
+fn user_line(text: impl Into<String>) -> ChatLine {
+    ChatLine::User {
+        text: text.into(),
+        message_id: None,
+        submission: None,
+    }
+}
+
+fn assistant_line(text: impl Into<String>) -> ChatLine {
+    ChatLine::Assistant {
+        text: text.into(),
+        message_id: None,
+    }
+}
+
 #[gpui::test]
 fn s2_t2c_artifact_text_copy_preserves_source_whitespace_and_status_like_text(
     cx: &mut TestAppContext,
@@ -19,9 +34,7 @@ fn s2_t2c_artifact_text_copy_preserves_source_whitespace_and_status_like_text(
             Some("paste-copy".into()),
             ChatHistory {
                 rows: vec![
-                    ChatLine::User {
-                        text: "Paste the full report".into(),
-                    },
+                    user_line("Paste the full report"),
                     ChatLine::ArtifactText {
                         text: original.into(),
                     },
@@ -57,17 +70,11 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
     });
     let mut rows = Vec::new();
     for index in 0..500 {
-        rows.push(ChatLine::User {
-            text: format!("request {index}"),
-        });
-        rows.push(ChatLine::Assistant {
-            text: format!("answer {index}"),
-        });
+        rows.push(user_line(format!("request {index}")));
+        rows.push(assistant_line(format!("answer {index}")));
     }
     rows.extend([
-        ChatLine::User {
-            text: "make report".into(),
-        },
+        user_line("make report"),
         ChatLine::ToolResult {
             text: "write".into(),
             is_error: false,
@@ -76,9 +83,7 @@ fn durable_artifact_anchor_resolves_the_projected_row_in_long_history(
             text: "publish".into(),
             is_error: false,
         },
-        ChatLine::Assistant {
-            text: "Report ready".into(),
-        },
+        assistant_line("Report ready"),
         ChatLine::Artifact {
             artifact_id: "report-id".into(),
         },
@@ -131,22 +136,16 @@ fn folding_a_read_detail_returns_to_its_turn_control(cx: &mut TestAppContext) {
         ChatFeed::new(ui, I18n::embedded("Flowy"), Some("fold".into()), cx)
     });
     let mut rows = vec![
-        ChatLine::User {
-            text: "request".into(),
-        },
+        user_line("request"),
         ChatLine::Tool {
             text: "first detail".into(),
         },
         ChatLine::Tool {
             text: "second detail".into(),
         },
-        ChatLine::Assistant {
-            text: "**answer**".into(),
-        },
+        assistant_line("**answer**"),
     ];
-    rows.extend((0..100).map(|id| ChatLine::User {
-        text: format!("next {id}"),
-    }));
+    rows.extend((0..100).map(|id| user_line(format!("next {id}"))));
     feed.update(cx, |feed, cx| {
         feed.sync_history(
             Some("fold".into()),
@@ -234,9 +233,7 @@ fn thousand_rows_are_lazy_and_session_scroll_is_restored(
     let (feed, cx) = cx.add_window_view(|_, cx| {
         let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
         let rows = (0..1_000)
-            .map(|i| ChatLine::Assistant {
-                text: format!("Message {i}"),
-            })
+            .map(|i| assistant_line(format!("Message {i}")))
             .collect();
         let mut feed = ChatFeed::new(
             ui,
@@ -262,13 +259,7 @@ fn thousand_rows_are_lazy_and_session_scroll_is_restored(
                 offset_in_item: px(3.),
             });
             let first = feed.lines.clone();
-            feed.sync_rows(
-                Some("second".into()),
-                vec![ChatLine::User {
-                    text: "other".into(),
-                }],
-                cx,
-            );
+            feed.sync_rows(Some("second".into()), vec![user_line("other")], cx);
             feed.sync_rows(Some("first".into()), first, cx);
             assert_eq!(feed.list.logical_scroll_top().item_ix, 450);
             assert_eq!(feed.list.logical_scroll_top().offset_in_item, px(3.));
@@ -307,12 +298,8 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
         feed.sync_rows(
             Some("first".into()),
             vec![
-                ChatLine::User {
-                    text: "Question".into(),
-                },
-                ChatLine::Assistant {
-                    text: "Answer".into(),
-                },
+                user_line("Question"),
+                assistant_line("Answer"),
                 ChatLine::ToolCall {
                     name: "read".into(),
                     target: "file.rs".into(),
@@ -321,9 +308,7 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
                 },
             ]
             .into_iter()
-            .chain((0..100).map(|i| ChatLine::Assistant {
-                text: format!("History row {i}"),
-            }))
+            .chain((0..100).map(|i| assistant_line(format!("History row {i}"))))
             .collect(),
             cx,
         );
@@ -350,12 +335,10 @@ fn streaming_multiline_prepend_and_presentation_changes_keep_row_identity(
                 offset_in_item: px(3.),
             });
             let mut rows = feed.lines.clone();
-            rows[1] = ChatLine::Assistant {
-                text: format!(
-                    "First line\nSecond line\n{}",
-                    "streamed words ".repeat(220)
-                ),
-            };
+            rows[1] = assistant_line(format!(
+                "First line\nSecond line\n{}",
+                "streamed words ".repeat(220)
+            ));
             rows[2] = ChatLine::ToolCall {
                 name: "read".into(),
                 target: "file.rs".into(),
@@ -417,16 +400,10 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
     cx: &mut TestAppContext,
 ) {
     let mut base_rows: Vec<ChatLine> = (0..60)
-        .map(|i| ChatLine::Assistant {
-            text: format!("Earlier reply {i}"),
-        })
+        .map(|i| assistant_line(format!("Earlier reply {i}")))
         .collect();
-    base_rows.push(ChatLine::User {
-        text: "Build a launch page".into(),
-    });
-    base_rows.push(ChatLine::Assistant {
-        text: "**Working** on it\n```html\n<main>draft".into(),
-    });
+    base_rows.push(user_line("Build a launch page"));
+    base_rows.push(assistant_line("**Working** on it\n```html\n<main>draft"));
 
     let initial_rows = base_rows.clone();
     let tail_ix = initial_rows.len() - 1;
@@ -475,9 +452,8 @@ fn streaming_markdown_transition_keeps_row_identity_and_scroll_anchor(
     // anchor must remain untouched when transitioning from render_streaming
     // to full markdown::render.
     let mut finished_rows = base_rows;
-    *finished_rows.last_mut().unwrap() = ChatLine::Assistant {
-        text: "**Done** building\n```html\n<main>final</main>\n```".into(),
-    };
+    *finished_rows.last_mut().unwrap() =
+        assistant_line("**Done** building\n```html\n<main>final</main>\n```");
     cx.update(|_, cx| {
         feed.update(cx, |feed, cx| {
             feed.sync_history(
@@ -627,9 +603,7 @@ fn verification_card_renders_four_codes_hides_default_save_and_requires_checkbox
 #[test]
 fn latest_deliverables_includes_verified_and_overridden_but_excludes_failed() {
     let failed_only = vec![
-        ChatLine::User {
-            text: "build deck".into(),
-        },
+        user_line("build deck"),
         ChatLine::Verification {
             report_id: "r1".into(),
             artifact_path: "outputs/bad.pptx".into(),
@@ -645,9 +619,7 @@ fn latest_deliverables_includes_verified_and_overridden_but_excludes_failed() {
     assert!(collect_latest_deliverables(&failed_only).is_none());
 
     let verified_and_overridden = vec![
-        ChatLine::User {
-            text: "build decks".into(),
-        },
+        user_line("build decks"),
         ChatLine::Verification {
             report_id: "r2".into(),
             artifact_path: "outputs/ok.pptx".into(),
@@ -723,9 +695,7 @@ fn trailing_stopped_row_suppressed_only_when_handoff_manifest_present(
     let stopped_history = || ChatHistory {
         pending_user_rows: 0,
         rows: vec![
-            ChatLine::User {
-                text: "stop me".into(),
-            },
+            user_line("stop me"),
             ChatLine::Status {
                 text: "chat.status_stopped".into(),
             },
@@ -759,9 +729,7 @@ fn trailing_stopped_row_suppressed_only_when_handoff_manifest_present(
     // Once a follow-up turn starts, historical stopped status stays in transcript.
     feed.update(cx, |feed, cx| {
         let mut next = stopped_history();
-        next.rows.push(ChatLine::User {
-            text: "continue".into(),
-        });
+        next.rows.push(user_line("continue"));
         next.status = TurnStatus::Running;
         feed.set_suppress_trailing_stopped(true);
         feed.sync_history(Some("s-stop".into()), next, cx);
@@ -776,9 +744,7 @@ fn trailing_stopped_row_suppressed_only_when_handoff_manifest_present(
 #[test]
 fn collect_latest_deliverables_hides_pass_overturned_by_later_failure() {
     let lines = vec![
-        ChatLine::User {
-            text: "Build report".into(),
-        },
+        user_line("Build report"),
         ChatLine::FileChange {
             path: r"C:\项目\报告.md".into(),
             change: flowy_agent::FileChangeKind::Add,
@@ -821,9 +787,7 @@ fn collect_latest_deliverables_hides_pass_overturned_by_later_failure() {
 #[test]
 fn collect_latest_deliverables_surfaces_fail_then_pass_and_override_once() {
     let fail_then_pass = vec![
-        ChatLine::User {
-            text: "Build report".into(),
-        },
+        user_line("Build report"),
         ChatLine::Verification {
             report_id: "rep-1".into(),
             artifact_path: r"C:\Work\summary.docx".into(),
@@ -856,9 +820,7 @@ fn collect_latest_deliverables_surfaces_fail_then_pass_and_override_once() {
     assert_eq!(entries[0].path, r"C:\Work\summary.docx");
 
     let pass_fail_override = vec![
-        ChatLine::User {
-            text: "Build report".into(),
-        },
+        user_line("Build report"),
         ChatLine::Verification {
             report_id: "rep-1".into(),
             artifact_path: r"C:\Work\summary.docx".into(),
@@ -902,9 +864,7 @@ fn collect_latest_deliverables_surfaces_fail_then_pass_and_override_once() {
 fn collect_latest_deliverables_isolates_latest_turn_from_earlier_anchored_cards()
  {
     let lines = vec![
-        ChatLine::User {
-            text: "deliver alpha".into(),
-        },
+        user_line("deliver alpha"),
         ChatLine::Verification {
             report_id: "rep-a".into(),
             artifact_path: r"C:\Work\alpha.pptx".into(),
@@ -916,9 +876,7 @@ fn collect_latest_deliverables_isolates_latest_turn_from_earlier_anchored_cards(
             provenance_warnings: Vec::new(),
             source_session_id: Some("w-1".into()),
         },
-        ChatLine::User {
-            text: "deliver beta".into(),
-        },
+        user_line("deliver beta"),
         ChatLine::Verification {
             report_id: "rep-b".into(),
             artifact_path: r"C:\Work\beta.pptx".into(),
@@ -943,20 +901,14 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
 ) {
     let i18n = I18n::embedded("Flowy");
     let mid_turn_rows = vec![
-        ChatLine::User {
-            text: "帮我汇总深圳天气".into(),
-        },
-        ChatLine::Assistant {
-            text: "我先核对天气源再整理结果。".into(),
-        },
+        user_line("帮我汇总深圳天气"),
+        assistant_line("我先核对天气源再整理结果。"),
         ChatLine::Reasoning {
             text: "Inspecting local weather adapter".into(),
             duration_secs: 1,
             live: false,
         },
-        ChatLine::Assistant {
-            text: "中间补充：继续检索详情。".into(),
-        },
+        assistant_line("中间补充：继续检索详情。"),
         ChatLine::ToolCall {
             name: "read".into(),
             target: "weather.json".into(),
@@ -969,9 +921,8 @@ fn dot_bubbles_omit_legacy_header_and_restrict_actions_to_final_reply(
         },
     ];
     let mut completed_rows = mid_turn_rows.clone();
-    completed_rows.push(ChatLine::Assistant {
-        text: "## 深圳天气结论\n今天晴朗，气温 24°C。".into(),
-    });
+    completed_rows
+        .push(assistant_line("## 深圳天气结论\n今天晴朗，气温 24°C。"));
 
     for dark in [false, true] {
         let options = theme::ThemeOptions {
@@ -1099,10 +1050,10 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
                         text:
                             "> \u{275d} Flowy: 上一条结论\n\n请基于上文继续核对"
                                 .into(),
+                        message_id: None,
+                        submission: None,
                     },
-                    ChatLine::Assistant {
-                        text: "先检查环境配置。".into(),
-                    },
+                    assistant_line("先检查环境配置。"),
                     ChatLine::ToolCall {
                         name: "read".into(),
                         target: "config.toml".into(),
@@ -1113,9 +1064,7 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
                         text: "ok".into(),
                         is_error: false,
                     },
-                    ChatLine::Assistant {
-                        text: "已完成最新汇总结论。".into(),
-                    },
+                    assistant_line("已完成最新汇总结论。"),
                 ],
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -1181,14 +1130,14 @@ fn hover_bar_keeps_fixed_height_and_emits_quote_for_user_and_final_assistant(
     assert_eq!(
         events.lock().unwrap().as_slice(),
         &[
-            QuoteMessage {
-                role: crate::quote::QuoteRole::Assistant,
-                text: "已完成最新汇总结论。".into(),
-            },
-            QuoteMessage {
-                role: crate::quote::QuoteRole::User,
-                text: "请基于上文继续核对".into(),
-            },
+            QuoteMessage::from_active_quote(crate::quote::ActiveQuote::plain(
+                crate::quote::QuoteRole::Assistant,
+                "已完成最新汇总结论。",
+            )),
+            QuoteMessage::from_active_quote(crate::quote::ActiveQuote::plain(
+                crate::quote::QuoteRole::User,
+                "请基于上文继续核对",
+            )),
         ]
     );
 }
@@ -1207,16 +1156,12 @@ fn dot_bubbles_bound_wide_content_inside_narrow_viewport(
             ChatHistory {
                 pending_user_rows: 0,
                 rows: vec![
-                    ChatLine::User {
-                        text: format!(
+                    user_line(format!(
                             "> \u{275d} Flowy: {}\n\n请总结一下这个长表格与多列宽数据的输出效果",
                             "超级长的中文单行引用摘要预览文本不应该撑破窄窗口圆角用户气泡宽度"
                                 .repeat(2)
-                        ),
-                    },
-                    ChatLine::Assistant {
-                        text: "好的".into(),
-                    },
+                        )),
+                    assistant_line("好的"),
                     ChatLine::ToolCall {
                         name: "read".into(),
                         target: "report.md".into(),
@@ -1227,10 +1172,7 @@ fn dot_bubbles_bound_wide_content_inside_narrow_viewport(
                         text: "ok".into(),
                         is_error: false,
                     },
-                    ChatLine::Assistant {
-                        text: "| ColumnOneVeryWideHeader | ColumnTwoVeryWideHeader | ColumnThreeVeryWideHeader | ColumnFourVeryWideHeader |\n| --- | --- | --- | --- |\n| value_one_unbroken_token_1234567890 | value_two_unbroken_token_1234567890 | value_three_unbroken_token_1234567890 | value_four_unbroken_token_1234567890 |"
-                            .into(),
-                    },
+                    assistant_line("| ColumnOneVeryWideHeader | ColumnTwoVeryWideHeader | ColumnThreeVeryWideHeader | ColumnFourVeryWideHeader |\n| --- | --- | --- | --- |\n| value_one_unbroken_token_1234567890 | value_two_unbroken_token_1234567890 | value_three_unbroken_token_1234567890 | value_four_unbroken_token_1234567890 |"),
                 ],
                 streaming: None,
                 status: TurnStatus::Completed,
@@ -1293,9 +1235,7 @@ fn contextual_action_label_distinguishes_bubbles_with_utf8_snippets() {
 #[test]
 fn collect_latest_deliverables_keeps_valid_deliverable_across_followup() {
     let lines = vec![
-        ChatLine::User {
-            text: "Build deck".into(),
-        },
+        user_line("Build deck"),
         ChatLine::FileChanges {
             files: vec![flowy_agent::FileEntry {
                 path: r"C:\Work\deck.pptx".into(),
@@ -1318,10 +1258,10 @@ fn collect_latest_deliverables_keeps_valid_deliverable_across_followup() {
         },
         ChatLine::User {
             text: "thanks, what next?".into(),
+            message_id: None,
+            submission: None,
         },
-        ChatLine::Assistant {
-            text: "You can share the deck.".into(),
-        },
+        assistant_line("You can share the deck."),
     ];
     let entries = collect_latest_deliverables(&lines)
         .expect("plain follow-up keeps Turn 1 deliverable");
@@ -1333,9 +1273,7 @@ fn collect_latest_deliverables_keeps_valid_deliverable_across_followup() {
 fn collect_latest_deliverables_hides_across_turns_when_later_turn_fails_variant_path()
  {
     let lines = vec![
-        ChatLine::User {
-            text: "Turn 1".into(),
-        },
+        user_line("Turn 1"),
         ChatLine::FileChanges {
             files: vec![flowy_agent::FileEntry {
                 path: r"C:\Work\Alpha.md".into(),
@@ -1356,9 +1294,7 @@ fn collect_latest_deliverables_hides_across_turns_when_later_turn_fails_variant_
             provenance_warnings: Vec::new(),
             source_session_id: None,
         },
-        ChatLine::User {
-            text: "Turn 2 revise".into(),
-        },
+        user_line("Turn 2 revise"),
         ChatLine::Verification {
             report_id: "rep-2".into(),
             artifact_path: r"\\?\c:/work/./alpha.md".into(),
@@ -1384,9 +1320,7 @@ fn collect_latest_deliverables_hides_across_turns_when_later_turn_fails_variant_
 fn collect_latest_deliverables_keeps_independent_b_and_recovers_a_after_reverify()
  {
     let mut lines = vec![
-        ChatLine::User {
-            text: "Turn 1".into(),
-        },
+        user_line("Turn 1"),
         ChatLine::FileChanges {
             files: vec![
                 flowy_agent::FileEntry {
@@ -1427,9 +1361,7 @@ fn collect_latest_deliverables_keeps_independent_b_and_recovers_a_after_reverify
             provenance_warnings: Vec::new(),
             source_session_id: None,
         },
-        ChatLine::User {
-            text: "Turn 2".into(),
-        },
+        user_line("Turn 2"),
         ChatLine::Verification {
             report_id: "rep-2a".into(),
             artifact_path: "c:/work/A.MD".into(),
@@ -1451,9 +1383,7 @@ fn collect_latest_deliverables_keeps_independent_b_and_recovers_a_after_reverify
     assert_eq!(only_b.len(), 1);
     assert_eq!(only_b[0].path, r"C:\Work\b.md");
 
-    lines.push(ChatLine::User {
-        text: "Turn 3".into(),
-    });
+    lines.push(user_line("Turn 3"));
     lines.push(ChatLine::Verification {
         report_id: "rep-3a".into(),
         artifact_path: r"C:\Work\a.md".into(),
@@ -1479,9 +1409,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
     let s1_history = ChatHistory {
         pending_user_rows: 0,
         rows: vec![
-            ChatLine::User {
-                text: "Turn 1".into(),
-            },
+            user_line("Turn 1"),
             ChatLine::Verification {
                 report_id: "r-ok".into(),
                 artifact_path: r"C:\Work\report.md".into(),
@@ -1493,9 +1421,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
                 provenance_warnings: Vec::new(),
                 source_session_id: None,
             },
-            ChatLine::User {
-                text: "Turn 2".into(),
-            },
+            user_line("Turn 2"),
             ChatLine::Verification {
                 report_id: "r-fail".into(),
                 artifact_path: "c:/work/REPORT.md".into(),
@@ -1518,9 +1444,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
     let s2_history = ChatHistory {
         pending_user_rows: 0,
         rows: vec![
-            ChatLine::User {
-                text: "Clean session".into(),
-            },
+            user_line("Clean session"),
             ChatLine::Verification {
                 report_id: "r-s2".into(),
                 artifact_path: r"C:\Work\clean.md".into(),
@@ -1585,9 +1509,7 @@ fn feed_caches_settlement_across_session_switch_and_gates_verification_quick_ope
 
 #[test]
 fn line_affects_deliverables_cache_matches_only_deliverable_and_error_rows() {
-    assert!(!line_affects_deliverables_cache(&ChatLine::Assistant {
-        text: "hi".into(),
-    }));
+    assert!(!line_affects_deliverables_cache(&assistant_line("hi")));
     assert!(!line_affects_deliverables_cache(&ChatLine::Reasoning {
         text: "thinking".into(),
         duration_secs: 1,
@@ -1607,9 +1529,7 @@ fn line_affects_deliverables_cache_matches_only_deliverable_and_error_rows() {
         text: "done".into(),
     }));
 
-    assert!(line_affects_deliverables_cache(&ChatLine::User {
-        text: "next".into(),
-    }));
+    assert!(line_affects_deliverables_cache(&user_line("next")));
     assert!(line_affects_deliverables_cache(&ChatLine::ToolResult {
         text: "failed".into(),
         is_error: true,
@@ -1644,9 +1564,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
     });
 
     let mut rows = vec![
-        ChatLine::User {
-            text: "build deck".into(),
-        },
+        user_line("build deck"),
         ChatLine::FileChanges {
             files: vec![flowy_agent::FileEntry {
                 path: r"C:\Work\deck.pptx".into(),
@@ -1656,12 +1574,8 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
                 binary: false,
             }],
         },
-        ChatLine::User {
-            text: "stream commentary".into(),
-        },
-        ChatLine::Assistant {
-            text: "Starting".into(),
-        },
+        user_line("stream commentary"),
+        assistant_line("Starting"),
     ];
 
     feed.update(cx, |feed, cx| {
@@ -1681,7 +1595,7 @@ fn streaming_text_deltas_preserve_deliverable_cache_and_refresh_on_verdict(
     });
 
     // Pure Assistant text growth bypasses cache rebuild and keeps all cached deliverables.
-    if let ChatLine::Assistant { text } = &mut rows[3] {
+    if let ChatLine::Assistant { text, .. } = &mut rows[3] {
         text.push_str(" ... more markdown tokens");
     }
     feed.update(cx, |feed, cx| {
@@ -1817,12 +1731,8 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
         });
 
         let frame1 = vec![
-            ChatLine::User {
-                text: "帮我汇总深圳天气".into(),
-            },
-            ChatLine::Assistant {
-                text: "好的，我来为你查一下深圳天气。".into(),
-            },
+            user_line("帮我汇总深圳天气"),
+            assistant_line("好的，我来为你查一下深圳天气。"),
             ChatLine::ToolCall {
                 name: "dispatch_work".into(),
                 target: "weather".into(),
@@ -1859,9 +1769,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
             text: "ok".into(),
             is_error: false,
         });
-        frame2.push(ChatLine::Assistant {
-            text: "中间思考：继续核对实时气象台站点".into(),
-        });
+        frame2.push(assistant_line("中间思考：继续核对实时气象台站点"));
         feed.update(cx, |feed, cx| {
             feed.sync_history(
                 Some("stage5-mono".into()),
@@ -1887,9 +1795,7 @@ fn stage5_feed_frames_stay_monotonic_and_copy_clean_in_zh_and_en(
 
         // Frame 3: turn settles with verified final reply -> renders final bubble once.
         let mut frame3 = frame2;
-        frame3.push(ChatLine::Assistant {
-            text: "## 深圳天气\n晴转多云，25°C。".into(),
-        });
+        frame3.push(assistant_line("## 深圳天气\n晴转多云，25°C。"));
         feed.update(cx, |feed, cx| {
             feed.sync_history(
                 Some("stage5-mono".into()),
@@ -2164,7 +2070,7 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
         std::time::Instant::now() + std::time::Duration::from_secs(5);
     while (!reached_a.load(Ordering::SeqCst)
         || !handle.chat_history().rows.iter().any(|l| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("正在安排 A"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("正在安排 A"))
         }))
         && std::time::Instant::now() < deadline
     {
@@ -2188,7 +2094,7 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
     let deadline2 =
         std::time::Instant::now() + std::time::Duration::from_secs(6);
     while (!handle.session_lines(&rid).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("INPUT_B_OK"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("INPUT_B_OK"))
     }) || handle.session_status(&rid).is_busy())
         && std::time::Instant::now() < deadline2
     {
@@ -2208,13 +2114,13 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
             .history
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == "请派发后台任务 A"))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text == "请派发后台任务 A"))
             .expect("Q_A in feed");
         let pos_b = feed
             .history
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == "不要等待前面任务，直接回复：INPUT_B_OK"))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text == "不要等待前面任务，直接回复：INPUT_B_OK"))
             .expect("Q_B in feed");
         let pos_step = feed
             .history
@@ -2548,7 +2454,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
                 let now_ms = t0.elapsed().as_millis();
                 if first_delta_ms.is_none()
                     && h.rows.iter().any(|l| match l {
-                        ChatLine::Assistant { text }
+                        ChatLine::Assistant { text, .. }
                         | ChatLine::Reasoning { text, .. } => {
                             text.contains("CSV")
                         }
@@ -2565,7 +2471,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
                 }
                 if !h.status.is_busy()
                 && h.rows.iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains(expected_sub))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains(expected_sub))
                 })
             {
                 let settled_ms = t0.elapsed().as_millis();
@@ -2616,7 +2522,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
         let now_ms = t_long_0.elapsed().as_millis();
         if l_delta.is_none()
             && h.rows.iter().any(|l| match l {
-                ChatLine::Assistant { text }
+                ChatLine::Assistant { text, .. }
                 | ChatLine::Reasoning { text, .. } => text.contains("CSV"),
                 _ => false,
             })
@@ -2629,7 +2535,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
         }
         if !h.status.is_busy()
             && h.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("带 BOM 的 UTF-8"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("带 BOM 的 UTF-8"))
             })
         {
             break t_long_0.elapsed().as_millis();
@@ -2647,9 +2553,8 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
     let deadline_pt = t_tool_0 + Duration::from_secs(5);
     while !reached_pre_tool.load(Ordering::SeqCst)
         || !handle.chat_history().rows.iter().any(|l| match l {
-            ChatLine::Assistant { text } | ChatLine::Reasoning { text, .. } => {
-                text.contains("适合户外出行")
-            }
+            ChatLine::Assistant { text, .. }
+            | ChatLine::Reasoning { text, .. } => text.contains("适合户外出行"),
             _ => false,
         })
     {
@@ -2697,7 +2602,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
         }
         if t_final_pub_ms.is_none()
             && h.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("已核实") || text.contains("22°C–27°C"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("已核实") || text.contains("22°C–27°C"))
             })
         {
             t_final_pub_ms = Some(now_ms);
@@ -2725,13 +2630,13 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
     // Reopen verification for pure short, pure long, and tool session
     let reopened = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
     assert!(reopened.session_lines(&rid).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("纯文本表格数据"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("纯文本表格数据"))
     }));
     assert!(reopened.session_lines(&rid_long).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("带 BOM 的 UTF-8"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("带 BOM 的 UTF-8"))
     }));
     assert!(reopened.session_lines(&rid_tool).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("22°C–27°C"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("22°C–27°C"))
     }));
     drop(reopened);
     let _ = std::fs::remove_dir_all(root);
@@ -2906,7 +2811,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     let deadline = Instant::now() + Duration::from_secs(5);
     while !reached_pre_tool.load(Ordering::SeqCst)
         || !handle.chat_history().rows.iter().any(|l| {
-            matches!(l, ChatLine::Assistant { text } | ChatLine::Reasoning { text, .. } if text.contains("适合户外出行"))
+            matches!(l, ChatLine::Assistant { text, .. } | ChatLine::Reasoning { text, .. } if text.contains("适合户外出行"))
         })
     {
         let h_diag = handle.chat_history();
@@ -2988,7 +2893,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
         cx.update(|window, cx| window.draw(cx).clear(cx));
         if !hb.status.is_busy()
             && hb.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("纯文本表格格式"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("纯文本表格格式"))
             })
         {
             assert!(
@@ -3023,7 +2928,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
                 status.phase == flowy_agent::QuestionTurnPhase::Completed
             })
             && ha.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("气温 24°C"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("气温 24°C"))
             })
         {
             assert_eq!(ha.question_statuses.len(), 1);
@@ -3069,12 +2974,8 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
             Some("legacy-v0".into()),
             ChatHistory {
                 rows: vec![
-                    ChatLine::User {
-                        text: "旧历史问题".into(),
-                    },
-                    ChatLine::Assistant {
-                        text: "旧历史保留结论".into(),
-                    },
+                    user_line("旧历史问题"),
+                    assistant_line("旧历史保留结论"),
                 ],
                 status: TurnStatus::Completed,
                 ..ChatHistory::default()
@@ -3440,7 +3341,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
     let dl2 = Instant::now() + Duration::from_secs(6);
     while handle.has_busy_session()
         || !handle.session_lines(&rid).iter().any(|l| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("_scratch_note.txt"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("_scratch_note.txt"))
         })
     {
         assert!(Instant::now() < dl2, "timeout waiting feed T0 follow-up 1");
@@ -3470,7 +3371,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
         .rows
         .iter()
         .filter_map(|row| match row {
-            ChatLine::User { text } => Some(text.as_str()),
+            ChatLine::User { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -3793,7 +3694,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
     let t3_pos = history
         .rows
         .iter()
-        .position(|r| matches!(r, ChatLine::User { text } if text == "把刚才简报全文贴出来"))
+        .position(|r| matches!(r, ChatLine::User { text, .. } if text == "把刚才简报全文贴出来"))
         .unwrap();
     let t3_cards: Vec<String> = history.rows[t3_pos + 1..]
         .iter()
@@ -4129,7 +4030,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
     let t2_start = live_history
         .rows
         .iter()
-        .position(|r| matches!(r, ChatLine::User { text } if text == "查一下空目录并恢复给出结论"))
+        .position(|r| matches!(r, ChatLine::User { text, .. } if text == "查一下空目录并恢复给出结论"))
         .expect("Turn 2 user prompt in live history");
     let live_err_idx = (t2_start + 1..live_history.rows.len())
         .find(|&ix| {
@@ -4210,16 +4111,12 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
         // 3) RECOVER-AFTER-ERROR where ToolResult { is_error: true } (Process) is the VERY FIRST process row (marker)!
         let first_err_recovery = ChatHistory {
             rows: vec![
-                ChatLine::User {
-                    text: "retry flow".into(),
-                },
+                user_line("retry flow"),
                 ChatLine::ToolResult {
                     text: "UNKNOWN_TOOL: dispatch_work at C:\\Users\\demo\\sessions\\workspaces\\w-123".into(),
                     is_error: true,
                 },
-                ChatLine::Assistant {
-                    text: "Done after recovery.".into(),
-                },
+                assistant_line("Done after recovery."),
             ],
             roles: vec![
                 ChatLineRole::User,
@@ -4254,9 +4151,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
         // 4) Single localized terminal Status + safe generic error redaction (NO Role::Alert).
         let status_only = ChatHistory {
             rows: vec![
-                ChatLine::User {
-                    text: "status check".into(),
-                },
+                user_line("status check"),
                 ChatLine::Status {
                     text: "chat.error_turn_limit_reached".into(),
                 },
@@ -4284,9 +4179,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
         // 5) Legacy history (empty roles) standalone unrecovered error preserves red Role::Alert compatibility.
         let legacy_fatal = ChatHistory {
             rows: vec![
-                ChatLine::User {
-                    text: "legacy call".into(),
-                },
+                user_line("legacy call"),
                 ChatLine::ToolResult {
                     text: "network unreachable".into(),
                     is_error: true,
@@ -4419,9 +4312,7 @@ fn s2_t3a_colloquial_process_and_preserved_reply_surface_zh_and_en(
             field: "S0-title".into(),
         }];
         let rows = vec![
-            ChatLine::User {
-                text: "整理今日要闻".into(),
-            },
+            user_line("整理今日要闻"),
             ChatLine::ToolCall {
                 name: "glob".into(),
                 target: "sessions/workspaces/w-42/*.md".into(),
@@ -4438,7 +4329,7 @@ fn s2_t3a_colloquial_process_and_preserved_reply_surface_zh_and_en(
                 call_id: "c-bash".into(),
                 running: false,
             },
-            ChatLine::Assistant { text: reply.into() },
+            assistant_line(reply),
             ChatLine::Artifact {
                 artifact_id: "art-t3a".into(),
             },
@@ -4545,9 +4436,7 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
             ChatHistory {
                 pending_user_rows: 0,
                 rows: vec![
-                    ChatLine::User {
-                        text: "Run diagnostic check".into(),
-                    },
+                    user_line("Run diagnostic check"),
                     ChatLine::ToolCall {
                         name: "read_file".into(),
                         target: "pricing.md".into(),
@@ -4582,9 +4471,7 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
                         provenance_warnings: Vec::new(),
                         source_session_id: None,
                     },
-                    ChatLine::Assistant {
-                        text: "Done with issues.".into(),
-                    },
+                    assistant_line("Done with issues."),
                 ],
                 roles: vec![
                     flowy_agent::ChatLineRole::User,
@@ -4714,4 +4601,482 @@ fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_reda
             WorkingIndicatorEvent::InspectError,
         ]
     );
+}
+
+#[derive(Default)]
+struct FeedEvents {
+    chips: Vec<crate::context_chips::ContextChipAction>,
+    previews: Vec<String>,
+    notices: Vec<&'static str>,
+    quotes: Vec<QuoteMessage>,
+}
+
+fn draw_feed(vcx: &mut gpui::VisualTestContext) {
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
+fn click_sel(vcx: &mut gpui::VisualTestContext, sel: &'static str) {
+    let b = vcx
+        .debug_bounds(sel)
+        .unwrap_or_else(|| panic!("missing {sel}"));
+    vcx.simulate_click(b.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn mount_test_feed<'a>(
+    cx: &'a mut TestAppContext,
+    sid: &str,
+    i18n: I18n,
+    dark: bool,
+    rows: Vec<ChatLine>,
+) -> (
+    gpui::Entity<ChatFeed>,
+    &'a mut gpui::VisualTestContext,
+    std::rc::Rc<std::cell::RefCell<FeedEvents>>,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    let roles = rows
+        .iter()
+        .map(|r| match r {
+            ChatLine::User { .. } => flowy_agent::ChatLineRole::User,
+            _ => flowy_agent::ChatLineRole::PublicReply,
+        })
+        .collect();
+    let sid = sid.to_owned();
+    let (feed, vcx) = cx.add_window_view(move |_, cx| {
+        let mut f = ChatFeed::new(
+            UiContext::new(theme::ThemeOptions::default(), dark, cx),
+            i18n,
+            Some(sid.clone()),
+            cx,
+        );
+        f.sync_history(
+            Some(sid),
+            ChatHistory {
+                rows,
+                roles,
+                status: TurnStatus::Completed,
+                ..ChatHistory::default()
+            },
+            cx,
+        );
+        f
+    });
+    let ev = Rc::new(RefCell::new(FeedEvents::default()));
+    vcx.update(|_, cx| {
+        let (c, p, n, q) = (
+            Rc::clone(&ev),
+            Rc::clone(&ev),
+            Rc::clone(&ev),
+            Rc::clone(&ev),
+        );
+        cx.subscribe(&feed, move |_, e: &BubbleChipActivated, _| {
+            c.borrow_mut().chips.push(e.0.clone());
+        })
+        .detach();
+        cx.subscribe(&feed, move |_, e: &PreviewLocalFile, _| {
+            p.borrow_mut().previews.push(e.0.clone());
+        })
+        .detach();
+        cx.subscribe(&feed, move |_, e: &FeedNotice, _| {
+            n.borrow_mut().notices.push(e.0);
+        })
+        .detach();
+        cx.subscribe(&feed, move |_, e: &QuoteMessage, _| {
+            q.borrow_mut().quotes.push(e.clone());
+        })
+        .detach();
+    });
+    (feed, vcx, ev)
+}
+
+#[gpui::test]
+fn rich_and_legacy_user_bubbles_render_chips_thumbnails_and_q3a_quote(
+    cx: &mut TestAppContext,
+) {
+    use crate::context_chips::ContextChipAction as A;
+    use flowy_agent::{
+        AttachmentReference as Att, ContextReference as CR, SkillInvocationRef,
+    };
+    use gpui_kit::test::TestQueryExt as _;
+
+    cx.update(gpui_kit::base::init);
+    // 1. Legacy user bubble without submission renders cleanly and re-quotes body.
+    let (_, lvcx, lev) = mount_test_feed(
+        cx,
+        "legacy",
+        I18n::embedded("Flowy"),
+        false,
+        vec![ChatLine::User {
+            text: "> \u{275d} Flowy: Prior answer\n\nLegacy follow-up".into(),
+            message_id: None,
+            submission: None,
+        }],
+    );
+    draw_feed(lvcx);
+    for s in [
+        "chat-user-bubble",
+        "chat-user-quote-preview",
+        "chat-user-body",
+    ] {
+        assert!(lvcx.debug_bounds(s).is_some(), "{s}");
+    }
+    assert!(lvcx.debug_bounds("chat-user-context-chips").is_none());
+    click_sel(lvcx, "chat-user-quote");
+    assert_eq!(
+        lev.borrow().quotes.as_slice(),
+        &[QuoteMessage::from_active_quote(
+            crate::quote::ActiveQuote::plain(
+                crate::quote::QuoteRole::User,
+                "Legacy follow-up"
+            )
+        )]
+    );
+
+    // 2. Rich user bubble: canonical temp dir (Windows RUNNER~1 safe), dual locale + Light/Dark.
+    let raw = std::env::temp_dir()
+        .join(format!("flowy-feed-rich-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raw);
+    std::fs::create_dir_all(&raw).expect("temp dir");
+    let temp =
+        crate::ports::resolve_safe_local_dir(&raw).expect("canon temp dir");
+    let [hero, svg, missing, notes, snip] = [
+        "hero.png",
+        "diagram.svg",
+        "deleted.png",
+        "notes.md",
+        "snippet.txt",
+    ]
+    .map(|f| temp.join(f));
+    image::RgbaImage::from_pixel(24, 18, image::Rgba([36, 128, 210, 255]))
+        .save(&hero)
+        .expect("png");
+    std::fs::write(&svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"/>").expect("svg");
+    std::fs::write(&notes, "# Notes\n").expect("notes");
+    std::fs::write(&snip, "line 1\nline 2\n").expect("snip");
+
+    let att = |path, mime: &str, name: &str, byte_len, staged| Att {
+        path,
+        mime: mime.into(),
+        display_name: name.into(),
+        byte_len,
+        staged,
+    };
+    let sub = flowy_agent::PromptSubmission {
+        text: "/skill:flowy/code-review Please review layout".into(),
+        display_text: Some("/Code Review Please review layout".into()),
+        skills: vec![SkillInvocationRef {
+            skill_id: "flowy/code-review".into(),
+            display_label: "Code Review".into(),
+        }],
+        references: vec![
+            CR::WorkspaceFile {
+                path: temp.join("src/header.rs"),
+                display_label: Some("header.rs".into()),
+                is_dir: false,
+            },
+            CR::DeliverableArtifact {
+                artifact_id: "art-77".into(),
+                display_name: Some("brief.pdf".into()),
+            },
+            CR::ConversationThread {
+                session_id: "sess-prev".into(),
+                title: Some("Earlier".into()),
+            },
+            CR::ExternalUrl {
+                url: "https://example.com/spec".into(),
+                display_label: Some("Spec".into()),
+            },
+            CR::PastedSnippet {
+                staging_id: "s1".into(),
+                staged_path: Some(snip),
+                byte_len: 14,
+                line_count: 2,
+                preview: Some("line 1".into()),
+            },
+            CR::PastedSnippet {
+                staging_id: "s2".into(),
+                staged_path: None,
+                byte_len: 30,
+                line_count: 4,
+                preview: None,
+            },
+            CR::ConnectorResource {
+                connector_id: "drive".into(),
+                resource_id: "d1".into(),
+                display_label: Some("Drive".into()),
+            },
+        ],
+        attachments: vec![
+            att(hero.clone(), "image/png", "hero.png", 512, true),
+            att(svg, "image/svg+xml", "diagram.svg", 128, false),
+            att(missing, "image/png", "deleted.png", 256, false),
+            att(notes, "text/markdown", "notes.md", 120, false),
+        ],
+        quote: None,
+    };
+
+    for (locale, dark, img_p, file_p) in [
+        (flowy_i18n::Locale::En, false, "3 images", "1 file(s)"),
+        (flowy_i18n::Locale::ZhCn, true, "3 张图片", "1 个文件"),
+    ] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let (feed, vcx, ev) = mount_test_feed(
+            cx,
+            "rich-user",
+            i18n,
+            dark,
+            vec![ChatLine::User {
+                text: sub.text.clone(),
+                message_id: Some("msg-rich-1".into()),
+                submission: Some(Box::new(sub.clone())),
+            }],
+        );
+        assert_eq!(feed.read_with(vcx, |f, _| f.row_ids[0]), 0);
+        for _ in 0..10 {
+            draw_feed(vcx);
+            vcx.run_until_parked();
+        }
+        draw_feed(vcx);
+
+        let bb = vcx.debug_bounds("chat-user-bubble").expect("bubble");
+        for s in [
+            "chat-user-context-chips",
+            "chat-user-media-0-grid",
+            "chat-user-attachments",
+        ] {
+            assert!(vcx.debug_bounds(s).is_some(), "{s}");
+        }
+        vcx.update(|w, _| {
+            let btns: Vec<_> = w
+                .find_all_by_role(gpui::Role::Button)
+                .into_iter()
+                .filter(|el| {
+                    let b = el.bounds();
+                    b.left() >= bb.left() - px(1.)
+                        && b.right() <= bb.right() + px(1.)
+                        && b.top() >= bb.top() - px(1.)
+                        && b.bottom() <= bb.bottom() + px(1.)
+                })
+                .collect();
+            assert_eq!(btns.len(), 10);
+            let nested = btns.iter().enumerate().any(|(i, a)| {
+                let ab = a.bounds();
+                btns.iter().enumerate().any(|(j, b)| {
+                    let b = b.bounds();
+                    i != j
+                        && ab.left() <= b.left()
+                        && ab.right() >= b.right()
+                        && ab.top() <= b.top()
+                        && ab.bottom() >= b.bottom()
+                })
+            });
+            assert!(!nested, "nested Role::Button inside user bubble");
+        });
+
+        for s in [
+            "chat-user-chip-0",
+            "chat-user-chip-2",
+            "chat-user-chip-5",
+            "chat-user-chip-6",
+        ] {
+            click_sel(vcx, s);
+        }
+        {
+            let e = ev.borrow();
+            assert!(
+                e.chips
+                    .contains(&A::InspectSkill("flowy/code-review".into()))
+            );
+            assert!(e.chips.contains(&A::PreviewArtifact("art-77".into())));
+            assert_eq!(
+                e.notices.as_slice(),
+                &["chat.pasted_snippet_unavailable"]
+            );
+        }
+
+        ev.borrow_mut().previews.clear();
+        for s in [
+            "chat-user-media-0-tile-0",
+            "chat-user-media-0-tile-1",
+            "chat-user-media-0-tile-2",
+            "chat-user-attachment-0",
+        ] {
+            click_sel(vcx, s);
+        }
+        let got = ev.borrow().previews.clone();
+        assert_eq!(got.len(), 3, "{got:?}");
+        for exp in ["hero.png", "diagram.svg", "notes.md"] {
+            assert!(got.iter().any(|p| p.ends_with(exp)), "{exp}");
+        }
+        assert!(!got.iter().any(|p| p.ends_with("deleted.png")));
+
+        click_sel(vcx, "chat-user-copy");
+        assert_eq!(
+            vcx.update(|_, cx| cx.read_from_clipboard())
+                .and_then(|i| i.text())
+                .as_deref(),
+            Some("Please review layout")
+        );
+
+        click_sel(vcx, "chat-user-quote");
+        let qm = {
+            let e = ev.borrow();
+            assert_eq!(e.quotes.len(), 1);
+            e.quotes[0].clone()
+        };
+        assert_eq!(
+            (qm.role, qm.text.as_str()),
+            (crate::quote::QuoteRole::User, "Please review layout")
+        );
+        assert_eq!(
+            (qm.source_message_id.as_deref(), qm.preview_image.as_deref()),
+            (Some("msg-rich-1"), Some(hero.as_path()))
+        );
+        let sum = qm.attachment_summary.as_deref().expect("sum");
+        assert!(
+            sum.contains(img_p)
+                && sum.contains(file_p)
+                && !sum.contains("chat.")
+                && !sum.contains('{')
+        );
+
+        let wire = crate::quote::ActiveQuote {
+            role: qm.role,
+            excerpt: qm.text,
+            source_message_id: qm.source_message_id,
+            attachment_summary: qm.attachment_summary.clone(),
+            preview_image: qm.preview_image,
+        }
+        .to_prompt_quote();
+        assert_eq!(
+            (
+                wire.source_message_id.as_deref(),
+                wire.preview_image.as_deref(),
+                wire.attachment_summary.as_deref()
+            ),
+            (Some("msg-rich-1"), Some(hero.as_path()), Some(sum))
+        );
+    }
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[gpui::test]
+fn clicking_quote_preview_jumps_highlights_by_id_legacy_fallback_and_reduced_motion(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::base::init);
+    for locale in [flowy_i18n::Locale::En, flowy_i18n::Locale::ZhCn] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        for k in [
+            "chat.attachment_missing",
+            "chat.pasted_snippet_unavailable",
+            "chat.quote_image_one",
+            "chat.quote_jump",
+        ] {
+            let v = i18n.t(k);
+            assert!(!v.is_empty() && !v.contains("chat.") && !v.contains('{'));
+        }
+        let m = i18n.tf("chat.quote_images_count", &[("n", "3")]);
+        assert!(m.contains('3') && !m.contains("chat.") && !m.contains('{'));
+    }
+
+    let (feed, vcx, _) = mount_test_feed(
+        cx,
+        "quote-jump",
+        I18n::embedded("Flowy"),
+        false,
+        vec![
+            ChatLine::User {
+                text: "First budget question".into(),
+                message_id: Some("msg-u1".into()),
+                submission: None,
+            },
+            ChatLine::Assistant {
+                text: "Budget report is ready".into(),
+                message_id: Some("msg-a1".into()),
+            },
+            ChatLine::User {
+                text: "Follow-up".into(),
+                message_id: Some("msg-u2".into()),
+                submission: Some(Box::new(flowy_agent::PromptSubmission {
+                    text: "Follow-up".into(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                    quote: Some(flowy_agent::PromptQuote {
+                        role: flowy_agent::PromptQuoteRole::User,
+                        excerpt: "First budget question".into(),
+                        source_message_id: Some("msg-u1".into()),
+                        attachment_summary: Some("1 image".into()),
+                        preview_image: None,
+                    }),
+                })),
+            },
+        ],
+    );
+    draw_feed(vcx);
+    let (row0, row1) = feed.read_with(vcx, |f, _| (f.row_ids[0], f.row_ids[1]));
+    assert!(vcx.debug_bounds("chat-user-quote-summary").is_some());
+    click_sel(vcx, "chat-user-quote-preview");
+    draw_feed(vcx);
+    assert_eq!(
+        feed.read_with(vcx, |f, _| f.highlighted_quote_row_id()),
+        Some(row0)
+    );
+    assert!(vcx.debug_bounds("chat-quote-highlight-target").is_some());
+
+    feed.update(vcx, |f, cx| {
+        let mut h = f.history.clone();
+        h.rows.push(ChatLine::User {
+            text: "> \u{275d} Flowy: Budget report is ready\n\nLegacy".into(),
+            message_id: None,
+            submission: None,
+        });
+        h.roles.push(flowy_agent::ChatLineRole::User);
+        f.sync_history(Some("quote-jump".into()), h, cx);
+    });
+    let row3 = feed.read_with(vcx, |f, _| f.row_ids[3]);
+    assert!(feed.update(vcx, |f, cx| f.focus_quoted_message(
+        Some(row3),
+        None,
+        "Budget report is ready",
+        cx
+    )));
+    assert_eq!(
+        feed.read_with(vcx, |f, _| f.highlighted_quote_row_id()),
+        Some(row1)
+    );
+
+    vcx.update(|w, cx| {
+        cx.set_reduce_motion(true);
+        theme::install_scrollbar_motion(cx, theme::MotionPolicy::Reduced);
+        for _ in 0..8 {
+            if w.simulate_next_frame(cx) == 0 {
+                break;
+            }
+        }
+        w.draw(cx).clear(cx);
+    });
+    assert!(feed.update(vcx, |f, cx| {
+        assert_eq!(f.effective_motion_policy(cx), theme::MotionPolicy::Reduced);
+        f.focus_quoted_message(None, Some("msg-u1"), "", cx)
+    }));
+    draw_feed(vcx);
+    assert!(vcx.debug_bounds("chat-quote-highlight-target").is_some());
+    assert_eq!(vcx.update(gpui::Window::simulate_next_frame), 0);
+
+    vcx.executor().advance_clock(
+        crate::motion::COPY_FEEDBACK + std::time::Duration::from_millis(50),
+    );
+    vcx.run_until_parked();
+    draw_feed(vcx);
+    assert_eq!(
+        feed.read_with(vcx, |f, _| f.highlighted_quote_row_id()),
+        None
+    );
+    assert!(vcx.debug_bounds("chat-quote-highlight-target").is_none());
 }

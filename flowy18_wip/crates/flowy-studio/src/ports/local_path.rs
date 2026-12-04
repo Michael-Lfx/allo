@@ -16,8 +16,8 @@
 use std::path::{Path, PathBuf};
 
 pub use flowy_agent::{
-    is_link_or_unsafe_reparse, resolve_safe_local_dir, resolve_safe_local_file,
-    resolve_safe_parent_dir,
+    has_unc_or_device_prefix, is_link_or_unsafe_reparse,
+    resolve_safe_local_dir, resolve_safe_local_file, resolve_safe_parent_dir,
 };
 
 /// Strips Windows extended-length path prefixes (`\\?\` / `\\?\UNC\`) for clean
@@ -31,30 +31,6 @@ pub fn display_path(path: &Path) -> String {
 #[must_use]
 pub fn display_path_str(raw: &str) -> String {
     flowy_agent::strip_verbatim_prefix_str(raw)
-}
-
-/// Returns `true` when `raw` starts with a UNC or device namespace prefix
-/// (`\\...`, `//...`, `\??\...`, `/??/...`, or non-disk `\\?\...` / `//?/...`).
-///
-/// Permits Windows canonicalized extended disk drive paths (`\\?\C:\...`).
-/// Pure lexical check performing zero filesystem syscalls.
-#[must_use]
-pub fn has_unc_or_device_prefix(raw: &str) -> bool {
-    if raw.starts_with(r"\??\") || raw.starts_with("/??/") {
-        return true;
-    }
-    if let Some(rest) = raw
-        .strip_prefix(r"\\?\")
-        .or_else(|| raw.strip_prefix("//?/"))
-    {
-        let bytes = rest.as_bytes();
-        let is_disk_root = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/');
-        return !is_disk_root;
-    }
-    raw.starts_with(r"\\") || raw.starts_with("//")
 }
 
 /// Pure, zero-I/O canonical comparison key for workspace deliverable and

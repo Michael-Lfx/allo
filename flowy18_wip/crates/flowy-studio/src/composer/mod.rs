@@ -13,10 +13,10 @@ mod view;
 
 use flowy_agent::TurnStatus;
 
-pub(crate) use banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
-pub(crate) use completion::{DeliverableMentionSeed, ThreadMentionSeed};
-pub(crate) use state::{ComposerEvent, ComposerSurfaceMode, ComposerViewState};
-pub(crate) use view::ChatComposer;
+pub use banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
+pub use completion::{DeliverableMentionSeed, ThreadMentionSeed};
+pub use state::{ComposerEvent, ComposerSurfaceMode, ComposerViewState};
+pub use view::ChatComposer;
 pub use view::SubmitComposer;
 
 impl crate::panel::StudioPanel {

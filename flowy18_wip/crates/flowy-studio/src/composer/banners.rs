@@ -8,6 +8,10 @@ use gpui::{
     px,
 };
 
+use crate::media::{
+    ThumbnailFallbackTone, ThumbnailState, ThumbnailTileSpec,
+    render_thumbnail_tile,
+};
 use crate::quote::ActiveQuote;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,12 +95,47 @@ pub fn legacy_handoff_banner(
 
 pub fn quote_banner(
     quote: &ActiveQuote,
+    preview_thumb: Option<ThumbnailState>,
     theme: theme::ResolvedTheme,
     i18n: &I18n,
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let hover_bg = theme.dock_hover();
     let ink = theme.ink();
+    let preview_el =
+        preview_thumb
+            .filter(|state| !state.is_unavailable())
+            .map(|state| {
+                render_thumbnail_tile(
+                    ThumbnailTileSpec {
+                        id: gpui::ElementId::Name(
+                            "composer-quote-preview-thumb".into(),
+                        ),
+                        debug_selector: Some(
+                            "composer-quote-preview-thumb".to_owned(),
+                        ),
+                        width: px(24.),
+                        height: px(24.),
+                        radius: px(5.),
+                        aria_label: gpui::SharedString::from(
+                            i18n.t("chat.quoted_label"),
+                        ),
+                        fallback_label: gpui::SharedString::from(
+                            i18n.t("chat.quoted_label"),
+                        ),
+                        fallback_tone: ThumbnailFallbackTone::Calm,
+                        state,
+                    },
+                    theme,
+                    None,
+                )
+            });
+    let summary_badge = quote
+        .attachment_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     div()
         .id("composer-quote-banner")
         .debug_selector(|| "composer-quote-banner".to_owned())
@@ -133,6 +172,7 @@ pub fn quote_banner(
                                 .text_color(theme.status_active()),
                         ),
                 )
+                .children(preview_el)
                 .child(
                     div()
                         .flex_none()
@@ -156,7 +196,26 @@ pub fn quote_banner(
                         .text_size(theme.helper_size())
                         .text_color(theme.ink())
                         .child(crate::selectable::label(quote.excerpt.clone())),
-                ),
+                )
+                .when_some(summary_badge, |row, summary| {
+                    row.child(
+                        div()
+                            .debug_selector(|| {
+                                "composer-quote-attachment-summary".to_owned()
+                            })
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(theme.radius_pill())
+                            .border_1()
+                            .border_color(theme.hairline())
+                            .bg(theme.card())
+                            .font(theme::ui_font())
+                            .text_size(theme.caption_size())
+                            .text_color(theme.muted())
+                            .child(summary),
+                    )
+                }),
         )
         .child(
             theme::interactive(

@@ -61,7 +61,7 @@ pub struct ComposerView {
     pub(super) draft_save_task: Option<Task<()>>,
     pub(super) mention_search_task: Option<Task<()>>,
     _theme_sub: Subscription,
-    _thumbnails_sub: Subscription,
+    thumbnails_sub: Subscription,
     _prompt_sub: Subscription,
 }
 
@@ -135,7 +135,7 @@ impl ComposerView {
             draft_save_task: None,
             mention_search_task: None,
             _theme_sub: theme_sub,
-            _thumbnails_sub: thumbnails_sub,
+            thumbnails_sub,
             _prompt_sub: prompt_sub,
         }
     }
@@ -147,7 +147,7 @@ impl ComposerView {
         cache: Entity<ImageThumbnailCache>,
         cx: &mut Context<'_, Self>,
     ) {
-        self._thumbnails_sub = cx.observe(&cache, |_, _, cx| cx.notify());
+        self.thumbnails_sub = cx.observe(&cache, |_, _, cx| cx.notify());
         self.thumbnails = cache;
         cx.notify();
     }
@@ -317,6 +317,16 @@ impl ComposerView {
         let drag_ring = self.theme.focus_ring();
         let drag_bg = self.theme.status_active_bg();
         let tray_el = self.attachment_tray_strip(window, cx);
+        let quote_preview_thumb = self
+            .state
+            .active_quote
+            .as_ref()
+            .and_then(|q| q.preview_image.as_deref())
+            .filter(|p| crate::media::supports_raster_thumbnail(p, ""))
+            .map(|p| {
+                self.thumbnails
+                    .update(cx, |cache, cx| cache.request_thumbnail(p, cx))
+            });
         let card = div()
             .id("composer-card")
             .debug_selector(|| "composer-card".to_owned())
@@ -384,6 +394,7 @@ impl ComposerView {
             .when_some(self.state.active_quote.as_ref(), |card, quote| {
                 card.child(quote_banner(
                     quote,
+                    quote_preview_thumb,
                     self.theme,
                     &self.i18n,
                     cx.listener(|_, _, _, cx| {

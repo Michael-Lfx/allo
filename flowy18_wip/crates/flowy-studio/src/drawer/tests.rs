@@ -387,6 +387,8 @@ fn collect_step_turns_groups_by_user_pairs_tools_and_flags_errors() {
     let lines = vec![
         ChatLine::User {
             text: "Build release table".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::Reasoning {
             text: "Inspect input files".into(),
@@ -414,6 +416,8 @@ fn collect_step_turns_groups_by_user_pairs_tools_and_flags_errors() {
         },
         ChatLine::User {
             text: "Verify output".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::Verification {
             report_id: "rep-2".into(),
@@ -605,6 +609,7 @@ fn narrow_900x640_drawer_opens_compact_on_frame_one_without_flash_or_inflation(
                             "```\n{}\n```",
                             "wide_unbroken_token_".repeat(48)
                         ),
+                        message_id: None,
                     }],
                     roles: vec![flowy_agent::ChatLineRole::PublicReply],
                     status: TurnStatus::Completed,
@@ -1148,6 +1153,8 @@ fn missing_or_moved_deliverable_reports_missing_blocks_external_open_keeps_revea
                     rows: vec![
                         ChatLine::User {
                             text: "Generate report".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         ChatLine::FileChanges {
                             files: vec![FileEntry {
@@ -1327,6 +1334,8 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     let lines = vec![
         ChatLine::User {
             text: "First turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "list_dir".into(),
@@ -1340,6 +1349,8 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
         },
         ChatLine::User {
             text: "Second turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "read_file".into(),
@@ -1617,6 +1628,8 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
     let lines = vec![
         ChatLine::User {
             text: "Historical turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "list_dir".into(),
@@ -1630,6 +1643,8 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         },
         ChatLine::User {
             text: "Latest turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "read_file".into(),
@@ -2079,6 +2094,8 @@ fn bench_history_rows(turn_count: usize) -> Vec<ChatLine> {
     for t in 0..turn_count {
         rows.push(ChatLine::User {
             text: format!("Build deliverable iteration {t}"),
+            message_id: None,
+            submission: None,
         });
         rows.push(ChatLine::Reasoning {
             text: format!("Evaluating steps for turn {t}"),
@@ -2134,13 +2151,17 @@ fn bench_history_rows(turn_count: usize) -> Vec<ChatLine> {
             text: format!(
                 "### Turn {t} Summary\n\n- Processed **120** rows.\n\n```json\n{{\"turn\": {t}, \"status\": \"ok\"}}\n```"
             ),
+            message_id: None,
         });
     }
     rows.push(ChatLine::User {
         text: "Stream live update now".into(),
+        message_id: None,
+        submission: None,
     });
     rows.push(ChatLine::Assistant {
         text: "Streaming initial prefix".into(),
+        message_id: None,
     });
     rows
 }
@@ -2208,7 +2229,8 @@ fn bench_a2_streaming_feed_sync_50_turns(cx: &mut gpui::TestAppContext) {
     let mut sync_samples = Vec::with_capacity(200);
     let mut read_samples = Vec::with_capacity(200);
     for tick in 0..200_usize {
-        if let Some(ChatLine::Assistant { text }) = rows.get_mut(stream_ix) {
+        if let Some(ChatLine::Assistant { text, .. }) = rows.get_mut(stream_ix)
+        {
             use std::fmt::Write;
             let _ = write!(text, " delta_{tick} **bold** `val={tick}`");
         }

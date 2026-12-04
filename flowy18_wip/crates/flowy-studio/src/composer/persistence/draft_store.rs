@@ -548,10 +548,8 @@ mod tests {
                 ),
             )
             .expect("valid token span");
-        let quote = ActiveQuote {
-            role: QuoteRole::Assistant,
-            excerpt: "Previous summary".into(),
-        };
+        let quote =
+            ActiveQuote::plain(QuoteRole::Assistant, "Previous summary");
         let chat_snap = ComposerDraftSnapshot::from_parts(
             &content,
             &catalog,

@@ -72,6 +72,51 @@ impl ContextChipStyle {
             disabled,
         }
     }
+
+    /// Compact context chip styling used inside sent user chat bubbles.
+    #[must_use]
+    pub fn bubble_chip(theme: ResolvedTheme) -> Self {
+        Self {
+            height: px(22.),
+            horizontal_padding: px(8.),
+            corner_radius: px(6.),
+            background: theme.card(),
+            foreground: theme.ink(),
+            border: theme.hairline(),
+            max_width: px(216.),
+            disabled: false,
+        }
+    }
+}
+
+/// Maps a [`ContextReference`] to its shared chip kind, directory flag, and
+/// optional path string for file-kind icon tinting.
+#[must_use]
+pub fn context_reference_chip_parts(
+    reference: &ContextReference,
+) -> (ContextChipKind, bool, Option<String>) {
+    match reference {
+        ContextReference::WorkspaceFile { path, is_dir, .. } => (
+            ContextChipKind::WorkspaceFile,
+            *is_dir,
+            Some(path.to_string_lossy().into_owned()),
+        ),
+        ContextReference::DeliverableArtifact { .. } => {
+            (ContextChipKind::DeliverableArtifact, false, None)
+        }
+        ContextReference::ConversationThread { .. } => {
+            (ContextChipKind::ConversationThread, false, None)
+        }
+        ContextReference::ExternalUrl { .. } => {
+            (ContextChipKind::ExternalUrl, false, None)
+        }
+        ContextReference::PastedSnippet { .. } => {
+            (ContextChipKind::PastedSnippet, false, None)
+        }
+        ContextReference::ConnectorResource { .. } => {
+            (ContextChipKind::ConnectorResource, false, None)
+        }
+    }
 }
 
 /// Resolves semantic accent tint for a workspace file path.
@@ -234,6 +279,74 @@ pub fn resolve_context_reference_tooltip(
         } => format!("{line_count} lines · {byte_len} B"),
         ContextReference::ConnectorResource { resource_id, .. } => {
             resource_id.clone()
+        }
+    }
+}
+
+/// Validates an external URL clicked from a context chip before passing it to
+/// the OS launcher (`open::that`). Permits strictly `http`/`https` URLs with a
+/// host and rejects control characters, whitespace, and shell metacharacters.
+#[must_use]
+pub fn validated_external_http_url(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | '`' | '|' | ';' | '<' | '>' | '^' | '\\'
+                )
+        })
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() {
+        return None;
+    }
+    Some(parsed.as_str().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validated_external_http_url;
+
+    #[test]
+    fn validated_external_http_url_allows_clean_http_and_blocks_hostile() {
+        assert_eq!(
+            validated_external_http_url("https://example.com/docs?a=1&b=2#top")
+                .as_deref(),
+            Some("https://example.com/docs?a=1&b=2#top")
+        );
+        assert_eq!(
+            validated_external_http_url("http://example.org/path").as_deref(),
+            Some("http://example.org/path")
+        );
+
+        for hostile in [
+            "",
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "cmd:/c calc",
+            "https://",
+            "http://",
+            " https://example.com",
+            "https://example.com/a b",
+            "https://example.com/\nfoo",
+            "https://example.com/\0bar",
+            "https://example.com\" | calc",
+            "https://example.com'&calc",
+            "https://example.com/`id`",
+            "https://example.com;id",
+            "https://example.com/<tag>",
+            "https://example.com/^foo",
+            r"https://example.com\bar",
+        ] {
+            assert_eq!(
+                validated_external_http_url(hostile),
+                None,
+                "hostile URL must fail closed: {hostile:?}"
+            );
         }
     }
 }

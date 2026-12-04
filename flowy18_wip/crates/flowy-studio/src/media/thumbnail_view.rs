@@ -1,5 +1,4 @@
-//! Reusable thumbnail tile and responsive image grid primitives shared across
-//! `composer/` and `feed/`.
+//! Reusable thumbnail tile and responsive image grid shared by `composer/` and `feed/`.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -7,12 +6,18 @@ use std::rc::Rc;
 use flowy_ui as theme;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, ObjectFit, Pixels,
-    SharedString, Window, div, img, prelude::*, px,
+    Rgba, SharedString, Window, div, img, prelude::*, px,
 };
 
 use super::thumbnail_cache::ThumbnailState;
 
-/// Visual parameters for a single thumbnail tile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThumbnailFallbackTone {
+    #[default]
+    Calm,
+    Danger,
+}
+
 #[derive(Clone, Debug)]
 pub struct ThumbnailTileSpec {
     pub id: ElementId,
@@ -22,190 +27,192 @@ pub struct ThumbnailTileSpec {
     pub radius: Pixels,
     pub aria_label: SharedString,
     pub fallback_label: SharedString,
+    pub fallback_tone: ThumbnailFallbackTone,
     pub state: ThumbnailState,
 }
 
-/// Entry descriptor for [`render_thumbnail_grid`].
 #[derive(Clone, Debug)]
 pub struct ThumbnailGridItem {
     pub path: PathBuf,
     pub display_name: SharedString,
     pub aria_label: SharedString,
+    pub unavailable_label: SharedString,
     pub state: ThumbnailState,
 }
 
 type TileClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Renders a single rounded thumbnail tile (`Loading` skeleton, `Ready` crisp
-/// cover image, or `Unavailable` fail-closed fallback).
-///
-/// When `on_click` is `None`, the tile is purely visual (ZERO `Role::Button`),
-/// allowing a parent interactive container (such as a tray card preview target)
-/// to own accessibility role and click handling without nesting buttons.
+fn tile_box<E: Styled + ParentElement + InteractiveElement + FluentBuilder>(
+    el: E,
+    (w, h, r): (Pixels, Pixels, Pixels),
+    (bd, bg): (Rgba, Rgba),
+    sel: Option<String>,
+    body: AnyElement,
+) -> E {
+    el.w(w)
+        .h(h)
+        .flex_none()
+        .rounded(r)
+        .border_1()
+        .border_color(bd)
+        .bg(bg)
+        .overflow_hidden()
+        .child(body)
+        .when_some(sel, |d, s| d.debug_selector(move || s))
+}
+
+/// Renders a rounded thumbnail tile (`Loading`/`Ready`/`Placeholder`/`Unavailable`).
+/// Emits ZERO `Role::Button` when `on_click` is `None` or state is `Unavailable`.
 #[must_use]
 pub fn render_thumbnail_tile(
     spec: ThumbnailTileSpec,
-    theme: theme::ResolvedTheme,
+    t: theme::ResolvedTheme,
     on_click: Option<TileClickHandler>,
 ) -> AnyElement {
-    let inner_radius = (spec.radius - px(1.)).max(px(0.));
-    let show_caption = f32::from(spec.width) >= 96.0;
+    let show_cap = f32::from(spec.width) >= 96.0;
     let unavailable = spec.state.is_unavailable();
-
-    let body = match spec.state {
-        ThumbnailState::Ready(image) => img(image)
+    let danger =
+        unavailable && spec.fallback_tone == ThumbnailFallbackTone::Danger;
+    let body = if let ThumbnailState::Ready(image) = spec.state {
+        img(image)
             .size_full()
-            .rounded(inner_radius)
+            .rounded((spec.radius - px(1.)).max(px(0.)))
             .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        ThumbnailState::Loading => div()
+            .into_any_element()
+    } else {
+        let img_ic = crate::file_kind::FileKind::Image.icon().size(px(16.));
+        let (bg, pad, icon, cap) = match spec.state {
+            ThumbnailState::Loading => (
+                t.soft(),
+                px(0.),
+                img_ic.opacity(0.65).into_any_element(),
+                None,
+            ),
+            ThumbnailState::Placeholder => (
+                t.card(),
+                px(6.),
+                img_ic.into_any_element(),
+                show_cap.then_some((spec.fallback_label, t.ink())),
+            ),
+            ThumbnailState::Unavailable | ThumbnailState::Ready(_) => {
+                let (bg, fg) = if danger {
+                    (t.danger_bg(), t.danger())
+                } else {
+                    (t.soft(), t.muted())
+                };
+                let ic = theme::icons::circle_alert()
+                    .size(px(15.))
+                    .text_color(fg)
+                    .into_any_element();
+                (
+                    bg,
+                    px(8.),
+                    ic,
+                    show_cap.then_some((spec.fallback_label, fg)),
+                )
+            }
+        };
+        div()
             .size_full()
-            .bg(theme.soft())
+            .px(pad)
+            .bg(bg)
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
-            .child(
-                crate::file_kind::FileKind::Image
-                    .icon()
-                    .size(px(16.))
-                    .opacity(0.65),
-            )
-            .into_any_element(),
-        ThumbnailState::Unavailable => {
-            let mut fallback = div()
-                .size_full()
-                .px(px(6.))
-                .bg(theme.danger_bg())
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(4.))
-                .child(
-                    theme::icons::circle_alert()
-                        .size(px(15.))
-                        .text_color(theme.danger()),
-                );
-            if show_caption {
-                fallback = fallback.child(
+            .gap(px(4.))
+            .child(icon)
+            .when_some(cap, |tile, (label, fg)| {
+                tile.child(
                     div()
                         .w_full()
                         .text_center()
                         .font(theme::ui_font())
-                        .text_size(theme.caption_size())
+                        .text_size(t.caption_size())
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.danger())
+                        .text_color(fg)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .child(spec.fallback_label),
-                );
-            }
-            fallback.into_any_element()
-        }
+                        .child(label),
+                )
+            })
+            .into_any_element()
     };
 
-    let border_color = if unavailable {
-        theme.danger().opacity(0.45)
+    let c = if danger {
+        (t.danger().opacity(0.45), t.danger_bg())
     } else {
-        theme.hairline()
+        (t.hairline(), t.soft())
     };
-    let bg_color = if unavailable {
-        theme.danger_bg()
-    } else {
-        theme.soft()
-    };
-    let hover_border = theme.focus_ring();
-
-    if let Some(handler) = on_click
-        && !unavailable
-    {
-        let mut btn = theme::interactive(spec.id, spec.aria_label, &theme)
-            .w(spec.width)
-            .h(spec.height)
-            .flex_none()
-            .rounded(spec.radius)
-            .border_1()
-            .border_color(border_color)
-            .bg(bg_color)
-            .overflow_hidden()
-            .cursor_pointer()
-            .hover(move |s| s.border_color(hover_border))
-            .child(body)
-            .on_click(move |ev, window, cx| handler(ev, window, cx));
-        if let Some(sel) = spec.debug_selector {
-            btn = btn.debug_selector(move || sel.clone());
-        }
-        return btn.into_any_element();
+    let g = (spec.width, spec.height, spec.radius);
+    let hover = t.focus_ring();
+    match on_click.filter(|_| !unavailable) {
+        Some(h) => tile_box(
+            theme::interactive(spec.id, spec.aria_label, &t),
+            g,
+            c,
+            spec.debug_selector,
+            body,
+        )
+        .cursor_pointer()
+        .hover(move |s| s.border_color(hover))
+        .on_click(move |ev, w, cx| h(ev, w, cx))
+        .into_any_element(),
+        None => tile_box(div().id(spec.id), g, c, spec.debug_selector, body)
+            .into_any_element(),
     }
-
-    let mut frame = div()
-        .id(spec.id)
-        .w(spec.width)
-        .h(spec.height)
-        .flex_none()
-        .rounded(spec.radius)
-        .border_1()
-        .border_color(border_color)
-        .bg(bg_color)
-        .overflow_hidden()
-        .child(body);
-    if let Some(sel) = spec.debug_selector {
-        frame = frame.debug_selector(move || sel.clone());
-    }
-    frame.into_any_element()
 }
 
-/// Renders a responsive image thumbnail grid (`1` large rounded preview or
-/// `2..=4` compact multi-tile grid) emitting `on_preview(path)` on click.
-#[allow(dead_code)] // Wired into feed/user_bubble.rs in PR-A Commit 3.
+/// Renders a responsive image thumbnail grid (`1` large or `2..=4` compact).
 #[must_use]
 pub fn render_thumbnail_grid(
-    id_prefix: &'static str,
+    id_prefix: SharedString,
     items: Vec<ThumbnailGridItem>,
-    theme: theme::ResolvedTheme,
+    t: theme::ResolvedTheme,
     on_preview: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let single = items.len() == 1;
-    let (tile_w, tile_h, radius) = if single {
-        (px(220.), px(148.), theme.radius_card())
+    let (width, height, radius) = if items.len() == 1 {
+        (px(220.), px(148.), t.radius_card())
     } else {
-        (px(116.), px(88.), theme.radius_control())
+        (px(116.), px(88.), t.radius_control())
     };
     let on_preview = Rc::new(on_preview);
-    let mut grid = div()
-        .id(SharedString::from(format!("{id_prefix}-grid")))
-        .debug_selector(move || format!("{id_prefix}-grid"))
+    let grid_sel = format!("{id_prefix}-grid");
+    div()
+        .id(SharedString::from(grid_sel.clone()))
+        .debug_selector(move || grid_sel)
         .max_w(px(252.))
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.));
-
-    for (idx, item) in items.into_iter().enumerate() {
-        let path = item.path;
-        let cb = Rc::clone(&on_preview);
-        let tile = render_thumbnail_tile(
-            ThumbnailTileSpec {
-                id: ElementId::Name(SharedString::from(format!(
-                    "{id_prefix}-tile-{idx}"
-                ))),
-                debug_selector: Some(format!("{id_prefix}-tile-{idx}")),
-                width: tile_w,
-                height: tile_h,
+        .gap(px(6.))
+        .children(items.into_iter().enumerate().map(|(idx, item)| {
+            let (path, cb) = (item.path, Rc::clone(&on_preview));
+            let fallback_label = if item.state.is_unavailable() {
+                item.unavailable_label
+            } else {
+                item.display_name
+            };
+            let sel = format!("{id_prefix}-tile-{idx}");
+            let spec = ThumbnailTileSpec {
+                id: ElementId::Name(sel.clone().into()),
+                debug_selector: Some(sel),
+                width,
+                height,
                 radius,
                 aria_label: item.aria_label,
-                fallback_label: item.display_name,
+                fallback_label,
+                fallback_tone: ThumbnailFallbackTone::Calm,
                 state: item.state,
-            },
-            theme,
-            Some(Box::new(move |_, window, cx| {
-                cb(path.clone(), window, cx);
-            })),
-        );
-        grid = grid.child(tile);
-    }
-    grid.into_any_element()
+            };
+            render_thumbnail_tile(
+                spec,
+                t,
+                Some(Box::new(move |_, w, cx| cb(path.clone(), w, cx))),
+            )
+        }))
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -217,31 +224,25 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::Arc;
 
-    struct GridHarness {
-        theme: theme::ResolvedTheme,
-        items: Vec<ThumbnailGridItem>,
-        clicked: Rc<RefCell<Vec<PathBuf>>>,
-    }
-
-    impl Render for GridHarness {
+    struct Harness(
+        theme::ResolvedTheme,
+        Vec<ThumbnailGridItem>,
+        Rc<RefCell<Vec<PathBuf>>>,
+    );
+    impl Render for Harness {
         fn render(
             &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<'_, Self>,
+            _: &mut Window,
+            _: &mut Context<'_, Self>,
         ) -> impl IntoElement {
-            let clicked = Rc::clone(&self.clicked);
+            let out = Rc::clone(&self.2);
             div().p(px(12.)).child(render_thumbnail_grid(
-                "test-media",
-                self.items.clone(),
-                self.theme,
-                move |path, _, _| clicked.borrow_mut().push(path),
+                "test-media".into(),
+                self.1.clone(),
+                self.0,
+                move |p, _, _| out.borrow_mut().push(p),
             ))
         }
-    }
-
-    fn dummy_render_image() -> Arc<gpui::RenderImage> {
-        let rgba = RgbaImage::from_pixel(32, 32, Rgba([40, 120, 220, 255]));
-        Arc::new(gpui::RenderImage::new(vec![Frame::new(rgba)]))
     }
 
     #[gpui::test]
@@ -249,86 +250,61 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(gpui_kit::base::init);
+        let item = |n: &str, state| ThumbnailGridItem {
+            path: PathBuf::from(format!("/tmp/{n}")),
+            display_name: n.to_owned().into(),
+            aria_label: format!("Preview {n}").into(),
+            unavailable_label: "File unavailable".into(),
+            state,
+        };
         let clicked = Rc::new(RefCell::new(Vec::new()));
-        let img = dummy_render_image();
-
+        let img = Arc::new(gpui::RenderImage::new(vec![Frame::new(
+            RgbaImage::from_pixel(32, 32, Rgba([40, 120, 220, 255])),
+        )]));
         let (view, vcx) = cx.add_window_view({
-            let clicked = Rc::clone(&clicked);
-            let img = img.clone();
+            let (out, im) = (Rc::clone(&clicked), img.clone());
             move |_, cx| {
-                let ui = theme::UiContext::new(
-                    theme::ThemeOptions::default(),
-                    true,
-                    cx,
-                );
-                GridHarness {
-                    theme: ui.snapshot(cx),
-                    items: vec![ThumbnailGridItem {
-                        path: PathBuf::from("/tmp/hero.png"),
-                        display_name: "hero.png".into(),
-                        aria_label: "Preview hero.png".into(),
-                        state: ThumbnailState::Ready(img),
-                    }],
-                    clicked,
-                }
+                Harness(
+                    theme::UiContext::new(
+                        theme::ThemeOptions::default(),
+                        false,
+                        cx,
+                    )
+                    .snapshot(cx),
+                    vec![item("hero.png", ThumbnailState::Ready(im))],
+                    out,
+                )
             }
         });
-
-        vcx.update(|window, cx| window.draw(cx).clear(cx));
-        let single_bounds = vcx
-            .debug_bounds("test-media-tile-0")
-            .expect("single tile bounds");
-        assert!(f32::from(single_bounds.size.width) >= 210.0);
-
-        // Click ready tile -> invokes preview callback.
-        vcx.simulate_click(single_bounds.center(), gpui::Modifiers::none());
+        vcx.update(|w, cx| w.draw(cx).clear(cx));
+        let single_b = vcx.debug_bounds("test-media-tile-0").expect("single");
+        assert!(f32::from(single_b.size.width) >= 210.0);
+        vcx.simulate_click(single_b.center(), gpui::Modifiers::none());
         vcx.run_until_parked();
         assert_eq!(
             clicked.borrow().as_slice(),
             &[PathBuf::from("/tmp/hero.png")]
         );
 
-        // Switch to 3 items (1 Ready, 1 Loading, 1 Unavailable) -> compact grid
-        // and Unavailable tile is non-interactive (only 2 Role::Button nodes).
-        vcx.update(|window, cx| {
+        vcx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                v.items = vec![
-                    ThumbnailGridItem {
-                        path: PathBuf::from("/tmp/a.png"),
-                        display_name: "a.png".into(),
-                        aria_label: "Preview a.png".into(),
-                        state: ThumbnailState::Ready(img.clone()),
-                    },
-                    ThumbnailGridItem {
-                        path: PathBuf::from("/tmp/b.png"),
-                        display_name: "b.png".into(),
-                        aria_label: "Preview b.png".into(),
-                        state: ThumbnailState::Loading,
-                    },
-                    ThumbnailGridItem {
-                        path: PathBuf::from("/tmp/missing.png"),
-                        display_name: "missing.png".into(),
-                        aria_label: "Preview missing.png".into(),
-                        state: ThumbnailState::Unavailable,
-                    },
+                v.1 = vec![
+                    item("a.png", ThumbnailState::Ready(img.clone())),
+                    item("vector.svg", ThumbnailState::Placeholder),
+                    item("missing.png", ThumbnailState::Unavailable),
                 ];
                 cx.notify();
             });
-            window.draw(cx).clear(cx);
-            let buttons = window.find_all_by_role(Role::Button);
-            assert_eq!(
-                buttons.len(),
-                2,
-                "Unavailable thumbnail tile must stay non-interactive"
-            );
+            w.draw(cx).clear(cx);
+            assert_eq!(w.find_all_by_role(Role::Button).len(), 2);
         });
-        let multi_bounds = vcx
-            .debug_bounds("test-media-tile-0")
-            .expect("compact multi tile bounds");
         assert!(
-            f32::from(multi_bounds.size.width)
-                < f32::from(single_bounds.size.width),
-            "multi-image grid tile must be more compact than single preview"
+            f32::from(
+                vcx.debug_bounds("test-media-tile-0")
+                    .expect("multi")
+                    .size
+                    .width
+            ) < f32::from(single_b.size.width)
         );
     }
 }

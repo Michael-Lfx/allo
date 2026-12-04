@@ -123,12 +123,17 @@ pub fn compile_prompt_submission(
         has_structured_tokens || !skills.is_empty(),
     );
 
+    let quote = active_quote
+        .filter(|q| !q.excerpt.trim().is_empty())
+        .map(ActiveQuote::to_prompt_quote);
+
     PromptSubmission {
         text,
         display_text,
         skills,
         references,
         attachments: merged_attachments,
+        quote,
     }
 }
 
@@ -341,6 +346,9 @@ mod tests {
         let quote = ActiveQuote {
             role: QuoteRole::Assistant,
             excerpt: "Earlier point".into(),
+            source_message_id: Some("msg-earlier-1".into()),
+            attachment_summary: Some("1 image".into()),
+            preview_image: Some(PathBuf::from("C:/tmp/quoted-only.png")),
         };
         let attachment = AttachmentReference {
             path: PathBuf::from("C:/tmp/sample.png"),
@@ -359,7 +367,25 @@ mod tests {
         assert_eq!(submission.skills.len(), 1);
         assert_eq!(submission.skills[0].skill_id, "flowy/code-review");
         assert_eq!(submission.references.len(), 1);
+        // Locked Q3-A: quoting a message with images must NOT auto-reattach
+        // `quote.preview_image` into the follow-up turn's `attachments`.
         assert_eq!(submission.attachments, vec![attachment]);
+        let persisted_quote = submission
+            .quote
+            .as_ref()
+            .expect("structured quote persisted");
+        assert_eq!(
+            persisted_quote.source_message_id.as_deref(),
+            Some("msg-earlier-1")
+        );
+        assert_eq!(
+            persisted_quote.attachment_summary.as_deref(),
+            Some("1 image")
+        );
+        assert_eq!(
+            persisted_quote.preview_image.as_deref(),
+            Some(std::path::Path::new("C:/tmp/quoted-only.png"))
+        );
         assert!(
             submission
                 .text

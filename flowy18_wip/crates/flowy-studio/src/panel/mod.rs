@@ -250,6 +250,9 @@ pub struct StudioPanel {
     _deliverables_sub: gpui::Subscription,
     _artifact_sub: gpui::Subscription,
     _inspect_sub: gpui::Subscription,
+    _bubble_chip_sub: gpui::Subscription,
+    _preview_local_sub: gpui::Subscription,
+    _feed_notice_sub: gpui::Subscription,
     _working_sub: gpui::Subscription,
     submission: Option<u128>,
     pub(crate) submission_pending: bool,
@@ -601,13 +604,16 @@ impl StudioPanel {
                 panel.dismiss_overlay(scope.as_ref(), cx);
             },
         );
+        let thumbnails = cx.new(|_| crate::media::ImageThumbnailCache::new());
         let feed = cx.new(|cx| {
-            ChatFeed::new(
+            let mut feed = ChatFeed::new(
                 ui.clone(),
                 i18n.clone(),
                 agent.active_session_id(),
                 cx,
-            )
+            );
+            feed.share_thumbnail_cache(thumbnails.clone(), cx);
+            feed
         });
         let working = cx.new(|cx| WorkingIndicator::new(ui.clone(), cx));
         let working_sub = cx.subscribe(
@@ -649,7 +655,7 @@ impl StudioPanel {
             });
         let quote_sub =
             cx.subscribe(&feed, |panel, _, event: &QuoteMessage, cx| {
-                panel.set_active_quote(event.role, &event.text, cx);
+                panel.set_active_quote_from_message(event, cx);
             });
         let reveal_sub =
             cx.subscribe(&feed, |panel, _, event: &RevealFile, cx| {
@@ -696,7 +702,24 @@ impl StudioPanel {
                     }
                 }
             });
-        let thumbnails = cx.new(|_| crate::media::ImageThumbnailCache::new());
+        let bubble_chip_sub = cx.subscribe(
+            &feed,
+            |panel, _, event: &crate::feed::BubbleChipActivated, cx| {
+                panel.handle_context_chip_action(&event.0, cx);
+            },
+        );
+        let preview_local_sub = cx.subscribe(
+            &feed,
+            |_, _, event: &crate::feed::PreviewLocalFile, cx| {
+                cx.emit(StudioEvent::PreviewLocalFile(event.0.clone()));
+            },
+        );
+        let feed_notice_sub = cx.subscribe(
+            &feed,
+            |panel, _, event: &crate::feed::FeedNotice, cx| {
+                panel.emit_notice(Some(event.0), cx);
+            },
+        );
         let composer = cx.new(|cx| {
             let mut view = ChatComposer::new(
                 ui.clone(),
@@ -779,7 +802,7 @@ impl StudioPanel {
                         panel.new_task(cx);
                     }
                     ComposerEvent::TokenActivated(action) => {
-                        panel.handle_composer_token_action(action, cx);
+                        panel.handle_context_chip_action(action, cx);
                     }
                     ComposerEvent::PreviewLocalFile(path) => {
                         cx.emit(StudioEvent::PreviewLocalFile(
@@ -833,6 +856,9 @@ impl StudioPanel {
             _deliverables_sub: deliverables_sub,
             _artifact_sub: artifact_sub,
             _inspect_sub: inspect_sub,
+            _bubble_chip_sub: bubble_chip_sub,
+            _preview_local_sub: preview_local_sub,
+            _feed_notice_sub: feed_notice_sub,
             _working_sub: working_sub,
             submission: None,
             submission_pending: false,
@@ -1558,7 +1584,7 @@ impl StudioPanel {
             .collect();
     }
 
-    fn handle_composer_token_action(
+    fn handle_context_chip_action(
         &mut self,
         action: &crate::context_chips::ContextChipAction,
         cx: &mut Context<'_, Self>,
@@ -1576,8 +1602,10 @@ impl StudioPanel {
                 self.open_session(sid, cx);
             }
             crate::context_chips::ContextChipAction::OpenExternalUrl(url) => {
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    let _ = open::that(url);
+                if let Some(safe_url) =
+                    crate::context_chips::validated_external_http_url(url)
+                {
+                    let _ = open::that(&safe_url);
                 }
             }
             crate::context_chips::ContextChipAction::InspectSkill(_)
