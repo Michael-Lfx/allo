@@ -888,12 +888,27 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   `connector/call`（真实 stdio MCP 客户端）；`run/*`、`conversation/*` 按 store-core 口径返回
   `unsupported_operation`。
 
-  规模对照：**65 KB（1,015 行、零运行依赖）** vs Rust 宿主 149,075,968 B（142.2 MiB）。两个 smoke
+  规模对照：**141 KB（1,942 行、零运行依赖）** vs Rust 宿主 149,075,968 B（142.2 MiB）。四个 smoke
   全绿：端到端（import → install → resources → skill 读面，含**硬链接字节共享**与**路径逃逸拒绝**
-  断言）与 MCP 链路（`connector/list` → `mcp/tools` → `connector/call`，对着真实 stdio server）。
+  断言）、MCP 链路（`connector/list` → `mcp/tools` → `connector/call`，对着真实 stdio server）、
+  市场面（目录 + zip 源、digest 校验与拒绝、`store` 投影、导出确定性、级联删除）、以及
+  **Rust↔Node 对比**（同一脚本打两个宿主，逐字段 diff）。
 
-  未实现：市场面（`market/*`、zip/index 源、digest 校验）、专家包导出、OAuth、多段上传——这几块
-  是 Rust 侧 2,536 + 1,704 行的主体，需要逐块迁移。定位上这不是 S6 的一刀，而是**替代路线**：
+  市场面与导出也已经搬完：`market/add|list|get|refresh|remove` 覆盖 `directory`（按 Rust
+  `probe_directory` 的探测顺序：connectors.json → `.codebuddy-skill/marketplace.json` →
+  `.codebuddy-plugin/marketplace.json` → 根 `plugin.json` → `cli.json` → `plugins/<id>/`，另外
+  额外支持裸 pack 目录）、`index` / `url`（条目级树摘要比对，不匹配标 `blocked_reason:
+  digest_mismatch` 而不是静默消失）、`zip`（整包 sha256 校验 + 解包 + 路径逃逸拒绝）；
+  `store/list|categories|install-entry`；`agent/export|team/export`（`pack_format 4`，两次导出字节一致）。
+
+  对比结论（`node web/packages/runtime-node/test/parity.mjs`）：`store/resources` 字段集**完全一致**；
+  `agent/list` / `team/list` / `skill/list` / `connector/list` / `run/get` 的返回形态与错误码也一致
+  （列表返回裸数组）；差异只剩三处——`capabilities.models` / `oauth` 在 Node 侧为 `false`（未实现）、
+  `market/add` 与 `store/install-entry` 各多返回几个字段（协议已声明的超集）、以及 persona 识别：
+  包声明优先，**没有声明时** Node 会从 `agents/*.md` 推断而 Rust 直接不给（实测 Rust 的
+  `store/resources.personas` 在该 fixture 下为空，Node 有 1 条）。
+
+  仍未实现：`github` / `git` 市场源、多段上传。定位上这不是 S6 的一刀，而是**替代路线**：
   若迁移完成，SDK 不再携带原生二进制，Rust 宿主只保留给桌面端与尚未迁移的方法。DB 不需对齐
   （SDK 用临时 dataDir、关闭即删），但**目录布局必须对齐**，因为调用方自己的 agent 直接读快照文件。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
   `notify` / `webhook` 七个曾经的"公共层拉回方"已全部不再把 `requirement` 拉回图，但
