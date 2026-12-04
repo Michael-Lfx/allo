@@ -3856,16 +3856,17 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
             panel.sync_i18n(i18n, cx);
             let sid1 = panel.agent.create_session().expect("create sid1");
             let sid2 = panel.agent.create_session().expect("create sid2");
-            // Give sid2 a real completed turn so `open_session(&sid2)` stays on
-            // `StudioSurface::Chat` (testing same-surface session switch).
+            // Seed sid2 synchronously with a user turn so `open_session(&sid2)`
+            // stays on `StudioSurface::Chat` without sleeping for background IO.
             panel.agent.select_session(&sid2).expect("select sid2");
             panel.agent.send("second session msg").expect("send sid2");
-            for _ in 0..50 {
-                if !panel.agent.turn_status().is_busy() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+            let _ = panel
+                .agent
+                .cancel_task(flowy_agent::TaskTarget::Session(sid2.clone()));
+            assert!(
+                panel.agent.has_messages(),
+                "sid2 must synchronously have messages after send()"
+            );
             let mut receipts = Vec::new();
             for idx in 0..12_u64 {
                 let mut msg = queue
@@ -4080,6 +4081,14 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         panel.surface = StudioSurface::Chat;
         panel.open_session_trace_modal(sid1.clone(), cx);
         panel.set_surface(StudioSurface::Automation, cx);
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.cached_trace.is_none());
+
+        // Close Path 6b: open_board from Chat closes Chat-opened AgentTrace modal.
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_trace_modal(sid1.clone(), cx);
+        panel.open_board(cx);
+        assert_eq!(panel.surface, StudioSurface::Board);
         assert!(panel.board_state.active_modal.is_none());
         assert!(panel.cached_trace.is_none());
     });

@@ -1,14 +1,29 @@
 use std::path::PathBuf;
 
 use super::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
-use crate::drawer::{DrawerTabId, PreviewBody, PreviewMode, load_file_preview};
+use crate::drawer::{
+    DrawerTabId, PreviewBody, PreviewMode, load_file_preview_with_fingerprint,
+    probe_file_fingerprint, probe_file_index_status,
+};
 use flowy_agent::FileEntry;
-use gpui::{Context, Focusable, Window};
+use gpui::{App, Context, Focusable, Window};
 
 impl StudioPanel {
     pub(crate) fn reset_drawer(&mut self) {
         self.drawer_open = false;
         self.drawer_expanded = false;
+        self.drawer_resize = None;
+        self.drawer_width_spring_epoch =
+            self.drawer_width_spring_epoch.wrapping_add(1);
+        self.drawer_tab_epoch = 0;
+        self.drawer_tab_dir = 1.0;
+        self.drawer_files_expanded = false;
+        self.drawer_works_expanded = false;
+        self.closing_step_turn = None;
+        self.closing_step_turn_task = None;
+        self.closing_step_item = None;
+        self.closing_step_item_task = None;
+        self.drawer_search_pending_clear = true;
         self.drawer_deck.on_session_changed();
         self.deliverables = None;
         self.inspected_work = None;
@@ -20,8 +35,25 @@ impl StudioPanel {
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
         self.drawer_meta_task = None;
-        self.deliverable_sizes.clear();
+        self.deliverable_statuses.clear();
         self.refresh_trace_cache();
+    }
+
+    fn record_drawer_tab_transition(
+        &mut self,
+        was_open: bool,
+        prev_ix: usize,
+        prev_tab: &DrawerTabId,
+    ) {
+        if !was_open || !self.drawer_open {
+            return;
+        }
+        if self.drawer_deck.active() != prev_tab {
+            let next_ix = self.drawer_deck.active_index();
+            self.drawer_tab_dir = if next_ix < prev_ix { -1.0 } else { 1.0 };
+            self.drawer_tab_epoch =
+                self.drawer_tab_epoch.wrapping_add(1).max(1);
+        }
     }
 
     pub(crate) fn open_drawer_tab(
@@ -29,8 +61,12 @@ impl StudioPanel {
         tab: DrawerTabId,
         cx: &mut Context<'_, Self>,
     ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
         self.drawer_open = true;
         self.drawer_deck.open_or_focus(tab);
+        self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         self.sync_active_drawer_tab(cx);
     }
 
@@ -39,7 +75,11 @@ impl StudioPanel {
         tab: &DrawerTabId,
         cx: &mut Context<'_, Self>,
     ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
         if self.drawer_deck.set_active(tab) {
+            self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
             self.sync_active_drawer_tab(cx);
         }
     }
@@ -49,6 +89,9 @@ impl StudioPanel {
         tab: &DrawerTabId,
         cx: &mut Context<'_, Self>,
     ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
         if !self.drawer_deck.close(tab) {
             return;
         }
@@ -70,10 +113,9 @@ impl StudioPanel {
                     self.inspected_work = None;
                 }
             }
-            DrawerTabId::Deliverables
-            | DrawerTabId::Steps
-            | DrawerTabId::Trace => {}
+            DrawerTabId::Deliverables | DrawerTabId::Steps => {}
         }
+        self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         self.sync_active_drawer_tab(cx);
     }
 
@@ -110,14 +152,16 @@ impl StudioPanel {
                 }
                 self.refresh_drawer_metadata(cx);
             }
-            DrawerTabId::Steps | DrawerTabId::Trace => {
+            DrawerTabId::Steps => {
                 self.inspected_work = None;
             }
             DrawerTabId::FilePreview(path) => {
                 self.inspected_work = None;
                 let path_str = path.to_string_lossy().into_owned();
-                if self.preview_state.file.as_deref() != Some(path_str.as_str())
+                if self.preview_state.file.as_deref() == Some(path_str.as_str())
                 {
+                    self.check_active_preview_freshness(cx);
+                } else {
                     self.start_preview_load(path_str, cx);
                 }
             }
@@ -137,6 +181,95 @@ impl StudioPanel {
         self.drawer_resize = None;
         self.drawer_expanded = !self.drawer_expanded;
         cx.notify();
+    }
+
+    pub(crate) fn drawer_search_query(&self, cx: &App) -> String {
+        if self.drawer_search_pending_clear {
+            return String::new();
+        }
+        self.drawer_search.read(cx).value().to_string()
+    }
+
+    pub(crate) fn clear_drawer_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.drawer_search_pending_clear = false;
+        if !self.drawer_search.read(cx).value().is_empty() {
+            self.drawer_search.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn apply_drawer_search_pending(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.drawer_search_pending_clear {
+            return;
+        }
+        self.drawer_search_pending_clear = false;
+        if !self.drawer_search.read(cx).value().is_empty() {
+            self.drawer_search.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn toggle_drawer_files_expanded(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.drawer_files_expanded = !self.drawer_files_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_drawer_works_expanded(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.drawer_works_expanded = !self.drawer_works_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn open_drawer_file_preview(
+        &mut self,
+        path: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if path.trim().is_empty() {
+            return;
+        }
+        self.drawer_open = true;
+        self.set_preview_file(Some(path), cx);
+    }
+
+    pub(crate) fn pick_drawer_workspace_file(&self, cx: &Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(self.t("drawer.quick_open_file").into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = picked.await;
+            let _ = weak.update(cx, |panel, cx| {
+                let Ok(Ok(Some(paths))) = result else {
+                    return;
+                };
+                if let Some(first) = paths.into_iter().next() {
+                    panel.open_drawer_file_preview(
+                        first.to_string_lossy().into_owned(),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_deliverables(
@@ -173,6 +306,9 @@ impl StudioPanel {
         self.refresh_drawer_metadata(cx);
         if let Some(single_path) = quick_single {
             self.set_preview_file(Some(single_path), cx);
+            // Opening straight into a single-file preview from closed state
+            // uses only the sheet entrance spring without stacking tab slide.
+            self.drawer_tab_epoch = 0;
         } else {
             cx.notify();
         }
@@ -180,11 +316,17 @@ impl StudioPanel {
 
     /// Opens the right-hand inspector sheet for one running session or queued
     /// receipt without interrupting the user's current conversation.
+    ///
+    /// Reuses the single `WorkInspector` tab slot in-place when inspecting a
+    /// sibling sub-Work so the tab strip never floods.
     pub(crate) fn open_work_inspector(
         &mut self,
         work: crate::drawer::InspectedWork,
         cx: &mut Context<'_, Self>,
     ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
         let work_id = work.tab_id();
         self.drawer_open = true;
         self.inspected_work_cache
@@ -192,25 +334,23 @@ impl StudioPanel {
         self.inspected_work = Some(work);
         self.drawer_deck
             .open_or_focus(DrawerTabId::WorkInspector(work_id));
+        self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         self.close_all_popovers();
         self.refresh_trace_cache();
         cx.notify();
     }
 
-    /// Toggles the unified right-hand workbench drawer, opening `Deliverables`
-    /// when files/artifacts exist or `Steps` before the turn produces files.
+    /// Toggles the unified right-hand workbench drawer on pinned Tab 0 (Hub).
     pub(crate) fn toggle_deliverables(&mut self, cx: &mut Context<'_, Self>) {
         if self.drawer_open {
             self.close_drawer(cx);
             return;
         }
-        let (latest_files, has_all, has_failures, has_artifacts) = {
+        let (latest_files, has_all) = {
             let feed = self.feed.read(cx);
             (
                 feed.latest_deliverables(),
                 feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
-                !feed.failed_verifications().is_empty(),
-                !feed.session_artifacts().is_empty(),
             )
         };
         self.reset_drawer();
@@ -220,24 +360,21 @@ impl StudioPanel {
                 Some(crate::drawer::DeliverableScope::Latest(files));
             self.deliverables_view_scope =
                 crate::drawer::DeliverablesViewScope::Latest;
-            self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
-        } else if has_all || has_failures || has_artifacts {
-            self.deliverables_view_scope = if has_all {
-                crate::drawer::DeliverablesViewScope::All
-            } else {
-                crate::drawer::DeliverablesViewScope::Latest
-            };
-            self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
+        } else if has_all {
+            self.deliverables_view_scope =
+                crate::drawer::DeliverablesViewScope::All;
         } else {
-            self.drawer_deck.open_or_focus(DrawerTabId::Steps);
+            self.deliverables_view_scope =
+                crate::drawer::DeliverablesViewScope::Latest;
         }
+        self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
         self.refresh_drawer_metadata(cx);
         self.close_all_popovers();
         cx.notify();
     }
 
-    /// Closes whichever right-hand sheet is open (deliverables or single-work
-    /// step inspector).
+    /// Closes whichever right-hand sheet is open immediately without reflowing
+    /// widths back to zero.
     pub(crate) fn close_drawer(&mut self, cx: &mut Context<'_, Self>) {
         self.reset_drawer();
         cx.notify();
@@ -317,11 +454,11 @@ impl StudioPanel {
         self.preview_state.mode = PreviewMode::Rendered;
         self.preview_state.body = Some(PreviewBody::Loading);
         let load_path = target;
-        let job = cx
-            .background_executor()
-            .spawn(async move { load_file_preview(&load_path) });
+        let job = cx.background_executor().spawn(async move {
+            load_file_preview_with_fingerprint(&load_path)
+        });
         self.preview_state.task = Some(cx.spawn(async move |weak, cx| {
-            let loaded = job.await;
+            let (loaded, fingerprint) = job.await;
             let _ = weak.update(cx, |panel, cx| {
                 if panel.preview_state.generation != generation {
                     return;
@@ -343,10 +480,77 @@ impl StudioPanel {
                     return;
                 }
                 panel.preview_state.body = Some(loaded);
+                panel.preview_state.fingerprint = fingerprint;
                 panel.preview_state.task = None;
                 cx.notify();
             });
         }));
+    }
+
+    /// Re-checks `(modified, len)` metadata for the active preview file off the
+    /// UI thread: performs 0 file reads if unchanged, seamlessly reloads if
+    /// modified on disk, or transitions to `chat.preview_missing` if deleted.
+    pub(crate) fn check_active_preview_freshness(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.preview_state.task.is_some() {
+            return;
+        }
+        let Some(target) = self.preview_state.file.clone() else {
+            return;
+        };
+        let generation = self.preview_state.generation;
+        let expected_fp = self.preview_state.fingerprint;
+        let was_missing = matches!(
+            self.preview_state.body,
+            Some(PreviewBody::Notice("chat.preview_missing"))
+        );
+        let job = cx.background_executor().spawn(async move {
+            let live_fp = probe_file_fingerprint(&target);
+            if live_fp == expected_fp && (live_fp.is_some() || was_missing) {
+                return None;
+            }
+            if live_fp.is_none() {
+                return Some((
+                    PreviewBody::Notice("chat.preview_missing"),
+                    None,
+                ));
+            }
+            Some(load_file_preview_with_fingerprint(&target))
+        });
+        self.preview_state.refresh_task =
+            Some(cx.spawn(async move |weak, cx| {
+                let updated = job.await;
+                let _ = weak.update(cx, |panel, cx| {
+                    if panel.preview_state.generation != generation {
+                        return;
+                    }
+                    panel.preview_state.refresh_task = None;
+                    let Some((body, fingerprint)) = updated else {
+                        return;
+                    };
+                    if let Some(failed_path) = panel
+                        .preview_state
+                        .file
+                        .clone()
+                        .filter(|p| panel.is_preview_path_failed(p, cx))
+                    {
+                        panel.preview_state.clear();
+                        if panel.surface != StudioSurface::Board {
+                            panel.drawer_deck.close(&DrawerTabId::FilePreview(
+                                PathBuf::from(failed_path),
+                            ));
+                            panel.sync_active_drawer_tab(cx);
+                        }
+                        panel.emit_notice(Some("verify.card.failed"), cx);
+                        return;
+                    }
+                    panel.preview_state.body = Some(body);
+                    panel.preview_state.fingerprint = fingerprint;
+                    cx.notify();
+                });
+            }));
     }
 
     /// Picks a file to preview asynchronously inside the drawer; `None` closes
@@ -356,6 +560,9 @@ impl StudioPanel {
         path: Option<String>,
         cx: &mut Context<'_, Self>,
     ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
         if let Some(target) = path.as_deref()
             && self.is_preview_path_failed(target, cx)
         {
@@ -363,6 +570,7 @@ impl StudioPanel {
             if self.surface != StudioSurface::Board {
                 self.drawer_deck
                     .close(&DrawerTabId::FilePreview(PathBuf::from(target)));
+                self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
                 self.sync_active_drawer_tab(cx);
             }
             self.emit_notice(Some("verify.card.failed"), cx);
@@ -385,6 +593,7 @@ impl StudioPanel {
                 ) {
                     self.drawer_deck.set_active(&DrawerTabId::Deliverables);
                 }
+                self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
                 self.sync_active_drawer_tab(cx);
             }
             return;
@@ -394,20 +603,21 @@ impl StudioPanel {
             self.drawer_deck.open_or_focus(DrawerTabId::FilePreview(
                 PathBuf::from(&target),
             ));
+            self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         }
         self.start_preview_load(target, cx);
         cx.notify();
     }
 
-    pub(crate) fn toggle_preview_state_mode(
+    pub(crate) fn set_preview_state_mode(
         &mut self,
+        mode: PreviewMode,
         cx: &mut Context<'_, Self>,
     ) {
-        self.preview_state.mode = match self.preview_state.mode {
-            PreviewMode::Rendered => PreviewMode::Source,
-            PreviewMode::Source => PreviewMode::Rendered,
-        };
-        cx.notify();
+        if self.preview_state.mode != mode {
+            self.preview_state.mode = mode;
+            cx.notify();
+        }
     }
 
     pub(crate) fn copy_preview_state(
@@ -478,6 +688,8 @@ impl StudioPanel {
         if let Some(drag) = self.drawer_resize.take() {
             self.drawer_width =
                 crate::drawer::clamp_drawer_preferred(drag.current_width);
+            self.drawer_width_spring_epoch =
+                self.drawer_width_spring_epoch.wrapping_add(1);
             cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
             cx.notify();
         }
@@ -511,10 +723,54 @@ impl StudioPanel {
         cx.notify();
     }
 
+    fn arm_closing_step_turn(
+        &mut self,
+        session_id: String,
+        turn_ix: usize,
+        cx: &Context<'_, Self>,
+    ) {
+        let key = (session_id, turn_ix);
+        self.closing_step_turn = Some(key.clone());
+        self.closing_step_turn_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(crate::motion::SLOW * 2)
+                .await;
+            let _ = weak.update(cx, |panel, cx| {
+                if panel.closing_step_turn.as_ref() == Some(&key) {
+                    panel.closing_step_turn = None;
+                    panel.closing_step_turn_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn arm_closing_step_item(
+        &mut self,
+        item_id: String,
+        cx: &Context<'_, Self>,
+    ) {
+        self.closing_step_item = Some(item_id.clone());
+        self.closing_step_item_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(crate::motion::SLOW * 2)
+                .await;
+            let _ = weak.update(cx, |panel, cx| {
+                if panel.closing_step_item.as_deref() == Some(item_id.as_str())
+                {
+                    panel.closing_step_item = None;
+                    panel.closing_step_item_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(crate) fn toggle_step_turn(
         &mut self,
         session_id: &str,
         turn_ix: usize,
+        was_expanded: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let entry = self
@@ -524,6 +780,16 @@ impl StudioPanel {
         if !entry.remove(&turn_ix) {
             entry.insert(turn_ix);
         }
+        if was_expanded {
+            self.arm_closing_step_turn(session_id.to_owned(), turn_ix, cx);
+        } else if self
+            .closing_step_turn
+            .as_ref()
+            .is_some_and(|(sid, ix)| sid == session_id && *ix == turn_ix)
+        {
+            self.closing_step_turn = None;
+            self.closing_step_turn_task = None;
+        }
         cx.notify();
     }
 
@@ -532,7 +798,13 @@ impl StudioPanel {
         item_id: String,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.expanded_step_items.remove(&item_id) {
+        if self.expanded_step_items.remove(&item_id) {
+            self.arm_closing_step_item(item_id, cx);
+        } else {
+            if self.closing_step_item.as_deref() == Some(item_id.as_str()) {
+                self.closing_step_item = None;
+                self.closing_step_item_task = None;
+            }
             self.expanded_step_items.insert(item_id);
         }
         cx.notify();
@@ -569,6 +841,9 @@ impl StudioPanel {
         path: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
         self.drawer_open = true;
         self.inspected_work = None;
         if self.deliverables.is_none() {
@@ -580,6 +855,7 @@ impl StudioPanel {
         }
         if self.feed.read(cx).is_path_failed(path) {
             self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
+            self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
             self.preview_state.clear();
             self.emit_notice(Some("verify.card.failed"), cx);
             return;
@@ -718,6 +994,8 @@ impl StudioPanel {
         }
     }
 
+    /// Probes safe local file status (`Available { len, modified }` or
+    /// `MissingOrMoved`) in one single `symlink_metadata` pass per path.
     pub(crate) fn refresh_drawer_metadata(&mut self, cx: &Context<'_, Self>) {
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
@@ -726,37 +1004,26 @@ impl StudioPanel {
         let paths: Vec<String> =
             items.into_iter().map(|item| item.entry.path).collect();
         if paths.is_empty() {
-            self.deliverable_sizes.clear();
+            self.deliverable_statuses.clear();
             self.drawer_meta_task = None;
             return;
         }
         let job = cx.background_executor().spawn(async move {
-            let mut sizes =
+            let mut statuses =
                 std::collections::HashMap::with_capacity(paths.len());
             for path in &paths {
                 let key = crate::ports::canonical_path_key(path);
-                let size = crate::ports::resolve_safe_local_file(path)
-                    .and_then(|safe| {
-                        std::fs::symlink_metadata(&safe).ok().map(|m| (safe, m))
-                    })
-                    .filter(|(safe, meta)| {
-                        meta.is_file()
-                            && !crate::ports::is_link_or_unsafe_reparse(
-                                safe, meta,
-                            )
-                    })
-                    .map(|(_, meta)| meta.len());
-                sizes.insert(key, size);
+                statuses.insert(key, probe_file_index_status(path));
             }
-            sizes
+            statuses
         });
         self.drawer_meta_task = Some(cx.spawn(async move |weak, cx| {
-            let sizes = job.await;
+            let statuses = job.await;
             let _ = weak.update(cx, |panel, cx| {
                 if panel.drawer_meta_generation != generation {
                     return;
                 }
-                panel.deliverable_sizes = sizes;
+                panel.deliverable_statuses = statuses;
                 panel.drawer_meta_task = None;
                 cx.notify();
             });
@@ -819,8 +1086,15 @@ impl StudioPanel {
             evicted_failed_preview = true;
         }
         if deck_changed {
+            // Background eviction of a failed preview falls back silently
+            // without bumping `drawer_tab_epoch` / playing a tab slide.
             self.sync_active_drawer_tab_inner(false, cx);
             changed = false;
+        } else if matches!(
+            self.drawer_deck.active(),
+            DrawerTabId::FilePreview(_)
+        ) {
+            self.check_active_preview_freshness(cx);
         }
         if evicted_failed_preview {
             self.emit_notice(Some("verify.card.failed"), cx);

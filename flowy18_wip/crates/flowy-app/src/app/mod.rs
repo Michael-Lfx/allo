@@ -915,20 +915,32 @@ impl FlowyApp {
         }
     }
 
-    /// Reconciles `FlowyApp.section` when `StudioPanel` leaves
-    /// `StudioSurface::Board` (e.g. Board "Open chat" or "New task"), keeping
-    /// sidebar selection and Back/Forward history synchronized.
+    /// Reconciles `FlowyApp.section` when `StudioPanel` enters or leaves
+    /// `StudioSurface::Board` (e.g. Chat drawer "View full Progress Board" or
+    /// Board "Open chat" / "New task"), keeping sidebar selection and
+    /// Back/Forward history synchronized.
     pub(super) fn sync_section_from_studio(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        if self.section == Section::Board
-            && self.studio.read(cx).surface != StudioSurface::Board
-        {
+        let surface = self.studio.read(cx).surface;
+        if self.section == Section::Board && surface != StudioSurface::Board {
             self.nav_back.push(Section::Board);
             self.nav_forward.clear();
             self.section = Section::Studio;
             self.sync_studio_shell_nav(cx);
+            return true;
+        }
+        if self.section == Section::Studio && surface == StudioSurface::Board {
+            self.nav_back.push(Section::Studio);
+            self.nav_forward.clear();
+            self.section = Section::Board;
+            self.sync_studio_shell_nav(cx);
+            self.refresh_board_credits(
+                self.board_credits_dim,
+                runtime::cloud_sync::current_local_year_month(),
+                cx,
+            );
             return true;
         }
         false
@@ -1275,10 +1287,10 @@ impl Render for FlowyApp {
         }
         self.apply_pending_input_text(window, cx);
         let board_modal_scope = (self.screen == Screen::Main
-            && self.section == Section::Board)
-            .then(|| self.studio.read(cx).active_board_modal_scope())
-            .flatten()
-            .map(gpui::SharedString::from);
+            && matches!(self.section, Section::Board | Section::Studio))
+        .then(|| self.studio.read(cx).active_board_modal_scope())
+        .flatten()
+        .map(gpui::SharedString::from);
         let dialog_modal = self
             .active_dialog
             .scope()

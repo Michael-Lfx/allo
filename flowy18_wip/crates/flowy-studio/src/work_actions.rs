@@ -217,7 +217,7 @@ impl StudioPanel {
     }
 
     /// Resolves whichever session (or synthetic unassigned bucket) is currently
-    /// displaying the Trace tab across the Progress Board/Chat modal or Chat Right Drawer.
+    /// displaying the window-root Trace modal across Progress Board or Chat.
     #[must_use]
     pub(crate) fn active_trace_session_id(&self) -> Option<String> {
         if matches!(self.surface, StudioSurface::Board | StudioSurface::Chat)
@@ -227,14 +227,6 @@ impl StudioPanel {
             }) = &self.board_state.active_modal
         {
             return Some(session_id.clone());
-        }
-        if self.drawer_open
-            && matches!(
-                self.drawer_deck.active(),
-                crate::drawer::DrawerTabId::Trace
-            )
-        {
-            return self.agent.active_session_id();
         }
         None
     }
@@ -285,7 +277,6 @@ impl StudioPanel {
 
     /// Opens the window-root `BoardModal::AgentTrace` modal for `session_id`
     /// from Chat (right drawer) or Board surfaces and primes `cached_trace`.
-    #[cfg_attr(not(test), allow(dead_code))] // Wired by Chat Right Drawer in Wave 2.
     pub(crate) fn open_session_trace_modal(
         &mut self,
         session_id: String,
@@ -1221,6 +1212,7 @@ impl StudioPanel {
         self.reset_drawer();
         self.close_all_popovers();
         if self.surface != StudioSurface::Board {
+            self.board_state.close_modal();
             self.board_state.view_transition_epoch = 0;
         }
         self.surface = StudioSurface::Board;
@@ -1228,6 +1220,22 @@ impl StudioPanel {
         self.board_state.scroll_to_top();
         self.refresh_trace_cache();
         cx.notify();
+    }
+
+    /// Opens the Progress Board focused directly on the current conversation's
+    /// single-session view (the sole Progress Board jump entry from the drawer).
+    pub(crate) fn open_board_for_current_session(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let target_sid = self
+            .agent
+            .active_session_id()
+            .map(|id| self.agent.root_session_id(&id));
+        self.open_board(cx);
+        if let Some(sid) = target_sid {
+            self.enter_board_session(sid, cx);
+        }
     }
 
     /// Closes any active Board modal or transient override acknowledgement cleanly.

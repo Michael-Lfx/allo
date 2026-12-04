@@ -288,6 +288,23 @@ pub struct StudioPanel {
     pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
     pub(crate) drawer_expanded: bool,
+    /// Monotonic transition epoch incremented ONLY on genuine drawer tab changes
+    /// so background syncs never replay tab slide animations.
+    pub(crate) drawer_tab_epoch: u64,
+    /// Horizontal slide direction (`+1.0` rightward / new tab, `-1.0` leftward / close).
+    pub(crate) drawer_tab_dir: f32,
+    /// Monotonic spring key bumped when manual resize ends so width does not
+    /// spring back to a pre-drag value after releasing the handle.
+    pub(crate) drawer_width_spring_epoch: u64,
+    /// Whether the Hub Deliverables overflow section (`> 4` items) is expanded.
+    pub(crate) drawer_files_expanded: bool,
+    /// Whether the Hub Collaborative Works overflow section (`> 3` items) is expanded.
+    pub(crate) drawer_works_expanded: bool,
+    /// Live search filter input for the pinned Hub tab.
+    pub(crate) drawer_search: Entity<gpui_kit::base::input::InputState>,
+    _drawer_search_sub: gpui::Subscription,
+    /// Deferred clear flag applied on the next render pass when reset outside a `Window`.
+    drawer_search_pending_clear: bool,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
     pub(crate) home_sparkle_epoch: u64,
     pub(crate) home_greeting_epoch: u64,
@@ -341,16 +358,24 @@ pub struct StudioPanel {
     pub(crate) deliverables_view_scope: crate::drawer::DeliverablesViewScope,
     pub(crate) drawer_width: f32,
     pub(crate) drawer_resize: Option<flowy_ui::PanelResizeDrag>,
-    /// Background-probed local file sizes keyed by canonical path.
-    pub(crate) deliverable_sizes:
-        std::collections::HashMap<String, Option<u64>>,
+    /// Background-probed local file health (`Available` / `MissingOrMoved`) keyed by canonical path.
+    pub(crate) deliverable_statuses:
+        std::collections::HashMap<String, crate::drawer::FileIndexStatus>,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
     /// Per-session overrides flipping default expand state for step turn groups.
     pub(crate) step_turn_toggled:
         std::collections::HashMap<String, std::collections::HashSet<usize>>,
+    /// Most recently collapsed `(session_id, turn_ix)` kept mounted solely while
+    /// its collapse animation runs so collapsed historical turns stay O(1).
+    pub(crate) closing_step_turn: Option<(String, usize)>,
+    closing_step_turn_task: Option<Task<()>>,
     /// Expanded individual step detail cards inside the Steps tab.
     pub(crate) expanded_step_items: std::collections::HashSet<String>,
+    /// Most recently collapsed step `item_id` kept mounted solely while its
+    /// collapse animation runs so collapsed steps skip detail construction.
+    pub(crate) closing_step_item: Option<String>,
+    closing_step_item_task: Option<Task<()>>,
     pub(crate) drawer_step_copied: Option<(String, u64)>,
     drawer_step_copy_epoch: u64,
     drawer_step_copy_task: Option<Task<()>>,
@@ -451,6 +476,17 @@ impl StudioPanel {
             state.set_accessibility(prompt_a11y);
             state
         });
+        let drawer_search =
+            cx.new(|cx| gpui_kit::base::input::InputState::new(window, cx));
+        let drawer_search_sub = cx.subscribe(
+            &drawer_search,
+            |panel, _, event: &gpui_kit::base::input::InputEvent, cx| {
+                if matches!(event, gpui_kit::base::input::InputEvent::Change) {
+                    panel.drawer_search_pending_clear = false;
+                    cx.notify();
+                }
+            },
+        );
         let prompt_sub = cx.subscribe(
             &prompt,
             |panel, _, event: &gpui_kit::base::input::InputEvent, cx| {
@@ -767,6 +803,14 @@ impl StudioPanel {
             drawer_tab_scroll: gpui::ScrollHandle::new(),
             drawer_open: false,
             drawer_expanded: false,
+            drawer_tab_epoch: 0,
+            drawer_tab_dir: 1.0,
+            drawer_width_spring_epoch: 0,
+            drawer_files_expanded: false,
+            drawer_works_expanded: false,
+            drawer_search,
+            _drawer_search_sub: drawer_search_sub,
+            drawer_search_pending_clear: false,
             installed_skills: Vec::new(),
             home_sparkle_epoch: 0,
             home_greeting_epoch: 0,
@@ -804,11 +848,15 @@ impl StudioPanel {
                 crate::drawer::DeliverablesViewScope::Latest,
             drawer_width,
             drawer_resize: None,
-            deliverable_sizes: std::collections::HashMap::new(),
+            deliverable_statuses: std::collections::HashMap::new(),
             drawer_meta_generation: 0,
             drawer_meta_task: None,
             step_turn_toggled: std::collections::HashMap::new(),
+            closing_step_turn: None,
+            closing_step_turn_task: None,
             expanded_step_items: std::collections::HashSet::new(),
+            closing_step_item: None,
+            closing_step_item_task: None,
             drawer_step_copied: None,
             drawer_step_copy_epoch: 0,
             drawer_step_copy_task: None,
@@ -1535,6 +1583,7 @@ impl Render for StudioPanel {
             composer.sync_state(composer_state, cx);
         });
         self.apply_prompt_pending(window, cx);
+        self.apply_drawer_search_pending(window, cx);
         self.apply_pending_picked_files(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
         self.workspace(window, cx)

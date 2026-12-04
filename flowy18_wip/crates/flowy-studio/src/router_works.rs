@@ -528,7 +528,7 @@ impl StudioPanel {
             .collect()
     }
 
-    fn clean_public_task_title(
+    pub(crate) fn clean_public_task_title(
         &self,
         raw: &str,
         fallback_key: &'static str,

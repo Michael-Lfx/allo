@@ -2800,8 +2800,8 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
             Some(PreviewBody::Table { .. })
         ));
         assert!(
-            !panel.deliverable_sizes.is_empty(),
-            "background metadata probe populates cached sizes"
+            !panel.deliverable_statuses.is_empty(),
+            "background metadata probe populates cached file statuses"
         );
 
         // Fix in chat fills empty prompt, then preserves non-empty draft as quote.
@@ -4225,7 +4225,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     );
     assert_eq!(
         StudioPanel::session_inspector_badge_spec_key(
-            crate::drawer::workbench::InspectorBadgeInput {
+            crate::drawer::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
                 needs_attention: false,
@@ -4239,7 +4239,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     );
     assert_eq!(
         StudioPanel::session_inspector_badge_spec_key(
-            crate::drawer::workbench::InspectorBadgeInput {
+            crate::drawer::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
                 needs_attention: false,
@@ -4253,7 +4253,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     );
     assert_eq!(
         StudioPanel::session_inspector_badge_spec_key(
-            crate::drawer::workbench::InspectorBadgeInput {
+            crate::drawer::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
                 needs_attention: false,

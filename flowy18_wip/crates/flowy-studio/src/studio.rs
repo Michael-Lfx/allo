@@ -267,6 +267,8 @@ impl crate::panel::StudioPanel {
                         && (panel.workspace_width_px - next_w).abs() > 2.0;
                     if width_changed {
                         panel.workspace_width_px = next_w;
+                        panel.drawer_width_spring_epoch =
+                            panel.drawer_width_spring_epoch.wrapping_add(1);
                     }
                     let height_changed = next_h >= 120.0
                         && (panel.workspace_height_px - next_h).abs() > 2.0;

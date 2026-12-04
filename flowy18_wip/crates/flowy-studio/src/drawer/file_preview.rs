@@ -1,13 +1,13 @@
-//! Asynchronous inline rich preview inside the right-hand deliverables drawer.
+//! Asynchronous inline rich preview inside the right-hand workbench drawer.
 //!
-//! Reads and classifies files off the UI thread with strict size/path bounds:
-//! Markdown, CSV/TSV tables, JSON/code source, plain text, raster images up to
-//! 8 MiB, and lightweight PDF/PPTX document cards that hand full-screen multi-page
-//! viewing off to `FlowyApp::PreviewPanel`.
+//! Reads and classifies files off the UI thread with strict size/path bounds
+//! and `(modified, len)` metadata fingerprinting so returning to an open tab
+//! or receiving background updates reloads changed files without redundant IO.
 
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use flowy_ui as theme;
 use gpui::{
@@ -15,12 +15,17 @@ use gpui::{
     Window, div, img, prelude::*, px,
 };
 
+use crate::drawer::shell::effective_motion_policy;
 use crate::drawer::short_parent_path;
 use crate::panel::{StudioEvent, StudioPanel};
 
 pub const MAX_DRAWER_TEXT_BYTES: u64 = 1024 * 1024;
 pub const MAX_DRAWER_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DISPLAY_CHARS: usize = 32_768;
+
+/// Lightweight metadata fingerprint `(modified_time, byte_len)` used to detect
+/// on-disk modifications without re-reading file contents.
+pub type FileFingerprint = (Option<SystemTime>, u64);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PreviewMode {
@@ -121,8 +126,10 @@ pub struct PreviewState {
     pub file: Option<String>,
     pub mode: PreviewMode,
     pub body: Option<PreviewBody>,
+    pub fingerprint: Option<FileFingerprint>,
     pub generation: u64,
     pub task: Option<Task<()>>,
+    pub refresh_task: Option<Task<()>>,
     pub copied_generation: Option<u64>,
     pub copy_task: Option<Task<()>>,
 }
@@ -133,7 +140,9 @@ impl PreviewState {
         self.file = None;
         self.mode = PreviewMode::Rendered;
         self.body = None;
+        self.fingerprint = None;
         self.task = None;
+        self.refresh_task = None;
         self.copied_generation = None;
         self.copy_task = None;
     }
@@ -170,6 +179,19 @@ pub fn extension_supports_fullscreen(path: &str) -> bool {
         ext.as_str(),
         "pdf" | "pptx" | "png" | "jpg" | "jpeg" | "webp"
     ) || crate::library::is_text_preview_ext(&ext)
+}
+
+/// Safely probes `(modified, len)` for a local regular file in one
+/// `symlink_metadata` pass (returns `None` when missing, moved, or unsafe link).
+#[must_use]
+pub fn probe_file_fingerprint(path: &str) -> Option<FileFingerprint> {
+    let safe = crate::ports::resolve_safe_local_file(path)?;
+    let meta = std::fs::symlink_metadata(&safe).ok()?;
+    if !meta.is_file() || crate::ports::is_link_or_unsafe_reparse(&safe, &meta)
+    {
+        return None;
+    }
+    Some((meta.modified().ok(), meta.len()))
 }
 
 fn is_code_ext(ext: &str) -> bool {
@@ -226,19 +248,25 @@ fn read_bounded_bytes(
     Ok(bytes)
 }
 
-pub fn load_file_preview(path: &str) -> PreviewBody {
+/// Loads and classifies a safe local file alongside its `(modified, len)`
+/// metadata fingerprint in a single open pass.
+#[must_use]
+pub fn load_file_preview_with_fingerprint(
+    path: &str,
+) -> (PreviewBody, Option<FileFingerprint>) {
     let Ok((safe_path, file, meta)) =
         crate::ports::open_safe_local_regular_file(Path::new(path))
     else {
-        return PreviewBody::Notice("chat.preview_missing");
+        return (PreviewBody::Notice("chat.preview_missing"), None);
     };
 
+    let fingerprint = Some((meta.modified().ok(), meta.len()));
     let extension = safe_path
         .extension()
         .and_then(|ext| ext.to_str())
         .map_or_else(String::new, str::to_ascii_lowercase);
 
-    match extension.as_str() {
+    let body = match extension.as_str() {
         "png" | "jpg" | "jpeg" | "webp" => {
             let bytes = match read_bounded_bytes(
                 file,
@@ -246,7 +274,9 @@ pub fn load_file_preview(path: &str) -> PreviewBody {
                 MAX_DRAWER_IMAGE_BYTES,
             ) {
                 Ok(bytes) => bytes,
-                Err(notice) => return PreviewBody::Notice(notice),
+                Err(notice) => {
+                    return (PreviewBody::Notice(notice), fingerprint);
+                }
             };
             let byte_len = bytes.len() as u64;
             let format = match extension.as_str() {
@@ -275,10 +305,15 @@ pub fn load_file_preview(path: &str) -> PreviewBody {
                 MAX_DRAWER_TEXT_BYTES,
             ) {
                 Ok(bytes) => bytes,
-                Err(notice) => return PreviewBody::Notice(notice),
+                Err(notice) => {
+                    return (PreviewBody::Notice(notice), fingerprint);
+                }
             };
             if bytes.contains(&0) {
-                return PreviewBody::Notice("chat.preview_binary");
+                return (
+                    PreviewBody::Notice("chat.preview_binary"),
+                    fingerprint,
+                );
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
             match extension.as_str() {
@@ -315,7 +350,14 @@ pub fn load_file_preview(path: &str) -> PreviewBody {
                 _ => PreviewBody::PlainText(text),
             }
         }
-    }
+    };
+    (body, fingerprint)
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn load_file_preview(path: &str) -> PreviewBody {
+    load_file_preview_with_fingerprint(path).0
 }
 
 fn copyable_text(body: &PreviewBody, mode: PreviewMode) -> Option<&str> {
@@ -362,33 +404,38 @@ impl StudioPanel {
             cx,
         );
 
-        let mode_button = supports_mode_toggle(body).then(|| {
-            let next_label = if mode == PreviewMode::Rendered {
-                self.t("drawer.mode_source")
-            } else {
-                self.t("drawer.mode_rendered")
-            };
-            let icon = if mode == PreviewMode::Rendered {
-                theme::icons::file_text().size(px(14.))
-            } else {
-                theme::icons::eye().size(px(14.))
-            };
-            self.icon_tooltip_button(
-                "preview-mode-toggle",
-                "preview-mode-toggle-tip",
-                next_label,
-                icon,
-                if mode == PreviewMode::Source {
-                    theme::ControlVariant::Secondary
-                } else {
-                    theme::ControlVariant::Ghost
-                },
-                |panel, _, cx| {
-                    panel.toggle_preview_state_mode(cx);
-                },
-                window,
-                cx,
-            )
+        let mode_segment = supports_mode_toggle(body).then(|| {
+            theme::SegmentedControl::new("preview-mode-seg", &self.theme)
+                .option(
+                    theme::SegmentedOption::new(
+                        "preview-mode-rendered",
+                        self.t("drawer.mode_rendered"),
+                    )
+                    .selected(mode == PreviewMode::Rendered)
+                    .on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.set_preview_state_mode(
+                                PreviewMode::Rendered,
+                                cx,
+                            );
+                        },
+                    )),
+                )
+                .option(
+                    theme::SegmentedOption::new(
+                        "preview-mode-source",
+                        self.t("drawer.mode_source"),
+                    )
+                    .selected(mode == PreviewMode::Source)
+                    .on_click(cx.listener(
+                        |panel, _, _, cx| {
+                            panel.set_preview_state_mode(
+                                PreviewMode::Source,
+                                cx,
+                            );
+                        },
+                    )),
+                )
         });
 
         let copy_button = copyable_text(body, mode).map(|text| {
@@ -440,22 +487,25 @@ impl StudioPanel {
             cx,
         );
 
+        let is_missing =
+            matches!(body, PreviewBody::Notice("chat.preview_missing"));
         let open_path = path.to_owned();
-        let open_button = flowy_agent::can_open_with_default_app(&open_path)
-            .then(|| {
-                self.icon_tooltip_button(
-                    "preview-open-external",
-                    "preview-open-external-tip",
-                    self.t("deliverables.open_external"),
-                    theme::icons::external_link().size(px(14.)),
-                    theme::ControlVariant::Ghost,
-                    move |panel, _, cx| {
-                        panel.open_file_externally(&open_path, cx);
-                    },
-                    window,
-                    cx,
-                )
-            });
+        let open_button = (!is_missing
+            && flowy_agent::can_open_with_default_app(&open_path))
+        .then(|| {
+            self.icon_tooltip_button(
+                "preview-open-external",
+                "preview-open-external-tip",
+                self.t("deliverables.open_external"),
+                theme::icons::external_link().size(px(14.)),
+                theme::ControlVariant::Ghost,
+                move |panel, _, cx| {
+                    panel.open_file_externally(&open_path, cx);
+                },
+                window,
+                cx,
+            )
+        });
 
         let fullscreen_path = path.to_owned();
         let fullscreen_button =
@@ -531,7 +581,6 @@ impl StudioPanel {
                             .flex()
                             .items_center()
                             .gap(px(2.))
-                            .children(mode_button)
                             .children(copy_button)
                             .child(quote_button)
                             .child(reveal_button)
@@ -539,6 +588,17 @@ impl StudioPanel {
                             .children(fullscreen_button),
                     ),
             )
+            .when_some(mode_segment, |col, seg| {
+                col.child(
+                    div()
+                        .w_full()
+                        .px(self.theme.space(12.))
+                        .pb(self.theme.space(8.))
+                        .flex()
+                        .items_center()
+                        .child(seg),
+                )
+            })
             .child(theme::h_divider(&self.theme))
             .child(rendered_body)
             .into_any_element()
@@ -551,6 +611,7 @@ impl StudioPanel {
         mode: PreviewMode,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         match body {
             PreviewBody::Loading => div()
                 .w_full()
@@ -563,7 +624,8 @@ impl StudioPanel {
                 .child(
                     theme::icons::loader_circle()
                         .size(px(14.))
-                        .text_color(self.theme.muted()),
+                        .text_color(self.theme.muted())
+                        .spinning(policy),
                 )
                 .child(crate::selectable::label(
                     self.t("library.preview.loading"),
@@ -734,7 +796,7 @@ impl StudioPanel {
                                     .text_xs()
                                     .text_color(self.theme.muted())
                                     .child(crate::selectable::label(format!(
-                                        "{} · {}",
+                                        "{} | {}",
                                         ext.to_ascii_uppercase(),
                                         format_file_size(*bytes)
                                     ))),
@@ -824,7 +886,7 @@ impl StudioPanel {
                                                                 *bytes,
                                                             ),
                                                             format!(
-                                                                "{} · {}",
+                                                                "{} | {}",
                                                                 kind.badge_label(
                                                                 ),
                                                                 format_file_size(
@@ -920,7 +982,7 @@ impl StudioPanel {
             (Some(lang), Some(lines)) => {
                 let line_label = self
                     .tf("drawer.code_lines", &[("count", &lines.to_string())]);
-                Some(format!("{} · {line_label}", lang.to_ascii_uppercase()))
+                Some(format!("{} | {line_label}", lang.to_ascii_uppercase()))
             }
             (Some(lang), None) => Some(lang.to_ascii_uppercase()),
             _ => None,
@@ -986,92 +1048,5 @@ impl StudioPanel {
             .text_color(self.theme.muted())
             .child(crate::selectable::label(self.t("drawer.preview_truncated")))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        DocumentKind, MAX_DRAWER_TEXT_BYTES, PreviewBody, load_file_preview,
-    };
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "flowy-drawer-preview-{}-{name}",
-            std::process::id()
-        ))
-    }
-
-    #[test]
-    fn missing_and_binary_and_oversized_files_report_expected_notices() {
-        assert!(matches!(
-            load_file_preview("flowy-definitely-absent-98765.txt"),
-            PreviewBody::Notice("chat.preview_missing")
-        ));
-
-        let bin_path = scratch("binary.dat");
-        std::fs::write(&bin_path, [0u8, 1, 2, 3]).unwrap();
-        assert!(matches!(
-            load_file_preview(bin_path.to_str().unwrap()),
-            PreviewBody::Notice("chat.preview_binary")
-        ));
-        let _ = std::fs::remove_file(bin_path);
-
-        let big_path = scratch("big.txt");
-        let data = vec![b'a'; (MAX_DRAWER_TEXT_BYTES + 1) as usize];
-        std::fs::write(&big_path, data).unwrap();
-        assert!(matches!(
-            load_file_preview(big_path.to_str().unwrap()),
-            PreviewBody::Notice("chat.preview_too_large")
-        ));
-        let _ = std::fs::remove_file(big_path);
-    }
-
-    #[test]
-    fn rich_formats_classify_markdown_csv_json_text_and_pdf() {
-        let md_path = scratch("report.md");
-        std::fs::write(&md_path, "# Title\n- item").unwrap();
-        assert!(matches!(
-            load_file_preview(md_path.to_str().unwrap()),
-            PreviewBody::Markdown(ref s) if s.contains("# Title")
-        ));
-        let _ = std::fs::remove_file(md_path);
-
-        let csv_path = scratch("metrics.csv");
-        std::fs::write(&csv_path, "name,score\nalpha,99\n").unwrap();
-        match load_file_preview(csv_path.to_str().unwrap()) {
-            PreviewBody::Table { headers, rows, .. } => {
-                assert_eq!(headers, vec!["name", "score"]);
-                assert_eq!(rows, vec![vec!["alpha", "99"]]);
-            }
-            _ => panic!("expected csv table"),
-        }
-        let _ = std::fs::remove_file(csv_path);
-
-        let json_path = scratch("config.json");
-        std::fs::write(&json_path, r#"{"a":1,"b":"ok"}"#).unwrap();
-        match load_file_preview(json_path.to_str().unwrap()) {
-            PreviewBody::Code {
-                language,
-                formatted,
-                ..
-            } => {
-                assert_eq!(language, "json");
-                assert!(formatted.contains("  \"a\": 1"));
-            }
-            _ => panic!("expected code"),
-        }
-        let _ = std::fs::remove_file(json_path);
-
-        let pdf_path = scratch("deck.pdf");
-        std::fs::write(&pdf_path, b"%PDF-1.4\n1 0 obj\n").unwrap();
-        assert!(matches!(
-            load_file_preview(pdf_path.to_str().unwrap()),
-            PreviewBody::DocumentCard {
-                kind: DocumentKind::Pdf,
-                ..
-            }
-        ));
-        let _ = std::fs::remove_file(pdf_path);
     }
 }

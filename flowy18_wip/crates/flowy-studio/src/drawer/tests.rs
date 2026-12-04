@@ -1,0 +1,2100 @@
+//! Consolidated unit and GPUI visual tests for the right-hand workbench drawer.
+
+use std::path::PathBuf;
+
+use flowy_agent::{
+    ChatLine, FileChangeKind, FileEntry, TurnStatus, VerificationIssue,
+};
+use gpui::prelude::*;
+
+use crate::drawer::hub_view::{
+    can_open_deliverable_externally, deliverable_matches_query,
+    work_matches_query,
+};
+use crate::drawer::shell::MIN_CHAT_W;
+use crate::drawer::{
+    DRAWER_EXPANDED_MAX_W, DocumentKind, DrawerTabDeck, DrawerTabId,
+    FileIndexStatus, InspectedWork, MAX_DRAWER_TEXT_BYTES, PreviewBody,
+    StepKind, collect_step_turns, compute_drawer_width,
+    compute_drawer_width_expanded, load_file_preview, probe_file_index_status,
+};
+use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
+
+fn scratch(prefix: &str, name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "flowy-drawer-{prefix}-{}-{name}",
+        std::process::id()
+    ))
+}
+
+struct DockAndStudioHarness {
+    dock_visible: bool,
+    panel: gpui::Entity<StudioPanel>,
+}
+
+impl gpui::Render for DockAndStudioHarness {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .when(self.dock_visible, |row| {
+                row.child(
+                    gpui::div()
+                        .w(gpui::px(flowy_ui::DOCK_WIDTH))
+                        .h_full()
+                        .flex_none(),
+                )
+            })
+            .child(self.panel.clone())
+    }
+}
+
+fn build_harness<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    tag: &str,
+    dock_visible: bool,
+) -> (
+    gpui::Entity<StudioPanel>,
+    PathBuf,
+    &'a mut gpui::VisualTestContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-deliverables-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let store_root = root.clone();
+    let (harness, cx) = cx.add_window_view(move |window, cx| {
+        let ui = flowy_ui::UiContext::new(
+            flowy_ui::ThemeOptions::default(),
+            false,
+            cx,
+        );
+        let panel = cx.new(|cx| {
+            StudioPanel::new(
+                crate::panel::StudioConfig {
+                    product: "Flowy",
+                    i18n: flowy_i18n::I18n::embedded("Flowy"),
+                    model: flowy_agent::Model::Lite,
+                    plan: flowy_agent::Plan::Free,
+                    model_info_version: String::new(),
+                    model_info_open: false,
+                    store_root,
+                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                    llm: flowy_agent::LlmConfig {
+                        api_key: None,
+                        ..flowy_agent::LlmConfig::default()
+                    },
+                },
+                ui,
+                window,
+                cx,
+            )
+        });
+        DockAndStudioHarness {
+            dock_visible,
+            panel,
+        }
+    });
+    let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
+    (panel, root, cx)
+}
+
+fn draw_settled(cx: &mut gpui::VisualTestContext) {
+    for step in 0..24 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(48));
+        cx.run_until_parked();
+        let callbacks = cx.update(|window, cx| {
+            let pending = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            pending
+        });
+        if step >= 4 && callbacks == 0 {
+            break;
+        }
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+// --- Tab Deck State Machine Tests ---
+
+#[test]
+fn closing_pinned_deliverables_is_noop() {
+    let mut deck = DrawerTabDeck::new();
+    assert!(deck.is_pinned(&DrawerTabId::Deliverables));
+    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+
+    assert!(!deck.close(&DrawerTabId::Deliverables));
+    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+
+    deck.open_or_focus(DrawerTabId::Steps);
+    assert!(!deck.is_pinned(&DrawerTabId::Steps));
+    assert!(!deck.close(&DrawerTabId::Deliverables));
+    assert_eq!(
+        deck.tabs(),
+        &[DrawerTabId::Deliverables, DrawerTabId::Steps]
+    );
+    assert_eq!(deck.active(), &DrawerTabId::Steps);
+}
+
+#[test]
+fn closing_last_dynamic_tab_falls_back_to_nearest_left_and_deliverables() {
+    let mut deck = DrawerTabDeck::new();
+    let file = DrawerTabId::FilePreview(PathBuf::from("report.md"));
+    let work = DrawerTabId::WorkInspector("work-1".into());
+    deck.open_or_focus(DrawerTabId::Steps);
+    deck.open_or_focus(file.clone());
+    deck.open_or_focus(work.clone());
+    assert_eq!(deck.active(), &work);
+
+    // Closing active rightmost tab falls back to nearest left (`file`).
+    assert!(deck.close(&work));
+    assert_eq!(deck.active(), &file);
+
+    // Closing non-active left tab keeps active (`file`) focused.
+    assert!(deck.close(&DrawerTabId::Steps));
+    assert_eq!(deck.active(), &file);
+
+    // Closing last dynamic tab falls back to pinned `Deliverables`.
+    assert!(deck.close(&file));
+    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+}
+
+#[test]
+fn duplicate_open_or_focus_deduplicates_and_focuses_existing_tab() {
+    let mut deck = DrawerTabDeck::new();
+    let file = DrawerTabId::FilePreview(PathBuf::from("notes.md"));
+    let work = DrawerTabId::WorkInspector("w-1".into());
+    deck.open_or_focus(DrawerTabId::Steps);
+    deck.open_or_focus(file.clone());
+    deck.open_or_focus(work.clone());
+    assert_eq!(deck.tabs().len(), 4);
+    assert_eq!(deck.active(), &work);
+
+    deck.open_or_focus(file.clone());
+    assert_eq!(deck.tabs().len(), 4);
+    assert_eq!(deck.active(), &file);
+
+    deck.open_or_focus(DrawerTabId::Deliverables);
+    assert_eq!(deck.tabs().len(), 4);
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+}
+
+#[test]
+fn on_session_changed_prunes_dynamic_tabs_and_resets_to_deliverables() {
+    let mut deck = DrawerTabDeck::new();
+    deck.open_or_focus(DrawerTabId::Steps);
+    deck.open_or_focus(DrawerTabId::FilePreview(PathBuf::from("a.csv")));
+    deck.open_or_focus(DrawerTabId::WorkInspector("w-42".into()));
+    assert_eq!(deck.tabs().len(), 4);
+
+    deck.on_session_changed();
+    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+}
+
+#[test]
+fn narrow_280px_compacts_pinned_tab_only_when_dynamic_tabs_open() {
+    let mut deck = DrawerTabDeck::new();
+    assert!(!deck.should_compact_pinned(280.0));
+
+    deck.open_or_focus(DrawerTabId::Steps);
+    assert!(deck.should_compact_pinned(280.0));
+    assert!(deck.should_compact_pinned(320.0));
+    assert!(!deck.should_compact_pinned(360.0));
+    assert!(!deck.should_compact_pinned(0.0));
+    assert!(!deck.should_compact_pinned(f32::NAN));
+}
+
+#[test]
+fn set_active_rejects_unopened_tab_and_switches_open_tabs() {
+    let mut deck = DrawerTabDeck::new();
+    assert!(!deck.set_active(&DrawerTabId::Steps));
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+
+    deck.open_or_focus(DrawerTabId::Steps);
+    assert!(deck.set_active(&DrawerTabId::Deliverables));
+    assert_eq!(deck.active(), &DrawerTabId::Deliverables);
+    assert!(deck.set_active(&DrawerTabId::Steps));
+    assert_eq!(deck.active(), &DrawerTabId::Steps);
+}
+
+// --- Wave 2 Regression Test 1: Single-Slot WorkInspector Reuse ---
+
+#[gpui::test]
+fn single_slot_work_inspector_reuses_slot_across_three_sub_works(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut deck = DrawerTabDeck::new();
+    deck.open_or_focus(DrawerTabId::Steps);
+    deck.open_or_focus(DrawerTabId::WorkInspector("w-1".into()));
+    assert_eq!(deck.tabs().len(), 3);
+    assert_eq!(deck.active(), &DrawerTabId::WorkInspector("w-1".into()));
+
+    deck.open_or_focus(DrawerTabId::WorkInspector("w-2".into()));
+    assert_eq!(
+        deck.tabs().len(),
+        3,
+        "opening a second WorkInspector must reuse the single slot in-place"
+    );
+    assert_eq!(deck.active(), &DrawerTabId::WorkInspector("w-2".into()));
+
+    deck.open_or_focus(DrawerTabId::WorkInspector("w-3".into()));
+    assert_eq!(deck.tabs().len(), 3);
+    assert_eq!(
+        deck.tabs(),
+        &[
+            DrawerTabId::Deliverables,
+            DrawerTabId::Steps,
+            DrawerTabId::WorkInspector("w-3".into()),
+        ]
+    );
+
+    let (panel, root, cx) = build_harness(cx, "single-slot-inspector", true);
+    panel.update(cx, |panel, cx| {
+        for (id, title) in [
+            ("sub-1", "Research Data"),
+            ("sub-2", "Draft Slides"),
+            ("sub-3", "Verify Numbers"),
+        ] {
+            panel.open_work_inspector(
+                InspectedWork::Session {
+                    id: id.into(),
+                    title: title.into(),
+                },
+                cx,
+            );
+        }
+        assert_eq!(
+            panel.drawer_deck.tabs(),
+            &[
+                DrawerTabId::Deliverables,
+                DrawerTabId::WorkInspector("sub-3".into()),
+            ],
+            "StudioPanel must keep exactly one WorkInspector slot after 3 sub-Works"
+        );
+        assert_eq!(
+            panel.inspected_work,
+            Some(InspectedWork::Session {
+                id: "sub-3".into(),
+                title: "Verify Numbers".into(),
+            })
+        );
+        panel.close_drawer_tab(
+            &DrawerTabId::WorkInspector("sub-3".into()),
+            cx,
+        );
+        assert_eq!(panel.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
+        assert!(panel.inspected_work.is_none());
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- File Preview Unit Tests ---
+
+#[test]
+fn missing_and_binary_and_oversized_files_report_expected_notices() {
+    assert!(matches!(
+        load_file_preview("flowy-definitely-absent-98765.txt"),
+        PreviewBody::Notice("chat.preview_missing")
+    ));
+
+    let bin_path = scratch("preview", "binary.dat");
+    std::fs::write(&bin_path, [0u8, 1, 2, 3]).unwrap();
+    assert!(matches!(
+        load_file_preview(bin_path.to_str().unwrap()),
+        PreviewBody::Notice("chat.preview_binary")
+    ));
+    let _ = std::fs::remove_file(bin_path);
+
+    let big_path = scratch("preview", "big.txt");
+    let data = vec![b'a'; (MAX_DRAWER_TEXT_BYTES + 1) as usize];
+    std::fs::write(&big_path, data).unwrap();
+    assert!(matches!(
+        load_file_preview(big_path.to_str().unwrap()),
+        PreviewBody::Notice("chat.preview_too_large")
+    ));
+    let _ = std::fs::remove_file(big_path);
+}
+
+#[test]
+fn rich_formats_classify_markdown_csv_json_text_and_pdf() {
+    let md_path = scratch("preview", "report.md");
+    std::fs::write(&md_path, "# Title\n- item").unwrap();
+    assert!(matches!(
+        load_file_preview(md_path.to_str().unwrap()),
+        PreviewBody::Markdown(ref s) if s.contains("# Title")
+    ));
+    let _ = std::fs::remove_file(md_path);
+
+    let csv_path = scratch("preview", "metrics.csv");
+    std::fs::write(&csv_path, "name,score\nalpha,99\n").unwrap();
+    match load_file_preview(csv_path.to_str().unwrap()) {
+        PreviewBody::Table { headers, rows, .. } => {
+            assert_eq!(headers, vec!["name", "score"]);
+            assert_eq!(rows, vec![vec!["alpha", "99"]]);
+        }
+        _ => panic!("expected csv table"),
+    }
+    let _ = std::fs::remove_file(csv_path);
+
+    let json_path = scratch("preview", "config.json");
+    std::fs::write(&json_path, r#"{"a":1,"b":"ok"}"#).unwrap();
+    match load_file_preview(json_path.to_str().unwrap()) {
+        PreviewBody::Code {
+            language,
+            formatted,
+            ..
+        } => {
+            assert_eq!(language, "json");
+            assert!(formatted.contains("  \"a\": 1"));
+        }
+        _ => panic!("expected code"),
+    }
+    let _ = std::fs::remove_file(json_path);
+
+    let pdf_path = scratch("preview", "deck.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n1 0 obj\n").unwrap();
+    assert!(matches!(
+        load_file_preview(pdf_path.to_str().unwrap()),
+        PreviewBody::DocumentCard {
+            kind: DocumentKind::Pdf,
+            ..
+        }
+    ));
+    let _ = std::fs::remove_file(pdf_path);
+}
+
+// --- Execution Steps Unit Tests ---
+
+#[test]
+fn collect_step_turns_groups_by_user_pairs_tools_and_flags_errors() {
+    let lines = vec![
+        ChatLine::User {
+            text: "Build release table".into(),
+        },
+        ChatLine::Reasoning {
+            text: "Inspect input files".into(),
+            duration_secs: 2,
+            live: false,
+        },
+        ChatLine::ToolCall {
+            name: "read_file".into(),
+            target: "/tmp/in.csv".into(),
+            call_id: "c1".into(),
+            running: true,
+        },
+        ChatLine::ToolResult {
+            text: "rows: 10".into(),
+            is_error: false,
+        },
+        ChatLine::FileChanges {
+            files: vec![FileEntry {
+                path: "/tmp/out.csv".into(),
+                change: FileChangeKind::Add,
+                added: 12,
+                removed: 0,
+                binary: false,
+            }],
+        },
+        ChatLine::User {
+            text: "Verify output".into(),
+        },
+        ChatLine::Verification {
+            report_id: "rep-2".into(),
+            artifact_path: "/tmp/out.csv".into(),
+            artifact_hash: "abc".into(),
+            ok: false,
+            issues: vec![VerificationIssue {
+                code: "missing_total".into(),
+                field: "total".into(),
+            }],
+            semantic_hint: None,
+            override_used: false,
+            provenance_warnings: Vec::new(),
+            source_session_id: None,
+        },
+    ];
+
+    let turns = collect_step_turns(&lines, &TurnStatus::Completed);
+    assert_eq!(turns.len(), 2);
+    assert!(!turns[0].has_error);
+    assert_eq!(turns[0].file_count, 1);
+    assert_eq!(turns[0].steps.len(), 3);
+    assert!(matches!(
+        &turns[0].steps[1].kind,
+        StepKind::ToolCall {
+            running: false,
+            result: Some((false, out)),
+            ..
+        } if out == "rows: 10"
+    ));
+    assert!(turns[1].has_error);
+    assert_eq!(turns[1].turn_number, 2);
+    assert!(matches!(
+        &turns[1].steps[0].kind,
+        StepKind::Verification { ok: false, .. }
+    ));
+}
+
+// --- Shell Width & External Open Unit Tests ---
+
+#[test]
+fn drawer_width_clamps_responsively_across_viewports_and_dock() {
+    // 1280px window with 248px dock -> workspace_w = 1032px, available = 612px
+    assert_eq!(compute_drawer_width(1032.0, 360.0), 360.0);
+    assert_eq!(compute_drawer_width(1032.0, 620.0), 612.0);
+
+    // 960px window with 248px dock -> workspace_w = 712px, available = 292px
+    assert_eq!(compute_drawer_width(712.0, 620.0), 292.0);
+
+    // 900px window with 248px dock -> workspace_w = 652px, available clamps to 280px
+    assert_eq!(compute_drawer_width(652.0, 620.0), 280.0);
+
+    // 960px window with dock hidden -> workspace_w = 960px, available = 540px
+    assert_eq!(compute_drawer_width(960.0, 550.0), 540.0);
+
+    // Unmeasured fallback (`0.0`) uses default drawer width
+    assert_eq!(
+        compute_drawer_width(0.0, 620.0),
+        crate::drawer::DRAWER_DEFAULT_W
+    );
+}
+
+#[test]
+fn external_open_gate_blocks_executables_and_missing_files() {
+    let safe = scratch("ext", "report.pdf");
+    let script = scratch("ext", "payload.ps1");
+    std::fs::write(&safe, b"%PDF-1.4").expect("write safe");
+    std::fs::write(&script, b"Write-Host boom").expect("write script");
+
+    assert!(StudioPanel::can_open_file_externally(
+        safe.to_str().expect("utf8")
+    ));
+    assert!(!StudioPanel::can_open_file_externally(
+        script.to_str().expect("utf8")
+    ));
+    assert!(!StudioPanel::can_open_file_externally(
+        "flowy-nonexistent-doc.pdf"
+    ));
+
+    let _ = std::fs::remove_file(safe);
+    let _ = std::fs::remove_file(script);
+}
+
+#[test]
+fn drawer_expand_restore_clamps_to_min_chat_width_including_900x640() {
+    // 900x640 with 248px dock -> workspace_w = 652px; expanded clamps to 280px
+    assert_eq!(
+        compute_drawer_width_expanded(652.0, 360.0, true),
+        crate::drawer::DRAWER_MIN_W
+    );
+    // 900x640 with dock hidden -> workspace_w = 900px; expanded = 480px so chat stays 420px
+    let expanded_900_nodock = compute_drawer_width_expanded(900.0, 360.0, true);
+    assert_eq!(expanded_900_nodock, 900.0 - MIN_CHAT_W);
+    assert_eq!(compute_drawer_width_expanded(900.0, 360.0, false), 360.0);
+
+    // 1280x720 with 248px dock -> workspace_w = 1032px; expanded = 612px, restored = 360px
+    let expanded_1280 = compute_drawer_width_expanded(1032.0, 360.0, true);
+    assert_eq!(expanded_1280, 1032.0 - MIN_CHAT_W);
+    assert_eq!(compute_drawer_width_expanded(1032.0, 360.0, false), 360.0);
+
+    // 1600x900 with 248px dock -> workspace_w = 1352px; caps at DRAWER_EXPANDED_MAX_W
+    let expanded_1600 = compute_drawer_width_expanded(1352.0, 360.0, true);
+    assert_eq!(expanded_1600, DRAWER_EXPANDED_MAX_W);
+    assert!(1352.0 - expanded_1600 >= MIN_CHAT_W);
+}
+
+// --- Migrated GPUI Visual & Interaction Tests ---
+
+#[gpui::test]
+fn deliverables_drawer_resizes_via_prepaint_bounds(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "resize", true);
+    panel.update(cx, |panel, cx| {
+        panel.drawer_open = true;
+        panel.shell_nav.dock_visible = true;
+        panel.drawer_width = 620.0;
+        cx.notify();
+    });
+
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+    let wide_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench bounds at 1280");
+    assert!(
+        (f32::from(wide_bounds.size.width) - 612.0).abs() < 2.0,
+        "expected drawer ~612px at 1280px with dock, got {:?}",
+        wide_bounds.size.width
+    );
+
+    let epoch_before_resize =
+        cx.read_entity(&panel, |panel, _| panel.drawer_width_spring_epoch);
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
+    let pending_after_resize = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    });
+    assert_ne!(
+        cx.read_entity(&panel, |panel, _| panel.drawer_width_spring_epoch),
+        epoch_before_resize,
+        "live OS window resize must bump drawer_width_spring_epoch to snap immediately"
+    );
+    assert_eq!(
+        pending_after_resize, 0,
+        "live OS window resize must snap drawer width without spring lag callbacks"
+    );
+    let narrow_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench bounds at 960");
+    assert!(
+        (f32::from(narrow_bounds.size.width) - 292.0).abs() < 2.0,
+        "expected clamped drawer ~292px immediately at 960px with dock, got {:?}",
+        narrow_bounds.size.width
+    );
+
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+    let restored_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench bounds restored to 1280");
+    assert!(
+        (f32::from(restored_bounds.size.width) - 612.0).abs() < 2.0,
+        "expected drawer to restore ~612px at 1280px with dock, got {:?}",
+        restored_bounds.size.width
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn narrow_900x640_drawer_opens_compact_on_frame_one_without_flash_or_inflation(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "narrow-900", true);
+    panel.update(cx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        panel.shell_nav.dock_visible = true;
+        panel.drawer_width = 620.0;
+        panel.drawer_open = false;
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some("narrow-900".to_owned()),
+                flowy_agent::ChatHistory {
+                    rows: vec![ChatLine::Assistant {
+                        text: format!(
+                            "```\n{}\n```",
+                            "wide_unbroken_token_".repeat(48)
+                        ),
+                    }],
+                    roles: vec![flowy_agent::ChatLineRole::PublicReply],
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+        });
+        cx.notify();
+    });
+
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(640.)));
+    draw_settled(cx);
+    let measured_before =
+        cx.read_entity(&panel, |panel, _| panel.workspace_width_px);
+    assert!(
+        (measured_before - 652.0).abs() < 2.0,
+        "persistent workspace PrepaintBounds must measure ~652px before drawer opens, got {measured_before}"
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.drawer_open = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let frame1_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench bounds on frame 1");
+    assert!(
+        (f32::from(frame1_bounds.size.width) - 280.0).abs() < 2.0,
+        "frame 1 at 900x640 must open at compact ~280px (no 520px flash), got {:?}",
+        frame1_bounds.size.width
+    );
+    draw_settled(cx);
+    let settled_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench settled bounds at 900x640");
+    assert!(
+        (f32::from(settled_bounds.size.width) - 280.0).abs() < 2.0,
+        "drawer width must remain stably ~280px without feedback inflation, got {:?}",
+        settled_bounds.size.width
+    );
+    assert!(
+        settled_bounds.right() <= gpui::px(901.0),
+        "settled drawer must stay inside 900px viewport: {settled_bounds:?}"
+    );
+    let measured_after =
+        cx.read_entity(&panel, |panel, _| panel.workspace_width_px);
+    assert!(
+        (measured_after - 652.0).abs() < 2.0,
+        "workspace width must not inflate past ~652px, got {measured_after}"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "coplanar-expand", true);
+    panel.update(cx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.drawer_width = 360.0;
+        cx.notify();
+    });
+
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+    let studio_bar = cx
+        .debug_bounds("studio-top-bar")
+        .expect("studio-top-bar bounds");
+    let drawer_bar = cx
+        .debug_bounds("drawer-top-bar")
+        .expect("drawer-top-bar bounds");
+    assert!(
+        (f32::from(studio_bar.origin.y) - f32::from(drawer_bar.origin.y)).abs()
+            < 1.0,
+        "studio-top-bar ({studio_bar:?}) and drawer-top-bar ({drawer_bar:?}) must be co-planar"
+    );
+    assert!(
+        (f32::from(studio_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT).abs()
+            < 1.0,
+        "studio-top-bar height must be 44px, got {:?}",
+        studio_bar.size.height
+    );
+    assert!(
+        (f32::from(drawer_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT).abs()
+            < 1.0,
+        "drawer-top-bar height must be 44px, got {:?}",
+        drawer_bar.size.height
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.toggle_drawer_expanded(cx);
+    });
+    draw_settled(cx);
+    let expanded_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("expanded drawer bounds at 1280");
+    assert!(
+        (f32::from(expanded_bounds.size.width) - 612.0).abs() < 2.0,
+        "expanded drawer at 1280px must reach ~612px, got {:?}",
+        expanded_bounds.size.width
+    );
+
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(640.)));
+    draw_settled(cx);
+    let clamped_900 = cx
+        .debug_bounds("drawer-workbench")
+        .expect("expanded drawer bounds at 900x640");
+    assert!(
+        (f32::from(clamped_900.size.width) - 280.0).abs() < 2.0,
+        "expanded drawer at 900x640 must clamp to ~280px, got {:?}",
+        clamped_900.size.width
+    );
+    assert!(
+        clamped_900.right() <= gpui::px(901.0),
+        "clamped expanded drawer must stay inside 900px viewport: {clamped_900:?}"
+    );
+
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    panel.update(cx, |panel, cx| {
+        panel.toggle_drawer_expanded(cx);
+    });
+    draw_settled(cx);
+    let restored = cx
+        .debug_bounds("drawer-workbench")
+        .expect("restored drawer bounds at 1280");
+    assert!(
+        (f32::from(restored.size.width) - 360.0).abs() < 2.0,
+        "restored drawer must return to preferred ~360px, got {:?}",
+        restored.size.width
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.open_drawer_tab(DrawerTabId::Steps, cx);
+        assert_eq!(panel.drawer_deck.active(), &DrawerTabId::Steps);
+
+        panel.open_work_inspector(
+            InspectedWork::Session {
+                id: "child-work-1".into(),
+                title: "Analyze Q3".into(),
+            },
+            cx,
+        );
+        assert_eq!(
+            panel.drawer_deck.active(),
+            &DrawerTabId::WorkInspector("child-work-1".into())
+        );
+        assert!(panel.inspected_work.is_some());
+
+        panel.close_drawer_tab(
+            &DrawerTabId::WorkInspector("child-work-1".into()),
+            cx,
+        );
+        assert_eq!(panel.drawer_deck.active(), &DrawerTabId::Steps);
+        assert!(panel.inspected_work.is_none());
+
+        panel.toggle_popover(ActivePopover::DrawerAddTab);
+        assert_eq!(panel.active_popup_scope(), Some("drawer-add-tab-menu"));
+        assert!(panel.dismiss_overlay("drawer-add-tab-menu", cx));
+        assert_eq!(panel.active_popup_scope(), None);
+
+        panel.reset_drawer();
+        assert_eq!(panel.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
+        assert!(!panel.drawer_expanded);
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn drawer_add_tab_trigger_anchors_to_plus_button_not_full_strip(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "add-tab-anchor", true);
+    panel.update(cx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.drawer_expanded = true;
+        panel.open_drawer_tab(DrawerTabId::Steps, cx);
+        panel.open_drawer_tab(
+            DrawerTabId::FilePreview(PathBuf::from("summary.md")),
+            cx,
+        );
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+
+    let drawer_bar = cx
+        .debug_bounds("drawer-top-bar")
+        .expect("drawer-top-bar bounds");
+    let trigger = panel
+        .read_with(cx, |panel, cx| {
+            panel
+                .ui
+                .overlays
+                .read(cx)
+                .anchor_bounds("drawer-add-tab-trigger")
+        })
+        .expect("drawer-add-tab-trigger anchor must be measured");
+    assert!(
+        f32::from(trigger.size.width) <= 36.0
+            && f32::from(trigger.size.width) >= 24.0,
+        "drawer-add-tab-trigger must wrap strictly the '+' icon button (<= 36px), got {:?}",
+        trigger.size.width
+    );
+    assert!(
+        trigger.left() > drawer_bar.left() + gpui::px(80.),
+        "drawer-add-tab-trigger must sit beside the '+' button, not at strip left edge: trigger={trigger:?} vs bar={drawer_bar:?}"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "preview-evict-fallback", true);
+    let work_dir = root.join("files");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let file_a = work_dir.join("alpha.md");
+    let file_b = work_dir.join("beta.md");
+    std::fs::write(&file_a, "# Alpha\nReady body.").unwrap();
+    std::fs::write(&file_b, "# Beta\nFailing body.").unwrap();
+    let a_str = file_a.to_string_lossy().into_owned();
+    let b_str = file_b.to_string_lossy().into_owned();
+
+    let entry_a = FileEntry {
+        path: a_str.clone(),
+        change: FileChangeKind::Add,
+        added: 2,
+        removed: 0,
+        binary: false,
+    };
+    let entry_b = FileEntry {
+        path: b_str.clone(),
+        change: FileChangeKind::Add,
+        added: 2,
+        removed: 0,
+        binary: false,
+    };
+    let verify_line = |id: &str, path: &str, ok: bool| ChatLine::Verification {
+        report_id: id.into(),
+        artifact_path: path.into(),
+        artifact_hash: format!("hash-{id}"),
+        ok,
+        issues: Vec::new(),
+        semantic_hint: None,
+        override_used: false,
+        provenance_warnings: Vec::new(),
+        source_session_id: None,
+    };
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.drawer_open = true;
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid),
+                flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
+                    rows: vec![
+                        ChatLine::FileChanges {
+                            files: vec![entry_a.clone(), entry_b.clone()],
+                        },
+                        verify_line("r-a", &a_str, true),
+                        verify_line("r-b", &b_str, true),
+                    ],
+                    streaming: None,
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+        });
+        panel.set_preview_file(Some(a_str.clone()), cx);
+        panel.set_preview_file(Some(b_str.clone()), cx);
+    });
+    cx.run_until_parked();
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.active_session_id().expect("active sid");
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid),
+                flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
+                    rows: vec![
+                        ChatLine::FileChanges {
+                            files: vec![entry_a.clone(), entry_b.clone()],
+                        },
+                        verify_line("r-a", &a_str, true),
+                        verify_line("r-b-fail", &b_str, false),
+                    ],
+                    streaming: None,
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+        });
+        let epoch_before_evict = panel.drawer_tab_epoch;
+        panel.sync_drawer_files(cx);
+        assert_eq!(
+            panel.drawer_tab_epoch, epoch_before_evict,
+            "background eviction of a failed preview tab must not trigger a tab slide animation"
+        );
+        assert_eq!(panel.notice, Some("verify.card.failed"));
+        assert_eq!(
+            panel.drawer_deck.active(),
+            &DrawerTabId::FilePreview(file_a.clone()),
+            "evicting active FilePreview(B) must fall back to FilePreview(A)"
+        );
+        assert_eq!(
+            panel.preview_state.file.as_deref(),
+            Some(a_str.as_str()),
+            "fallback FilePreview(A) must immediately start loading"
+        );
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            matches!(panel.preview_state.body, Some(PreviewBody::Markdown(_))),
+            "fallback FilePreview(A) must finish loading instead of stranding Loading: {:?}",
+            panel.preview_state.body
+        );
+    });
+
+    panel.update(cx, |panel, cx| {
+        panel.close_drawer_tab(&DrawerTabId::FilePreview(file_a.clone()), cx);
+        panel.open_work_inspector(
+            InspectedWork::Session {
+                id: "child-fallback-1".into(),
+                title: "Inspect Me".into(),
+            },
+            cx,
+        );
+        panel.set_preview_file(Some(a_str.clone()), cx);
+        assert!(panel.inspected_work.is_none());
+        panel.set_preview_file(None, cx);
+        assert_eq!(
+            panel.drawer_deck.active(),
+            &DrawerTabId::WorkInspector("child-fallback-1".into())
+        );
+        assert!(
+            panel.inspected_work.is_some(),
+            "set_preview_file(None) fallback to WorkInspector must restore inspected_work"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- Wave 2 Regression Test 2: Hub Live Search + Single Progress Board Entry ---
+
+#[gpui::test]
+fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
+    cx: &mut gpui::TestAppContext,
+) {
+    assert!(deliverable_matches_query(
+        "C:/work/Q3_Report.md",
+        "Markdown",
+        "q3"
+    ));
+    assert!(deliverable_matches_query(
+        "C:/work/Q3_Report.md",
+        "Markdown",
+        "markdown"
+    ));
+    assert!(!deliverable_matches_query(
+        "C:/work/Q3_Report.md",
+        "Markdown",
+        "invoice"
+    ));
+    assert!(work_matches_query("Analyze Sales CSV", "Running", "sales"));
+    assert!(!work_matches_query("Analyze Sales CSV", "Running", "legal"));
+
+    let (panel, root, cx) = build_harness(cx, "hub-search-board", true);
+    let work_dir = root.join("files");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let alpha = work_dir.join("alpha.md");
+    std::fs::write(&alpha, "# Alpha").unwrap();
+    let alpha_str = alpha.to_string_lossy().into_owned();
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid),
+                flowy_agent::ChatHistory {
+                    rows: vec![ChatLine::FileChanges {
+                        files: vec![FileEntry {
+                            path: alpha_str.clone(),
+                            change: FileChangeKind::Add,
+                            added: 1,
+                            removed: 0,
+                            binary: false,
+                        }],
+                    }],
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+        });
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // Hub mounts SearchField + THE SOLE Progress Board entry button.
+    assert!(
+        cx.debug_bounds("drawer-hub-search").is_some(),
+        "Hub must mount live SearchField"
+    );
+    assert!(
+        cx.debug_bounds("drawer-hub-open-board").is_some(),
+        "Hub must mount the sole Progress Board jump button"
+    );
+
+    // Typing a live search query hides Quick Launcher and filters items; reset clears it.
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.drawer_search.update(cx, |input, cx| {
+                input.set_value("alpha", window, cx);
+            });
+            cx.notify();
+        });
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.drawer_search_query(cx), "alpha");
+    });
+    assert!(
+        cx.debug_bounds("drawer-hub-open-board").is_none(),
+        "Quick Launcher hides cleanly while filtering search results"
+    );
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.clear_drawer_search(window, cx);
+        });
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.drawer_search_query(cx), "");
+    });
+    assert!(cx.debug_bounds("drawer-hub-open-board").is_some());
+
+    // Non-Hub tabs (`Steps`, `FilePreview`, `WorkInspector`) must NEVER render a duplicate Board button.
+    panel.update(cx, |panel, cx| {
+        panel.open_drawer_tab(DrawerTabId::Steps, cx);
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-hub-open-board").is_none());
+
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_file(Some(alpha_str.clone()), cx);
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-hub-open-board").is_none());
+
+    panel.update(cx, |panel, cx| {
+        panel.open_work_inspector(
+            InspectedWork::Session {
+                id: "w-single-board".into(),
+                title: "Sub Work".into(),
+            },
+            cx,
+        );
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-hub-open-board").is_none());
+
+    // Resetting drawer clears search cleanly (covers session change & sign-out).
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.drawer_search.update(cx, |input, cx| {
+                input.set_value("stale-query", window, cx);
+            });
+            panel.reset_drawer();
+            assert_eq!(panel.drawer_search_query(cx), "");
+        });
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.drawer_search.read(cx).value().as_ref(), "");
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- Wave 2 Regression Test 3: MissingOrMoved Hostile Deliverable Test ---
+
+#[gpui::test]
+fn missing_or_moved_deliverable_reports_missing_blocks_external_open_keeps_reveal(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "missing-deliverable", true);
+    let work_dir = root.join("files");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let pdf = work_dir.join("moved-report.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    let pdf_str = pdf.to_string_lossy().into_owned();
+
+    let available = probe_file_index_status(&pdf_str);
+    assert!(matches!(available, FileIndexStatus::Available { len: 9 }));
+    assert!(can_open_deliverable_externally(&pdf_str, Some(available)));
+
+    // Delete file to simulate external move/delete after agent delivery.
+    std::fs::remove_file(&pdf).unwrap();
+    let missing = probe_file_index_status(&pdf_str);
+    assert_eq!(missing, FileIndexStatus::MissingOrMoved);
+    assert!(!can_open_deliverable_externally(&pdf_str, Some(missing)));
+
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    cx.run_until_parked();
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid),
+                flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
+                    rows: vec![
+                        ChatLine::User {
+                            text: "Generate report".into(),
+                        },
+                        ChatLine::FileChanges {
+                            files: vec![FileEntry {
+                                path: pdf_str.clone(),
+                                change: FileChangeKind::Add,
+                                added: 1,
+                                removed: 0,
+                                binary: true,
+                            }],
+                        },
+                    ],
+                    streaming: None,
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+        });
+        panel.toggle_deliverables(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let key = crate::ports::canonical_path_key(&pdf_str);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.deliverable_statuses.get(&key).copied(),
+            Some(FileIndexStatus::MissingOrMoved),
+            "background metadata probe must classify deleted file as MissingOrMoved"
+        );
+    });
+    assert!(
+        cx.debug_bounds("deliverable-reveal-0").is_some(),
+        "MissingOrMoved deliverable must keep reveal-folder action"
+    );
+    assert!(
+        cx.debug_bounds("deliverable-external-0").is_none(),
+        "MissingOrMoved deliverable must disable external-open action"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- Wave 2 Regression Test 4: PreviewState Fingerprint Reload ---
+
+#[gpui::test]
+fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "preview-fingerprint", true);
+    let work_dir = root.join("files");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let doc = work_dir.join("live-notes.md");
+    std::fs::write(&doc, "# V1\nInitial content.").unwrap();
+    let doc_str = doc.to_string_lossy().into_owned();
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.set_preview_file(Some(doc_str.clone()), cx);
+    });
+    cx.run_until_parked();
+
+    let fp_v1 = panel.read_with(cx, |panel, _| {
+        assert!(matches!(
+            &panel.preview_state.body,
+            Some(PreviewBody::Markdown(text)) if text.contains("Initial content.")
+        ));
+        panel
+            .preview_state
+            .fingerprint
+            .expect("loaded preview must store (modified, len) fingerprint")
+    });
+    assert_eq!(fp_v1.1, 21);
+
+    // Edit file on disk (different length guarantees distinct fingerprint).
+    std::fs::write(&doc, "# V2\nUpdated content after agent edit.").unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+        panel.select_drawer_tab(&DrawerTabId::FilePreview(doc.clone()), cx);
+    });
+    cx.run_until_parked();
+
+    let fp_v2 = panel.read_with(cx, |panel, _| {
+        assert!(matches!(
+            &panel.preview_state.body,
+            Some(PreviewBody::Markdown(text))
+                if text.contains("Updated content after agent edit.")
+        ));
+        panel
+            .preview_state
+            .fingerprint
+            .expect("reloaded preview must update fingerprint")
+    });
+    assert_ne!(fp_v2.1, fp_v1.1);
+
+    // Edit again and verify `sync_drawer_files` reloads without bumping `drawer_tab_epoch`.
+    let epoch_before =
+        cx.read_entity(&panel, |panel, _| panel.drawer_tab_epoch);
+    std::fs::write(&doc, "# V3\nLive background refresh reloaded cleanly!")
+        .unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.sync_drawer_files(cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.drawer_tab_epoch, epoch_before);
+        assert!(matches!(
+            &panel.preview_state.body,
+            Some(PreviewBody::Markdown(text))
+                if text.contains("Live background refresh reloaded cleanly!")
+        ));
+    });
+
+    // Delete file on disk -> `sync_drawer_files` transitions to `chat.preview_missing`.
+    std::fs::remove_file(&doc).unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.sync_drawer_files(cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(matches!(
+            panel.preview_state.body,
+            Some(PreviewBody::Notice("chat.preview_missing"))
+        ));
+        assert!(panel.preview_state.fingerprint.is_none());
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- Wave 2 Regression Test 5: 2-Level Nested Collapsible Reveal ---
+
+struct StepsCollapsibleHarness {
+    panel: gpui::Entity<StudioPanel>,
+    session_id: String,
+    lines: Vec<ChatLine>,
+}
+
+impl gpui::Render for StepsCollapsibleHarness {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> impl gpui::IntoElement {
+        let body = self.panel.update(cx, |panel, cx| {
+            panel.structured_steps_view(
+                &self.session_id,
+                &self.lines,
+                false,
+                window,
+                cx,
+            )
+        });
+        gpui::div().size_full().child(body)
+    }
+}
+
+#[gpui::test]
+fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settled(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-deliverables-nested-collapsible-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let store_root = root.clone();
+    let sid = "nested-steps-session".to_owned();
+    let lines = vec![
+        ChatLine::User {
+            text: "First turn".into(),
+        },
+        ChatLine::ToolCall {
+            name: "list_dir".into(),
+            target: "/work".into(),
+            call_id: "c0".into(),
+            running: false,
+        },
+        ChatLine::ToolResult {
+            text: "first output".into(),
+            is_error: false,
+        },
+        ChatLine::User {
+            text: "Second turn".into(),
+        },
+        ChatLine::ToolCall {
+            name: "read_file".into(),
+            target: "/work/report.md".into(),
+            call_id: "c1".into(),
+            running: false,
+        },
+        ChatLine::ToolResult {
+            text: "detailed second-turn tool output payload".into(),
+            is_error: false,
+        },
+    ];
+    let sid_clone = sid.clone();
+    let (harness, cx) = cx.add_window_view(move |window, cx| {
+        let ui = flowy_ui::UiContext::new(
+            flowy_ui::ThemeOptions::default(),
+            false,
+            cx,
+        );
+        let panel = cx.new(|cx| {
+            StudioPanel::new(
+                crate::panel::StudioConfig {
+                    product: "Flowy",
+                    i18n: flowy_i18n::I18n::embedded("Flowy"),
+                    model: flowy_agent::Model::Lite,
+                    plan: flowy_agent::Plan::Free,
+                    model_info_version: String::new(),
+                    model_info_open: false,
+                    store_root,
+                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                    llm: flowy_agent::LlmConfig {
+                        api_key: None,
+                        ..flowy_agent::LlmConfig::default()
+                    },
+                },
+                ui,
+                window,
+                cx,
+            )
+        });
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        StepsCollapsibleHarness {
+            panel,
+            session_id: sid_clone,
+            lines,
+        }
+    });
+    let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
+    cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // Historical turn 0 starts collapsed & settled -> strictly O(1) lazy skip.
+    panel.read_with(cx, |panel, _| {
+        assert!(!panel.should_mount_step_turn_body(
+            &sid,
+            0,
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+        assert!(panel.should_mount_step_turn_body(
+            &sid,
+            1,
+            true,
+            flowy_ui::MotionPolicy::Full,
+        ));
+        assert!(!panel.should_mount_step_item_detail(
+            "t1-s0",
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+    });
+
+    // Latest turn (turn_ix = 1) starts expanded, nested tool item `t1-s0` starts collapsed.
+    assert!(
+        cx.debug_bounds("step-copy-t1-s0").is_none(),
+        "collapsed nested step detail must unmount its copy button completely"
+    );
+
+    // Expand nested tool step (level 2).
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_item("t1-s0".into(), cx);
+    });
+    draw_settled(cx);
+    assert!(
+        cx.debug_bounds("step-copy-t1-s0").is_some(),
+        "expanded nested step detail must mount its copy button"
+    );
+
+    // Collapse nested tool step (level 2) -> arms smooth collapse guard, unmounts
+    // when settled, and clears closing guard after settle so subsequent frames stay O(1).
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_item("t1-s0".into(), cx);
+        assert_eq!(panel.closing_step_item.as_deref(), Some("t1-s0"));
+        assert!(panel.should_mount_step_item_detail(
+            "t1-s0",
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+        assert!(!panel.should_mount_step_item_detail(
+            "t1-s0",
+            false,
+            flowy_ui::MotionPolicy::Reduced,
+        ));
+    });
+    draw_settled(cx);
+    assert!(
+        cx.debug_bounds("step-copy-t1-s0").is_none(),
+        "re-collapsed nested step must unmount its children when settled"
+    );
+    cx.executor().advance_clock(crate::motion::SLOW * 3);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.closing_step_item.is_none(),
+            "closing_step_item guard must auto-clear after collapse settles"
+        );
+        assert!(!panel.should_mount_step_item_detail(
+            "t1-s0",
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+    });
+
+    // Re-expand level 2, then collapse outer turn card (level 1) -> entire subtree unmounts.
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_item("t1-s0".into(), cx);
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("step-copy-t1-s0").is_some());
+
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_turn(&sid, 1, true, cx);
+        assert_eq!(panel.closing_step_turn, Some((sid.clone(), 1)));
+        assert!(panel.should_mount_step_turn_body(
+            &sid,
+            1,
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+    });
+    draw_settled(cx);
+    assert!(
+        cx.debug_bounds("step-copy-t1-s0").is_none(),
+        "collapsing outer turn card must unmount nested step children cleanly"
+    );
+    cx.executor().advance_clock(crate::motion::SLOW * 3);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.closing_step_turn.is_none(),
+            "closing_step_turn guard must auto-clear after collapse settles"
+        );
+        assert!(!panel.should_mount_step_turn_body(
+            &sid,
+            1,
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+    });
+
+    drop(panel);
+    drop(harness);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-deliverables-lazy-20-turns-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let store_root = root.clone();
+    let sid = "lazy-20-turns-session".to_owned();
+    let lines = bench_history_rows(20);
+    let turns = collect_step_turns(&lines, &TurnStatus::Completed);
+    assert_eq!(turns.len(), 20);
+    let sid_clone = sid.clone();
+    let (harness, cx) = cx.add_window_view(move |window, cx| {
+        let ui = flowy_ui::UiContext::new(
+            flowy_ui::ThemeOptions::default(),
+            false,
+            cx,
+        );
+        let panel = cx.new(|cx| {
+            StudioPanel::new(
+                crate::panel::StudioConfig {
+                    product: "Flowy",
+                    i18n: flowy_i18n::I18n::embedded("Flowy"),
+                    model: flowy_agent::Model::Lite,
+                    plan: flowy_agent::Plan::Free,
+                    model_info_version: String::new(),
+                    model_info_open: false,
+                    store_root,
+                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                    llm: flowy_agent::LlmConfig {
+                        api_key: None,
+                        ..flowy_agent::LlmConfig::default()
+                    },
+                },
+                ui,
+                window,
+                cx,
+            )
+        });
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        StepsCollapsibleHarness {
+            panel,
+            session_id: sid_clone,
+            lines,
+        }
+    });
+    let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
+    cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // 19 collapsed historical turns stay O(1) unmounted; only turn 19 mounts.
+    panel.read_with(cx, |panel, _| {
+        let mounted = turns
+            .iter()
+            .filter(|turn| {
+                let is_latest = turn.turn_ix + 1 == turns.len();
+                panel.should_mount_step_turn_body(
+                    &sid,
+                    turn.turn_ix,
+                    is_latest,
+                    flowy_ui::MotionPolicy::Full,
+                )
+            })
+            .count();
+        assert_eq!(
+            mounted, 1,
+            "19 collapsed historical turns must skip body mounting (O(1))"
+        );
+        assert!(panel.closing_step_turn.is_none());
+        assert!(panel.closing_step_item.is_none());
+    });
+
+    // Session reset cancels any armed closing guards immediately.
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_item("t19-s0".into(), cx);
+        panel.toggle_step_item("t19-s0".into(), cx);
+        panel.toggle_step_turn(&sid, 19, true, cx);
+        assert!(panel.closing_step_item.is_some());
+        assert!(panel.closing_step_turn.is_some());
+        panel.reset_drawer();
+        assert!(panel.closing_step_item.is_none());
+        assert!(panel.closing_step_turn.is_none());
+    });
+
+    drop(panel);
+    drop(harness);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-deliverables-lazy-glide-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos(),
+    ));
+    let store_root = root.clone();
+    let sid = "lazy-glide-session".to_owned();
+    let lines = vec![
+        ChatLine::User {
+            text: "Historical turn".into(),
+        },
+        ChatLine::ToolCall {
+            name: "list_dir".into(),
+            target: "/work/docs".into(),
+            call_id: "c0".into(),
+            running: false,
+        },
+        ChatLine::ToolResult {
+            text: "historical turn tool output payload".into(),
+            is_error: false,
+        },
+        ChatLine::User {
+            text: "Latest turn".into(),
+        },
+        ChatLine::ToolCall {
+            name: "read_file".into(),
+            target: "/work/report.md".into(),
+            call_id: "c1".into(),
+            running: false,
+        },
+        ChatLine::ToolResult {
+            text: "latest turn detailed tool output payload for nested glide"
+                .into(),
+            is_error: false,
+        },
+    ];
+    let sid_clone = sid.clone();
+    let (harness, cx) = cx.add_window_view(move |window, cx| {
+        let ui = flowy_ui::UiContext::new(
+            flowy_ui::ThemeOptions::default(),
+            false,
+            cx,
+        );
+        let panel = cx.new(|cx| {
+            StudioPanel::new(
+                crate::panel::StudioConfig {
+                    product: "Flowy",
+                    i18n: flowy_i18n::I18n::embedded("Flowy"),
+                    model: flowy_agent::Model::Lite,
+                    plan: flowy_agent::Plan::Free,
+                    model_info_version: String::new(),
+                    model_info_open: false,
+                    store_root,
+                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
+                    llm: flowy_agent::LlmConfig {
+                        api_key: None,
+                        ..flowy_agent::LlmConfig::default()
+                    },
+                },
+                ui,
+                window,
+                cx,
+            )
+        });
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        StepsCollapsibleHarness {
+            panel,
+            session_id: sid_clone,
+            lines,
+        }
+    });
+    let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
+    cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // Collapsed historical turn 0 starts settled at 0px with 0 pending frames and lazy O(1) body.
+    assert_eq!(
+        f32::from(
+            cx.debug_bounds("step-turn-reveal-0")
+                .expect("turn 0 reveal shell")
+                .size
+                .height
+        ),
+        0.0
+    );
+    assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
+    panel.read_with(cx, |panel, _| {
+        assert!(!panel.should_mount_step_turn_body(
+            &sid,
+            0,
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+    });
+
+    // 1. Expanding collapsed historical turn 0 glides smoothly from 0 (0 < mid_h < settled_h).
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_turn(&sid, 0, false, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.executor().advance_clock(crate::motion::FAST / 4);
+    assert!(
+        cx.update(gpui::Window::simulate_next_frame) > 0,
+        "expanding historical turn 0 must schedule spring glide frames"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let mid_turn0_h = f32::from(
+        cx.debug_bounds("step-turn-reveal-0")
+            .expect("turn 0 mid-flight bounds")
+            .size
+            .height,
+    );
+    draw_settled(cx);
+    let settled_turn0_h = f32::from(
+        cx.debug_bounds("step-turn-reveal-0")
+            .expect("turn 0 settled bounds")
+            .size
+            .height,
+    );
+    assert!(
+        mid_turn0_h > 0.0 && mid_turn0_h < settled_turn0_h,
+        "historical turn 0 must glide mid-flight (0 < {mid_turn0_h} < {settled_turn0_h})"
+    );
+
+    // 2. Expanding collapsed nested step item `t1-s0` glides smoothly from 0.
+    assert_eq!(
+        f32::from(
+            cx.debug_bounds("step-detail-reveal-t1-s0")
+                .expect("step t1-s0 reveal shell")
+                .size
+                .height
+        ),
+        0.0
+    );
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_item("t1-s0".into(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.executor().advance_clock(crate::motion::FAST / 4);
+    assert!(
+        cx.update(gpui::Window::simulate_next_frame) > 0,
+        "expanding collapsed step item must schedule spring glide frames"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let mid_item_h = f32::from(
+        cx.debug_bounds("step-detail-reveal-t1-s0")
+            .expect("step t1-s0 mid-flight bounds")
+            .size
+            .height,
+    );
+    draw_settled(cx);
+    let settled_item_h = f32::from(
+        cx.debug_bounds("step-detail-reveal-t1-s0")
+            .expect("step t1-s0 settled bounds")
+            .size
+            .height,
+    );
+    assert!(
+        mid_item_h > 0.0 && mid_item_h < settled_item_h,
+        "nested step item must glide mid-flight (0 < {mid_item_h} < {settled_item_h})"
+    );
+
+    // 3. Collapse turn 0, wait past `SLOW * 2` so closing guard expires (lazy O(1)),
+    //    then re-expand: spring state persists at 0.0 so re-expand STILL glides smoothly.
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_turn(&sid, 0, true, cx);
+    });
+    draw_settled(cx);
+    cx.executor().advance_clock(crate::motion::SLOW * 3);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.closing_step_turn.is_none());
+        assert!(!panel.should_mount_step_turn_body(
+            &sid,
+            0,
+            false,
+            flowy_ui::MotionPolicy::Full,
+        ));
+    });
+
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_turn(&sid, 0, false, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.executor().advance_clock(crate::motion::FAST / 4);
+    assert!(
+        cx.update(gpui::Window::simulate_next_frame) > 0,
+        "re-expanding turn 0 after >640ms lazy unmount must still glide via persisted spring"
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let reexpand_mid_h = f32::from(
+        cx.debug_bounds("step-turn-reveal-0")
+            .expect("turn 0 re-expand mid-flight bounds")
+            .size
+            .height,
+    );
+    draw_settled(cx);
+    let reexpand_settled_h = f32::from(
+        cx.debug_bounds("step-turn-reveal-0")
+            .expect("turn 0 re-expand settled bounds")
+            .size
+            .height,
+    );
+    assert!(
+        reexpand_mid_h > 0.0 && reexpand_mid_h < reexpand_settled_h,
+        "re-expanding turn 0 after lazy unmount must glide (0 < {reexpand_mid_h} < {reexpand_settled_h})"
+    );
+
+    // 4. Under MotionPolicy::Reduced, expanding snaps immediately on frame 1 with 0 pending frames.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_turn(&sid, 0, true, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        f32::from(
+            cx.debug_bounds("step-turn-reveal-0")
+                .expect("turn 0 reduced collapsed")
+                .size
+                .height
+        ),
+        0.0
+    );
+    panel.update(cx, |panel, cx| {
+        panel.toggle_step_turn(&sid, 0, false, cx);
+    });
+    let reduced_pending = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    });
+    let reduced_h = f32::from(
+        cx.debug_bounds("step-turn-reveal-0")
+            .expect("turn 0 reduced expanded")
+            .size
+            .height,
+    );
+    assert_eq!(reduced_pending, 0);
+    assert!(
+        (reduced_h - reexpand_settled_h).abs() < 1.0,
+        "MotionPolicy::Reduced must snap to full height {reexpand_settled_h} on frame 1, got {reduced_h}"
+    );
+
+    drop(panel);
+    drop(harness);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- Wave 2 Regression Test 6: drawer_tab_epoch Invariance & Reduced Motion Snap ---
+
+#[gpui::test]
+fn drawer_tab_epoch_stays_invariant_across_three_sync_refreshes_and_reduced_motion_snaps(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "epoch-reduced-motion", true);
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.drawer_width = 360.0;
+        panel.open_drawer_tab(DrawerTabId::Steps, cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+
+    let initial_epoch =
+        cx.read_entity(&panel, |panel, _| panel.drawer_tab_epoch);
+    assert_eq!(initial_epoch, 1, "one genuine tab switch sets epoch = 1");
+
+    // Run 3 consecutive background `sync_drawer_files` calls: epoch stays invariant
+    // and ZERO animation callbacks are scheduled.
+    for _ in 0..3 {
+        panel.update(cx, |panel, cx| {
+            panel.sync_drawer_files(cx);
+        });
+        cx.run_until_parked();
+        let pending = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx)
+        });
+        assert_eq!(
+            cx.read_entity(&panel, |panel, _| panel.drawer_tab_epoch),
+            initial_epoch,
+            "background sync_drawer_files must not bump drawer_tab_epoch"
+        );
+        assert_eq!(
+            pending, 0,
+            "background sync_drawer_files must schedule 0 animation callbacks"
+        );
+    }
+
+    // Under MotionPolicy::Reduced (`set_reduce_motion(true)`), expanding the drawer
+    // snaps to the exact target width on frame 1 with 0 spring callbacks.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    panel.update(cx, |panel, cx| {
+        panel.toggle_drawer_expanded(cx);
+    });
+    let reduced_callbacks = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    });
+    let snapped_bounds = cx
+        .debug_bounds("drawer-workbench")
+        .expect("drawer-workbench bounds under reduced motion");
+    assert!(
+        (f32::from(snapped_bounds.size.width) - 612.0).abs() < 2.0,
+        "MotionPolicy::Reduced must snap width to ~612px on frame 1, got {:?}",
+        snapped_bounds.size.width
+    );
+    assert_eq!(
+        reduced_callbacks, 0,
+        "MotionPolicy::Reduced expand must schedule 0 spring callbacks"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// --- Manual Benchmarks (preserved from steps.rs) ---
+
+fn bench_history_rows(turn_count: usize) -> Vec<ChatLine> {
+    let mut rows = Vec::with_capacity(turn_count * 8 + 4);
+    for t in 0..turn_count {
+        rows.push(ChatLine::User {
+            text: format!("Build deliverable iteration {t}"),
+        });
+        rows.push(ChatLine::Reasoning {
+            text: format!("Evaluating steps for turn {t}"),
+            duration_secs: 2,
+            live: false,
+        });
+        rows.push(ChatLine::ToolCall {
+            name: "read_file".into(),
+            target: format!("/workspace/inputs/data_{t}.csv"),
+            call_id: format!("call-{t}-a"),
+            running: false,
+        });
+        rows.push(ChatLine::ToolResult {
+            text: format!("loaded 120 rows from data_{t}.csv"),
+            is_error: false,
+        });
+        if t % 2 == 0 {
+            let path = format!("/workspace/outputs/report_{t}.pptx");
+            rows.push(ChatLine::FileChanges {
+                files: vec![FileEntry {
+                    path: path.clone(),
+                    change: FileChangeKind::Update,
+                    added: 24,
+                    removed: 6,
+                    binary: false,
+                }],
+            });
+            rows.push(ChatLine::Verification {
+                report_id: format!("rep-{t}"),
+                artifact_path: path,
+                artifact_hash: format!("hash-{t:08x}"),
+                ok: t % 10 != 8,
+                issues: if t % 10 == 8 {
+                    vec![VerificationIssue {
+                        code: "missing_total".into(),
+                        field: "Sheet1!B2".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+                semantic_hint: None,
+                override_used: false,
+                provenance_warnings: Vec::new(),
+                source_session_id: Some(format!("worker-{}", t % 4)),
+            });
+        }
+        if t % 5 == 0 {
+            rows.push(ChatLine::Artifact {
+                artifact_id: format!("art-{t}"),
+            });
+        }
+        rows.push(ChatLine::Assistant {
+            text: format!(
+                "### Turn {t} Summary\n\n- Processed **120** rows.\n\n```json\n{{\"turn\": {t}, \"status\": \"ok\"}}\n```"
+            ),
+        });
+    }
+    rows.push(ChatLine::User {
+        text: "Stream live update now".into(),
+    });
+    rows.push(ChatLine::Assistant {
+        text: "Streaming initial prefix".into(),
+    });
+    rows
+}
+
+fn summarize_us(samples: &mut [u128]) -> (u128, u128, u128, u128) {
+    samples.sort_unstable();
+    let len = samples.len().max(1);
+    let p50 = samples[len / 2];
+    let p95 = samples[(len * 95) / 100];
+    let max = samples[len - 1];
+    let avg = samples.iter().sum::<u128>() / (len as u128);
+    (avg, p50, p95, max)
+}
+
+#[test]
+#[ignore = "manual A2 drawer steps benchmark"]
+fn bench_a2_collect_step_turns_50_turns() {
+    let rows = bench_history_rows(50);
+    let mut samples = Vec::with_capacity(100);
+    let mut total_turns = 0;
+    for _ in 0..100 {
+        let start = std::time::Instant::now();
+        let turns = collect_step_turns(&rows, &TurnStatus::Running);
+        samples.push(start.elapsed().as_micros());
+        total_turns = turns.len();
+    }
+    let (avg, p50, p95, max) = summarize_us(&mut samples);
+    eprintln!(
+        "A2_BENCH collect_step_turns: rows={} turns={total_turns} iters=100 avg_us={avg} p50_us={p50} p95_us={p95} max_us={max}",
+        rows.len()
+    );
+    assert_eq!(total_turns, 51);
+}
+
+#[gpui::test]
+#[ignore = "manual A2 streaming feed sync benchmark"]
+fn bench_a2_streaming_feed_sync_50_turns(cx: &mut gpui::TestAppContext) {
+    use crate::feed::ChatFeed;
+    use flowy_agent::ChatHistory;
+    use flowy_i18n::I18n;
+    use flowy_ui::{ThemeOptions, UiContext};
+
+    let (feed, cx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(ThemeOptions::default(), false, cx);
+        ChatFeed::new(ui, I18n::embedded("Flowy"), Some("bench".into()), cx)
+    });
+    let mut rows = bench_history_rows(50);
+    let stream_ix = rows.len() - 1;
+    let cold_start = std::time::Instant::now();
+    feed.update(cx, |feed, cx| {
+        feed.sync_history(
+            Some("bench".into()),
+            ChatHistory {
+                pending_user_rows: 0,
+                rows: rows.clone(),
+                streaming: Some(stream_ix),
+                status: TurnStatus::Running,
+                ..ChatHistory::default()
+            },
+            cx,
+        );
+    });
+    let cold_us = cold_start.elapsed().as_micros();
+
+    let mut sync_samples = Vec::with_capacity(200);
+    let mut read_samples = Vec::with_capacity(200);
+    for tick in 0..200_usize {
+        if let Some(ChatLine::Assistant { text }) = rows.get_mut(stream_ix) {
+            use std::fmt::Write;
+            let _ = write!(text, " delta_{tick} **bold** `val={tick}`");
+        }
+        let history = ChatHistory {
+            pending_user_rows: 0,
+            rows: rows.clone(),
+            streaming: Some(stream_ix),
+            status: TurnStatus::Running,
+            ..ChatHistory::default()
+        };
+        let t0 = std::time::Instant::now();
+        feed.update(cx, |feed, cx| {
+            feed.sync_history(Some("bench".into()), history, cx);
+        });
+        sync_samples.push(t0.elapsed().as_micros());
+
+        let t1 = std::time::Instant::now();
+        feed.read_with(cx, |feed, _| {
+            let latest = feed.latest_deliverable_items().map_or(0, |v| v.len());
+            let all = feed.all_deliverable_items().map_or(0, |v| v.len());
+            let failed = feed.failed_verifications().len();
+            std::hint::black_box((latest, all, failed));
+        });
+        read_samples.push(t1.elapsed().as_micros());
+    }
+    let (s_avg, s_p50, s_p95, s_max) = summarize_us(&mut sync_samples);
+    let (r_avg, r_p50, r_p95, r_max) = summarize_us(&mut read_samples);
+    eprintln!(
+        "A2_BENCH sync_history: rows={} cold_us={cold_us} iters=200 avg_us={s_avg} p50_us={s_p50} p95_us={s_p95} max_us={s_max}",
+        rows.len()
+    );
+    eprintln!(
+        "A2_BENCH cached_deliverables_read: iters=200 avg_us={r_avg} p50_us={r_p50} p95_us={r_p95} max_us={r_max}"
+    );
+}
