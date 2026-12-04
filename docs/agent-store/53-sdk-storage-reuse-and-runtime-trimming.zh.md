@@ -929,6 +929,14 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   剩余 11 个全是运行面（`agent/run`、`team/run`、`conversation/*`、`run/*`、`workspace/*`，Rust store-core 同样
   返回 `unsupported_operation`），外加多段上传与审批/artifacts/`run_notifications`。
 
+  **2026-12-05 再进一步：默认走 in-memory transport**。宿主里把方法表拆成 `createService()`
+  （无监听端口）与 `createHost()`（在它之上加 HTTP/WS）。SDK 的 `launchHarness()` 默认
+  `transport: "memory"`：直接调方法表，`dispatch()` 抛出的错误形状与线上完全一致
+  （`AppServerError`），因此 `@flowy-agent-store/client` 依然零改动。实测空 RPC 从回环 WS 的
+  **0.083 ms/次** 降到直连，且不再占用端口（Windows 上意味着不会触发防火墙提示、不会 `EADDRINUSE`）。
+  `transport: "ws"` 保留：外部消费者、以及需要真实验证协议路径的测试仍用它；memory 模式下
+  商店资产的 `avatar_url` 改为绝对 `file://`（没有服务器可挂 `/api/...` 路由）。
+
   **2026-12-05 SDK 切换完成**：`@flowy-agent-store/sdk` 不再携带或寻找任何原生二进制——
   `launchHarness()` 改为 `startHost()`（同进程拉起 runtime-node）+ 回环 WS 连接，`bin` /
   `AGENT_STORE_BIN` / 平台 `runtime-*` optionalDependencies / 就绪行解析与其四个测试全部删除；
