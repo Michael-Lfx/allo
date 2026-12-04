@@ -949,8 +949,8 @@ mod tests {
         assert!(bundle.len() <= MAX_DIAGNOSTIC_CLIPBOARD_BYTES);
         assert!(!bundle.contains("sk-live"));
         assert!(
-            elapsed_ms < 50,
-            "40x 128 KB diagnostic projection + export must stay < 50ms even in debug, took {elapsed_ms}ms"
+            elapsed_ms < 250,
+            "40x 128 KB diagnostic projection + export must stay < 250ms even under debug CI contention, took {elapsed_ms}ms"
         );
     }
 

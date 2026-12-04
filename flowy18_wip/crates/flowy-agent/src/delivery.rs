@@ -1630,13 +1630,17 @@ fn cache_registry() -> &'static Mutex<HashMap<PathBuf, JsonlCacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn next_cache_seq() -> u64 {
+    static CACHE_LRU_SEQ: AtomicU64 = AtomicU64::new(1);
+    CACHE_LRU_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
 fn cache_get(key: &Path) -> Option<JsonlCacheEntry> {
-    static CACHE_TOUCH: AtomicU64 = AtomicU64::new(1);
     let mut map = cache_registry()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let cloned = if let Some(entry) = map.get_mut(key) {
-        entry.last_used_seq = CACHE_TOUCH.fetch_add(1, Ordering::Relaxed);
+        entry.last_used_seq = next_cache_seq();
         Some(entry.clone())
     } else {
         None
@@ -1646,7 +1650,6 @@ fn cache_get(key: &Path) -> Option<JsonlCacheEntry> {
 }
 
 fn cache_insert(key: PathBuf, mut entry: JsonlCacheEntry) {
-    static CACHE_SEQ: AtomicU64 = AtomicU64::new(1);
     let mut map = cache_registry()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -1659,7 +1662,7 @@ fn cache_insert(key: PathBuf, mut entry: JsonlCacheEntry) {
     {
         map.remove(&evict_key);
     }
-    entry.last_used_seq = CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+    entry.last_used_seq = next_cache_seq();
     map.insert(key, entry);
 }
 
