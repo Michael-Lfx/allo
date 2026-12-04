@@ -72,11 +72,13 @@ const MIRRORS = [
     ],
   },
   {
-    file: "web/packages/sdk/src/readiness.test.ts",
-    patterns: [
-      new RegExp(String.raw`"protocol_version":"${FP_VALUE}"`, "g"),
-      new RegExp(String.raw`protocol_version:\s*"${FP_VALUE}"`, "g"),
-    ],
+    // Was `sdk/src/readiness.test.ts`; that file parsed the binary's readiness
+    // line and went away with the in-process host. The Node host now carries the
+    // fingerprint itself, so point the guard at it instead of dropping the
+    // landing point (a bump that misses this file is exactly what this entry is
+    // here to catch).
+    file: "web/packages/runtime-node/src/host.mjs",
+    patterns: [new RegExp(String.raw`export const PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
   },
   {
     // Missed for two shapes (it sat on `2026-09-14` while the fingerprint had

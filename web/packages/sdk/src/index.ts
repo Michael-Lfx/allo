@@ -1,14 +1,15 @@
 /**
- * `@flowy-agent-store/sdk` — spawn the runtime, connect over loopback, hand back
- * a ready `AppServerClient`.
+ * `@flowy-agent-store/sdk` — start the Agent Store host **in process**, connect
+ * over loopback, hand back a ready `AppServerClient`.
  *
  * The object `launchHarness` resolves to **is** that client (doc `31`): the
- * `conversations` / `store` / `agents` surface sits on it directly, and the
- * process it owns is reachable as `server` / `handshake` / `close()`. That is
- * the shape both external references use — Codex's
- * `with Codex(...) as codex: codex.thread_start(...)` and Kimi Code's
- * `const harness = createKimiHarness(...); harness.createSession(...)` — the
- * factory returns the main object, lifecycle included, with no `.client` hop.
+ * `conversations` / `store` / `agents` surface sits on it directly, and the host
+ * it owns is reachable as `host` / `handshake` / `close()`.
+ *
+ * No native binary is involved: the host is `@flowy-agent-store/runtime-node`,
+ * which speaks the same `fp-22` contract on the same loopback URL. That keeps
+ * the wire shape (and therefore `@flowy-agent-store/client`) unchanged while
+ * removing the process, the per-platform executable and the readiness handshake.
  */
 import {
   AppServerClient,
@@ -20,7 +21,6 @@ import type {
   ClientInfo,
   InitializeResult,
 } from "@flowy-agent-store/protocol";
-import { resolveAppServerBin } from "./bin";
 import {
   exportAgent,
   exportTeam,
@@ -31,30 +31,15 @@ import {
   type MarketStore,
   type MaterializeOptions,
 } from "./export";
+import { assertProtocolCompatible, startHost, type HostHandle, type HostMcpServer, type HostOptions } from "./host";
 import {
   materializeInstalled,
   type InstalledMaterializeDeps,
   type MaterializeInstalledOptions,
   type MaterializeInstalledResult,
 } from "./materialize-installed";
-import { parseReadinessLine, type ReadinessInfo } from "./readiness";
-import {
-  assertProtocolCompatible,
-  spawnAppServer,
-  type SpawnExitInfo,
-  type SpawnOptions,
-  type SpawnedServer,
-} from "./spawn";
 
-export { resolveAppServerBin };
-export { parseReadinessLine, type ReadinessInfo };
-export {
-  assertProtocolCompatible,
-  spawnAppServer,
-  type SpawnExitInfo,
-  type SpawnOptions,
-  type SpawnedServer,
-};
+export { assertProtocolCompatible, startHost, type HostHandle, type HostMcpServer, type HostOptions };
 export {
   exportAgent,
   exportTeam,
@@ -70,7 +55,7 @@ export {
   type MaterializeOptions,
 };
 
-export interface HarnessOptions extends SpawnOptions {
+export interface HarnessOptions extends HostOptions {
   client: ClientInfo;
   capabilities?: ClientCapabilities;
   token?: string;
@@ -78,23 +63,19 @@ export interface HarnessOptions extends SpawnOptions {
 }
 
 /**
- * A connected `AppServerClient` that **owns the runtime process it spawned**
- * (doc `31` §5 方案 B).
+ * A connected `AppServerClient` that **owns the host it started** (doc `31`
+ * §5 方案 B).
  *
  * Every `AppServerClient` member is available directly — `conversations`,
  * `store`, `agents`, `onNotification`, … — because a factory that returned a
  * *wrapper* was the lie this shape removes.
- *
- * Named after the external reference this shape follows (doc `31` §3.2):
- * Kimi Code's `const harness = createKimiHarness(...)` hands back a `harness`
- * you keep for the whole life of the run, not a one-shot launcher.
  */
 export interface Harness extends AppServerClient {
-  /** The child process: `readiness` / `dataDir` / `exited` / `close`. */
-  readonly server: SpawnedServer;
+  /** The in-process host: `url` / `dataDir` / `closed` / `close`. */
+  readonly host: HostHandle;
   /**
-   * Root URL of the spawned App Server (`http://host:port`), for resolving
-   * relative store asset routes via `harness.store.avatarUrl(item)`.
+   * Root URL of the App Server (`http://host:port`), for resolving relative
+   * store asset routes via `harness.store.avatarUrl(item)`.
    */
   readonly serverRootUrl: string;
   /**
@@ -107,29 +88,21 @@ export interface Harness extends AppServerClient {
    * admitted under.
    */
   readonly handshake: InitializeResult;
-  /**
-   * Unsubscribe → close the transport → terminate the child → remove an
-   * auto-created data dir. Idempotent.
-   *
-   * Deliberately widens the base's synchronous `close(): void`: awaiting a
-   * void-returning call is legal, so callers holding a plain `AppServerClient`
-   * are unaffected, while a launched session needs the promise to know the
-   * process is actually gone.
-   */
+  /** Unsubscribe → close the transport → stop the host → remove an auto-created data dir. */
   close(): Promise<void>;
 }
 
 /**
- * Spawn a loopback runtime with its own data dir and return a connected,
- * initialized client. Rejects non-loopback contact outright (P0-4): this
- * entry point only ever dials the process it just spawned.
+ * Start a loopback host with its own data dir and return a connected,
+ * initialized client. Rejects non-loopback contact outright (P0-4): this entry
+ * point only ever dials the host it just started.
  */
 export async function launchHarness(options: HarnessOptions): Promise<Harness> {
-  const server = await spawnAppServer(options);
-  const serverRootUrl = `http://${server.readiness.host}:${server.readiness.port}`;
-  const wsUrl = `ws://${server.readiness.host}:${server.readiness.port}/api/app-server/ws`;
+  const host = await startHost(options);
+  const serverRootUrl = host.url.replace(/\/$/, "");
+  const wsUrl = `${serverRootUrl.replace(/^http/, "ws")}/api/app-server/ws`;
   if (!isLoopbackUrl(wsUrl)) {
-    await server.close();
+    await host.close();
     throw new Error(`refusing to connect outside loopback: ${wsUrl}`);
   }
   const client = new AppServerClient({
@@ -149,19 +122,19 @@ export async function launchHarness(options: HarnessOptions): Promise<Harness> {
     const handshake = await client.connect();
     let closed = false;
     return Object.assign(client, {
-      server,
+      host,
       serverRootUrl,
       handshake,
       close: async (): Promise<void> => {
         if (closed) return;
         closed = true;
         closeTransport();
-        await server.close();
+        await host.close();
       },
     }) as Harness;
   } catch (error) {
     client.close();
-    await server.close();
+    await host.close();
     throw error;
   }
 }

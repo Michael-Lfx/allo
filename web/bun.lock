@@ -53,7 +53,7 @@
     },
     "packages/runtime-node": {
       "name": "@flowy-agent-store/runtime-node",
-      "version": "0.1.0",
+      "version": "0.1.0-beta.15",
       "bin": {
         "flowy-agent-store-node": "src/cli.mjs",
       },
@@ -64,13 +64,7 @@
       "dependencies": {
         "@flowy-agent-store/client": "0.1.0-beta.15",
         "@flowy-agent-store/protocol": "0.1.0-beta.15",
-      },
-      "optionalDependencies": {
-        "@flowy-agent-store/runtime-darwin-arm64": "0.1.0-beta.15",
-        "@flowy-agent-store/runtime-darwin-x64": "0.1.0-beta.15",
-        "@flowy-agent-store/runtime-linux-arm64": "0.1.0-beta.15",
-        "@flowy-agent-store/runtime-linux-x64": "0.1.0-beta.15",
-        "@flowy-agent-store/runtime-win32-x64": "0.1.0-beta.15",
+        "@flowy-agent-store/runtime-node": "0.1.0-beta.15",
       },
     },
   },

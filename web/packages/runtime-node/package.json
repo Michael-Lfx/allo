@@ -1,6 +1,6 @@
 {
   "name": "@flowy-agent-store/runtime-node",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.15",
   "private": true,
   "type": "module",
   "description": "Node implementation of the Agent Store SDK host: resources, installs and the MCP call proxy (fp-22).",
@@ -8,7 +8,10 @@
     "flowy-agent-store-node": "src/cli.mjs"
   },
   "exports": {
-    ".": "./src/host.mjs",
+    ".": {
+      "types": "./src/host.d.mts",
+      "import": "./src/host.mjs"
+    },
     "./cli": "./src/cli.mjs"
   },
   "engines": {
@@ -22,5 +25,6 @@
     "parity": "node test/parity.mjs",
     "smoke:manage": "node test/manage-smoke.mjs",
     "smoke:auth": "node test/auth-smoke.mjs"
-  }
+  },
+  "types": "./src/host.d.mts"
 }

@@ -1,6 +1,6 @@
 # `@flowy-agent-store/sdk`
 
-Node.js host for the Agent Store runtime (`docs/agent-store/12-sdk-packaging.md P1-3`): spawn `agent-store`, wait for its stdout readiness line, connect over loopback with `@flowy-agent-store/client`.
+Node.js SDK for the Agent Store (`docs/agent-store/12-sdk-packaging.md P1-3`): the host runs **in this process** (`@flowy-agent-store/runtime-node`) and the SDK connects to it over loopback with `@flowy-agent-store/client`. No native binary, no child process, no readiness line.
 
 ```ts
 import { launchHarness } from "@flowy-agent-store/sdk";
@@ -116,7 +116,7 @@ const result = await exportTeam(harness, teamId, dir, undefined, {
 安装一个本来没装的条目；也**解决不了**“同版本内容变了”的发布问题——那需要市场侧抬 `version`
 （否则会被不可变快照的 digest 冲突拒绝）。
 
-**`launchHarness` 解析出的对象就是那个 client**（`docs/agent-store/31` §5 方案 B）：`harness.store` / `harness.conversations` / `harness.models` 直接可用，没有 `.client` 一跳；子进程是 `harness.server`（`readiness` / `dataDir` / `exited`），握手响应是 `harness.handshake`。
+**`launchHarness` 解析出的对象就是那个 client**（`docs/agent-store/31` §5 方案 B）：`harness.store` / `harness.conversations` / `harness.models` 直接可用，没有 `.client` 一跳；宿主是 `harness.host`（`url` / `dataDir` / `closed`），握手响应是 `harness.handshake`。
 
 五个动词都在 SDK 里可用，但**它们不是 `@flowy-agent-store/sdk` 自己实现的**：本包只负责进程与传输，返回的对象就是一个 `@flowy-agent-store/client` 的 `AppServerClient`（sdk 另挂 `server` / `handshake` / `close()`），其中 `store` 子客户端把 `install` / `uninstall` / `setEnabled` 编排成一条状态机（`search → install → … → uninstall`）。这样分层是刻意的——见 `docs/agent-store/12-sdk-packaging.md` §2 的职责划分。
 
@@ -138,26 +138,22 @@ const result = await exportTeam(harness, teamId, dir, undefined, {
 
 规则（P0 实测结论）：
 
-- 子进程固定 `--host 127.0.0.1 --no-open`；非回环一律拒绝（`isLoopbackUrl`）。
-- 工具面不用改宿主自己的 `~/.agent-store/config.toml`：`env.AGENT_STORE_TOOLS` 直接指定，值是 JSON（形状同 `[tools]` 表），**整份替换**文件里的策略，`{}` = 全开。它只在 Store 宿主生效（桌面 / Web 宿主不采纳 `[tools]`），且子进程启动时读一次。
+- 绑定固定 loopback；非回环一律拒绝（`isLoopbackUrl`）。
+- 连接器在启动时就能注册，省掉第一次 `connector/register`：
 
   ```ts
   const harness = await launchHarness({
     client: { name: "my-app", version: "0.1.0" },
-    env: {
-      // 只要基础能力：关掉桌面控制/浏览器与几个域
-      AGENT_STORE_TOOLS: JSON.stringify({
-        web: true,
-        computer: false,
-        browser: false,
-        domains: { cron: false, knowledge: false, media: false },
-      }),
+    mcpServers: {
+      github: { command: ["npx", "-y", "@modelcontextprotocol/server-github"] },
     },
   });
   ```
-- 默认自带临时 `--data-dir` 并在 `close()` 删除；传自己的目录即表示独占——后端单实例锁会 fail-fast。
-- 二进制定位：`bin` 参数 → `AGENT_STORE_BIN` → 平台 runtime 包的 `vendor/` → `PATH`；找不到直接报错（**不下载**，见 P2）。
-- 就绪行 `protocol_version` 与 SDK 不一致时杀掉子进程并报错（含两端版本）。该值是**契约指纹**，不是版本号：任何 wire 变更都会 bump。
+- 默认自带临时 dataDir 并在 `close()` 删除；传自己的目录即保留（`harness.host.ownsDataDir` 说明是谁的）。
+- 绑定只在 loopback：`host` 只接受 `127.0.0.1` / `::1` / `localhost`，其余直接拒绝（P0-4）。
+- `port` 默认 `0`（系统分配），`harness.host.url` / `port` 给出真实值。
+- 宿主的 `protocolVersion` 与 SDK 期望不一致时直接关闭并报错（含两端版本）。该值是**契约指纹**，不是版本号：任何 wire 变更都会 bump。
+- 再也没有 `bin` / `AGENT_STORE_BIN` / 平台 runtime 包 / `PATH` 查找——SDK 不携带、也不寻找原生二进制。
 
 不在本包范围内（`07-typescript-sdk.md` §非目标）：`config/*` 与 `skill/*` **写**面。它们的**类型**在
 `@flowy-agent-store/protocol`（wire 上存在的方法就有形状），但**没有** typed 方法——因为这些面跟着

@@ -1,7 +1,7 @@
 {
   "name": "@flowy-agent-store/sdk",
   "version": "0.1.0-beta.15",
-  "description": "Node.js host for the Agent Store App Server: spawn the runtime binary and connect over loopback (docs/agent-store/12 P1-3)",
+  "description": "Node.js SDK for the Agent Store App Server: start the in-process host and connect over loopback (docs/agent-store/12 P1-3)",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
@@ -26,7 +26,8 @@
   ],
   "dependencies": {
     "@flowy-agent-store/client": "0.1.0-beta.15",
-    "@flowy-agent-store/protocol": "0.1.0-beta.15"
+    "@flowy-agent-store/protocol": "0.1.0-beta.15",
+    "@flowy-agent-store/runtime-node": "0.1.0-beta.15"
   },
   "scripts": {
     "build": "tsdown",
@@ -38,12 +39,5 @@
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
-  "types": "./dist/index.d.mts",
-  "optionalDependencies": {
-    "@flowy-agent-store/runtime-win32-x64": "0.1.0-beta.15",
-    "@flowy-agent-store/runtime-linux-x64": "0.1.0-beta.15",
-    "@flowy-agent-store/runtime-linux-arm64": "0.1.0-beta.15",
-    "@flowy-agent-store/runtime-darwin-x64": "0.1.0-beta.15",
-    "@flowy-agent-store/runtime-darwin-arm64": "0.1.0-beta.15"
-  }
+  "types": "./dist/index.d.mts"
 }
