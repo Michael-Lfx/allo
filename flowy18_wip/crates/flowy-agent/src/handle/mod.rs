@@ -4051,6 +4051,7 @@ fn model_route(config: &LlmConfig) -> ModelRoute {
         max_tokens: config.max_tokens,
         turn_id: None,
         session_id: None,
+        supports_vision: config.effective_supports_vision(),
     }
 }
 

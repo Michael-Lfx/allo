@@ -63,6 +63,8 @@ pub struct ModelRoute {
     /// Optional Flowy session correlation id (`X-Flowy-Session-Id`). Only sent
     /// when `provider == "flowy"` and `base_url` is a trusted Flowy origin.
     pub session_id: Option<String>,
+    /// Whether the target model route accepts multimodal image inputs.
+    pub supports_vision: bool,
 }
 
 impl ModelRoute {
@@ -77,6 +79,11 @@ impl ModelRoute {
         );
         model.context_window = self.context_window;
         model.max_tokens = self.max_tokens;
+        if self.supports_vision
+            && !model.input.contains(&rpi_ai::types::InputModality::Image)
+        {
+            model.input.push(rpi_ai::types::InputModality::Image);
+        }
         model
     }
 }

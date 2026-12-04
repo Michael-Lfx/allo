@@ -21,6 +21,9 @@ pub struct TierSpec {
     /// Local mapping target. `None` means the tier is not backed by a cloud
     /// model (Flex, which is deferred).
     pub cloud_model_id: Option<&'static str>,
+    /// Local fallback vision capability when the cloud catalog omits
+    /// `supports_vision`. An explicit catalog `Some(bool)` always takes priority.
+    pub default_supports_vision: bool,
 }
 
 /// Cloud tiers in menu order (strongest first, matching the product menu).
@@ -30,6 +33,7 @@ pub const CLOUD_TIERS: [TierSpec; 3] = [
         pro_badge: true,
         required_level: 1,
         cloud_model_id: Some("AIPC-deepseek-v4.1-flash"),
+        default_supports_vision: true,
     },
     TierSpec {
         tier: Model::Standard,
@@ -37,12 +41,14 @@ pub const CLOUD_TIERS: [TierSpec; 3] = [
         required_level: 1,
         // Temporary mapping: GLM 5.3 Flash is not in the v1 cloud catalog yet.
         cloud_model_id: Some("AIPC-deepseek-v4.1-flash"),
+        default_supports_vision: true,
     },
     TierSpec {
         tier: Model::Lite,
         pro_badge: false,
         required_level: 0,
         cloud_model_id: Some("AIPC-qwen3.8-flash"),
+        default_supports_vision: true,
     },
 ];
 
@@ -94,6 +100,17 @@ pub fn is_locked(
     model: Option<&CatalogModel>,
 ) -> bool {
     required_level(tier, model) > effective_tier
+}
+
+/// Effective vision support for `tier`: an explicit cloud catalog declaration
+/// (`Some(bool)`) always overrides the local tier default; `None` falls back to
+/// [`TierSpec::default_supports_vision`].
+#[must_use]
+pub fn supports_vision(tier: Model, model: Option<&CatalogModel>) -> bool {
+    if let Some(explicit) = model.and_then(|item| item.supports_vision) {
+        return explicit;
+    }
+    spec(tier).is_some_and(|spec| spec.default_supports_vision)
 }
 
 #[cfg(test)]
@@ -161,5 +178,21 @@ mod tests {
         assert_eq!(required_level(Model::Max, Some(&gated)), 2);
         assert!(is_locked(Model::Max, 1, Some(&gated)));
         assert!(!is_locked(Model::Max, 2, Some(&gated)));
+    }
+
+    #[test]
+    fn vision_prefers_explicit_catalog_value_and_falls_back_to_tier_default() {
+        let mut explicit_false = model("AIPC-deepseek-v4.1-flash", 0);
+        explicit_false.supports_vision = Some(false);
+        let mut explicit_true = model("AIPC-qwen3.8-flash", 0);
+        explicit_true.supports_vision = Some(true);
+        let unspecified = model("AIPC-qwen3.8-flash", 0);
+
+        assert!(!super::supports_vision(Model::Max, Some(&explicit_false)));
+        assert!(super::supports_vision(Model::Lite, Some(&explicit_true)));
+        assert!(super::supports_vision(Model::Lite, Some(&unspecified)));
+        assert!(super::supports_vision(Model::Max, None));
+        assert!(!super::supports_vision(Model::Flex, None));
+        assert!(super::supports_vision(Model::Flex, Some(&explicit_true)));
     }
 }

@@ -79,7 +79,7 @@ pub use local_path::{
 pub use model::{Model, Plan};
 pub use model_directory::{
     CLOUD_TIERS, TierResolution, TierSpec, is_locked, required_level,
-    resolve_tier,
+    resolve_tier, supports_vision,
 };
 pub use projection::{
     ChatHistory, ChatLine, ChatLineRole, FileChangeKind, FileEntry,

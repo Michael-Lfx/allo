@@ -30,6 +30,30 @@ fn catalog_limits_reach_the_pi_model() {
     let model = route.rpi_model();
     assert_eq!(model.context_window, 1234);
     assert_eq!(model.max_tokens, 567);
+    assert!(
+        !model.input.contains(&rpi_ai::types::InputModality::Image),
+        "default non-vision route must not advertise InputModality::Image"
+    );
+
+    let vision_route = ModelRoute {
+        supports_vision: true,
+        ..route
+    };
+    let vision_model = vision_route.rpi_model();
+    assert!(
+        vision_model
+            .input
+            .contains(&rpi_ai::types::InputModality::Image),
+        "vision route must advertise InputModality::Image"
+    );
+    assert_eq!(
+        vision_model
+            .input
+            .iter()
+            .filter(|m| matches!(m, rpi_ai::types::InputModality::Image))
+            .count(),
+        1
+    );
 }
 
 #[test]

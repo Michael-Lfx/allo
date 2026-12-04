@@ -63,6 +63,7 @@ fn main() {
         provider: "flowy".into(),
         context_window: model.context_window,
         max_tokens: model.max_tokens,
+        supports_vision: model.supports_vision,
     };
     let handle = AgentHandle::with_config(agent_root, config);
     handle.send(&prompt).expect("send failed");

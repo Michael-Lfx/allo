@@ -15,6 +15,17 @@ pub struct LlmConfig {
     pub context_window: u64,
     /// Catalog-declared visible output allowance; 0 means "provider default".
     pub max_tokens: u64,
+    /// Optional explicit vision support (`FLOWY_LLM_SUPPORTS_VISION`, catalog,
+    /// or Flex preset). `None` defaults conservatively to text-only.
+    pub supports_vision: Option<bool>,
+}
+
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 impl LlmConfig {
@@ -34,6 +45,10 @@ impl LlmConfig {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+        let supports_vision = std::env::var("FLOWY_LLM_SUPPORTS_VISION")
+            .ok()
+            .as_deref()
+            .and_then(parse_bool_flag);
         Self {
             api_key,
             base_url,
@@ -41,6 +56,7 @@ impl LlmConfig {
             provider: PROVIDER.to_owned(),
             context_window: 0,
             max_tokens: 0,
+            supports_vision,
         }
     }
 
@@ -57,7 +73,13 @@ impl LlmConfig {
             provider: provider.id().to_owned(),
             context_window: 0,
             max_tokens: 0,
+            supports_vision: Some(provider.default_supports_vision()),
         }
+    }
+
+    #[must_use]
+    pub const fn effective_supports_vision(&self) -> bool {
+        matches!(self.supports_vision, Some(true))
     }
 
     #[must_use]
@@ -102,5 +124,38 @@ impl LlmConfig {
         } else {
             "mock-1"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LlmConfig, parse_bool_flag};
+    use crate::FlexProvider;
+
+    #[test]
+    fn parses_bool_flags_and_flex_vision_defaults() {
+        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
+            assert_eq!(parse_bool_flag(truthy), Some(true), "raw={truthy}");
+        }
+        for falsy in ["0", "false", "FALSE", " no ", "Off"] {
+            assert_eq!(parse_bool_flag(falsy), Some(false), "raw={falsy}");
+        }
+        for invalid in ["", "   ", "maybe", "2"] {
+            assert_eq!(parse_bool_flag(invalid), None, "raw={invalid}");
+        }
+
+        assert!(
+            LlmConfig::from_flex(FlexProvider::OpenAi, "k")
+                .effective_supports_vision()
+        );
+        assert!(
+            LlmConfig::from_flex(FlexProvider::OpenRouter, "k")
+                .effective_supports_vision()
+        );
+        assert!(
+            !LlmConfig::from_flex(FlexProvider::DeepSeek, "k")
+                .effective_supports_vision()
+        );
+        assert!(!LlmConfig::default().effective_supports_vision());
     }
 }
