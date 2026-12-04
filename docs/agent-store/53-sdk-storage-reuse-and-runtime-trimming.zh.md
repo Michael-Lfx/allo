@@ -367,10 +367,18 @@ store-core 关），语料与落盘逻辑同时消失。
 
 **更新（第八刀）**：媒体族五域（`nomifun-media` / `nomifun-vimax` / `nomifun-canvas` /
 `nomifun-briefing` / `nomifun-office`）已随 `runtime` feature 退出 store-core 图（`.text` 再
-−13.37 MB）。按 2026-12-04 的反查，`nomifun-ssh` / `nomifun-robot` 仍只有 `nomifun-app` 一条边
-（可继续按域切），而 `nomifun-terminal` / `nomifun-audio` / `nomifun-insights` / `nomifun-poi`
-已由引擎层（`ai-agent` / `channel` / `conversation`）重新拉回，只能随 §6.4 第一段的组合根重构
-一并处理。
+−13.37 MB）。按 2026-12-04 的反查，`nomifun-terminal` / `nomifun-audio` / `nomifun-insights` /
+`nomifun-poi` 已由引擎层（`ai-agent` / `channel` / `conversation`）重新拉回，只能随 §6.4 第一段的
+组合根重构一并处理。
+
+**`nomifun-ssh` 的边界修正（2026-12-04）**：`cargo tree -i nomifun-ssh` 显示它只有 `nomifun-app`
+一条 crate 边，看起来可以按域切，但**代码耦合仍在引擎层**——`AppServices::ssh_pool` 同时被
+① agent factory 的 `ssh_provider`（`crates/backend/nomifun-app/src/services.rs` 的 factory 构造块，
+无 cfg）、② `build_agent_execution_engine` 的 `with_delete_hook`（`router/state.rs`）消费。
+要切必须先把这两处改成"运行面有值 / 资源面无值"的双分支，因此它与 `terminal` / `audio` 同属
+§6.4 的两层装配范围，不能当独立域切。`nomifun-robot` 的代码面已全部在 `runtime` 内
+（`robot_wiring` 模块、`desktop` 的端点投影、`publish_robot_endpoint`），只剩 `lan_endpoint`
+的 `publish_to` / `robot_endpoint_snapshot` 与一个测试未门控，是唯一还可按域切的一项。
 
 #### 3.6.3 三处耦合（工作量所在）
 
