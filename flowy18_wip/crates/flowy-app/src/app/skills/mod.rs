@@ -1,13 +1,15 @@
+mod jobs;
 mod mine;
 
 use super::FlowyApp;
+use super::runtime::background_worker;
 use crate::prefs::Plan;
 use flowy_ui as theme;
 use gpui::{Context, Pixels, SharedString, Window, div, prelude::*, px, rgb};
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_UNSCROLLABLE_FOLLOWS: u8 = 2;
 const MAX_EMPTY_FOLLOWS: u8 = 2;
@@ -761,66 +763,42 @@ impl FlowyApp {
         let generation = self.skills.generation;
         self.skills.loading = true;
         self.skills.unavailable = false;
-        let notes = Arc::new(Mutex::new(VecDeque::new()));
-        let writer = Arc::clone(&notes);
-        std::thread::spawn(move || {
-            let panicked =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(Arc::clone(&writer));
-                }))
-                .is_err();
-            if panicked {
-                push_note(
-                    &writer,
-                    ShelfDelivery::Done(Err(
-                        flowy_skills::MarketError::Unavailable,
-                    )),
-                );
-            }
-        });
-        self.skills.task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let batch = notes
-                    .lock()
-                    .ok()
-                    .map(|mut guard| guard.drain(..).collect::<Vec<_>>());
-                let Some(batch) = batch else {
-                    continue;
-                };
-                if batch.is_empty() {
-                    continue;
+        self.skills.task = None;
+        if let Some(task) = background_worker::spawn_stream(
+            self,
+            cx,
+            "flowy-shelf",
+            work,
+            |_| {
+                ShelfDelivery::Done(Err(flowy_skills::MarketError::Unavailable))
+            },
+            move |app, batch, cx| {
+                if generation != app.skills.generation {
+                    return true;
                 }
                 let mut finished = false;
-                let _ = weak.update(cx, |app, cx| {
-                    if generation != app.skills.generation {
-                        finished = true;
-                        return;
-                    }
-                    for note in batch {
-                        match note {
-                            ShelfDelivery::Preview(shelf) => {
-                                app.apply_skill_shelf(shelf, is_follow);
-                            }
-                            ShelfDelivery::Done(result) => {
-                                app.finish_skill_shelf(
-                                    result,
-                                    is_follow,
-                                    filling_short_viewport,
-                                );
-                                finished = true;
-                            }
+                for note in batch {
+                    match note {
+                        ShelfDelivery::Preview(shelf) => {
+                            app.apply_skill_shelf(shelf, is_follow);
+                        }
+                        ShelfDelivery::Done(result) => {
+                            app.finish_skill_shelf(
+                                result,
+                                is_follow,
+                                filling_short_viewport,
+                            );
+                            finished = true;
+                            break;
                         }
                     }
-                    cx.notify();
-                });
-                if finished {
-                    break;
                 }
-            }
-        }));
+                cx.notify();
+                finished
+            },
+        ) {
+            self.skills.task = Some(task);
+        }
         cx.notify();
     }
 
@@ -2128,9 +2106,7 @@ fn publish_skill_shelf(
 }
 
 fn push_note(notes: &Arc<Mutex<VecDeque<ShelfDelivery>>>, note: ShelfDelivery) {
-    if let Ok(mut guard) = notes.lock() {
-        guard.push_back(note);
-    }
+    background_worker::push_stream_note(notes, note);
 }
 
 fn load_more_skill_shelf(
@@ -2759,6 +2735,54 @@ mod shelf_tests {
                 assert!(snap.visible(), "action button must remain visible");
                 assert!(snap.bounds().size.width > px(20.));
             }
+        });
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn watch_skill_shelf_recovers_from_worker_panic_and_spawn_failure(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::runtime::background_worker;
+        use crate::app::test_support::{open_sized_app, test_root};
+        use std::time::Duration;
+
+        let root = test_root("skills-shelf-worker-hardening");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+        // 1. Worker panic resets loading and marks shelf unavailable.
+        app.update(&mut vcx, |app, cx| {
+            app.watch_skill_shelf(cx, false, false, |_notes| {
+                panic!("simulated shelf panic");
+            });
+            assert!(app.skills.loading);
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            vcx.background_executor
+                .advance_clock(Duration::from_millis(50));
+            vcx.run_until_parked();
+            if app.read_with(&vcx, |app, _| !app.skills.loading) {
+                break;
+            }
+        }
+        app.read_with(&vcx, |app, _| {
+            assert!(!app.skills.loading);
+            assert!(app.skills.unavailable);
+        });
+
+        // 2. OS thread spawn failure resolves synchronously with no dangling task.
+        app.update(&mut vcx, |app, cx| {
+            let _guard = background_worker::fail_next_thread_spawn();
+            app.watch_skill_shelf(cx, false, false, |_notes| {});
+        });
+        app.read_with(&vcx, |app, _| {
+            assert!(!app.skills.loading);
+            assert!(app.skills.unavailable);
+            assert!(app.skills.task.is_none());
         });
 
         drop(app);

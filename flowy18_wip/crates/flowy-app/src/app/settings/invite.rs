@@ -1,4 +1,4 @@
-use super::FlowyApp;
+use crate::app::FlowyApp;
 use flowy_ui as theme;
 use gpui::{ClipboardItem, Context, SharedString, div, prelude::*, px, rgb};
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Panel {
+pub(in crate::app) enum Panel {
     Share,
     Terms,
     History,
@@ -35,24 +35,24 @@ const SOCIAL: &[(&str, &str)] = &[
 ];
 
 impl FlowyApp {
-    pub(super) fn open_invite_with_status(
+    pub(in crate::app) fn open_invite_with_status(
         &mut self,
         status: Option<&'static str>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.activate_dialog(super::state::ActiveDialog::Invite, cx);
+        self.activate_dialog(crate::app::state::ActiveDialog::Invite, cx);
         self.invite.panel = Panel::Share;
         self.invite.status = status;
         self.invite.pending_open = false;
         cx.notify();
     }
 
-    pub(super) fn open_invite(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn open_invite(&mut self, cx: &mut Context<'_, Self>) {
         self.open_invite_with_status(None, cx);
     }
 
-    pub(super) fn close_invite(&mut self, cx: &mut Context<'_, Self>) {
-        self.active_dialog = super::state::ActiveDialog::None;
+    pub(in crate::app) fn close_invite(&mut self, cx: &mut Context<'_, Self>) {
+        self.active_dialog = crate::app::state::ActiveDialog::None;
         self.invite.status = None;
         self.invite.pending_open = false;
         cx.notify();
@@ -98,7 +98,7 @@ impl FlowyApp {
         )
     }
 
-    pub(super) fn invite_layer(
+    pub(in crate::app) fn invite_layer(
         &self,
         _window: &gpui::Window,
         cx: &Context<'_, Self>,
@@ -443,7 +443,7 @@ fn envelope(theme: &flowy_ui::ResolvedTheme) -> impl IntoElement {
         )
 }
 
-pub(super) fn load(root: &Path) -> Book {
+pub(in crate::app) fn load(root: &Path) -> Book {
     if let Some(file) = read_file(root)
         && file.version == VERSION
         && !file.code.is_empty()

@@ -172,9 +172,9 @@ export function selfTest() {
   const check = (fn) => { fn(); count++; };
 
   check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/scroll.rs", "fn wrap() { div().overflow_y_scroll().scrollbar_width(px(10.0)); }"), []));
-  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1));
-  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1));
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-app/src/app/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []));
+  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1));
+  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1));
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []));
   check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []));
   check(() => assert.equal(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
   check(() => assert.equal(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); }").length, 1));

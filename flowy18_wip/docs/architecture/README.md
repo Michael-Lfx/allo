@@ -15,7 +15,7 @@
 | 验核和资料库 | [验核实现](../../crates/flowy-agent/src/verify/mod.rs) · [交付门禁](../../crates/flowy-agent/src/delivery.rs) · [资料库实施和待验收记录](../plans/conversation-artifact-library-execution.zh.md)。 |
 | Shell、目录隔离与取消 | [Shell 策略](agent-shell-strategy.md) · [沙箱能力和 Windows 可行性](flowy-v0/跨平台Shell沙箱与进程回收.md)。Linux 与 macOS 已接 OS 后端，Windows 产品仍上报 Degraded。 |
 | 唤醒队列与旧数据迁移 | [Wake 队列](../../crates/flowy-shell/src/wake.rs) · [启动监听](../../crates/flowy-app/src/app/bootstrap.rs) · [旧数据迁移](../../crates/flowy-desktop/src/migration.rs)。#571 将 `wake.request` 收口为启动期 `drain_legacy_wake_once` 一次性排空，250ms 轮询只扫 `wake/`；#569 支持 Windows 目录联接重定向旧数据安全迁移。 |
-| 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills.rs) · [导入入口](../../crates/flowy-app/src/app/skills_jobs.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
+| 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills/mod.rs) · [导入入口](../../crates/flowy-app/src/app/skills/jobs.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
 | 仍待补验的范围 | [BLOCKED](flowy-v0/BLOCKED.md) §§5–8。真实云端、前台物理键盘、Windows AppContainer 生产接入和外发决策各有验收边界。 |
 
 ## 按需追溯

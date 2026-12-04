@@ -1,6 +1,6 @@
 //! Co-planar 44px shell top bars (dock + non-studio sections) and section navigation history.
 
-use super::{FlowyApp, Screen, Section};
+use crate::app::{FlowyApp, Screen, Section, bootstrap};
 use flowy_studio::StudioSurface;
 use flowy_ui as theme;
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
@@ -35,7 +35,7 @@ fn decide_push_section(
 }
 
 impl FlowyApp {
-    pub(super) fn shell_nav_state(
+    pub(in crate::app) fn shell_nav_state(
         &self,
         cx: &Context<'_, Self>,
     ) -> theme::ShellNavState {
@@ -50,14 +50,17 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn sync_studio_shell_nav(&self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn sync_studio_shell_nav(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let nav = self.shell_nav_state(cx);
         self.studio.update(cx, |panel, cx| {
             panel.sync_shell_nav(nav, cx);
         });
     }
 
-    pub(super) fn handle_shell_nav(
+    pub(in crate::app) fn handle_shell_nav(
         &mut self,
         cmd: theme::ShellNavCommand,
         cx: &mut Context<'_, Self>,
@@ -109,12 +112,12 @@ impl FlowyApp {
         )
     }
 
-    pub(super) fn window_caption_bar(
+    pub(in crate::app) fn window_caption_bar(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let is_login = self.screen == super::Screen::Login;
+        let is_login = self.screen == Screen::Login;
         let bar = theme::WindowCaptionBar::new(
             "window-caption-bar",
             theme::WindowCaptionLabels {
@@ -125,9 +128,9 @@ impl FlowyApp {
             },
         )
         .on_close(move |window, cx| {
-            super::bootstrap::handle_main_window_close(is_login, window, cx);
+            bootstrap::handle_main_window_close(is_login, window, cx);
         });
-        let bar = if self.screen == super::Screen::Main {
+        let bar = if self.screen == Screen::Main {
             bar.leading(self.render_caption_shell_nav(cx))
         } else {
             bar
@@ -136,7 +139,7 @@ impl FlowyApp {
             .debug_selector(|| "window-caption-bar".to_owned())
     }
 
-    pub(super) fn dock_top_bar(
+    pub(in crate::app) fn dock_top_bar(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -159,7 +162,7 @@ impl FlowyApp {
             .debug_selector(|| "dock-top-bar".to_owned())
     }
 
-    pub(super) fn section_top_bar(
+    pub(in crate::app) fn section_top_bar(
         &self,
         id: &'static str,
         title: impl Into<SharedString>,
@@ -209,7 +212,7 @@ impl FlowyApp {
             .debug_selector(move || id.to_owned())
     }
 
-    pub(super) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
         if self.screen != Screen::Main {
             return;
         }
@@ -223,14 +226,14 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn open_search(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn open_search(&mut self, cx: &mut Context<'_, Self>) {
         if self.screen != Screen::Main {
             return;
         }
         self.open_quick_search(cx);
     }
 
-    pub(super) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_section_from_studio(cx);
         let Some(previous) = self.nav_back.pop() else {
             return;
@@ -239,7 +242,10 @@ impl FlowyApp {
         self.apply_section(previous, cx);
     }
 
-    pub(super) fn navigate_forward(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn navigate_forward(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(next) = self.nav_forward.pop() else {
             return;
         };
@@ -254,7 +260,7 @@ impl FlowyApp {
         self.apply_section(next, cx);
     }
 
-    pub(super) fn push_section(
+    pub(in crate::app) fn push_section(
         &mut self,
         section: Section,
         cx: &mut Context<'_, Self>,
@@ -270,7 +276,7 @@ impl FlowyApp {
         self.apply_section(section, cx);
     }
 
-    pub(super) fn apply_section(
+    pub(in crate::app) fn apply_section(
         &mut self,
         section: Section,
         cx: &mut Context<'_, Self>,
@@ -908,12 +914,12 @@ mod tests {
             app.read_with(&vcx, |app, _| {
                 assert_eq!(
                     app.active_dialog,
-                    super::super::state::ActiveDialog::QuickSearch,
+                    crate::app::state::ActiveDialog::QuickSearch,
                     "clicking titlebar-search in window-caption-bar must open QuickSearch"
                 );
             });
             app.update(&mut vcx, |app, cx| {
-                app.active_dialog = super::super::state::ActiveDialog::None;
+                app.active_dialog = crate::app::state::ActiveDialog::None;
                 cx.notify();
             });
             settle_frames(&mut vcx);

@@ -1,10 +1,6 @@
-use super::{FlowyApp, Tab};
+use super::{FlowyApp, Tab, memory, profile, tabs};
 use flowy_ui as ui;
 use gpui::{Context, Window, div, prelude::*, px};
-
-mod memory;
-mod profile;
-mod tabs;
 
 const CONTENT_WIDTH: f32 = 768.;
 const CONTENT_INSET: f32 = 32.;

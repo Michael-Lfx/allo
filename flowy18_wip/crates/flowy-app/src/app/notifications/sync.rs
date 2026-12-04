@@ -7,8 +7,8 @@ use flowy_studio::ports::{now_epoch_ms, redact_trace_text};
 use flowy_studio::{AutomationView, StudioSurface};
 use gpui::Context;
 
-use super::ota::UpdateStatus;
-use super::{FlowyApp, Section};
+use crate::app::runtime::ota::UpdateStatus;
+use crate::app::{FlowyApp, Screen, Section, settings};
 use crate::notifications::{
     NotificationAction, NotificationItem, NotificationKind, NotificationStore,
     NotificationTab, account_storage_key,
@@ -17,7 +17,7 @@ use crate::notifications::{
 impl FlowyApp {
     /// Loads the signed-in account's persisted notification inbox (or clears
     /// in-memory state when signed out) and reconciles post-baseline completions.
-    pub(super) fn load_account_notifications(
+    pub(in crate::app) fn load_account_notifications(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -35,7 +35,7 @@ impl FlowyApp {
 
     /// Reconciles post-baseline settled sessions, finished automation runs, and
     /// active OTA update status into the current account's inbox.
-    pub(super) fn reconcile_notifications(
+    pub(in crate::app) fn reconcile_notifications(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -63,7 +63,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn toggle_notification_popover(
+    pub(in crate::app) fn toggle_notification_popover(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -73,7 +73,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn close_notification_popover(
+    pub(in crate::app) fn close_notification_popover(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -84,7 +84,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn select_notification_tab(
+    pub(in crate::app) fn select_notification_tab(
         &mut self,
         tab: NotificationTab,
         cx: &mut Context<'_, Self>,
@@ -96,7 +96,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn mark_all_notifications_read(
+    pub(in crate::app) fn mark_all_notifications_read(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -106,7 +106,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn activate_notification(
+    pub(in crate::app) fn activate_notification(
         &mut self,
         event_key: &str,
         action: NotificationAction,
@@ -146,13 +146,13 @@ impl FlowyApp {
             }
             NotificationAction::SettingsAbout => {
                 self.persist_notifications();
-                self.open_settings_page(super::settings::Page::About, cx);
+                self.open_settings_page(settings::Page::About, cx);
             }
         }
         cx.notify();
     }
 
-    pub(super) fn on_session_result_settled(
+    pub(in crate::app) fn on_session_result_settled(
         &mut self,
         result: &SettledSessionResult,
         cx: &mut Context<'_, Self>,
@@ -169,7 +169,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn sync_automation_notifications(
+    pub(in crate::app) fn sync_automation_notifications(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -179,14 +179,17 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn sync_ota_notification(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn sync_ota_notification(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.sync_ota_status() {
             self.persist_notifications();
             cx.notify();
         }
     }
 
-    pub(super) fn mark_session_notifications_read(
+    pub(in crate::app) fn mark_session_notifications_read(
         &mut self,
         root_session_id: &str,
         cx: &mut Context<'_, Self>,
@@ -197,7 +200,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn mark_automation_notifications_read(
+    pub(in crate::app) fn mark_automation_notifications_read(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -207,7 +210,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn mark_ota_notification_read(
+    pub(in crate::app) fn mark_ota_notification_read(
         &mut self,
         version: &str,
         cx: &mut Context<'_, Self>,
@@ -221,7 +224,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn mark_current_ota_notification_read(
+    pub(in crate::app) fn mark_current_ota_notification_read(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -236,7 +239,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn prune_session_notifications(
+    pub(in crate::app) fn prune_session_notifications(
         &mut self,
         root_session_id: &str,
         permanent: bool,
@@ -248,7 +251,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn clear_notifications_for_sign_out(&mut self) {
+    pub(in crate::app) fn clear_notifications_for_sign_out(&mut self) {
         self.notification_popover = false;
         self.notification_tab = NotificationTab::All;
         self.last_automation_runs_rev = 0;
@@ -261,7 +264,7 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> bool {
         if cx.active_window().is_none()
-            || self.screen != super::Screen::Main
+            || self.screen != Screen::Main
             || self.section != Section::Studio
         {
             return false;
@@ -345,7 +348,7 @@ impl FlowyApp {
         self.last_automation_runs_rev = rev;
         let baseline_ms = self.notifications.baseline_ms();
         let viewing_automation_page = cx.active_window().is_some()
-            && self.screen == super::Screen::Main
+            && self.screen == Screen::Main
             && self.section == Section::Automation;
         let mut changed = false;
         for automation in automations {

@@ -14,17 +14,17 @@ use flowy_studio::{
 };
 use gpui::{Context, Task};
 
-use super::{FlowyApp, Section};
+use crate::app::{FlowyApp, Section};
 
 /// Finished runs kept per automation.
 const KEEP_RUNS: usize = 20;
 const REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
-pub(super) struct AutomationState {
-    pub(super) service: Option<Arc<AutomationService>>,
-    pub(super) view: AutomationView,
-    pub(super) feedback: Option<&'static str>,
+pub(in crate::app) struct AutomationState {
+    pub(in crate::app) service: Option<Arc<AutomationService>>,
+    pub(in crate::app) view: AutomationView,
+    pub(in crate::app) feedback: Option<&'static str>,
     watch: Option<Task<()>>,
 }
 
@@ -33,7 +33,10 @@ impl FlowyApp {
         clippy::needless_pass_by_ref_mut,
         reason = "GPUI Context is forwarded to entity updates"
     )]
-    pub(super) fn start_automation(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn start_automation(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let agent = self.studio.read(cx).agent.clone();
         let path = self
             .store
@@ -74,7 +77,7 @@ impl FlowyApp {
     }
 
     /// Runs only happen while signed in; signing out cancels them.
-    pub(super) fn set_automation_signed_in(&self, signed_in: bool) {
+    pub(in crate::app) fn set_automation_signed_in(&self, signed_in: bool) {
         if let Some(service) = &self.automations.service {
             service.set_signed_in(signed_in);
         }
@@ -82,14 +85,17 @@ impl FlowyApp {
 
     /// Stops scheduled runs, cancels in-flight runs, and drops the worker and
     /// refresh task before agent shutdown flushes session state.
-    pub(super) fn stop_automation_runtime(&mut self) {
+    pub(in crate::app) fn stop_automation_runtime(&mut self) {
         self.set_automation_signed_in(false);
         self.automations.watch = None;
         self.automations.service = None;
     }
 
     /// A deleted conversation takes its automations with it.
-    pub(super) fn delete_conversation_automations(&self, conversation: &str) {
+    pub(in crate::app) fn delete_conversation_automations(
+        &self,
+        conversation: &str,
+    ) {
         if let Some(service) = &self.automations.service
             && let Err(error) = service.delete_conversation(conversation)
         {
@@ -128,7 +134,7 @@ impl FlowyApp {
 
     /// How many scheduled tasks a conversation owns, for the delete
     /// confirmation.
-    pub(super) fn conversation_automation_count(
+    pub(in crate::app) fn conversation_automation_count(
         &self,
         conversation: &str,
     ) -> usize {
@@ -141,7 +147,7 @@ impl FlowyApp {
 
     /// An archived conversation's automations stop running; unarchiving
     /// restores only the ones the archive paused.
-    pub(super) fn set_conversation_automations_archived(
+    pub(in crate::app) fn set_conversation_automations_archived(
         &self,
         conversation: &str,
         archived: bool,
@@ -163,7 +169,10 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn refresh_automation(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn refresh_automation(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.sync_automation_notifications(cx);
         let items = self.conversation_automations(cx);
         self.studio.update(cx, |panel, cx| {
@@ -210,7 +219,7 @@ impl FlowyApp {
         page
     }
 
-    pub(super) fn handle_automation_action(
+    pub(in crate::app) fn handle_automation_action(
         &mut self,
         action: &AutomationUiAction,
         cx: &mut Context<'_, Self>,
