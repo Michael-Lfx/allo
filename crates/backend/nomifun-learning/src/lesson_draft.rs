@@ -328,6 +328,12 @@ impl LessonExcerpt {
         }
     }
 
+    /// 参考来源片段判定（ac16 谓词形）：消费方按「库片段 vs 联网参考来源」
+    /// 分面时用它，不直接比 role。
+    pub fn is_reference(&self) -> bool {
+        self.role == ExcerptRole::Reference
+    }
+
     /// 提示词里的角色标签。
     pub fn role_label(&self) -> &'static str {
         match self.role {
@@ -957,24 +963,28 @@ impl LessonDraft {
             module_title: self.context.module_title.clone(),
             lesson_title: self.context.lesson_title.clone(),
             purpose: self.context.purpose.clone(),
-            grounding: match self
-                .context
-                .grounding()
-                .into_iter()
-                .find(|excerpt| excerpt.role != ExcerptRole::Reference)
-            {
+            grounding: {
                 // 披露多片段结构（t3）：主引用路径 + 补充片段计数。ac16
                 // 参考来源片段不进披露（图节点草稿的 disclosure 保持
-                // 「course_brief」基线——来源留痕走 lesson-sources.jsonl）。
-                Some(excerpt) => {
-                    let supplements = self.context.grounding().len().saturating_sub(1);
-                    if supplements > 0 {
-                        format!("excerpt:{} +{supplements} 补充", excerpt.path)
-                    } else {
-                        format!("excerpt:{}", excerpt.path)
+                // 「course_brief」基线——来源留痕走 lesson-sources.jsonl），
+                // 计数也只数库片段。
+                let kb_fragments: Vec<&LessonExcerpt> = self
+                    .context
+                    .grounding()
+                    .into_iter()
+                    .filter(|excerpt| !excerpt.is_reference())
+                    .collect();
+                match kb_fragments.first() {
+                    Some(excerpt) => {
+                        let supplements = kb_fragments.len().saturating_sub(1);
+                        if supplements > 0 {
+                            format!("excerpt:{} +{supplements} 补充", excerpt.path)
+                        } else {
+                            format!("excerpt:{}", excerpt.path)
+                        }
                     }
+                    None => "course_brief".into(),
                 }
-                None => "course_brief".into(),
             },
             revision: self.revision,
         }

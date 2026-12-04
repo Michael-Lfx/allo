@@ -761,15 +761,14 @@ pub fn alias_wording_enabled() -> bool {
     alias_wording_enabled_value(std::env::var(ALIAS_WORDING_SWITCH_ENV).ok().as_deref())
 }
 
-/// 图课课时联网参考来源开关（ac16，ADR-0021，`NOMI_LEARNING_LESSON_WEB_
-/// SOURCES`）：**缺省 off**——模型可见输入（课时上下文多一块参考来源），
-/// 按探针先行纪律缺省关、显式开，off 臂与今天逐字节一致（builder 侧
-/// Vec::new + 提示词零追加，回归钉见 tests）。取值语义（ac 系缺省关
-/// 同款）：未设 / off / 0 / false = 关（图课课时零检索、零缓存、零留痕
-/// ——生产缺省即今天的「学习图节点不读库」）；其它取值（on/1/true/…）
-/// = 开（动笔前检索 DuckDuckGo + 维基百科 + 官方文档页，片段按
-/// 「参考来源」注入）。缺省是否翻转只看 ac16 探针 Q56 达标结果，翻前
-/// 报用户（只改本判定，不动装配）。
+/// 图课课时联网参考来源开关（ac16，ADR-0021，`NOMI_LEARNING_LESSON_WEB_SOURCES`）：
+/// **缺省 off**——模型可见输入（课时上下文多一块参考来源），按探针先行纪律
+/// 缺省关、显式开，off 臂与今天逐字节一致（builder 侧 Vec::new + 提示词零
+/// 追加，回归钉见 tests）。取值语义（ac 系缺省关同款）：未设 / off / 0 /
+/// false = 关（图课课时零检索、零缓存、零留痕——生产缺省即今天的「学习图
+/// 节点不读库」）；其它取值（on/1/true/…）= 开（动笔前检索 DuckDuckGo +
+/// 维基百科 + 官方文档页，片段按「参考来源」注入）。缺省是否翻转只看 ac16
+/// 探针 Q56 达标结果，翻前报用户（只改本判定，不动装配）。
 pub const LESSON_WEB_SOURCES_SWITCH_ENV: &str = "NOMI_LEARNING_LESSON_WEB_SOURCES";
 
 /// 图课联网参考来源开关判定（**缺省关**——取值注入面，纯函数，测试不触

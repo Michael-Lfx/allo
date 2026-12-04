@@ -147,8 +147,10 @@ fn urlencoding_decode(s: &str) -> String {
 
 /// DDG 把真实结果包在跳转链接里（`//duckduckgo.com/l/?uddg=<编码目标>&rut=…`
 /// ——ac16 真机实测形态）。剥出目标 URL：按主机分级的来源分级、取全文、
-/// 证据出处都吃真实主机，吃不到这一层就是全量「一般网页」。解码结果不像
-/// http(s) URL 时原样保留（fail-open）。
+/// 证据出处都吃真实主机，吃不到这一层就是全量「一般网页」。**所有提供方
+/// 消费方**（含铸名门证据、图课参考来源）自此拿到的是最终 URL，不再是
+/// `duckduckgo.com/l/?uddg=` 跳转链接。解码结果不像 http(s) URL 时原样
+/// 保留（fail-open）。
 fn decode_ddg_redirect(url: &str) -> String {
     let Some(index) = url.find("uddg=") else {
         return url.to_owned();

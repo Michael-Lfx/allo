@@ -1989,12 +1989,12 @@ fn lesson_user_text(context: &LessonGenerationContext) -> String {
     let kb_fragments: Vec<_> = grounding
         .iter()
         .copied()
-        .filter(|excerpt| excerpt.role != nomifun_learning::ExcerptRole::Reference)
+        .filter(|excerpt| !excerpt.is_reference())
         .collect();
     let reference_fragments: Vec<_> = grounding
         .iter()
         .copied()
-        .filter(|excerpt| excerpt.role == nomifun_learning::ExcerptRole::Reference)
+        .filter(|excerpt| excerpt.is_reference())
         .collect();
     if !kb_fragments.is_empty() {
         // 多片段 grounding（t3）：主引用 = 大纲引用的 source 文件全文，补充
@@ -4415,7 +4415,9 @@ mod tests {
         assert!(text.contains("课程目标（学习者要达成的整体目标）：零基础学 Python 数据分析"), "{text}");
     }
 
-    /// 参考来源片段夹具（ac16）：官方文档 + 百科各一条。
+    /// 参考来源片段夹具（ac16）：官方文档 + 百科各一条。正文句取真事实
+    /// ——PostgreSQL 的 REPEATABLE READ 对并发 UPDATE 是「第二更新者被
+    /// 打回」（serialization error），first-updater-wins 说的正是这个。
     fn reference_fragments() -> Vec<LessonExcerpt> {
         use nomifun_learning::SourceTier;
         vec![
@@ -4423,8 +4425,8 @@ mod tests {
                 "https://www.postgresql.org/docs/current/transaction-iso.html",
                 SourceTier::Official,
                 "Transaction Isolation",
-                "In PostgreSQL, REPEATABLE READ does not abort concurrent UPDATE \
-                 writers: first-updater-wins applies.",
+                "Under PostgreSQL's REPEATABLE READ the second updater of a row \
+                 is aborted with a serialization error (first-updater-wins).",
             ),
             LessonExcerpt::reference(
                 "https://en.wikipedia.org/wiki/Snapshot_isolation",
@@ -4488,7 +4490,10 @@ mod tests {
             text.contains("https://www.postgresql.org/docs/current/transaction-iso.html"),
             "{text}"
         );
-        assert!(text.contains("first-updater-wins applies"), "{text}");
+        assert!(
+            text.contains("aborted with a serialization error (first-updater-wins)"),
+            "{text}"
+        );
         assert!(text.contains("--- 参考来源（2/2）百科「Snapshot isolation」"), "{text}");
         assert!(text.contains("https://en.wikipedia.org/wiki/Snapshot_isolation"), "{text}");
         // 片段序号不进规则本身（模型被明示不复述序号）。
