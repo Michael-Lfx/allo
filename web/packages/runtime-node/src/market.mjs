@@ -539,14 +539,17 @@ async function digestSource(target, remote) {
 }
 
 export async function digestDirectory(root) {
+  // Same rule as `nomifun-importer::digest::tree_digest` so a digest produced
+  // here can be compared with one produced by the Rust host.
   const hash = createHash("sha256");
   for (const rel of await walkFiles(root)) {
     const data = await fs.readFile(path.join(root, rel));
     hash.update(rel);
-    hash.update("\0");
+    hash.update("\n");
     hash.update(createHash("sha256").update(data).digest("hex"));
+    hash.update("\n");
   }
-  return sha256Hex(`tree:${hash.digest("hex")}`);
+  return hash.digest("hex");
 }
 
 async function walkFiles(root, prefix = "") {

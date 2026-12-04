@@ -286,14 +286,18 @@ async function listFiles(root, prefix = "") {
 }
 
 async function digestTree(root, files) {
+  // Must equal `nomifun-importer::digest::tree_digest`: sorted relative path,
+  // "\n", per-file sha256 hex, "\n" — bare hex, no algorithm prefix. A caller
+  // that caches by digest has to see the same value from either host.
   const hash = createHash("sha256");
-  for (const rel of files) {
+  for (const rel of [...files].sort()) {
     const data = await fs.readFile(path.join(root, rel));
     hash.update(rel);
-    hash.update("\0");
+    hash.update("\n");
     hash.update(createHash("sha256").update(data).digest("hex"));
+    hash.update("\n");
   }
-  return `sha256:${hash.digest("hex")}`;
+  return hash.digest("hex");
 }
 
 async function copyTree(src, dest, { exclude } = {}) {

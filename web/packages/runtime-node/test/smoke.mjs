@@ -78,7 +78,7 @@ const manifest = resources.result;
 check("resources.root exists on disk", manifest && (await fs.stat(manifest.root)).isDirectory());
 check("resources.skills has hello", manifest?.skills?.some((s) => s.name === "hello"));
 check("resources.personas has lead", manifest?.personas?.some((p) => p.name === "lead"));
-check("resources.content_digest", typeof manifest?.content_digest === "string" && manifest.content_digest.startsWith("sha256:"));
+check("resources.content_digest", typeof manifest?.content_digest === "string" && /^[0-9a-f]{64}$/.test(manifest.content_digest));
 
 const skills = await rpc(socket, "skill/list", {});
 const hello = (Array.isArray(skills.result) ? skills.result : skills.result?.items)?.find((s) => s.name === "hello");

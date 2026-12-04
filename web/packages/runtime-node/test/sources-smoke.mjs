@@ -103,7 +103,7 @@ const list = await rpc(socket, "import/list", {});
 check("import/list lists the snapshot", list.result?.some((row) => row.snapshot_id === snapshotId), JSON.stringify(list.error));
 
 const detail = await rpc(socket, "import/get", { snapshot_id: snapshotId });
-check("import/get digest", detail.result?.content_digest?.startsWith("sha256:"), JSON.stringify(detail.error));
+check("import/get digest", /^[0-9a-f]{64}$/.test(detail.result?.content_digest ?? ""), JSON.stringify(detail.error));
 check("import/get components", detail.result?.components?.length === 1, JSON.stringify(detail.result?.components));
 check("import/get component_status", detail.result?.component_status?.semantic_status === "compatible");
 

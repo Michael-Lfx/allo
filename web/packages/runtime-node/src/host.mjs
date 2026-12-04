@@ -579,13 +579,15 @@ async function walk(root, prefix = "") {
 }
 
 function digestSkill(files) {
+  // Same rule as the snapshot tree digest, scoped to one skill directory.
   const hash = createHash("sha256");
   for (const file of files) {
     hash.update(file.path);
-    hash.update("\0");
+    hash.update("\n");
     hash.update(file.digest);
+    hash.update("\n");
   }
-  return `sha256:${hash.digest("hex")}`;
+  return hash.digest("hex");
 }
 
 function sha256(data) {

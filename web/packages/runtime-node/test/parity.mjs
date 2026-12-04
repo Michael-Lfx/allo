@@ -147,6 +147,19 @@ for (const [label, target, install] of [["rust", rust, rustInstall], ["node", no
   }
 }
 
+// Acid test for the digest rule: both hosts imported the same tree, so
+// `content_digest` must be identical or a client caching by digest breaks.
+{
+  const rustDigest = rustInstall.body?.resources?.content_digest;
+  const nodeDigest = nodeInstall.body?.resources?.content_digest;
+  rows.push({
+    label: "content_digest (same tree)",
+    rust: rustDigest ?? "(none)",
+    node: nodeDigest ?? "(none)",
+    shape: rustDigest === nodeDigest ? "identical" : "DIFFERENT",
+  });
+}
+
 await compare("store/resources (nope)", "store/resources", { snapshot_id: "nope" });
 await compare("agent/list", "agent/list", {});
 await compare("team/list", "team/list", {});

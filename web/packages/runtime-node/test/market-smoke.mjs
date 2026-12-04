@@ -114,7 +114,7 @@ const agentId = installed.result?.resources?.personas?.[0]?.id;
 const pack = await rpc(socket, "agent/export", { agent_id: agentId });
 check("agent/export pack_format 4", pack.result?.pack_format === 4, JSON.stringify(pack.error));
 check("agent/export persona body", pack.result?.persona?.instructions?.includes("You lead the team"));
-check("agent/export provenance digest", pack.result?.provenance?.content_digest?.startsWith("sha256:"));
+check("agent/export provenance digest", /^[0-9a-f]{64}$/.test(pack.result?.provenance?.content_digest ?? ""));
 check("agent/export skills by reference", pack.result?.skills?.[0]?.name === "hello" || pack.result?.skills?.length === 1);
 
 const packAgain = await rpc(socket, "agent/export", { agent_id: agentId });
