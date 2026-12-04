@@ -6,7 +6,7 @@ use flowy_ui as theme;
 use gpui::{AnyElement, FontWeight, div, prelude::*, px};
 
 use crate::panel::StudioPanel;
-use crate::ports::{RedactedTraceEntry, TraceLevel, WorkContractProgress};
+use crate::ports::WorkContractProgress;
 
 pub use crate::ports::TraceFilter;
 
@@ -204,59 +204,6 @@ impl StudioPanel {
                         .child(crate::selectable::label(text)),
                 )
             })
-            .into_any_element()
-    }
-
-    /// Renders one redacted Trace row inside the window-root
-    /// `BoardModal::AgentTrace` modal.
-    pub(super) fn render_trace_entry_row(
-        &self,
-        idx: usize,
-        entry: &RedactedTraceEntry,
-    ) -> AnyElement {
-        let (bg, fg) = match entry.level {
-            TraceLevel::Info => (self.theme.canvas(), self.theme.ink()),
-            TraceLevel::Warn => (
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-            ),
-            TraceLevel::Error => (self.theme.danger_bg(), self.theme.danger()),
-        };
-        div()
-            .id(("trace-row", idx as u64))
-            .w_full()
-            .px(self.theme.space(10.))
-            .py(px(6.))
-            .rounded(self.theme.radius_control())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(bg)
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_xs()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(entry.event),
-                    )
-                    .child(div().text_color(self.theme.muted()).child(
-                        crate::selectable::label(format!("#{}", entry.seq)),
-                    )),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(self.theme.muted())
-                    .whitespace_normal()
-                    .child(entry.summary.clone()),
-            )
             .into_any_element()
     }
 

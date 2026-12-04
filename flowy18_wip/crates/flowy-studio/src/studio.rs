@@ -235,6 +235,20 @@ impl crate::panel::StudioPanel {
                         ));
                     }
                 }
+                ActivePopover::DrawerDiagCopy => {
+                    if surface_supports_drawer(self.surface) && self.drawer_open
+                    {
+                        workspace = workspace.child(theme::popover(
+                            "drawer-diag-copy-menu",
+                            "drawer-diag-copy-trigger",
+                            self.drawer_diag_copy_menu(cx),
+                            &self.ui,
+                            window,
+                            cx,
+                            rtl,
+                        ));
+                    }
+                }
             }
         } else if !chrome
             && !self.has_board_drawer()

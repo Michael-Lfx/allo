@@ -170,7 +170,7 @@ impl StudioPanel {
     }
 
     /// Delegated child works belonging to the active Router conversation, if any.
-    pub(in crate::drawer) fn active_session_child_works(
+    pub(crate) fn active_session_child_works(
         &self,
     ) -> Vec<flowy_agent::ChildWorkSummary> {
         let Some(sid) = self.agent.active_session_id() else {
@@ -247,6 +247,7 @@ impl StudioPanel {
             DrawerTabId::Steps => {
                 self.steps_tab_view(active_session.as_deref(), window, cx)
             }
+            DrawerTabId::Diagnostics => self.diagnostics_tab_view(window, cx),
         };
 
         // Transition tab body ONLY on genuine tab changes (`drawer_tab_epoch > 0`),

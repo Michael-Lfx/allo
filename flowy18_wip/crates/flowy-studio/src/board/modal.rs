@@ -16,56 +16,49 @@ use crate::board::state::{BoardModal, ROUTER_AGENT_ID};
 use crate::board::trace_panel::TraceFilter;
 use crate::panel::{StudioPanel, StudioSurface};
 use crate::ports::{
-    AgentActionKind, AgentPersonaRole, RedactedTraceEntry, TraceLevel,
-    format_traces_jsonl,
+    AgentActionKind, AgentPersonaRole, InvocationSpan, format_diagnostics_jsonl,
 };
 
-const TRACE_MODAL_MAX_ITEMS: usize = 200;
-
 impl StudioPanel {
-    /// Renders the active window-root modal (`AgentTrace` on `Board` or `Chat`;
-    /// `ContextDetail` on `Board` only) via `flowy_ui::ModalShell`, or `None` when closed.
+    /// Renders the active window-root modal (`AgentTrace` or `ContextDetail`
+    /// across both `Board` and `Chat`) via `flowy_ui::ModalShell`, or `None`
+    /// when closed.
     #[must_use]
     pub fn board_modal_layer(
         &self,
         studio: &Entity<Self>,
         cx: &App,
     ) -> Option<AnyElement> {
+        let on_supported_surface =
+            matches!(self.surface, StudioSurface::Board | StudioSurface::Chat);
+        if !on_supported_surface {
+            return None;
+        }
         match self.board_state.active_modal.as_ref()? {
             BoardModal::AgentTrace {
                 agent_id,
                 session_id,
                 agent_title,
                 role,
-            } if matches!(
-                self.surface,
-                StudioSurface::Board | StudioSurface::Chat
-            ) =>
-            {
-                Some(self.render_agent_trace_modal(
-                    agent_id,
-                    session_id,
-                    agent_title,
-                    *role,
-                    studio,
-                    cx,
-                ))
-            }
+            } => Some(self.render_agent_trace_modal(
+                agent_id,
+                session_id,
+                agent_title,
+                *role,
+                studio,
+                cx,
+            )),
             BoardModal::ContextDetail {
                 agent_id,
                 session_id,
                 focus_category,
-            } if self.surface == StudioSurface::Board => {
-                Some(self.render_context_detail_modal(
-                    agent_id,
-                    session_id,
-                    *focus_category,
-                    studio,
-                    cx,
-                ))
-            }
-            BoardModal::AgentTrace { .. }
-            | BoardModal::ContextDetail { .. } => None,
+            } => Some(self.render_context_detail_modal(
+                agent_id,
+                session_id,
+                *focus_category,
+                studio,
+                cx,
+            )),
         }
     }
 
@@ -433,27 +426,13 @@ impl StudioPanel {
         studio: &Entity<Self>,
         cx: &App,
     ) -> AnyElement {
-        let entries: &[RedactedTraceEntry] = self
-            .cached_trace
+        let spans: &[InvocationSpan] = self
+            .cached_diagnostics
             .as_ref()
             .filter(|(cached_sid, _)| cached_sid == session_id)
             .map_or(&[], |(_, rows)| rows.as_slice());
-        let all_count = entries.len();
-        let warn_count = entries
-            .iter()
-            .filter(|entry| {
-                matches!(entry.level, TraceLevel::Warn | TraceLevel::Error)
-            })
-            .count();
-        let filtered: Vec<&RedactedTraceEntry> = entries
-            .iter()
-            .filter(|entry| match self.trace_filter {
-                TraceFilter::All => true,
-                TraceFilter::WarnAndError => {
-                    matches!(entry.level, TraceLevel::Warn | TraceLevel::Error)
-                }
-            })
-            .collect();
+        let all_count = spans.len();
+        let warn_count = spans.iter().filter(|s| s.is_warn_or_error()).count();
 
         let live_action = self
             .board_snapshot
@@ -583,11 +562,11 @@ impl StudioPanel {
         .render(&self.theme, move |_, _, cx| {
             let _ = weak_copy.update(cx, |panel, cx| {
                 let jsonl = panel
-                    .cached_trace
+                    .cached_diagnostics
                     .as_ref()
                     .filter(|(cached_sid, _)| cached_sid == &copy_sid)
                     .map_or_else(String::new, |(_, rows)| {
-                        format_traces_jsonl(rows)
+                        format_diagnostics_jsonl(rows, panel.trace_filter)
                     });
                 cx.write_to_clipboard(ClipboardItem::new_string(jsonl));
                 panel.emit_notice(Some("trace.copied"), cx);
@@ -607,47 +586,8 @@ impl StudioPanel {
             .child(filter_tabs)
             .child(copy_btn);
 
-        let mut list = div().w_full().flex().flex_col().gap(px(6.));
-        if filtered.is_empty() {
-            list = list.child(
-                div()
-                    .debug_selector(|| "board-agent-trace-empty".to_owned())
-                    .w_full()
-                    .p(self.theme.space(16.))
-                    .rounded(self.theme.radius_card())
-                    .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.canvas())
-                    .text_size(px(12.5))
-                    .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("trace.empty"))),
-            );
-        } else {
-            for (idx, entry) in filtered
-                .iter()
-                .rev()
-                .take(TRACE_MODAL_MAX_ITEMS)
-                .enumerate()
-            {
-                list = list.child(self.render_trace_entry_row(idx, entry));
-            }
-            if filtered.len() > TRACE_MODAL_MAX_ITEMS {
-                list = list.child(
-                    div()
-                        .w_full()
-                        .pt(px(4.))
-                        .text_size(px(11.))
-                        .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.tf(
-                            "board.trace_capped_hint",
-                            &[
-                                ("shown", &TRACE_MODAL_MAX_ITEMS.to_string()),
-                                ("total", &filtered.len().to_string()),
-                            ],
-                        ))),
-                );
-            }
-        }
+        let timeline_body = self
+            .render_diagnostics_calls_pane(session_id, spans, true, studio, cx);
 
         let scroll_list =
             theme::scroll_area("board-agent-trace-scroll", &self.theme)
@@ -661,7 +601,7 @@ impl StudioPanel {
                 .viewport_style(|view| {
                     view.px(px(24.)).pt(px(12.)).pb(px(4.)).flex().flex_col()
                 })
-                .child(list);
+                .child(timeline_body);
 
         let body = div()
             .w_full()

@@ -691,6 +691,8 @@ impl ChatFeed {
         let check_key = format!("{report_id}:{artifact_path}");
         let checked = self.override_checked.contains(&check_key);
 
+        let inspect_report_id = report_id.to_owned();
+        let inspect_label = self.t("chat.inspect_in_drawer");
         let header = div()
             .w_full()
             .rounded_t(self.theme.radius_card())
@@ -722,6 +724,39 @@ impl ChatFeed {
                     .whitespace_nowrap()
                     .truncate()
                     .child(crate::selectable::label(name)),
+            )
+            .child(
+                theme::interactive(
+                    ("verify-card-inspect", row_id),
+                    inspect_label.clone(),
+                    &self.theme,
+                )
+                .debug_selector(|| "chat-verify-inspect".to_owned())
+                .flex_none()
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(self.theme.radius_control())
+                .cursor_pointer()
+                .hover(|s| s.bg(self.theme.soft()).text_color(self.theme.ink()))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .text_xs()
+                .text_color(self.theme.muted())
+                .child(inspect_label)
+                .child(theme::icons::chevron_right().size(px(11.)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(crate::ports::InspectRequest::Diagnostics {
+                        session_id: None,
+                        sub_view: crate::ports::DiagnosticsSubView::Calls,
+                        filter: Some(crate::ports::TraceFilter::WarnAndError),
+                        focus: Some(
+                            crate::ports::InspectFocus::VerificationReport(
+                                inspect_report_id.clone(),
+                            ),
+                        ),
+                    });
+                })),
             );
 
         let mut card = div()

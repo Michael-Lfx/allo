@@ -1926,6 +1926,152 @@ fn drawer_tab_epoch_stays_invariant_across_three_sync_refreshes_and_reduced_moti
     let _ = std::fs::remove_dir_all(root);
 }
 
+// --- V2 Regression Test: Diagnostics Tab, Hub Context Row, Cache Invariant & Redacted Copy ---
+
+#[gpui::test]
+fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_context_row(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut deck = DrawerTabDeck::new();
+    deck.open_or_focus(DrawerTabId::Diagnostics);
+    deck.open_or_focus(DrawerTabId::Diagnostics);
+    assert_eq!(
+        deck.tabs(),
+        &[DrawerTabId::Deliverables, DrawerTabId::Diagnostics],
+        "Diagnostics must stay a single deduplicated slot"
+    );
+    assert!(deck.close(&DrawerTabId::Diagnostics));
+    assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
+
+    let (panel, root, cx) = build_harness(cx, "v2-diagnostics-hub", true);
+    let sid = panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.status = TurnStatus::Error {
+            message: "upstream failed Bearer sk-live-diagsecret999".into(),
+        };
+        panel.refresh_board_snapshot();
+        panel.drawer_open = true;
+        cx.notify();
+        sid
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // Hub mounts the quiet 1-line borderless Context row while cached_diagnostics stays None.
+    assert!(
+        cx.debug_bounds("drawer-hub-context-row").is_some(),
+        "Hub must mount quiet 1-line context summary row"
+    );
+    assert!(
+        cx.debug_bounds("drawer-hub-open-board").is_some(),
+        "Hub keeps the sole Progress Board jump button"
+    );
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.cached_diagnostics.is_none(),
+            "cached_diagnostics must stay None while on Hub tab"
+        );
+        assert!(
+            panel
+                .cached_active_context_reports
+                .as_ref()
+                .is_some_and(|(s, list)| s == &sid && !list.is_empty()),
+            "dirty-cached active context reports must populate outside render"
+        );
+    });
+
+    // Open Diagnostics on Context via handle_inspect -> renders Context pane + single header.
+    panel.update(cx, |panel, cx| {
+        panel.handle_inspect(
+            crate::ports::InspectRequest::Diagnostics {
+                session_id: Some(sid.clone()),
+                sub_view: crate::ports::DiagnosticsSubView::Context,
+                filter: None,
+                focus: None,
+            },
+            cx,
+        );
+    });
+    draw_settled(cx);
+    assert!(cx.debug_bounds("drawer-diag-header").is_some());
+    assert!(cx.debug_bounds("drawer-diag-ctx-body").is_some());
+    assert!(
+        cx.debug_bounds("drawer-hub-open-board").is_none(),
+        "Diagnostics tab must never render a duplicate Progress Board button"
+    );
+
+    // Switch to Calls + WarnAndError -> cached_diagnostics populated, JSONL & summary redacted.
+    panel.update(cx, |panel, cx| {
+        panel.status = TurnStatus::Error {
+            message: "upstream failed Bearer sk-live-diagsecret999".into(),
+        };
+        panel.set_diagnostics_sub_view(
+            crate::ports::DiagnosticsSubView::Calls,
+            cx,
+        );
+        panel.trace_filter = crate::ports::TraceFilter::WarnAndError;
+        panel.copy_diagnostics_filtered_jsonl(cx);
+    });
+    let jsonl_clip = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("filtered JSONL copied");
+    assert!(jsonl_clip.contains("[REDACTED]"), "{jsonl_clip}");
+    assert!(
+        !jsonl_clip.contains("sk-live-diagsecret999"),
+        "{jsonl_clip}"
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.copy_diagnostics_summary_bundle(cx);
+    });
+    let summary_clip = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("diagnostic summary copied");
+    assert!(summary_clip.contains("Flowy Diagnostics Summary"));
+    assert!(summary_clip.contains("[REDACTED]"));
+    assert!(!summary_clip.contains("sk-live-diagsecret999"));
+
+    // Lazy single-row span copy looks up span by id without render-time allocation.
+    panel.update(cx, |panel, cx| {
+        let span_id = panel
+            .cached_diagnostics
+            .as_ref()
+            .and_then(|(_, spans)| spans.first().map(|s| s.span_id.clone()))
+            .expect("error span present");
+        panel.copy_diagnostics_span(span_id, cx);
+    });
+    let row_clip = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("single diagnostic span copied");
+    assert!(row_clip.contains("[REDACTED]"), "{row_clip}");
+    assert!(!row_clip.contains("sk-live-diagsecret999"), "{row_clip}");
+
+    // Switching back to Hub OR closing Diagnostics OR closing drawer clears cached_diagnostics.
+    panel.update(cx, |panel, cx| {
+        assert!(panel.cached_diagnostics.is_some());
+        panel.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+        assert!(
+            panel.cached_diagnostics.is_none(),
+            "leaving Diagnostics tab must free cached_diagnostics"
+        );
+        panel.select_drawer_tab(&DrawerTabId::Diagnostics, cx);
+        assert!(panel.cached_diagnostics.is_some());
+        panel.close_drawer_tab(&DrawerTabId::Diagnostics, cx);
+        assert!(
+            panel.cached_diagnostics.is_none(),
+            "closing Diagnostics tab must free cached_diagnostics"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 // --- Manual Benchmarks (preserved from steps.rs) ---
 
 fn bench_history_rows(turn_count: usize) -> Vec<ChatLine> {

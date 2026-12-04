@@ -195,11 +195,13 @@ impl StudioPanel {
             .child(search_field);
 
         if !searching {
-            root = root.child(self.hub_quick_launcher(
-                active_session.as_deref(),
-                trace_attention,
-                cx,
-            ));
+            root = root.child(self.hub_context_summary_row(cx)).child(
+                self.hub_quick_launcher(
+                    active_session.as_deref(),
+                    trace_attention,
+                    cx,
+                ),
+            );
         }
 
         if !failed_items.is_empty() && !searching {
@@ -381,16 +383,29 @@ impl StudioPanel {
 
         let trace_row = active_session.map(|sid| {
             let trace_sid = sid.to_owned();
+            let initial_filter = if trace_attention {
+                crate::ports::TraceFilter::WarnAndError
+            } else {
+                crate::ports::TraceFilter::All
+            };
             launcher_row(
                 "drawer-hub-quick-trace",
                 trace_label,
                 theme::icons::sliders_horizontal(),
-                true,
+                false,
                 trace_attention,
                 Some("drawer-hub-quick-trace"),
             )
             .on_click(cx.listener(move |panel, _, _, cx| {
-                panel.open_session_trace_modal(trace_sid.clone(), cx);
+                panel.handle_inspect(
+                    crate::ports::InspectRequest::Diagnostics {
+                        session_id: Some(trace_sid.clone()),
+                        sub_view: crate::ports::DiagnosticsSubView::Calls,
+                        filter: Some(initial_filter),
+                        focus: None,
+                    },
+                    cx,
+                );
             }))
         });
 
@@ -464,6 +479,15 @@ impl StudioPanel {
             let locate_report_id = item.report_id.clone();
             let locate_path = item.artifact_path.clone();
             let trace_sid = active_session.map(str::to_owned);
+            let trace_report_id = item.report_id.clone();
+            let copy_key = format!("hub-fail-{index}");
+            let copy_payload = crate::ports::redact_diagnostic_payload(
+                &format!("{name}: {}", item.summary),
+            );
+            let is_copied = self
+                .diagnostics_copied_key
+                .as_ref()
+                .is_some_and(|(k, _)| k == &copy_key);
 
             banner = banner.child(
                 div()
@@ -548,6 +572,35 @@ impl StudioPanel {
                                     }),
                                 ),
                             )
+                            .child(
+                                theme::Button::new(
+                                    SharedString::from(format!(
+                                        "deliverables-fail-copy-{index}"
+                                    )),
+                                    if is_copied {
+                                        self.t("chat.copied")
+                                    } else {
+                                        self.t("drawer.copy")
+                                    },
+                                )
+                                .variant(theme::ControlVariant::Ghost)
+                                .size(theme::ControlSize::Small)
+                                .icon(if is_copied {
+                                    theme::icons::check().size(px(12.))
+                                } else {
+                                    theme::icons::copy().size(px(12.))
+                                })
+                                .render(
+                                    &self.theme,
+                                    cx.listener(move |panel, _, _, cx| {
+                                        panel.copy_diagnostics_text(
+                                            copy_key.clone(),
+                                            copy_payload.clone(),
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                            )
                             .when_some(trace_sid, |row, sid| {
                                 row.child(
                                     theme::Button::new(
@@ -561,8 +614,19 @@ impl StudioPanel {
                                     .render(
                                         &self.theme,
                                         cx.listener(move |panel, _, _, cx| {
-                                            panel.open_session_trace_modal(
-                                                sid.clone(),
+                                            panel.handle_inspect(
+                                                crate::ports::InspectRequest::Diagnostics {
+                                                    session_id: Some(sid.clone()),
+                                                    sub_view: crate::ports::DiagnosticsSubView::Calls,
+                                                    filter: Some(
+                                                        crate::ports::TraceFilter::WarnAndError,
+                                                    ),
+                                                    focus: Some(
+                                                        crate::ports::InspectFocus::VerificationReport(
+                                                            trace_report_id.clone(),
+                                                        ),
+                                                    ),
+                                                },
                                                 cx,
                                             );
                                         }),

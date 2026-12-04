@@ -7459,3 +7459,84 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_copies_turn_error(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "inspect-request-diagnostics");
+    let mut vcx = VisualTestContext::from_window(cx.windows()[0], cx);
+
+    let sid = panel.update(&mut vcx, |panel, cx| {
+        let sid = panel.agent.create_session().expect("create session");
+        panel.open_session(&sid, cx);
+        panel.close_drawer(cx);
+        assert!(!panel.drawer_open);
+        assert!(
+            panel.cached_diagnostics.is_none(),
+            "cached_diagnostics must stay None while drawer and trace modal are closed"
+        );
+        panel.status = flowy_agent::TurnStatus::Error {
+            message: "upstream 401 Authorization: Bearer sk-live-secret-token-1234567890".into(),
+        };
+        panel.refresh_working(cx);
+        sid
+    });
+
+    // Emit InspectRequest through the decoupled ChatFeed event channel while
+    // the drawer is closed.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.feed.update(cx, |_, cx| {
+            cx.emit(crate::ports::InspectRequest::Diagnostics {
+                session_id: Some(sid.clone()),
+                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                filter: Some(crate::ports::TraceFilter::WarnAndError),
+                focus: Some(crate::ports::InspectFocus::TurnError),
+            });
+        });
+    });
+    vcx.run_until_parked();
+
+    panel.update(&mut vcx, |panel, cx| {
+        assert!(
+            panel.drawer_open,
+            "InspectRequest from ChatFeed must auto-open a closed drawer"
+        );
+        assert_eq!(
+            *panel.drawer_deck.active(),
+            crate::drawer::DrawerTabId::Diagnostics
+        );
+        assert_eq!(
+            panel.diagnostics_sub_view,
+            crate::ports::DiagnosticsSubView::Calls
+        );
+        assert_eq!(panel.trace_filter, crate::ports::TraceFilter::WarnAndError);
+        assert!(
+            panel.cached_diagnostics.is_some(),
+            "cached_diagnostics must populate on demand when Diagnostics opens"
+        );
+
+        panel.copy_active_turn_error(cx);
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        assert!(
+            !copied.contains("sk-live-secret-token-1234567890"),
+            "copy_active_turn_error must redact secrets before writing clipboard: {copied}"
+        );
+        assert!(
+            copied.contains("[REDACTED]"),
+            "copy_active_turn_error should preserve [REDACTED] marker: {copied}"
+        );
+
+        panel.close_drawer(cx);
+        assert!(
+            panel.cached_diagnostics.is_none(),
+            "closing the drawer must release cached_diagnostics back to None"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

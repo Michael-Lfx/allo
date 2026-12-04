@@ -120,6 +120,7 @@ pub struct QuoteMessage {
 }
 
 impl gpui::EventEmitter<QuoteMessage> for ChatFeed {}
+impl gpui::EventEmitter<crate::ports::InspectRequest> for ChatFeed {}
 
 struct StoredFeed {
     lines: Vec<ChatLine>,
@@ -1055,6 +1056,55 @@ impl ChatFeed {
     }
     pub(in crate::feed) fn format_duration_secs(&self, secs: u64) -> String {
         self.tf("chat.duration_secs", &[("n", &secs.max(1).to_string())])
+    }
+
+    /// Lightweight structural stamp `(line_count, running_tools, verifications)`
+    /// that stays invariant across streaming text deltas so Diagnostics cache
+    /// refresh never acquires the agent engine mutex per token.
+    #[must_use]
+    pub(crate) fn diagnostics_structural_stamp(&self) -> (usize, usize, usize) {
+        let mut running_tools = 0usize;
+        let mut verifications = 0usize;
+        for line in &self.lines {
+            match line {
+                ChatLine::ToolCall { running: true, .. } => running_tools += 1,
+                ChatLine::Verification { .. } => verifications += 1,
+                _ => {}
+            }
+        }
+        (self.lines.len(), running_tools, verifications)
+    }
+
+    /// 0-based turn index owning `self.lines[index]`, aligned with
+    /// `collect_step_turns` and `project_diagnostic_spans`.
+    #[must_use]
+    pub(in crate::feed) fn turn_index_for_row(&self, index: usize) -> usize {
+        let end = (index + 1).min(self.lines.len());
+        let user_count = self.lines[..end]
+            .iter()
+            .filter(|line| matches!(line, ChatLine::User { .. }))
+            .count();
+        user_count.saturating_sub(1)
+    }
+
+    /// Resolves the immediately preceding `ToolCall::call_id` for an error
+    /// `ToolResult` row, if present.
+    #[must_use]
+    pub(in crate::feed) fn tool_call_id_for_error_row(
+        &self,
+        index: usize,
+    ) -> Option<String> {
+        if index == 0 {
+            return None;
+        }
+        match self.lines.get(index - 1) {
+            Some(ChatLine::ToolCall { call_id, .. })
+                if !call_id.trim().is_empty() =>
+            {
+                Some(call_id.clone())
+            }
+            _ => None,
+        }
     }
 }
 

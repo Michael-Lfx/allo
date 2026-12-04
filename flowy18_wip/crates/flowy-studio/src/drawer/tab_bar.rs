@@ -20,13 +20,11 @@ const DRAWER_COMPACT_PINNED_W: f32 = 340.0;
 pub const DRAWER_EXPANDED_MAX_W: f32 = 840.0;
 
 /// Identity of a tab hosted inside the right-hand workbench drawer.
-///
-/// Trace inspection lives in the window-root `BoardModal::AgentTrace` modal
-/// rather than a cramped drawer tab.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DrawerTabId {
     Deliverables,
     Steps,
+    Diagnostics,
     FilePreview(PathBuf),
     WorkInspector(String),
 }
@@ -196,6 +194,7 @@ impl StudioPanel {
         match tab {
             DrawerTabId::Deliverables => self.t("drawer.tab_hub"),
             DrawerTabId::Steps => self.t("drawer.tab_steps"),
+            DrawerTabId::Diagnostics => self.t("drawer.tab_diagnostics"),
             DrawerTabId::FilePreview(path) => {
                 let raw = path.to_string_lossy();
                 let name = crate::ports::basename(raw.as_ref());
@@ -227,6 +226,7 @@ impl StudioPanel {
         match tab {
             DrawerTabId::Deliverables => "drawer-tab-deliverables".into(),
             DrawerTabId::Steps => "drawer-tab-steps".into(),
+            DrawerTabId::Diagnostics => "drawer-tab-diagnostics".into(),
             DrawerTabId::FilePreview(path) => SharedString::from(format!(
                 "drawer-tab-file-{:016x}",
                 stable_path_hash(&path.to_string_lossy())
@@ -266,6 +266,9 @@ impl StudioPanel {
                 let icon = match tab_id {
                     DrawerTabId::Deliverables => theme::icons::folder(),
                     DrawerTabId::Steps => theme::icons::list_check(),
+                    DrawerTabId::Diagnostics => {
+                        theme::icons::sliders_horizontal()
+                    }
                     DrawerTabId::FilePreview(_) => theme::icons::file_text(),
                     DrawerTabId::WorkInspector(_) => theme::icons::workflow(),
                 };

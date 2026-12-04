@@ -3896,12 +3896,20 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         });
     advance_chat_modal_frames(&mut vcx);
 
-    // Hostile check: empty session_id must not open a modal, and ContextDetail
-    // must remain restricted to StudioSurface::Board.
+    // Hostile check: empty session_id must not open either modal, and
+    // ContextDetail must stay rejected on Home / Automation surfaces.
     panel.update(&mut vcx, |panel, cx| {
         panel.open_session_trace_modal("   ".into(), cx);
         assert!(panel.board_state.active_modal.is_none());
+        panel.open_session_context_modal(
+            "   ".into(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        assert!(panel.board_state.active_modal.is_none());
 
+        panel.surface = StudioSurface::Home;
         panel.open_board_context_detail(
             ROUTER_AGENT_ID.into(),
             sid1.clone(),
@@ -3912,6 +3920,11 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         assert!(panel.board_modal_layer(&cx.entity(), cx).is_none());
         panel.refresh_board_snapshot();
         assert!(panel.board_state.active_modal.is_none());
+        panel.surface = StudioSurface::Chat;
+        assert!(
+            panel.cached_diagnostics.is_none(),
+            "cached_diagnostics must stay None when neither Diagnostics nor AgentTrace is open"
+        );
     });
 
     // Open AgentTrace modal while on StudioSurface::Chat.
@@ -4100,6 +4113,190 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         panel.prepare_for_sign_out(LlmConfig::default(), cx);
         assert!(panel.board_state.active_modal.is_none());
         assert!(panel.cached_trace.is_none());
+    });
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn chat_context_detail_modal_locks_560px_and_closes_across_all_seven_paths(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_sized_board_modal_host_with_overlays(
+            cx,
+            "chat-context-detail-modal",
+            gpui::px(1200.),
+            gpui::px(1600.),
+            true,
+        );
+    drain_board_startup(&vcx);
+
+    let (sid1, sid2) = panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        let sid1 = panel.agent.create_session().expect("create sid1");
+        let sid2 = panel.agent.create_session().expect("create sid2");
+        panel.agent.select_session(&sid2).expect("select sid2");
+        panel
+            .agent
+            .send("second session ctx msg")
+            .expect("send sid2");
+        let _ = panel
+            .agent
+            .cancel_task(flowy_agent::TaskTarget::Session(sid2.clone()));
+        panel.agent.select_session(&sid1).expect("select sid1");
+        panel.surface = StudioSurface::Chat;
+        panel.refresh_board_snapshot();
+        cx.notify();
+        (sid1, sid2)
+    });
+    advance_chat_modal_frames(&mut vcx);
+
+    // Open ContextDetail modal on StudioSurface::Chat -> fixed 560px height + OverlayHost active.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::ConversationHistory,
+            cx,
+        );
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert_eq!(
+            panel.active_board_modal_scope(),
+            Some("board-context-detail")
+        );
+    });
+    advance_chat_modal_frames(&mut vcx);
+
+    panel.read_with(&vcx, |panel, cx| {
+        let host = panel.ui.overlays.read(cx);
+        assert!(host.modal_active());
+        assert_eq!(
+            host.active_scope().as_deref(),
+            Some("board-context-detail")
+        );
+    });
+    let bounds = vcx
+        .debug_bounds("board-context-detail-modal")
+        .expect("ContextDetail modal must render at window root from Chat");
+    assert!(
+        (f32::from(bounds.size.height) - 560.0).abs() < 0.01,
+        "Chat ContextDetail modal must lock 560px height, got {:?}",
+        bounds.size.height
+    );
+
+    // Close Path 1: close_board_modal.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.close_board_modal(cx);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Close Path 2: Escape key via OverlayHost.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+    });
+    advance_chat_modal_frames(&mut vcx);
+    vcx.simulate_keystrokes("escape");
+    advance_chat_modal_frames(&mut vcx);
+    panel.read_with(&vcx, |panel, _| {
+        assert!(
+            panel.board_state.active_modal.is_none(),
+            "Escape must close Chat ContextDetail modal"
+        );
+    });
+
+    // Close Path 3: dismiss_overlay.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        assert!(panel.dismiss_overlay("board-context-detail", cx));
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Close Path 4: switching sessions within Chat closes ContextDetail.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.open_session(&sid2, cx);
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Close Path 5 & 6: set_surface(Home / Automation) and open_board close ContextDetail.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session(&sid1, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.set_surface(StudioSurface::Home, cx);
+        assert!(panel.board_state.active_modal.is_none());
+
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.set_surface(StudioSurface::Automation, cx);
+        assert!(panel.board_state.active_modal.is_none());
+
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_context_modal(
+            sid1.clone(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.open_board(cx);
+        assert_eq!(panel.surface, StudioSurface::Board);
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Close Path 7: prepare_for_sign_out + stale session eviction in refresh_board_snapshot.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_context_modal(
+            "nonexistent-stale-session".into(),
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.refresh_board_snapshot();
+        assert!(
+            panel.board_state.active_modal.is_none(),
+            "stale session ContextDetail modal must evict during refresh_board_snapshot"
+        );
+
+        panel.open_session_context_modal(
+            sid1,
+            ROUTER_AGENT_ID.into(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        panel.prepare_for_sign_out(LlmConfig::default(), cx);
+        assert!(panel.board_state.active_modal.is_none());
     });
 
     drop(panel);

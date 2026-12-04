@@ -4529,3 +4529,189 @@ fn s2_t3a_colloquial_process_and_preserved_reply_surface_zh_and_en(
         assert!(view_cx.debug_bounds("chat-verification-card").is_some());
     }
 }
+
+#[gpui::test]
+fn feed_error_alert_fold_verify_and_working_indicator_emit_inspect_and_copy_redacted(
+    cx: &mut TestAppContext,
+) {
+    let i18n = I18n::embedded("Flowy");
+    let inspect_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (feed, vcx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let mut feed =
+            ChatFeed::new(ui, i18n.clone(), Some("inspect-feed".into()), cx);
+        feed.sync_history(
+            Some("inspect-feed".into()),
+            ChatHistory {
+                pending_user_rows: 0,
+                rows: vec![
+                    ChatLine::User {
+                        text: "Run diagnostic check".into(),
+                    },
+                    ChatLine::ToolCall {
+                        name: "read_file".into(),
+                        target: "pricing.md".into(),
+                        call_id: "call-fold-1".into(),
+                        running: false,
+                    },
+                    ChatLine::ToolResult {
+                        text: "loaded pricing".into(),
+                        is_error: false,
+                    },
+                    ChatLine::ToolCall {
+                        name: "shell_exec".into(),
+                        target: "curl api".into(),
+                        call_id: "call-err-2".into(),
+                        running: false,
+                    },
+                    ChatLine::ToolResult {
+                        text: "exit 124 Bearer sk-live-feedsecret999".into(),
+                        is_error: true,
+                    },
+                    ChatLine::Verification {
+                        report_id: "rep-fail-9".into(),
+                        artifact_path: "/work/report.md".into(),
+                        artifact_hash: "abcdef123456".into(),
+                        ok: false,
+                        issues: vec![flowy_agent::VerificationIssue {
+                            code: "missing_total".into(),
+                            field: "Sheet1!A1".into(),
+                        }],
+                        semantic_hint: None,
+                        override_used: false,
+                        provenance_warnings: Vec::new(),
+                        source_session_id: None,
+                    },
+                    ChatLine::Assistant {
+                        text: "Done with issues.".into(),
+                    },
+                ],
+                roles: vec![
+                    flowy_agent::ChatLineRole::User,
+                    flowy_agent::ChatLineRole::Process,
+                    flowy_agent::ChatLineRole::Process,
+                    flowy_agent::ChatLineRole::HostFact,
+                    flowy_agent::ChatLineRole::HostFact,
+                    flowy_agent::ChatLineRole::HostFact,
+                    flowy_agent::ChatLineRole::PublicReply,
+                ],
+                streaming: None,
+                status: TurnStatus::Completed,
+                ..ChatHistory::default()
+            },
+            cx,
+        );
+        feed
+    });
+    let sink = inspect_events.clone();
+    let _sub = vcx.update(|_, cx| {
+        cx.subscribe(&feed, move |_, req: &crate::ports::InspectRequest, _| {
+            sink.lock().unwrap().push(req.clone());
+        })
+    });
+    vcx.simulate_resize(gpui::size(px(800.), px(900.)));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 1. Red tool-error alert copies redacted error and emits InspectRequest.
+    let copy_btn = vcx
+        .debug_bounds("chat-tool-error-copy")
+        .expect("chat-tool-error-copy rendered");
+    vcx.simulate_click(copy_btn.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let copied = vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("tool error copied");
+    assert!(copied.contains("[REDACTED]"), "{copied}");
+    assert!(!copied.contains("sk-live-feedsecret999"), "{copied}");
+
+    let inspect_err_btn = vcx
+        .debug_bounds("chat-tool-error-inspect")
+        .expect("chat-tool-error-inspect rendered");
+    vcx.simulate_click(inspect_err_btn.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    // 2. Folded turn capsule sibling inspect button emits Turn(0).
+    let fold_inspect_btn = vcx
+        .debug_bounds("chat-turn-fold-inspect")
+        .expect("chat-turn-fold-inspect rendered");
+    vcx.simulate_click(fold_inspect_btn.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    // 3. Failed verification card inspect button emits VerificationReport("rep-fail-9").
+    let verify_inspect_btn = vcx
+        .debug_bounds("chat-verify-inspect")
+        .expect("chat-verify-inspect rendered");
+    vcx.simulate_click(verify_inspect_btn.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    let emitted = inspect_events.lock().unwrap().clone();
+    assert_eq!(
+        emitted,
+        vec![
+            crate::ports::InspectRequest::Diagnostics {
+                session_id: None,
+                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                filter: Some(crate::ports::TraceFilter::WarnAndError),
+                focus: Some(crate::ports::InspectFocus::ToolCallId(
+                    "call-err-2".into(),
+                )),
+            },
+            crate::ports::InspectRequest::Diagnostics {
+                session_id: None,
+                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                filter: None,
+                focus: Some(crate::ports::InspectFocus::Turn(0)),
+            },
+            crate::ports::InspectRequest::Diagnostics {
+                session_id: None,
+                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                filter: Some(crate::ports::TraceFilter::WarnAndError),
+                focus: Some(crate::ports::InspectFocus::VerificationReport(
+                    "rep-fail-9".into(),
+                ),),
+            },
+        ]
+    );
+
+    // 4. WorkingIndicator renders CopyError + InspectError alongside RetryDelivery.
+    let wi_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (indicator, wcx) = cx.add_window_view(|_, cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let mut ind = WorkingIndicator::new(ui, cx);
+        ind.set_label("Delivery failed".into(), true, true, cx);
+        ind.set_retry(true, "Retry".into(), cx);
+        ind.set_error_actions(
+            "Copy error".into(),
+            "Copied".into(),
+            "Details".into(),
+            cx,
+        );
+        ind
+    });
+    let wi_sink = wi_events.clone();
+    let _wsub = wcx.update(|_, cx| {
+        cx.subscribe(&indicator, move |_, ev: &WorkingIndicatorEvent, _| {
+            wi_sink.lock().unwrap().push(ev.clone());
+        })
+    });
+    wcx.simulate_resize(gpui::size(px(640.), px(120.)));
+    wcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let wi_copy = wcx
+        .debug_bounds("chat-working-copy-error")
+        .expect("working copy-error button");
+    let wi_inspect = wcx
+        .debug_bounds("chat-working-inspect-error")
+        .expect("working inspect-error button");
+    wcx.simulate_click(wi_copy.center(), gpui::Modifiers::none());
+    wcx.simulate_click(wi_inspect.center(), gpui::Modifiers::none());
+    wcx.run_until_parked();
+    assert_eq!(
+        wi_events.lock().unwrap().as_slice(),
+        &[
+            WorkingIndicatorEvent::CopyError,
+            WorkingIndicatorEvent::InspectError,
+        ]
+    );
+}

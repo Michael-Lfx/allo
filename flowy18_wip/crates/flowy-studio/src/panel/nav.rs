@@ -570,6 +570,7 @@ impl StudioPanel {
                 });
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
+                self.refresh_active_context_reports();
                 self.refresh_trace_cache();
                 self.refresh_mention_threads();
                 self.emit_notice(

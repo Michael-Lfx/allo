@@ -2,6 +2,7 @@
 //! shell & motion container, tab strip & deck state, calm Workbench Hub,
 //! inline file preview, single-slot work inspector, and turn-grouped execution steps.
 
+pub mod diagnostics;
 pub mod execution_steps;
 pub mod file_preview;
 pub mod hub_view;

@@ -163,6 +163,8 @@ pub enum ActivePopover {
     BoardScope,
     /// Drawer `+` menu for opening dynamic views (`Steps` / `Trace`).
     DrawerAddTab,
+    /// Diagnostics tab top-bar copy popover (`复制当前筛选 JSONL` / `复制诊断摘要`).
+    DrawerDiagCopy,
 }
 
 impl ActivePopover {
@@ -182,6 +184,7 @@ impl ActivePopover {
             Self::Automations => Some("conversation-automations-popover"),
             Self::BoardScope => Some("board-scope-menu"),
             Self::DrawerAddTab => Some("drawer-add-tab-menu"),
+            Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
         }
     }
 }
@@ -245,6 +248,7 @@ pub struct StudioPanel {
     _reveal_sub: gpui::Subscription,
     _deliverables_sub: gpui::Subscription,
     _artifact_sub: gpui::Subscription,
+    _inspect_sub: gpui::Subscription,
     _working_sub: gpui::Subscription,
     submission: Option<u128>,
     pub(crate) submission_pending: bool,
@@ -280,10 +284,37 @@ pub struct StudioPanel {
     pub(crate) workspace_height_px: f32,
     pub(crate) board_state: crate::board::BoardState,
     pub(crate) trace_filter: crate::board::TraceFilter,
-    /// Dirty-cached redacted traces for the currently open Trace tab so
+    /// Dirty-cached redacted traces for the currently open Trace modal so
     /// `Render::render` never touches kernel journal files on disk.
     pub(crate) cached_trace:
         Option<(String, Vec<crate::ports::RedactedTraceEntry>)>,
+    /// Dirty-cached structured Diagnostics spans (`None` whenever neither
+    /// `DrawerTabId::Diagnostics` nor `BoardModal::AgentTrace` is open).
+    pub(crate) cached_diagnostics:
+        Option<(String, Vec<crate::ports::InvocationSpan>)>,
+    /// Dirty-cached per-agent context reports for the active conversation
+    /// (refreshed only on snapshot/session updates, zero render allocations).
+    pub(crate) cached_active_context_reports: Option<(
+        String,
+        Vec<crate::board::context_report::AgentContextReport>,
+    )>,
+    pub(crate) diagnostics_sub_view: crate::ports::DiagnosticsSubView,
+    pub(crate) diagnostics_session_id: Option<String>,
+    pub(crate) diagnostics_context_agent: String,
+    pub(crate) diagnostics_expanded_turns: std::collections::HashSet<usize>,
+    pub(crate) diagnostics_closing_turn: Option<usize>,
+    diagnostics_closing_turn_task: Option<Task<()>>,
+    pub(crate) diagnostics_expanded_spans: std::collections::HashSet<String>,
+    pub(crate) diagnostics_closing_span: Option<String>,
+    diagnostics_closing_span_task: Option<Task<()>>,
+    pub(crate) diagnostics_expanded_ctx_cats: std::collections::HashSet<String>,
+    pub(crate) diagnostics_focused_span_id: Option<String>,
+    pub(crate) diagnostics_copied_key: Option<(String, u64)>,
+    diagnostics_copy_epoch: u64,
+    diagnostics_copy_task: Option<Task<()>>,
+    /// Structural fingerprint of the last `sync_drawer_files` diagnostics
+    /// refresh so streaming text deltas stay 0-mutex / 120fps.
+    pub(crate) diagnostics_sync_stamp: Option<DiagnosticsSyncStamp>,
     pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
     pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
@@ -404,6 +435,15 @@ pub struct StudioPanel {
     _prompt_sub: gpui::Subscription,
     pump: Option<Task<()>>,
 }
+
+pub type DiagnosticsSyncStamp = (
+    String,
+    usize,
+    usize,
+    usize,
+    usize,
+    std::mem::Discriminant<flowy_agent::TurnStatus>,
+);
 
 impl std::fmt::Debug for StudioPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -576,6 +616,28 @@ impl StudioPanel {
                 WorkingIndicatorEvent::RetryDelivery => {
                     panel.retry_delivery(cx);
                 }
+                WorkingIndicatorEvent::CopyError => {
+                    panel.copy_active_turn_error(cx);
+                }
+                WorkingIndicatorEvent::InspectError => {
+                    panel.handle_inspect(
+                        crate::ports::InspectRequest::Diagnostics {
+                            session_id: None,
+                            sub_view: crate::ports::DiagnosticsSubView::Calls,
+                            filter: Some(
+                                crate::ports::TraceFilter::WarnAndError,
+                            ),
+                            focus: Some(crate::ports::InspectFocus::TurnError),
+                        },
+                        cx,
+                    );
+                }
+            },
+        );
+        let inspect_sub = cx.subscribe(
+            &feed,
+            |panel, _, req: &crate::ports::InspectRequest, cx| {
+                panel.handle_inspect(req.clone(), cx);
             },
         );
         let feed_sub = cx.subscribe(&feed, |panel, _, event: &OpenTask, cx| {
@@ -761,6 +823,7 @@ impl StudioPanel {
             _reveal_sub: reveal_sub,
             _deliverables_sub: deliverables_sub,
             _artifact_sub: artifact_sub,
+            _inspect_sub: inspect_sub,
             _working_sub: working_sub,
             submission: None,
             submission_pending: false,
@@ -799,6 +862,24 @@ impl StudioPanel {
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,
+            cached_diagnostics: None,
+            cached_active_context_reports: None,
+            diagnostics_sub_view: crate::ports::DiagnosticsSubView::Calls,
+            diagnostics_session_id: None,
+            diagnostics_context_agent: crate::board::state::ROUTER_AGENT_ID
+                .to_owned(),
+            diagnostics_expanded_turns: std::collections::HashSet::new(),
+            diagnostics_closing_turn: None,
+            diagnostics_closing_turn_task: None,
+            diagnostics_expanded_spans: std::collections::HashSet::new(),
+            diagnostics_closing_span: None,
+            diagnostics_closing_span_task: None,
+            diagnostics_expanded_ctx_cats: std::collections::HashSet::new(),
+            diagnostics_focused_span_id: None,
+            diagnostics_copied_key: None,
+            diagnostics_copy_epoch: 0,
+            diagnostics_copy_task: None,
+            diagnostics_sync_stamp: None,
             drawer_deck: crate::drawer::DrawerTabDeck::new(),
             drawer_tab_scroll: gpui::ScrollHandle::new(),
             drawer_open: false,
@@ -1224,6 +1305,7 @@ impl StudioPanel {
             let was_busy = self.status.is_busy();
             self.status = status;
             self.refresh_working(cx);
+            self.refresh_diagnostics_cache();
             cx.notify();
             if was_busy && !self.status.is_busy() {
                 if self.agent.autonomous_drain() {
@@ -1296,9 +1378,18 @@ impl StudioPanel {
             && self.retrying_delivery.is_none()
             && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);
         let retry_label = self.t("chat.retry_delivery");
+        let copy_error_label = self.t("chat.copy_error");
+        let copied_label = self.t("chat.copied");
+        let inspect_error_label = self.t("chat.inspect_error_detail");
         self.working.update(cx, |working, cx| {
             working.set_label(label, visible, error, cx);
             working.set_retry(retry, retry_label, cx);
+            working.set_error_actions(
+                copy_error_label,
+                copied_label,
+                inspect_error_label,
+                cx,
+            );
         });
     }
 
