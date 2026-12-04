@@ -1310,5 +1310,12 @@
   "diag.tel_stop_reason": "停止原因",
   "diag.tel_status": "状态 / 错误码",
   "diag.tel_request_id": "请求 ID",
-  "diag.ctx_cache_hit": "缓存命中 {pct}%（{tokens}）"
+  "diag.ctx_cache_hit": "缓存命中 {pct}%（{tokens}）",
+  "drawer.preview_office_quick_hint": "纯文本快速预览，完整版式请用外部应用打开。",
+  "drawer.preview_office_truncated": "为保持流畅已截断文档预览，请用外部应用查看完整内容。",
+  "drawer.preview_office_invalid": "无法解析此 Office 文档的快速预览，请尝试用外部应用打开。",
+  "drawer.preview_pptx_slides_count": "共 {count} 页幻灯片",
+  "drawer.preview_xlsx_sheet_fallback": "工作表 {index}",
+  "drawer.preview_xlsx_truncated_hint": "为保持流畅仅展示部分工作表、行列数据，请用外部应用查看完整表格。",
+  "drawer.preview_office_empty": "此工作表或文档暂无可预览内容。"
 }

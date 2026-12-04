@@ -1310,5 +1310,12 @@
   "diag.tel_stop_reason": "سبب التوقف",
   "diag.tel_status": "HTTP / رمز الحالة",
   "diag.tel_request_id": "معرّف الطلب",
-  "diag.ctx_cache_hit": "إصابة التخزين المؤقت {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "إصابة التخزين المؤقت {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "معاينة نصية سريعة؛ افتح الملف في تطبيق خارجي لعرض التنسيق الكامل.",
+  "drawer.preview_office_truncated": "تم اختصار معاينة المستند حفاظاً على السرعة؛ افتحه في تطبيق خارجي لعرض المحتوى كاملاً.",
+  "drawer.preview_office_invalid": "تعذّر إنشاء معاينة سريعة لملف Office هذا. جرّب فتحه في تطبيق خارجي.",
+  "drawer.preview_pptx_slides_count": "{count} شرائح",
+  "drawer.preview_xlsx_sheet_fallback": "ورقة {index}",
+  "drawer.preview_xlsx_truncated_hint": "يُعرض جزء محدود من الأوراق والصفوف والأعمدة؛ افتح الملف خارجياً للاطلاع على المصنف بالكامل.",
+  "drawer.preview_office_empty": "لا يوجد محتوى قابل للمعاينة في هذه الورقة أو المستند."
 }

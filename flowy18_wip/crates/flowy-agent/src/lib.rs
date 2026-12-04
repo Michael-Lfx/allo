@@ -84,6 +84,10 @@ pub use model_directory::{
     CLOUD_TIERS, TierResolution, TierSpec, is_locked, required_level,
     resolve_tier, supports_vision,
 };
+pub use office_read::{
+    MAX_OFFICE_PREVIEW_BYTES, OfficePreviewDocument, OfficePreviewError,
+    OfficeSheetTable, parse_office_preview_bytes,
+};
 pub use projection::{
     ChatHistory, ChatLine, ChatLineRole, FileChangeKind, FileEntry,
     QuestionTurnPhase, QuestionTurnStatus, TurnStatus, VerificationIssue,

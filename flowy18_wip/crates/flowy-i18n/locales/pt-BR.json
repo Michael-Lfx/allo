@@ -1310,5 +1310,12 @@
   "diag.tel_stop_reason": "Motivo de parada",
   "diag.tel_status": "HTTP / Código",
   "diag.tel_request_id": "ID da solicitação",
-  "diag.ctx_cache_hit": "Acerto de cache {pct}% ({tokens})"
+  "diag.ctx_cache_hit": "Acerto de cache {pct}% ({tokens})",
+  "drawer.preview_office_quick_hint": "Pré-visualização rápida de texto; abra em um aplicativo externo para ver o layout completo.",
+  "drawer.preview_office_truncated": "Pré-visualização do documento truncada para manter a fluidez; abra externamente para ver tudo.",
+  "drawer.preview_office_invalid": "Não foi possível gerar uma pré-visualização rápida para este arquivo do Office. Tente abri-lo em um aplicativo externo.",
+  "drawer.preview_pptx_slides_count": "Total de {count} slides",
+  "drawer.preview_xlsx_sheet_fallback": "Planilha {index}",
+  "drawer.preview_xlsx_truncated_hint": "Exibindo um subconjunto limitado de planilhas, linhas e colunas; abra externamente para ver a pasta de trabalho completa.",
+  "drawer.preview_office_empty": "Não há conteúdo disponível para pré-visualização nesta planilha ou documento."
 }
