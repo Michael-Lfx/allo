@@ -499,7 +499,7 @@ mod tests {
         // 例外句缺失 = 旧无例外的全句禁令回流，先红。
         let discipline_line = goal_body
             .lines()
-            .find(|line| line.contains("排期、日程、时间表、进度、计划"))
+            .find(|line| line.contains("排期、日程、时间表、进度"))
             .expect("goal prompt 输出纪律行（排期禁令）在场");
         for phrase in [
             "排期红线约束的是行文与计划面",
@@ -509,6 +509,21 @@ mod tests {
             assert!(
                 discipline_line.contains(phrase),
                 "w03：goal 回执例外句必须与排期禁令同条在场（旧无例外的全句禁令不得回流）：{discipline_line}"
+            );
+        }
+        // ac13（grill Q39 定案 C）：排期禁令收窄为「顺序承诺与时间表」语义，
+        // 「计划」限定排期义、「执行计划」「查询计划」一类仅同字的领域术语
+        // 照常使用（与门侧 schedule_hit 排期语境规则对齐）；旧的「计划」裸
+        // 字全句禁令回流 = 数据库领域词误击复发，先红。
+        for phrase in [
+            "不得作为顺序承诺与时间表出现",
+            "排期义的「计划」",
+            "「执行计划」「查询计划」",
+            "领域术语照常使用",
+        ] {
+            assert!(
+                discipline_line.contains(phrase),
+                "ac13：排期禁令必须限定排期义并放行仅同字的领域术语：{discipline_line}"
             );
         }
         let (_, terrain_body) = split_template(PREREQUISITE_TERRAIN.template).unwrap();

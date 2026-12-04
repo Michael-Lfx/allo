@@ -453,6 +453,45 @@ const SCHEDULE_MARKERS: [&str; 12] = [
     "排期", "日程", "时间表", "进度", "计划", "小时", "每天", "每周", "每月", "个月", "半天", "整周",
 ];
 
+/// 「计划」的排期语境词表（ac13，grill Q39 定案 C）：「计划」是高频领域
+/// 构词字（执行计划 / 查询计划是数据库查询引擎核心词），裸子串命中把整份
+/// 产物击穿（ac10 真机建数据库课 3 次运行 9 轮全败、5 轮死于本门）；命中
+/// 仅当出现点 ±2 字内出现其中之一，排期形态（学习计划 / 计划表 / 三个月
+/// 计划…）照命中。其余 11 个 marker 无同构的高频领域同形词，保持裸
+/// `contains`。
+const PLAN_SCHEDULE_CONTEXT: [&str; 15] = [
+    "周", "月", "天", "小时", "阶段", "步", "安排", "表", "学习", "课", "复习", "备考", "教学", "训练", "练习",
+];
+
+/// 排期命中判定（ac13）：marker「计划」按排期语境规则——逐出现点检查，
+/// 任一出现点 ±2 字内含语境词即命中（多出现点取任一）；其余 marker 裸
+/// `contains`。纯函数，供执法环与测试共用。
+fn schedule_hit(text: &str, marker: &str) -> bool {
+    if marker != "计划" {
+        return text.contains(marker);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let marker_chars: Vec<char> = marker.chars().collect();
+    if chars.len() < marker_chars.len() {
+        return false;
+    }
+    for start in 0..=(chars.len() - marker_chars.len()) {
+        if chars[start..start + marker_chars.len()] != marker_chars[..] {
+            continue;
+        }
+        let before: String = chars[start.saturating_sub(2)..start].iter().collect();
+        let window_end = (start + marker_chars.len() + 2).min(chars.len());
+        let after: String = chars[(start + marker_chars.len())..window_end].iter().collect();
+        if PLAN_SCHEDULE_CONTEXT
+            .iter()
+            .any(|context| before.contains(context) || after.contains(context))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn collect_strings(value: &Value, skip_keys: &[&str], out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
@@ -489,7 +528,23 @@ fn string_array<'a>(value: &'a Value, key: &str) -> Vec<&'a str> {
 
 /// structure 产物契约（gd.*）：JSON 值面逐条款执法。violations 非空 = 整批
 /// 打回；warnings 只随报告透出（越档规模 / 参考质量），不触发重试。
+///
+/// ac13 起为包装面：等价于空豁免表调用
+/// [`validate_structure_with_exemptions`]——既有调用点（修补候选 / smoke /
+/// 落库面）行为逐字节不变；生产生成门走豁免入口并基础声明（见
+/// `structure_gen::attempt_once`）。
 pub fn validate_structure(value: &Value) -> Vec<ContractViolation> {
+    validate_structure_with_exemptions(value, &[])
+}
+
+/// [`validate_structure`] 的豁免入口（ac13，grill Q39 定案 A）：`exemption_texts`
+/// （如课程声明的基础声明 learner_basis）并入排期红线的豁免源。豁免仍是
+/// **逐 marker** 的——与 goal 回执豁免（x01）同构：豁免源文本含某 marker
+/// 即该 marker 在全文豁免，不做出现点对齐；未声明的 marker 照扫照报。
+pub fn validate_structure_with_exemptions(
+    value: &Value,
+    exemption_texts: &[&str],
+) -> Vec<ContractViolation> {
     let mut violations = Vec::new();
     let Some(map) = value.as_object() else {
         violations.push(ContractViolation::red(
@@ -936,7 +991,11 @@ pub fn validate_structure(value: &Value) -> Vec<ContractViolation> {
     // 排期语义，其余字段照扫；x01 再收半步——marker 命中处若该词本身出自
     // 学习目标原句（用户点名的课程主题词，如进度管理课的「进度」），同样
     // 不构成产物的排期语义——课程主题与排期承诺是两回事；其余 marker
-    // （时间表/每天/每周/小时…）照扫，真正的排期承诺形态仍被拦）。
+    // （时间表/每天/每周/小时…）照扫，真正的排期承诺形态仍被拦。
+    // ac13 收两步：① 「计划」按排期语境规则命中（[`schedule_hit`]）——
+    // 「执行计划」一类领域复合词不再裸子串击穿（ac10 真机 9 轮 5 死）；
+    // ② 豁免源并 `exemption_texts`（生产门传课程声明的 learner_basis），
+    // 豁免逐 marker、与 goal 回执豁免同构）。
     let goal_text = value
         .get("goal")
         .and_then(Value::as_str)
@@ -945,10 +1004,11 @@ pub fn validate_structure(value: &Value) -> Vec<ContractViolation> {
     let mut strings = Vec::new();
     collect_strings(value, &["quality", "disclaimer", "goal"], &mut strings);
     for text in trim_strings(&strings) {
-        if let Some(marker) = SCHEDULE_MARKERS
-            .iter()
-            .find(|marker| text.contains(**marker) && !goal_text.contains(**marker))
-        {
+        if let Some(marker) = SCHEDULE_MARKERS.iter().find(|marker| {
+            schedule_hit(text, marker)
+                && !goal_text.contains(**marker)
+                && !exemption_texts.iter().any(|exemption| exemption.contains(**marker))
+        }) {
             violations.push(ContractViolation::red(
                 "gd.no_schedule",
                 format!(
@@ -2254,6 +2314,194 @@ mod tests {
             codes(&validate_structure(&hard)).contains(&"gd.no_schedule"),
             "非主题 marker（goal 外的「时间表/每周」）照扫：{:?}",
             validate_structure(&hard)
+        );
+    }
+
+    /// ac13 回放夹具（fixtures/ac13-*.json，provenance 见该目录 README）：
+    /// ac10 真机核验（2026-12-04）建数据库课时被 `gd.no_schedule` 击穿的
+    /// 四份 goal-decomposition 原始产物——「执行计划」（EXPLAIN plan）是
+    /// 数据库领域核心词，裸子串扫「计划」把它整份击穿（3 次运行 9 轮全败、
+    /// 5 轮死于本门）。修前这四份产物带 `gd.no_schedule`，被击穿的原句
+    /// （报告逐字引用的五条）：受众句「…能读执行计划的后端工程师与数据库
+    /// 使用者。」、excludes「查询优化器与执行计划选择」、块 note「从执行
+    /// 计划读出访问路径与索引使用情况…」「读出执行计划里的扫描方式与加锁
+    /// 信息。」、要点「系统视图与执行计划的读数」（另有边 note「计划输出里
+    /// 的…」同死但报告未逐字引用）。修后：零 `gd.no_schedule`（其它违约
+    /// 码不管——这里只锁排期码的缺席）。
+    #[test]
+    fn ac13_fixture_replay_archived_plan_word_rejections_pass_the_schedule_gate() {
+        const AUDIENCE_FIXTURE: &str = include_str!("fixtures/ac13-run1-a1-audience.json");
+        const EXCLUDES_FIXTURE: &str = include_str!("fixtures/ac13-run1-a3-excludes.json");
+        const BLOCK_NOTE_FIXTURE: &str = include_str!("fixtures/ac13-regen-a1-block-note.json");
+        const NOTES_FIXTURE: &str = include_str!("fixtures/ac13-regen-a3-notes.json");
+        let mut survivors: Vec<(String, Vec<ContractViolation>)> = Vec::new();
+        for (name, raw) in [
+            ("run1-a1-audience", AUDIENCE_FIXTURE),
+            ("run1-a3-excludes", EXCLUDES_FIXTURE),
+            ("regen-a1-block-note", BLOCK_NOTE_FIXTURE),
+            ("regen-a3-notes", NOTES_FIXTURE),
+        ] {
+            let value: Value =
+                serde_json::from_str(raw).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let schedule: Vec<_> = validate_structure(&value)
+                .into_iter()
+                .filter(|violation| violation.code == "gd.no_schedule")
+                .collect();
+            if !schedule.is_empty() {
+                survivors.push((name.to_string(), schedule));
+            }
+        }
+        assert!(
+            survivors.is_empty(),
+            "ac13 回放：排期红线不得再击穿数据库领域词「执行计划」（误击份：{survivors:?}）"
+        )
+    }
+
+    /// ac13（C：排期语境规则）——「计划」是高频领域构词字（执行计划 /
+    /// 查询计划是数据库查询引擎的核心词），裸子串命中整份击穿不可接受；
+    /// 命中仅当出现点 ±2 字内出现排期语境词（周/月/天/小时/阶段/步/安排/
+    /// 表/学习/课/复习/备考/教学/训练/练习）。多命中取「任一在排期语境」；
+    /// 其余 11 个 marker 保持裸 contains（它们没有同构的高频领域同形词）。
+    #[test]
+    fn ac13_schedule_hit_scopes_the_plan_marker_to_schedule_context() {
+        // 非排期语境的领域复合词不再命中。
+        for text in [
+            "执行计划",
+            "查询计划",
+            "查询优化器与执行计划选择",
+            "计划经济",
+            "计划输出里的扫描与回表信息要对照版本读取方式看",
+            "制定计划后立即执行", // 前后 ±2 字无语境词
+        ] {
+            assert!(
+                !schedule_hit(text, "计划"),
+                "非排期语境的「计划」不得命中：{text}"
+            );
+        }
+        // 排期语境形态照命中。
+        for text in [
+            "学习计划",
+            "本课计划分三步",
+            "计划表",
+            "计划安排",
+            "三个月计划",
+            "复习计划",
+            "分阶段计划",
+        ] {
+            assert!(schedule_hit(text, "计划"), "排期语境的「计划」照命中：{text}");
+        }
+        // 多命中取任一：领域词与排期词同文并存 → 命中。
+        assert!(schedule_hit("先读执行计划，再制定复习计划", "计划"));
+        // 其余 marker 保持裸 contains（无语境条件）。
+        assert!(schedule_hit("按每周推进", "每周"));
+        assert!(schedule_hit("前端课的进度条", "进度"));
+    }
+
+    /// ac13（C 过门面）：语境规则在 gd.no_schedule 执法环生效——「执行
+    /// 计划」过门，「学习计划」类排期形态照拦（拦截消息里的词面不变）。
+    #[test]
+    fn ac13_gate_applies_the_plan_context_rule_but_keeps_schedule_forms_red() {
+        let mut domain_word = golden_structure();
+        domain_word["spines"][0]["definition"] = json!("结合系统视图与执行计划的读数定位慢查询");
+        assert!(
+            !codes(&validate_structure(&domain_word)).contains(&"gd.no_schedule"),
+            "领域复合词「执行计划」过门：{:?}",
+            validate_structure(&domain_word)
+        );
+
+        let mut mixed = golden_structure();
+        mixed["spines"][0]["definition"] = json!("先读执行计划，再制定复习计划");
+        let mixed_violations = validate_structure(&mixed);
+        assert!(
+            codes(&mixed_violations).contains(&"gd.no_schedule"),
+            "任一命中在排期语境即拦：{:?}",
+            mixed_violations
+        );
+        assert!(
+            mixed_violations
+                .iter()
+                .any(|violation| violation.message.contains("复习计划")),
+            "命中消息仍指向排期形态词面：{:?}",
+            mixed_violations
+        );
+    }
+
+    /// ac13（A：豁免源扩面）——`validate_structure_with_exemptions` 把
+    /// 基础声明（learner_basis）并入豁免源：豁免仍是**逐 marker** 的（与
+    /// goal 回执豁免同构）——声明文本含某 marker 即该 marker 全文豁免，
+    /// 不做出现点对齐；未声明的 marker 照扫照报。
+    #[test]
+    fn ac13_exemptions_widen_the_exempt_source_per_marker() {
+        let mut value = golden_structure();
+        value["blocks"][0]["note"] = json!("进度条只表示内容深度，不是时间承诺");
+
+        // 基础声明点名「进度条」→「进度」marker 豁免（含学习进度安排这类
+        // 排期形态——豁免逐 marker、不做出现点对齐，与 goal 回执豁免同构）。
+        let exemptions = ["多年前端开发经验，熟悉浏览器与加载进度条"];
+        let exempted = validate_structure_with_exemptions(&value, &exemptions);
+        assert!(
+            !codes(&exempted).contains(&"gd.no_schedule"),
+            "声明词（进度）逐 marker 豁免：{:?}",
+            exempted
+        );
+
+        // 豁免只覆盖被声明的 marker：「每周」未声明 → 照拦。
+        let mut other_marker = golden_structure();
+        other_marker["blocks"][0]["note"] = json!("按每周推进一个模块");
+        assert!(
+            codes(&validate_structure_with_exemptions(&other_marker, &exemptions))
+                .contains(&"gd.no_schedule"),
+            "未声明 marker 照扫：{:?}",
+            validate_structure_with_exemptions(&other_marker, &exemptions)
+        );
+
+        // 未声明相关词的基础声明不豁免：「进度」仍拦（豁免源扩面不放松红线）。
+        let unrelated = ["会基础代数与函数概念"];
+        assert!(
+            codes(&validate_structure_with_exemptions(&value, &unrelated))
+                .contains(&"gd.no_schedule"),
+            "无关声明不豁免：{:?}",
+            validate_structure_with_exemptions(&value, &unrelated)
+        );
+
+        // 声明含「计划」（如「已有自己的学习计划习惯」）→ 「执行计划」这类
+        // 领域词也随 marker 豁免（逐 marker 并集语义的推论，刻意保持与
+        // goal 回执豁免同构——豁免源只决定 marker 词表，不做出现点对齐）。
+        let mut plan_note = golden_structure();
+        plan_note["blocks"][0]["note"] = json!("本块覆盖执行计划的结构与读法");
+        let plan_exemptions = ["资深后端工程师，日常调查询，已有自己的学习计划习惯"];
+        assert!(
+            !codes(&validate_structure_with_exemptions(&plan_note, &plan_exemptions))
+                .contains(&"gd.no_schedule"),
+            "声明含「计划」→ 该 marker 全文豁免：{:?}",
+            validate_structure_with_exemptions(&plan_note, &plan_exemptions)
+        );
+    }
+
+    /// ac13（A 包装面）：`validate_structure` = 空豁免表调用新入口——既有
+    /// 调用点（修补候选 / smoke / 落库面）行为逐字节不变。
+    #[test]
+    fn ac13_validate_structure_wrapper_equals_empty_exemption_call() {
+        let mut violating = golden_structure();
+        violating["spines"][0]["definition"] = json!("按时间表每周推进三章");
+        for value in [golden_structure(), violating] {
+            assert_eq!(
+                validate_structure(&value),
+                validate_structure_with_exemptions(&value, &[]),
+                "包装面必须与空豁免调用全等"
+            );
+        }
+        assert_eq!(
+            validate_structure(&serde_json::from_str::<Value>(include_str!(
+                "fixtures/ac13-regen-a3-notes.json"
+            ))
+            .unwrap()),
+            validate_structure_with_exemptions(
+                &serde_json::from_str::<Value>(include_str!("fixtures/ac13-regen-a3-notes.json"))
+                    .unwrap(),
+                &[]
+            ),
+            "包装面在真实回放夹具上同样全等"
         );
     }
 
