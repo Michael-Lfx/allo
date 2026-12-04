@@ -1,26 +1,13 @@
 #![allow(clippy::derive_partial_eq_without_eq)]
 
-mod account_menu;
-mod app_top_bar;
-mod appearance;
-mod artifact_preview;
-mod automation;
+mod auth;
 mod bootstrap;
-mod cloud_sync;
-mod conversation_actions;
-mod dock;
-mod invite;
-mod library_actions;
-mod login;
-mod login_flow;
-mod more;
-mod notification_popover;
-mod notification_sync;
-mod ota;
-mod quick_search;
+mod notifications;
+mod personalization;
+mod runtime;
 mod settings;
+mod shell;
 mod skills;
-mod skills_jobs;
 mod state;
 
 use crate::i18n::I18n;
@@ -102,14 +89,14 @@ pub struct FlowyApp {
     library: Entity<LibraryPanel>,
     library_generation: u64,
     artifact_navigation_generation: u64,
-    artifact_preview: artifact_preview::ArtifactPreviewState,
-    task_menu: Option<conversation_actions::TaskMenuState>,
-    archive_undo: conversation_actions::ArchiveUndoController,
-    conversation_delete: conversation_actions::ConversationDeleteState,
-    conversation_rename: conversation_actions::ConversationRenameState,
-    quick_search: quick_search::QuickSearchState,
+    artifact_preview: shell::artifact_preview::ArtifactPreviewState,
+    task_menu: Option<shell::conversation_actions::TaskMenuState>,
+    archive_undo: shell::conversation_actions::ArchiveUndoController,
+    conversation_delete: shell::conversation_actions::ConversationDeleteState,
+    conversation_rename: shell::conversation_actions::ConversationRenameState,
+    quick_search: shell::quick_search::QuickSearchState,
     skills: SkillsState,
-    pub ota: ota::OtaController,
+    pub ota: runtime::ota::OtaController,
     pub(crate) settings: SettingsState,
     pub(crate) invite: InviteState,
     pub(crate) tasks_open: bool,
@@ -142,7 +129,7 @@ pub struct FlowyApp {
     turn_usage_generation: u64,
     turn_usage_tasks: std::collections::HashMap<String, Task<()>>,
     locale_watch: Option<Task<()>>,
-    automations: automation::AutomationState,
+    automations: runtime::automation::AutomationState,
     shell_watch: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
     pub(super) custom_caption_bar: bool,
@@ -324,7 +311,7 @@ impl FlowyApp {
         let code = input_field(window, cx);
         let settings_query = input_field(window, cx);
         let invite_email = input_field(window, cx);
-        let invite_book = invite::load(store.root());
+        let invite_book = settings::invite::load(store.root());
         let saved = crate::persona::load(store.root());
         let nickname = input_field(window, cx);
         let occupation = input_field(window, cx);
@@ -615,17 +602,18 @@ impl FlowyApp {
             library,
             library_generation: 0,
             artifact_navigation_generation: 0,
-            artifact_preview: artifact_preview::ArtifactPreviewState::default(),
+            artifact_preview:
+                shell::artifact_preview::ArtifactPreviewState::default(),
             task_menu: None,
-            archive_undo: conversation_actions::ArchiveUndoController::default(
-            ),
+            archive_undo:
+                shell::conversation_actions::ArchiveUndoController::default(),
             conversation_delete:
-                conversation_actions::ConversationDeleteState::default(),
+                shell::conversation_actions::ConversationDeleteState::default(),
             conversation_rename:
-                conversation_actions::ConversationRenameState::new(
+                shell::conversation_actions::ConversationRenameState::new(
                     conversation_rename_input,
                 ),
-            quick_search: quick_search::QuickSearchState::new(
+            quick_search: shell::quick_search::QuickSearchState::new(
                 quick_search_query,
             ),
             skills: SkillsState {
@@ -654,16 +642,17 @@ impl FlowyApp {
                 mine_selected: None,
                 install: None,
                 install_task: None,
+                catalog_task: None,
                 script_confirm: None,
             },
-            ota: ota::OtaController::new(),
+            ota: runtime::ota::OtaController::new(),
             settings: SettingsState {
                 page: settings::Page::General,
                 picker: settings::Picker::None,
                 query: settings_query,
             },
             invite: InviteState {
-                panel: invite::Panel::Share,
+                panel: settings::invite::Panel::Share,
                 status: None,
                 code: invite_book.code,
                 inbound_code: None,
@@ -673,7 +662,7 @@ impl FlowyApp {
             },
             tasks_open: true,
             persona: PersonaState {
-                tab: more::Tab::Profile,
+                tab: personalization::Tab::Profile,
                 status: None,
                 knowledge: saved.knowledge,
                 nickname,
@@ -716,7 +705,7 @@ impl FlowyApp {
             turn_usage_generation: 0,
             turn_usage_tasks: std::collections::HashMap::new(),
             locale_watch: None,
-            automations: automation::AutomationState::default(),
+            automations: runtime::automation::AutomationState::default(),
             shell_watch: None,
             subscriptions,
             custom_caption_bar,
@@ -895,7 +884,7 @@ impl FlowyApp {
                 });
                 self.refresh_board_credits(
                     self.board_credits_dim,
-                    cloud_sync::current_local_year_month(),
+                    runtime::cloud_sync::current_local_year_month(),
                     cx,
                 );
             }
@@ -1814,7 +1803,9 @@ pub(super) fn product_mark(size: f32) -> gpui::Img {
 }
 
 #[cfg(test)]
-use cloud_sync::{catalog_refresh_allowed, credits_state_from_balance};
+use runtime::cloud_sync::{
+    catalog_refresh_allowed, credits_state_from_balance,
+};
 
 #[cfg(test)]
 mod artifact_tests;

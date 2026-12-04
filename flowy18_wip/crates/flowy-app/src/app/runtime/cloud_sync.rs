@@ -1,14 +1,14 @@
 //! Cloud model catalog, entitlement tier routing, 4-tier honest billing sync,
 //! and automatic daily check-in orchestration.
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Datelike;
 use flowy_auth::{AuthClient, AuthError};
 use gpui::Context;
 
-use super::{FlowyApp, Section};
+use super::background_worker::{self, WorkerFailure};
+use crate::app::{FlowyApp, Section};
 
 const BOARD_PAGE_SIZE: u32 = 20;
 const FLOWY_API_KEY_PREFIX: &str = "flowy-";
@@ -62,13 +62,13 @@ fn cloud_model_config(
 
 /// Current local calendar year-month string (`YYYY-MM`) for check-in calendar queries.
 #[must_use]
-pub(super) fn current_local_year_month() -> String {
+pub(in crate::app) fn current_local_year_month() -> String {
     chrono::Local::now().format("%Y-%m").to_string()
 }
 
 /// Current local calendar day key `(year, month, day)` for daily check-in dedupe.
 #[must_use]
-pub(super) fn current_local_day_key() -> (i32, u32, u32) {
+pub(in crate::app) fn current_local_day_key() -> (i32, u32, u32) {
     let now = chrono::Local::now();
     (now.year(), now.month(), now.day())
 }
@@ -81,7 +81,7 @@ pub(super) fn current_local_day_key() -> (i32, u32, u32) {
 /// - Signed-in Flowy cloud JWT -> [`flowy_studio::BillingMode::FlowyCloudJwt`]
 /// - No active session or key -> [`flowy_studio::BillingMode::SignedOut`]
 #[must_use]
-pub(super) fn detect_billing_mode(
+pub(in crate::app) fn detect_billing_mode(
     session: Option<&crate::session::Session>,
     active_llm: Option<&flowy_agent::LlmConfig>,
 ) -> flowy_studio::BillingMode {
@@ -129,7 +129,7 @@ fn detect_billing_mode_with_origin(
 /// detected [`flowy_studio::BillingMode`]. Returns `None` for third-party/BYOK
 /// keys and signed-out states so third-party credentials are never sent to Flowy.
 #[must_use]
-pub(super) fn billing_token(
+pub(in crate::app) fn billing_token(
     session: Option<&crate::session::Session>,
     active_llm: Option<&flowy_agent::LlmConfig>,
 ) -> Option<String> {
@@ -173,7 +173,7 @@ fn billing_token_with_origin(
 /// matching request generation and unchanged account token so sign-out or
 /// account switches can never bleed stale data across sessions.
 #[must_use]
-pub(super) fn should_apply_billing_update(
+pub(in crate::app) fn should_apply_billing_update(
     expected_generation: u64,
     current_generation: u64,
     expected_token: &str,
@@ -186,7 +186,7 @@ pub(super) fn should_apply_billing_update(
 /// Single-flight and capability gate for automatic daily check-in.
 /// Allowed for [`flowy_studio::BillingMode::FlowyCloudJwt`] ONLY.
 #[must_use]
-pub(super) const fn auto_checkin_allowed(
+pub(in crate::app) const fn auto_checkin_allowed(
     mode: &flowy_studio::BillingMode,
     state: &flowy_studio::AutoCheckinState,
     completed_day: Option<(i32, u32, u32)>,
@@ -210,7 +210,7 @@ pub(super) const fn auto_checkin_allowed(
 
 /// Refresh is single-flight: one request at a time, for a signed-in session
 /// that is not running a turn.
-pub(super) const fn catalog_refresh_allowed(
+pub(in crate::app) const fn catalog_refresh_allowed(
     loading: bool,
     has_session: bool,
     busy: bool,
@@ -219,7 +219,7 @@ pub(super) const fn catalog_refresh_allowed(
 }
 
 impl FlowyApp {
-    pub(super) fn disconnected_config() -> flowy_agent::LlmConfig {
+    pub(in crate::app) fn disconnected_config() -> flowy_agent::LlmConfig {
         flowy_agent::LlmConfig {
             api_key: None,
             base_url: String::new(),
@@ -267,7 +267,10 @@ impl FlowyApp {
             .collect()
     }
 
-    pub(super) fn publish_tier_state(&self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn publish_tier_state(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let views = self.tier_views(cx);
         let plan = Self::plan_for_effective_tier(self.effective_tier);
         self.studio.update(cx, |panel, cx| {
@@ -281,7 +284,7 @@ impl FlowyApp {
     /// Applies one cloud tier. This is the single place that turns a tier into
     /// an agent configuration; every entry (menu, boot, catalog refresh) goes
     /// through it.
-    pub(super) fn select_tier(
+    pub(in crate::app) fn select_tier(
         &mut self,
         tier: flowy_agent::Model,
         cx: &mut Context<'_, Self>,
@@ -351,14 +354,20 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn apply_selected_tier(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn apply_selected_tier(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.prefs.model.is_cloud() {
             self.prefs.model = flowy_agent::Model::Lite;
         }
         self.select_tier(self.prefs.model, cx);
     }
 
-    pub(super) fn refresh_models(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn refresh_models(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let busy = self.studio.read(cx).agent.turn_status().is_busy();
         let signed_in = self.auth.session.is_some();
         if !catalog_refresh_allowed(self.catalog_loading, signed_in, busy) {
@@ -407,94 +416,80 @@ impl FlowyApp {
         self.catalog_generation = self.catalog_generation.wrapping_add(1);
         let generation = self.catalog_generation;
         let token = session.access_token;
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let result = client.available_models(&token);
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(result);
-            }
-        });
-        self.catalog_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(result) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    if generation != app.catalog_generation
-                        || app.auth.session.is_none()
-                    {
-                        return;
-                    }
-                    app.catalog_loading = false;
-                    app.studio.update(cx, |panel, _| {
-                        panel.catalog_loading = false;
-                    });
-                    match result {
-                        Ok(result) => {
-                            // `effectiveModelTier` is the server's authoritative
-                            // entitlement: it covers unexpired personal plans and
-                            // team seats. `currentPlan` is display-only.
-                            app.effective_tier = u8::try_from(
-                                result.effective_model_tier.max(0),
-                            )
-                            .unwrap_or(0)
-                            .min(2);
-                            app.prefs.plan = Self::plan_for_effective_tier(
-                                app.effective_tier,
-                            );
-                            let models = result
-                                .cloud
-                                .into_iter()
-                                .map(|m| flowy_agent::CatalogModel {
-                                    id: m.id,
-                                    name: m.name,
-                                    endpoint: m.endpoint,
-                                    context_window: m.context_window,
-                                    max_tokens: m.max_tokens,
-                                    credit_rate: m.credit_rate,
-                                    min_tier_level: u8::try_from(
-                                        m.min_tier_level.max(0),
-                                    )
-                                    .unwrap_or(0)
-                                    .min(2),
-                                })
-                                .collect::<Vec<_>>();
-                            app.prefs.model_account =
-                                account.clone().unwrap_or_default();
-                            let catalog = flowy_agent::ProviderCatalog::new();
-                            app.studio.update(cx, |panel, cx| {
-                                panel.cloud_ready = false;
-                                panel.catalog = catalog;
-                                panel.catalog.replace(models);
-                                panel.refresh_env_status(cx);
-                                cx.notify();
-                            });
-                            app.publish_tier_state(cx);
-                            app.apply_selected_tier(cx);
-                            let _ = app.prefs.save_checked(app.store.root());
-                        }
-                        Err(AuthError::AuthRequired) => app.sign_out(cx),
-                        Err(error) => {
-                            let keep_ready =
-                                was_ready && app.applied_tier.is_some();
-                            app.studio.update(cx, |panel, cx| {
-                                panel.cloud_ready = keep_ready;
-                                panel.refresh_env_status(cx);
-                                cx.notify();
-                            });
-                            app.note(error.key(), cx);
-                        }
-                    }
+        self.catalog_task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-models",
+            move || client.available_models(&token),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |app, result, cx| {
+                if generation != app.catalog_generation
+                    || app.auth.session.is_none()
+                {
+                    return;
+                }
+                app.catalog_loading = false;
+                app.studio.update(cx, |panel, _| {
+                    panel.catalog_loading = false;
                 });
-                break;
-            }
-        }));
+                match result {
+                    Ok(result) => {
+                        // `effectiveModelTier` is the server's authoritative
+                        // entitlement: it covers unexpired personal plans and
+                        // team seats. `currentPlan` is display-only.
+                        app.effective_tier =
+                            u8::try_from(result.effective_model_tier.max(0))
+                                .unwrap_or(0)
+                                .min(2);
+                        app.prefs.plan =
+                            Self::plan_for_effective_tier(app.effective_tier);
+                        let models = result
+                            .cloud
+                            .into_iter()
+                            .map(|m| flowy_agent::CatalogModel {
+                                id: m.id,
+                                name: m.name,
+                                endpoint: m.endpoint,
+                                context_window: m.context_window,
+                                max_tokens: m.max_tokens,
+                                credit_rate: m.credit_rate,
+                                min_tier_level: u8::try_from(
+                                    m.min_tier_level.max(0),
+                                )
+                                .unwrap_or(0)
+                                .min(2),
+                            })
+                            .collect::<Vec<_>>();
+                        app.prefs.model_account = account.unwrap_or_default();
+                        let catalog = flowy_agent::ProviderCatalog::new();
+                        app.studio.update(cx, |panel, cx| {
+                            panel.cloud_ready = false;
+                            panel.catalog = catalog;
+                            panel.catalog.replace(models);
+                            panel.refresh_env_status(cx);
+                            cx.notify();
+                        });
+                        app.publish_tier_state(cx);
+                        app.apply_selected_tier(cx);
+                        let _ = app.prefs.save_checked(app.store.root());
+                    }
+                    Err(AuthError::AuthRequired) => app.sign_out(cx),
+                    Err(error) => {
+                        let keep_ready =
+                            was_ready && app.applied_tier.is_some();
+                        app.studio.update(cx, |panel, cx| {
+                            panel.cloud_ready = keep_ready;
+                            panel.refresh_env_status(cx);
+                            cx.notify();
+                        });
+                        app.note(error.key(), cx);
+                    }
+                }
+            },
+        ) {
+            self.catalog_task = Some(task);
+        }
     }
 
     fn current_billing_mode(
@@ -513,7 +508,7 @@ impl FlowyApp {
     /// Reconciles `StudioPanel.board_credits.billing_mode` with the active auth
     /// session and LLM configuration, clearing prior account data and canceling
     /// in-flight billing tasks whenever the billing tier changes.
-    pub(super) fn sync_billing_mode(
+    pub(in crate::app) fn sync_billing_mode(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) -> flowy_studio::BillingMode {
@@ -554,7 +549,10 @@ impl FlowyApp {
     /// can never overwrite a newer refresh or another account's balance.
     /// Background failures only affect the display state; they never sign the
     /// user out.
-    pub(super) fn refresh_credits(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn refresh_credits(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let mode = self.sync_billing_mode(cx);
         tracing::debug!(
             target: "flowy.boot",
@@ -597,56 +595,45 @@ impl FlowyApp {
                 cx.notify();
             });
         }
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let result = client.credits_balance(&token);
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(result);
-            }
-        });
-        self.credits_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(result) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    let current_token = app.current_billing_token(cx);
-                    if !should_apply_billing_update(
-                        generation,
-                        app.credits_generation,
-                        &token_marker,
-                        current_token.as_deref(),
+        self.credits_task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-credits",
+            move || client.credits_balance(&token),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |app, result, cx| {
+                let current_token = app.current_billing_token(cx);
+                if !should_apply_billing_update(
+                    generation,
+                    app.credits_generation,
+                    &token_marker,
+                    current_token.as_deref(),
+                ) {
+                    return;
+                }
+                let next = if let Ok(balance) = result {
+                    credits_state_from_balance(balance)
+                } else {
+                    if matches!(
+                        app.studio.read(cx).credits,
+                        flowy_studio::CreditsViewState::Ready { .. }
                     ) {
+                        // Keep the last confirmed balance; a single failed
+                        // poll must not blank it.
                         return;
                     }
-                    let next = if let Ok(balance) = result {
-                        credits_state_from_balance(balance)
-                    } else {
-                        if matches!(
-                            app.studio.read(cx).credits,
-                            flowy_studio::CreditsViewState::Ready { .. }
-                        ) {
-                            // Keep the last confirmed balance; a single failed
-                            // poll must not blank it.
-                            return;
-                        }
-                        flowy_studio::CreditsViewState::Error
-                    };
-                    app.studio.update(cx, |panel, cx| {
-                        panel.credits = next.clone();
-                        panel.board_credits.balance = next;
-                        cx.notify();
-                    });
+                    flowy_studio::CreditsViewState::Error
+                };
+                app.studio.update(cx, |panel, cx| {
+                    panel.credits = next.clone();
+                    panel.board_credits.balance = next;
+                    cx.notify();
                 });
-                break;
-            }
-        }));
+            },
+        ) {
+            self.credits_task = Some(task);
+        }
     }
 
     /// Triggers automatic daily check-in (`POST /credits/checkin`) for
@@ -655,7 +642,7 @@ impl FlowyApp {
     /// Single-flight and guarded by `(checkin_generation, token_marker)` so
     /// logout or account switches can never bleed state across accounts.
     /// Background failures NEVER sign out the user.
-    pub(super) fn trigger_daily_checkin(
+    pub(in crate::app) fn trigger_daily_checkin(
         &mut self,
         force_retry: bool,
         cx: &mut Context<'_, Self>,
@@ -685,96 +672,85 @@ impl FlowyApp {
             cx.notify();
         });
         let client = AuthClient::from_env();
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let result = client.credits_checkin(&token);
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(result);
-            }
-        });
-        self.checkin_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(result) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    let current_mode = app.current_billing_mode(cx);
-                    let current_token = app.current_billing_token(cx);
-                    if !current_mode.supports_auto_checkin()
-                        || !should_apply_billing_update(
-                            generation,
-                            app.checkin_generation,
-                            &token_marker,
-                            current_token.as_deref(),
-                        )
-                    {
-                        return;
-                    }
-                    match result {
-                        Ok(res) => {
-                            app.checkin_completed_day =
-                                Some(current_local_day_key());
-                            let granted_fresh = !res.already_checked_in
-                                && res.granted_points > 0;
-                            let next_balance =
-                                res.balance.map(credits_state_from_balance);
-                            app.studio.update(cx, |panel, cx| {
-                                panel.board_credits.checkin_state =
-                                    flowy_studio::AutoCheckinState::Completed {
-                                        credits_granted: res.granted_points,
-                                        checked_at: res.check_in_at,
-                                        already_checked: res.already_checked_in,
-                                    };
-                                if let Some(balance_state) = next_balance {
-                                    panel.credits = balance_state.clone();
-                                    panel.board_credits.balance = balance_state;
-                                }
-                                cx.notify();
-                            });
-                            if granted_fresh && app.section == Section::Board {
-                                let month = {
-                                    let existing = app
-                                        .studio
-                                        .read(cx)
-                                        .board_credits
-                                        .checkin_month
-                                        .clone();
-                                    if existing.is_empty() {
-                                        current_local_year_month()
-                                    } else {
-                                        existing
-                                    }
+        self.checkin_task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-checkin",
+            move || client.credits_checkin(&token),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |app, result, cx| {
+                let current_mode = app.current_billing_mode(cx);
+                let current_token = app.current_billing_token(cx);
+                if !current_mode.supports_auto_checkin()
+                    || !should_apply_billing_update(
+                        generation,
+                        app.checkin_generation,
+                        &token_marker,
+                        current_token.as_deref(),
+                    )
+                {
+                    return;
+                }
+                match result {
+                    Ok(res) => {
+                        app.checkin_completed_day =
+                            Some(current_local_day_key());
+                        let granted_fresh =
+                            !res.already_checked_in && res.granted_points > 0;
+                        let next_balance =
+                            res.balance.map(credits_state_from_balance);
+                        app.studio.update(cx, |panel, cx| {
+                            panel.board_credits.checkin_state =
+                                flowy_studio::AutoCheckinState::Completed {
+                                    credits_granted: res.granted_points,
+                                    checked_at: res.check_in_at,
+                                    already_checked: res.already_checked_in,
                                 };
-                                app.refresh_board_credits(
-                                    app.board_credits_dim,
-                                    month,
-                                    cx,
-                                );
+                            if let Some(balance_state) = next_balance {
+                                panel.credits = balance_state.clone();
+                                panel.board_credits.balance = balance_state;
                             }
-                        }
-                        Err(_) => {
-                            app.studio.update(cx, |panel, cx| {
-                                panel.board_credits.checkin_state =
-                                    flowy_studio::AutoCheckinState::Failed;
-                                cx.notify();
-                            });
+                            cx.notify();
+                        });
+                        if granted_fresh && app.section == Section::Board {
+                            let month = {
+                                let existing = app
+                                    .studio
+                                    .read(cx)
+                                    .board_credits
+                                    .checkin_month
+                                    .clone();
+                                if existing.is_empty() {
+                                    current_local_year_month()
+                                } else {
+                                    existing
+                                }
+                            };
+                            app.refresh_board_credits(
+                                app.board_credits_dim,
+                                month,
+                                cx,
+                            );
                         }
                     }
-                });
-                break;
-            }
-        }));
+                    Err(_) => {
+                        app.studio.update(cx, |panel, cx| {
+                            panel.board_credits.checkin_state =
+                                flowy_studio::AutoCheckinState::Failed;
+                            cx.notify();
+                        });
+                    }
+                }
+            },
+        ) {
+            self.checkin_task = Some(task);
+        }
     }
 
     /// Refreshes Progress Board cloud billing datasets according to the honest
     /// 4-tier [`flowy_studio::BillingMode`].
-    pub(super) fn refresh_board_credits(
+    pub(in crate::app) fn refresh_board_credits(
         &mut self,
         dim: flowy_studio::ConsumptionDim,
         month: String,
@@ -817,10 +793,12 @@ impl FlowyApp {
         let auth_dim = to_auth_dim(dim);
         let month_req = month.clone();
         let client = AuthClient::from_env();
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let bundle = BoardCreditsFetchResult {
+        self.board_credits_task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-board",
+            move || BoardCreditsFetchResult {
                 balance: client.credits_balance(&token),
                 consumption: client
                     .credits_consumption_stats(&token, auth_dim, "", ""),
@@ -829,47 +807,34 @@ impl FlowyApp {
                     .credits_checkin_records(&token, &month_req),
                 ledger: client.credits_ledger(&token, 1, BOARD_PAGE_SIZE),
                 model_calls: client.model_calls(&token, 1, BOARD_PAGE_SIZE),
-            };
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(bundle);
-            }
-        });
-        self.board_credits_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(bundle) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    let current_mode = app.current_billing_mode(cx);
-                    let current_token = app.current_billing_token(cx);
-                    if !current_mode.supports_full_billing()
-                        || !should_apply_billing_update(
-                            generation,
-                            app.board_credits_generation,
-                            &token_marker,
-                            current_token.as_deref(),
-                        )
-                    {
-                        return;
-                    }
-                    app.studio.update(cx, |panel, cx| {
-                        apply_board_credits_bundle(panel, dim, &month, bundle);
-                        cx.notify();
-                    });
+            },
+            |failure| BoardCreditsFetchResult::failed(&failure),
+            move |app, bundle, cx| {
+                let current_mode = app.current_billing_mode(cx);
+                let current_token = app.current_billing_token(cx);
+                if !current_mode.supports_full_billing()
+                    || !should_apply_billing_update(
+                        generation,
+                        app.board_credits_generation,
+                        &token_marker,
+                        current_token.as_deref(),
+                    )
+                {
+                    return;
+                }
+                app.studio.update(cx, |panel, cx| {
+                    apply_board_credits_bundle(panel, dim, &month, bundle);
+                    cx.notify();
                 });
-                break;
-            }
-        }));
+            },
+        ) {
+            self.board_credits_task = Some(task);
+        }
     }
 
     /// Fetches per-turn cloud credit attribution (`GET /credits/usageByTurn`)
     /// for one tracked `turn_id` under [`flowy_studio::BillingMode::FlowyCloudJwt`].
-    pub(super) fn fetch_turn_usage(
+    pub(in crate::app) fn fetch_turn_usage(
         &mut self,
         turn_id: String,
         cx: &mut Context<'_, Self>,
@@ -906,73 +871,60 @@ impl FlowyApp {
         let token_marker = token.clone();
         let req_turn_id = turn_id.clone();
         let client = AuthClient::from_env();
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let result = client.credits_usage_by_turn(&token, &req_turn_id);
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(result);
-            }
-        });
         let key_turn_id = turn_id.clone();
-        let task = cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(result) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    let current_mode = app.current_billing_mode(cx);
-                    let current_token = app.current_billing_token(cx);
-                    if !current_mode.supports_full_billing()
-                        || !should_apply_billing_update(
-                            generation,
-                            app.turn_usage_generation,
-                            &token_marker,
-                            current_token.as_deref(),
-                        )
-                    {
-                        return;
-                    }
-                    app.turn_usage_tasks.remove(&key_turn_id);
-                    app.studio.update(cx, |panel, cx| {
-                        panel
-                            .board_credits
-                            .turn_usage_loading
-                            .remove(&key_turn_id);
-                        match result {
-                            Ok(usage) => {
-                                panel
-                                    .board_credits
-                                    .turn_usage_errors
-                                    .remove(&key_turn_id);
-                                panel.board_credits.turn_usage.insert(
-                                    key_turn_id.clone(),
-                                    map_turn_usage(usage),
-                                );
-                            }
-                            Err(_) => {
-                                panel
-                                    .board_credits
-                                    .turn_usage_errors
-                                    .insert(key_turn_id.clone());
-                            }
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-turn",
+            move || client.credits_usage_by_turn(&token, &req_turn_id),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |app, result, cx| {
+                let current_mode = app.current_billing_mode(cx);
+                let current_token = app.current_billing_token(cx);
+                if !current_mode.supports_full_billing()
+                    || !should_apply_billing_update(
+                        generation,
+                        app.turn_usage_generation,
+                        &token_marker,
+                        current_token.as_deref(),
+                    )
+                {
+                    return;
+                }
+                app.turn_usage_tasks.remove(&key_turn_id);
+                app.studio.update(cx, |panel, cx| {
+                    panel.board_credits.turn_usage_loading.remove(&key_turn_id);
+                    match result {
+                        Ok(usage) => {
+                            panel
+                                .board_credits
+                                .turn_usage_errors
+                                .remove(&key_turn_id);
+                            panel.board_credits.turn_usage.insert(
+                                key_turn_id.clone(),
+                                map_turn_usage(usage),
+                            );
                         }
-                        cx.notify();
-                    });
+                        Err(_) => {
+                            panel
+                                .board_credits
+                                .turn_usage_errors
+                                .insert(key_turn_id.clone());
+                        }
+                    }
+                    cx.notify();
                 });
-                break;
-            }
-        });
-        self.turn_usage_tasks.insert(turn_id, task);
+            },
+        ) {
+            self.turn_usage_tasks.insert(turn_id, task);
+        }
     }
 
     /// Poll the balance every ten minutes while a balance-capable session exists.
-    pub(super) fn start_credits_poll(&mut self, cx: &Context<'_, Self>) {
+    pub(in crate::app) fn start_credits_poll(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
         self.credits_poll = Some(cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -1000,6 +952,20 @@ struct BoardCreditsFetchResult {
     checkin_records: Result<flowy_auth::DailyCheckinRecords, AuthError>,
     ledger: Result<flowy_auth::CreditLedgerPage, AuthError>,
     model_calls: Result<flowy_auth::ModelCallsPage, AuthError>,
+}
+
+impl BoardCreditsFetchResult {
+    fn failed(failure: &WorkerFailure) -> Self {
+        let message = failure.to_string();
+        Self {
+            balance: Err(AuthError::Server(message.clone())),
+            consumption: Err(AuthError::Server(message.clone())),
+            usage_by_type: Err(AuthError::Server(message.clone())),
+            checkin_records: Err(AuthError::Server(message.clone())),
+            ledger: Err(AuthError::Server(message.clone())),
+            model_calls: Err(AuthError::Server(message)),
+        }
+    }
 }
 
 const fn to_auth_dim(
@@ -1317,7 +1283,7 @@ fn map_turn_usage(
 
 /// Maps the cloud's signed balance onto the display state. Negative values
 /// are clamped to zero and values above `u64::MAX` saturate.
-pub(super) fn credits_state_from_balance(
+pub(in crate::app) fn credits_state_from_balance(
     balance: i64,
 ) -> flowy_studio::CreditsViewState {
     let total = u64::try_from(balance.max(0)).unwrap_or(u64::MAX);
@@ -1793,5 +1759,109 @@ mod cloud_config_tests {
         );
         assert_eq!(unconfirmed_credits, CreditsViewState::Error);
         assert_eq!(fresh_snap.balance, CreditsViewState::Error);
+    }
+
+    #[gpui::test]
+    fn cloud_sync_workers_unblock_loading_states_on_thread_spawn_failure(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::Screen;
+        use crate::app::test_support::{open_sized_app, test_root};
+        use flowy_studio::{AutoCheckinState, ConsumptionDim};
+
+        let root = test_root("cloud-sync-spawn-fail");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+        app.update(&mut vcx, |app, cx| {
+            app.screen = Screen::Main;
+            app.auth.session =
+                Some(session("eyJhbGciOiJIUzI1NiJ9.payload.sig"));
+            app.studio.update(cx, |panel, cx| {
+                panel.prepare_for_sign_out(FlowyApp::disconnected_config(), cx);
+            });
+            assert_eq!(app.sync_billing_mode(cx), BillingMode::FlowyCloudJwt);
+
+            // 1. refresh_models
+            {
+                let _guard = background_worker::fail_next_thread_spawn();
+                app.refresh_models(cx);
+            }
+            assert!(!app.catalog_loading);
+            assert!(!app.studio.read(cx).catalog_loading);
+            assert!(app.catalog_task.is_none());
+            assert_eq!(app.notice, Some("auth.unknown"));
+
+            // 2. refresh_credits
+            {
+                let _guard = background_worker::fail_next_thread_spawn();
+                app.refresh_credits(cx);
+            }
+            assert_eq!(app.studio.read(cx).credits, CreditsViewState::Error);
+            assert_eq!(
+                app.studio.read(cx).board_credits.balance,
+                CreditsViewState::Error
+            );
+            assert!(app.credits_task.is_none());
+
+            // 3. trigger_daily_checkin
+            {
+                let _guard = background_worker::fail_next_thread_spawn();
+                app.trigger_daily_checkin(false, cx);
+            }
+            assert_eq!(
+                app.studio.read(cx).board_credits.checkin_state,
+                AutoCheckinState::Failed
+            );
+            assert!(app.checkin_task.is_none());
+
+            // 4. refresh_board_credits (mark today's check-in completed so only
+            //    the board fetch worker runs and consumes the spawn failure)
+            app.checkin_completed_day = Some(current_local_day_key());
+            app.studio.update(cx, |panel, _| {
+                panel.board_credits.checkin_state =
+                    AutoCheckinState::Completed {
+                        credits_granted: 0,
+                        checked_at: None,
+                        already_checked: true,
+                    };
+            });
+            {
+                let _guard = background_worker::fail_next_thread_spawn();
+                app.refresh_board_credits(
+                    ConsumptionDim::Day,
+                    "2026-12".into(),
+                    cx,
+                );
+            }
+            assert_eq!(
+                app.studio.read(cx).board_credits.consumption_day,
+                RemoteLoadState::Error
+            );
+            assert!(app.board_credits_task.is_none());
+
+            // 5. fetch_turn_usage
+            {
+                let _guard = background_worker::fail_next_thread_spawn();
+                app.fetch_turn_usage("turn-spawn-fail".into(), cx);
+            }
+            assert!(
+                !app.studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage_loading
+                    .contains("turn-spawn-fail")
+            );
+            assert!(
+                app.studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage_errors
+                    .contains("turn-spawn-fail")
+            );
+            assert!(!app.turn_usage_tasks.contains_key("turn-spawn-fail"));
+        });
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

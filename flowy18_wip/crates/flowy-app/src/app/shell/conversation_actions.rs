@@ -1,4 +1,4 @@
-use super::{FlowyApp, Section, state::ActiveDialog};
+use crate::app::{FlowyApp, Section, state::ActiveDialog};
 use flowy_ui as ui;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement,
@@ -42,7 +42,7 @@ struct ArchiveUndoEntry {
 
 /// Minimal single-slot undo state for the 5-second post-archive banner.
 #[derive(Default)]
-pub(super) struct ArchiveUndoController {
+pub(in crate::app) struct ArchiveUndoController {
     generation: u64,
     active: Option<ArchiveUndoEntry>,
 }
@@ -53,7 +53,7 @@ impl ArchiveUndoController {
         self.generation
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(in crate::app) fn clear(&mut self) {
         self.bump();
         self.active = None;
     }
@@ -72,13 +72,13 @@ impl ArchiveUndoController {
 /// Active anchor target for the unified session context menu (shared between
 /// sidebar `...` button, sidebar right-click, and Progress Board rows).
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct TaskMenuState {
-    pub(super) session_id: String,
-    pub(super) anchor_id: String,
+pub(in crate::app) struct TaskMenuState {
+    pub(in crate::app) session_id: String,
+    pub(in crate::app) anchor_id: String,
 }
 
 #[derive(Default)]
-pub(super) struct ConversationDeleteState {
+pub(in crate::app) struct ConversationDeleteState {
     id: Option<String>,
     busy: bool,
     error: Option<&'static str>,
@@ -86,14 +86,14 @@ pub(super) struct ConversationDeleteState {
     pending: Option<DeleteRequest>,
 }
 
-pub(super) struct ConversationRenameState {
-    pub(super) id: Option<String>,
-    pub(super) input: Entity<InputState>,
-    pub(super) error: Option<&'static str>,
+pub(in crate::app) struct ConversationRenameState {
+    pub(in crate::app) id: Option<String>,
+    pub(in crate::app) input: Entity<InputState>,
+    pub(in crate::app) error: Option<&'static str>,
 }
 
 impl ConversationRenameState {
-    pub(super) const fn new(input: Entity<InputState>) -> Self {
+    pub(in crate::app) const fn new(input: Entity<InputState>) -> Self {
         Self {
             id: None,
             input,
@@ -156,11 +156,11 @@ impl ConversationDeleteState {
 }
 
 impl FlowyApp {
-    pub(super) const fn conversation_delete_busy(&self) -> bool {
+    pub(in crate::app) const fn conversation_delete_busy(&self) -> bool {
         self.conversation_delete.busy
     }
 
-    pub(super) fn toggle_task_menu(
+    pub(in crate::app) fn toggle_task_menu(
         &mut self,
         session_id: &str,
         cx: &mut Context<'_, Self>,
@@ -172,7 +172,7 @@ impl FlowyApp {
         );
     }
 
-    pub(super) fn toggle_task_menu_anchored(
+    pub(in crate::app) fn toggle_task_menu_anchored(
         &mut self,
         session_id: &str,
         anchor_id: String,
@@ -202,7 +202,7 @@ impl FlowyApp {
 
     /// Opens the unified session menu anchored at a window coordinate (used by
     /// right-click on sidebar rows and Progress Board rows).
-    pub(super) fn open_task_menu_at(
+    pub(in crate::app) fn open_task_menu_at(
         &mut self,
         session_id: &str,
         position: Point<Pixels>,
@@ -228,7 +228,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn task_menu_content(
+    pub(in crate::app) fn task_menu_content(
         &self,
         session_id: &str,
         window: &Window,
@@ -386,7 +386,7 @@ impl FlowyApp {
             }))
     }
 
-    pub(super) fn toggle_session_pinned(
+    pub(in crate::app) fn toggle_session_pinned(
         &mut self,
         session_id: &str,
         pinned: bool,
@@ -407,7 +407,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn toggle_session_archived(
+    pub(in crate::app) fn toggle_session_archived(
         &mut self,
         session_id: &str,
         archived: bool,
@@ -480,7 +480,10 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn undo_last_archive(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn undo_last_archive(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.archive_undo.bump();
         let Some(entry) = self.archive_undo.active.take() else {
             return;
@@ -512,7 +515,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn archive_undo_banner(
+    pub(in crate::app) fn archive_undo_banner(
         &self,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
@@ -614,7 +617,7 @@ impl FlowyApp {
         )
     }
 
-    pub(super) fn open_conversation_rename(
+    pub(in crate::app) fn open_conversation_rename(
         &mut self,
         session_id: &str,
         cx: &mut Context<'_, Self>,
@@ -638,7 +641,7 @@ impl FlowyApp {
         self.activate_dialog(ActiveDialog::ConversationRename, cx);
     }
 
-    pub(super) fn confirm_conversation_rename(
+    pub(in crate::app) fn confirm_conversation_rename(
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -663,7 +666,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn conversation_rename_layer(
+    pub(in crate::app) fn conversation_rename_layer(
         &self,
         _window: &Window,
         cx: &Context<'_, Self>,
@@ -759,7 +762,7 @@ impl FlowyApp {
         shell.render(&self.theme, &self.ui, cx)
     }
 
-    pub(super) fn conversation_delete_layer(
+    pub(in crate::app) fn conversation_delete_layer(
         &self,
         _window: &Window,
         cx: &Context<'_, Self>,

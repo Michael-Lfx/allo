@@ -1,4 +1,4 @@
-use super::FlowyApp;
+use crate::app::FlowyApp;
 use flowy_ota::{
     AvailableUpdate, BeginUpdateDownload, DownloadProgress, PreparedInstall,
     ReadyPackage, TakeReadyError, UpdateError, UpdatePackageCache, Updater,
@@ -72,7 +72,7 @@ impl std::fmt::Debug for OtaController {
 }
 
 impl OtaController {
-    pub(super) fn new() -> Self {
+    pub(in crate::app) fn new() -> Self {
         Self {
             status: UpdateStatus::Idle,
             cache: Arc::new(UpdatePackageCache::default()),
@@ -87,7 +87,7 @@ impl OtaController {
         }
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(in crate::app) fn reset(&mut self) {
         // OTA updates are machine-wide, not account-scoped. Never abandon an
         // in-flight install or its detached post-exit handoff across sign-out.
         if matches!(self.status, UpdateStatus::Installing) {
@@ -99,7 +99,10 @@ impl OtaController {
 }
 
 impl FlowyApp {
-    pub(super) fn start_update_check(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn start_update_check(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if matches!(
             self.ota.status,
             UpdateStatus::Checking
@@ -114,7 +117,10 @@ impl FlowyApp {
         self.spawn_ota(cx, OtaJob::Check);
     }
 
-    pub(super) fn start_update_download(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn start_update_download(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let UpdateStatus::Available { version, .. } = &self.ota.status else {
             return;
         };
@@ -168,7 +174,10 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn start_update_install(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn start_update_install(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let UpdateStatus::Ready { version } = &self.ota.status else {
             self.ota.status = UpdateStatus::Failed {
                 key: "ota.err_not_ready",
@@ -413,7 +422,10 @@ impl FlowyApp {
         flowy_shell::show_update_notification(cx, kind, &title, &body, &open);
     }
 
-    pub(super) fn about_body(&self, cx: &Context<'_, Self>) -> gpui::Div {
+    pub(in crate::app) fn about_body(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
         let version = env!("CARGO_PKG_VERSION");
         let helper_size = self.theme.helper_size();
         let mut column = div().w_full().flex().flex_col().gap_3().child(

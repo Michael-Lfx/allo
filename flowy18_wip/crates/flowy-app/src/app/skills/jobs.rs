@@ -1,10 +1,8 @@
-use super::skills::{InstallPhase, InstallUi, unix_now};
-use super::{FlowyApp, Section};
+use super::{InstallPhase, InstallUi, unix_now};
+use crate::app::runtime::background_worker;
+use crate::app::{FlowyApp, Section};
 use gpui::Context;
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 enum InstallNote {
     Progress(flowy_skills::InstallProgress),
@@ -12,7 +10,7 @@ enum InstallNote {
 }
 
 impl FlowyApp {
-    pub(super) fn import_skill_path(
+    pub(in crate::app) fn import_skill_path(
         &self,
         source: PathBuf,
         cx: &mut Context<'_, Self>,
@@ -42,7 +40,7 @@ impl FlowyApp {
                             panel.set_skill_catalog(installed, cx);
                         });
                         app.skills.mine_tab =
-                            super::state::MySkillsTab::Installed;
+                            crate::app::state::MySkillsTab::Installed;
                         app.skills.mine_selected =
                             Some((id.owner_handle, id.slug));
                         app.push_section(Section::MySkills, cx);
@@ -63,47 +61,6 @@ impl FlowyApp {
         cx.notify();
     }
 
-    fn run_skill_job<T, W, A>(
-        &mut self,
-        work: W,
-        mut apply: A,
-        interval: Duration,
-        cx: &mut Context<'_, Self>,
-    ) where
-        T: Send + 'static,
-        W: FnOnce(PathBuf, Arc<Mutex<VecDeque<T>>>) + Send + 'static,
-        A: for<'a> FnMut(&mut Self, Vec<T>, &mut Context<'a, Self>) -> bool
-            + 'static,
-    {
-        let root = self.store.root().to_path_buf();
-        let notes = Arc::new(Mutex::new(VecDeque::new()));
-        let writer = Arc::clone(&notes);
-        std::thread::spawn(move || work(root, writer));
-        self.skills.install_task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor().timer(interval).await;
-                let Ok(mut notes) = notes.lock() else {
-                    break;
-                };
-                let batch = notes.drain(..).collect::<Vec<_>>();
-                drop(notes);
-                if batch.is_empty() {
-                    continue;
-                }
-                let mut finished = false;
-                let updated = weak
-                    .update(cx, |app, cx| {
-                        finished = apply(app, batch, cx);
-                    })
-                    .is_ok();
-                if finished || !updated {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
     fn run_skill_catalog_job(
         &mut self,
         work: impl FnOnce(&Path) -> Result<Vec<flowy_agent::InstalledSkill>, String>
@@ -111,38 +68,37 @@ impl FlowyApp {
         + 'static,
         cx: &mut Context<'_, Self>,
     ) {
-        self.run_skill_job(
-            move |root, notes| {
-                let value = work(&root);
-                if let Ok(mut notes) = notes.lock() {
-                    notes.push_back(value);
-                }
-            },
-            |app, mut batch, cx| {
-                if let Some(value) = batch.pop() {
-                    match value {
-                        Ok(installed) => {
-                            app.skills.installed.clone_from(&installed);
-                            app.studio.update(cx, |panel, cx| {
-                                panel.set_skill_catalog(installed, cx);
-                            });
-                        }
-                        Err(error) => tracing::warn!(
-                            target: "flowy.skills",
-                            error = %error,
-                            "skill management operation failed"
-                        ),
-                    }
-                    cx.notify();
-                }
-                true
-            },
-            Duration::from_millis(50),
+        let root = self.store.root().to_path_buf();
+        self.skills.catalog_task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
             cx,
-        );
+            "flowy-skill-cat",
+            move || work(&root),
+            |failure| Err(failure.to_string()),
+            |app, value, cx| {
+                match value {
+                    Ok(installed) => {
+                        app.skills.installed.clone_from(&installed);
+                        app.studio.update(cx, |panel, cx| {
+                            panel.set_skill_catalog(installed, cx);
+                        });
+                    }
+                    Err(error) => tracing::warn!(
+                        target: "flowy.skills",
+                        error = %error,
+                        "skill management operation failed"
+                    ),
+                }
+                cx.notify();
+            },
+        ) {
+            self.skills.catalog_task = Some(task);
+        }
+        cx.notify();
     }
 
-    pub(super) fn set_auto_invoke(
+    pub(in crate::app) fn set_auto_invoke(
         &mut self,
         id: flowy_skills::SkillId,
         value: bool,
@@ -174,7 +130,7 @@ impl FlowyApp {
         );
     }
 
-    pub(super) fn set_scripts_enabled(
+    pub(in crate::app) fn set_scripts_enabled(
         &mut self,
         id: flowy_skills::SkillId,
         value: bool,
@@ -206,7 +162,7 @@ impl FlowyApp {
         );
     }
 
-    pub(super) fn uninstall_skill(
+    pub(in crate::app) fn uninstall_skill(
         &mut self,
         id: flowy_skills::SkillId,
         cx: &mut Context<'_, Self>,
@@ -250,7 +206,10 @@ impl FlowyApp {
         );
     }
 
-    pub(super) fn check_skill_updates(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn check_skill_updates(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.run_skill_catalog_job(
             move |root| {
                 let store = flowy_skills::Store::open(
@@ -284,7 +243,7 @@ impl FlowyApp {
         );
     }
 
-    pub(super) fn install_shelf_skill(
+    pub(in crate::app) fn install_shelf_skill(
         &mut self,
         owner: &str,
         slug: &str,
@@ -305,10 +264,15 @@ impl FlowyApp {
             key: key.clone(),
             phase: InstallPhase::Downloading,
         });
-        self.run_skill_job(
-            move |root, notes| {
-                let result = std::panic::catch_unwind(
-                    std::panic::AssertUnwindSafe(|| {
+        let root = self.store.root().to_path_buf();
+        self.skills.install_task = None;
+        if let Some(task) = background_worker::spawn_stream(
+            self,
+            cx,
+            "flowy-skill-ins",
+            move |notes| {
+                let result =
+                    (|| -> Result<Vec<flowy_agent::InstalledSkill>, String> {
                         let previous = {
                             let store = flowy_skills::Store::open(
                                 &root.join("skills").join("market.sqlite3"),
@@ -327,9 +291,10 @@ impl FlowyApp {
                             flowy_skills::SkillInstaller::network(root.clone())
                                 .map_err(|error| error.to_string())?;
                         let mut progress = |stage| {
-                            if let Ok(mut notes) = notes.lock() {
-                                notes.push_back(InstallNote::Progress(stage));
-                            }
+                            background_worker::push_stream_note(
+                                &notes,
+                                InstallNote::Progress(stage),
+                            );
                         };
                         let outcome = if let Some(previous) = previous.as_ref()
                         {
@@ -343,13 +308,10 @@ impl FlowyApp {
                         }
                         .map_err(|error| error.to_string())?;
                         if let Some(previous) = previous
-                            && previous.id.version
-                                != outcome.record.id.version
+                            && previous.id.version != outcome.record.id.version
                         {
-                            let old_root = flowy_skills::install_dir(
-                                &root,
-                                &previous.id,
-                            );
+                            let old_root =
+                                flowy_skills::install_dir(&root, &previous.id);
                             if old_root.exists()
                                 && let Err(error) =
                                     std::fs::remove_dir_all(&old_root)
@@ -365,13 +327,13 @@ impl FlowyApp {
                         flowy_skills::load_installed(&root)
                             .map(|catalog| catalog.skills)
                             .map_err(|error| error.to_string())
-                    }),
-                )
-                .unwrap_or_else(|_| Err("skill installer panicked".to_owned()));
-                if let Ok(mut notes) = notes.lock() {
-                    notes.push_back(InstallNote::Done(result));
-                }
+                    })();
+                background_worker::push_stream_note(
+                    &notes,
+                    InstallNote::Done(result),
+                );
             },
+            |failure| InstallNote::Done(Err(failure.to_string())),
             move |app, batch, cx| {
                 let mut finished = false;
                 for note in batch {
@@ -396,9 +358,12 @@ impl FlowyApp {
                                 Ok(installed) => {
                                     app.skills.installed.clone_from(&installed);
                                     app.skills.install = None;
-                                    app.prefs.skills.retain(|item| item != &key);
-                                    let _ =
-                                        app.prefs.save_checked(app.store.root());
+                                    app.prefs
+                                        .skills
+                                        .retain(|item| item != &key);
+                                    let _ = app
+                                        .prefs
+                                        .save_checked(app.store.root());
                                     app.studio.update(cx, |panel, cx| {
                                         panel.set_skill_catalog(installed, cx);
                                     });
@@ -410,15 +375,52 @@ impl FlowyApp {
                                     });
                                 }
                             }
+                            break;
                         }
                     }
                 }
                 cx.notify();
                 finished
             },
-            Duration::from_millis(40),
-            cx,
-        );
+        ) {
+            self.skills.install_task = Some(task);
+        }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_support::{open_sized_app, test_root};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn install_shelf_skill_recovers_from_os_thread_spawn_failure(
+        cx: &TestAppContext,
+    ) {
+        let root = test_root("skills-install-spawn-fail");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+        app.update(&mut vcx, |app, cx| {
+            let _guard = background_worker::fail_next_thread_spawn();
+            app.install_shelf_skill(
+                "acme",
+                "demo-skill",
+                "1.0.0",
+                "acme/demo-skill@1.0.0",
+                cx,
+            );
+        });
+        app.read_with(&vcx, |app, _| {
+            assert!(app.skills.install_task.is_none());
+            assert!(matches!(
+                app.skills.install.as_ref().map(|u| &u.phase),
+                Some(InstallPhase::Failed(msg)) if msg.contains("spawn failed")
+            ));
+        });
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

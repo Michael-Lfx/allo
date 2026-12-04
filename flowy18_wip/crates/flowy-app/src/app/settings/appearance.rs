@@ -1,11 +1,14 @@
-use super::FlowyApp;
-use super::settings::Picker;
+use super::Picker;
+use crate::app::FlowyApp;
 use crate::prefs::{Accent, Density, ThemeMode};
 use flowy_ui as theme;
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
 impl FlowyApp {
-    pub(super) fn touch_font_size(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn touch_font_size(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let raw = self.appearance.font_size_field.read(cx).value().to_string();
         let digits: String =
             raw.chars().filter(char::is_ascii_digit).take(2).collect();
@@ -47,7 +50,10 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn appearance_body(&self, cx: &Context<'_, Self>) -> gpui::Div {
+    pub(in crate::app) fn appearance_body(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
         div()
             .w_full()
             .flex()
@@ -64,7 +70,7 @@ impl FlowyApp {
             )
     }
 
-    pub(super) fn activity_floater(&self) -> impl IntoElement {
+    pub(in crate::app) fn activity_floater(&self) -> impl IntoElement {
         let helper_size = self.theme.helper_size();
         // Position via a full-size non-occluding flex overlay rather than
         // `.absolute().bottom().right()` so window resizes never misalign it.
@@ -314,7 +320,7 @@ impl FlowyApp {
         .render(&self.theme)
     }
 
-    pub(super) fn accent_menu(
+    pub(in crate::app) fn accent_menu(
         &self,
         cx: &Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -374,7 +380,7 @@ impl FlowyApp {
         menu
     }
 
-    pub(super) fn density_menu(
+    pub(in crate::app) fn density_menu(
         &self,
         cx: &Context<'_, Self>,
     ) -> gpui::Stateful<gpui::Div> {

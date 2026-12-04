@@ -1,6 +1,6 @@
-use super::invite;
-use super::more;
+use super::personalization;
 use super::settings;
+use super::settings::invite;
 use super::skills;
 use crate::session::Session;
 use gpui::{Entity, ScrollHandle, Task, WindowAppearance};
@@ -94,6 +94,7 @@ pub(super) struct SkillsState {
     pub(super) mine_selected: Option<(String, String)>,
     pub(super) install: Option<skills::InstallUi>,
     pub(super) install_task: Option<Task<()>>,
+    pub(super) catalog_task: Option<Task<()>>,
     pub(super) script_confirm: Option<flowy_skills::SkillId>,
 }
 
@@ -114,7 +115,7 @@ pub struct InviteState {
 }
 
 pub struct PersonaState {
-    pub(super) tab: more::Tab,
+    pub(super) tab: personalization::Tab,
     pub(super) status: Option<&'static str>,
     pub(super) knowledge: Vec<crate::persona::Knowledge>,
     pub(super) nickname: Entity<InputState>,

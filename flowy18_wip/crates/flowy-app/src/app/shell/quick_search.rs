@@ -6,7 +6,7 @@
 //! 3. Installed `ClawHub` skills (name, slug, description)
 //! 4. Empty-query quick jumps (recent active sessions + core destinations)
 
-use super::{FlowyApp, Section, state::ActiveDialog};
+use crate::app::{FlowyApp, Section, state::ActiveDialog};
 use flowy_ui as ui;
 use gpui::{
     AnyElement, Context, Entity, Focusable, Font, FontWeight, Hsla,
@@ -21,7 +21,7 @@ const MAX_SKILL_HITS: usize = 4;
 const MAX_SCOPED_HITS: usize = 15;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SearchScope {
+pub(in crate::app) enum SearchScope {
     #[default]
     All,
     Sessions,
@@ -30,10 +30,10 @@ pub(super) enum SearchScope {
 }
 
 impl SearchScope {
-    pub(super) const ALL: [Self; 4] =
+    pub(in crate::app) const ALL: [Self; 4] =
         [Self::All, Self::Sessions, Self::Library, Self::Skills];
 
-    pub(super) const fn label_key(self) -> &'static str {
+    pub(in crate::app) const fn label_key(self) -> &'static str {
         match self {
             Self::All => "search.scope_all",
             Self::Sessions => "search.group_sessions",
@@ -42,7 +42,7 @@ impl SearchScope {
         }
     }
 
-    pub(super) const fn step(self, delta: isize) -> Self {
+    pub(in crate::app) const fn step(self, delta: isize) -> Self {
         let len = Self::ALL.len().cast_signed();
         let idx = match self {
             Self::All => 0,
@@ -55,15 +55,15 @@ impl SearchScope {
     }
 }
 
-pub(super) struct QuickSearchState {
-    pub(super) query: Entity<InputState>,
-    pub(super) scope: SearchScope,
-    pub(super) selected: usize,
-    pub(super) scroll: ScrollHandle,
+pub(in crate::app) struct QuickSearchState {
+    pub(in crate::app) query: Entity<InputState>,
+    pub(in crate::app) scope: SearchScope,
+    pub(in crate::app) selected: usize,
+    pub(in crate::app) scroll: ScrollHandle,
 }
 
 impl QuickSearchState {
-    pub(super) fn new(query: Entity<InputState>) -> Self {
+    pub(in crate::app) fn new(query: Entity<InputState>) -> Self {
         Self {
             query,
             scope: SearchScope::All,
@@ -205,7 +205,7 @@ fn highlighted_text(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SearchTarget {
+pub(in crate::app) enum SearchTarget {
     Session(String),
     Artifact(String),
     Skill,
@@ -215,18 +215,18 @@ pub(super) enum SearchTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct QuickSearchRow {
-    pub(super) section_key: &'static str,
-    pub(super) title: String,
-    pub(super) subtitle: Option<String>,
-    pub(super) badge: Option<String>,
-    pub(super) target: SearchTarget,
-    pub(super) score: u32,
+pub(in crate::app) struct QuickSearchRow {
+    pub(in crate::app) section_key: &'static str,
+    pub(in crate::app) title: String,
+    pub(in crate::app) subtitle: Option<String>,
+    pub(in crate::app) badge: Option<String>,
+    pub(in crate::app) target: SearchTarget,
+    pub(in crate::app) score: u32,
 }
 
 /// Pure multi-token scorer used for library items, projects, and skills.
 #[must_use]
-pub(super) fn score_fields(query: &str, fields: &[&str]) -> u32 {
+pub(in crate::app) fn score_fields(query: &str, fields: &[&str]) -> u32 {
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(str::to_lowercase)
@@ -264,7 +264,10 @@ pub(super) fn score_fields(query: &str, fields: &[&str]) -> u32 {
 }
 
 impl FlowyApp {
-    pub(super) fn open_quick_search(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn open_quick_search(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.active_dialog == ActiveDialog::QuickSearch {
             self.active_dialog = ActiveDialog::None;
             cx.notify();
@@ -281,7 +284,7 @@ impl FlowyApp {
         self.activate_dialog(ActiveDialog::QuickSearch, cx);
     }
 
-    pub(super) fn set_quick_search_scope(
+    pub(in crate::app) fn set_quick_search_scope(
         &mut self,
         scope: SearchScope,
         window: &mut Window,
@@ -298,7 +301,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn cycle_quick_search_scope(
+    pub(in crate::app) fn cycle_quick_search_scope(
         &mut self,
         delta: isize,
         window: &mut Window,
@@ -308,7 +311,7 @@ impl FlowyApp {
         self.set_quick_search_scope(next, window, cx);
     }
 
-    pub(super) fn move_quick_search_selection(
+    pub(in crate::app) fn move_quick_search_selection(
         &mut self,
         delta: isize,
         cx: &mut Context<'_, Self>,
@@ -348,7 +351,10 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn confirm_quick_search(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn confirm_quick_search(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         let rows = self.quick_search_results(cx);
         if rows.is_empty() {
             return;
@@ -390,7 +396,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn quick_search_results(
+    pub(in crate::app) fn quick_search_results(
         &self,
         cx: &Context<'_, Self>,
     ) -> Vec<QuickSearchRow> {
@@ -622,7 +628,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn quick_search_layer(
+    pub(in crate::app) fn quick_search_layer(
         &mut self,
         _window: &Window,
         cx: &Context<'_, Self>,
