@@ -46,6 +46,7 @@ impl FlowyApp {
             dock_visible: self.dock_visible,
             can_back: main && (!self.nav_back.is_empty() || board_desynced),
             can_forward: main && !self.nav_forward.is_empty(),
+            hosted_in_caption_bar: self.custom_caption_bar,
         }
     }
 
@@ -99,10 +100,15 @@ impl FlowyApp {
         )
     }
 
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(clippy::needless_pass_by_ref_mut)
-    )]
+    fn render_caption_shell_nav(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        theme::shell_nav_caption_controls(
+            self.shell_nav_state(cx),
+            self.shell_nav_labels(),
+            &self.theme,
+            Self::shell_nav_handler(cx),
+        )
+    }
+
     pub(super) fn window_caption_bar(
         &self,
         window: &mut Window,
@@ -112,19 +118,17 @@ impl FlowyApp {
         let bar = theme::WindowCaptionBar::new(
             "window-caption-bar",
             theme::WindowCaptionLabels {
-                title: crate::brand::product().into(),
                 minimize: self.t("titlebar.minimize").into(),
                 maximize: self.t("titlebar.maximize").into(),
                 restore: self.t("titlebar.restore").into(),
                 close: self.t("titlebar.close").into(),
             },
         )
-        .brand_mark(super::product_mark(16.))
         .on_close(move |window, cx| {
             super::bootstrap::handle_main_window_close(is_login, window, cx);
         });
         let bar = if self.screen == super::Screen::Main {
-            bar.menu_bar(self.caption_menu_bar(cx))
+            bar.leading(self.render_caption_shell_nav(cx))
         } else {
             bar
         };
@@ -188,7 +192,7 @@ impl FlowyApp {
             .surface(theme::TopBarSurface::Canvas)
             .center(center)
             .trailing(triggers);
-        if !self.dock_visible {
+        if !self.dock_visible && !self.custom_caption_bar {
             bar = bar.leading(self.render_shell_nav(cx));
         }
         #[cfg(target_os = "macos")]
@@ -525,27 +529,44 @@ mod tests {
             vcx.debug_bounds("studio-top-bar").is_none(),
             "StudioPanel must be unmounted on Section::More"
         );
-        let dock_bar = vcx
-            .debug_bounds("dock-top-bar")
-            .expect("dock-top-bar must render on Section::More");
+        let custom_caption_bar =
+            app.read_with(&vcx, |app, _| app.custom_caption_bar);
         let more_bar = vcx
             .debug_bounds("more-top-bar")
             .expect("more-top-bar must render on Section::More");
-        assert!(
-            (f32::from(dock_bar.size.height) - theme::TOP_BAR_HEIGHT).abs()
-                < 1.0,
-            "dock-top-bar must be 44px tall: {dock_bar:?}"
-        );
         assert!(
             (f32::from(more_bar.size.height) - theme::TOP_BAR_HEIGHT).abs()
                 < 1.0,
             "more-top-bar must be 44px tall: {more_bar:?}"
         );
-        assert!(
-            (dock_bar.top() - more_bar.top()).abs() <= px(0.5)
-                && (dock_bar.bottom() - more_bar.bottom()).abs() <= px(0.5),
-            "dock-top-bar and more-top-bar must be co-planar: {dock_bar:?} vs {more_bar:?}"
-        );
+        if custom_caption_bar {
+            assert!(
+                vcx.debug_bounds("dock-top-bar").is_none(),
+                "dock-top-bar must be omitted when custom caption bar hosts shell nav"
+            );
+            let caption = vcx
+                .debug_bounds("window-caption-bar")
+                .expect("window-caption-bar must render on Section::More");
+            assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
+            assert!(
+                caption.bottom() <= more_bar.top() + px(0.5),
+                "caption bar {caption:?} must sit above more-top-bar {more_bar:?}"
+            );
+        } else {
+            let dock_bar = vcx
+                .debug_bounds("dock-top-bar")
+                .expect("dock-top-bar must render on Section::More");
+            assert!(
+                (f32::from(dock_bar.size.height) - theme::TOP_BAR_HEIGHT).abs()
+                    < 1.0,
+                "dock-top-bar must be 44px tall: {dock_bar:?}"
+            );
+            assert!(
+                (dock_bar.top() - more_bar.top()).abs() <= px(0.5)
+                    && (dock_bar.bottom() - more_bar.bottom()).abs() <= px(0.5),
+                "dock-top-bar and more-top-bar must be co-planar: {dock_bar:?} vs {more_bar:?}"
+            );
+        }
 
         let trigger = app
             .read_with(&vcx, |app, cx| {
@@ -679,7 +700,7 @@ mod tests {
                 .find_all_by_label(&back_label)
                 .into_iter()
                 .find(gpui_kit::test::ElementSnapshot::visible)
-                .expect("visible titlebar-back button on studio-top-bar")
+                .expect("visible titlebar-back button")
                 .bounds()
         });
         vcx.simulate_click(back_bounds.center(), Modifiers::none());
@@ -711,22 +732,31 @@ mod tests {
                 .find_all_by_label(&toggle_label)
                 .into_iter()
                 .find(gpui_kit::test::ElementSnapshot::visible)
-                .expect("visible titlebar-toggle-dock button on studio-top-bar")
+                .expect("visible titlebar-toggle-dock button")
                 .bounds()
         });
         vcx.simulate_click(toggle_bounds.center(), Modifiers::none());
         settle_frames(&mut vcx);
 
-        app.read_with(&vcx, |app, _| {
-            assert!(
-                app.dock_visible,
-                "clicking titlebar-toggle-dock without focus must re-open dock"
-            );
-        });
+        let (custom_caption_bar, dock_visible) = app
+            .read_with(&vcx, |app, _| {
+                (app.custom_caption_bar, app.dock_visible)
+            });
         assert!(
-            vcx.debug_bounds("dock-top-bar").is_some(),
-            "dock-top-bar must reappear once dock re-opens"
+            dock_visible,
+            "clicking titlebar-toggle-dock without focus must re-open dock"
         );
+        if custom_caption_bar {
+            assert!(
+                vcx.debug_bounds("dock-top-bar").is_none(),
+                "dock-top-bar stays omitted when custom caption bar hosts nav"
+            );
+        } else {
+            assert!(
+                vcx.debug_bounds("dock-top-bar").is_some(),
+                "dock-top-bar must reappear once dock re-opens"
+            );
+        }
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);
@@ -738,9 +768,14 @@ mod tests {
         let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
         settle_frames(&mut vcx);
 
-        let toggle_label = app.read_with(&vcx, |app, _| {
+        let nav_labels = app.read_with(&vcx, |app, _| {
             assert_eq!(app.screen, Screen::Login);
-            app.t("titlebar.toggle_dock")
+            [
+                app.t("titlebar.toggle_dock"),
+                app.t("titlebar.search"),
+                app.t("titlebar.back"),
+                app.t("titlebar.forward"),
+            ]
         });
         assert!(
             vcx.debug_bounds("dock-top-bar").is_none(),
@@ -754,20 +789,22 @@ mod tests {
             vcx.debug_bounds("more-top-bar").is_none(),
             "Screen::Login must not render more-top-bar"
         );
-        let has_visible_toggle = vcx.update(|window, _| {
-            window
-                .find_all_by_label(&toggle_label)
-                .iter()
-                .any(gpui_kit::test::ElementSnapshot::visible)
-        });
-        assert!(
-            !has_visible_toggle,
-            "Screen::Login must render zero shell toolbar controls"
-        );
+        for label in &nav_labels {
+            let has_visible = vcx.update(|window, _| {
+                window
+                    .find_all_by_label(label)
+                    .iter()
+                    .any(gpui_kit::test::ElementSnapshot::visible)
+            });
+            assert!(
+                !has_visible,
+                "Screen::Login must not render shell toolbar control {label:?}"
+            );
+        }
         #[cfg(target_os = "windows")]
         {
             let caption = vcx.debug_bounds("window-caption-bar").expect(
-                "Screen::Login on Windows must render 30px window-caption-bar",
+                "Screen::Login on Windows must render 36px window-caption-bar",
             );
             assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
         }
@@ -796,31 +833,24 @@ mod tests {
             });
         settle_frames(&mut vcx);
 
-        let dock_bar = vcx
-            .debug_bounds("dock-top-bar")
-            .expect("dock-top-bar must render on Screen::Main");
-        #[cfg(target_os = "windows")]
-        {
-            let caption = vcx
-                .debug_bounds("window-caption-bar")
-                .expect("window-caption-bar must render on Windows Main");
-            assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
-            assert!(
-                caption.bottom() <= dock_bar.top() + px(0.5),
-                "30px caption bar {caption:?} must sit above 44px dock-top-bar {dock_bar:?}"
-            );
-        }
-
+        let custom_caption_bar =
+            app.read_with(&vcx, |app, _| app.custom_caption_bar);
         let (toggle, search, back, forward) = vcx.update(|window, _| {
             let find = |label: &str| {
-                window
+                let matches: Vec<_> = window
                     .find_all_by_label(label)
                     .into_iter()
-                    .find(|n| {
+                    .filter(|n| {
                         n.visible() && n.role() == Some(gpui::Role::Button)
                     })
-                    .unwrap_or_else(|| panic!("missing visible {label}"))
-                    .bounds()
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    1,
+                    "expected exactly one visible button for {label}, found {}",
+                    matches.len()
+                );
+                matches[0].bounds()
             };
             (
                 find(&toggle_label),
@@ -829,24 +859,116 @@ mod tests {
                 find(&forward_label),
             )
         });
-        assert!(
-            dock_bar.right() - forward.right() <= px(16.0),
-            "titlebar-forward {forward:?} must sit flush near right edge of dock-top-bar {dock_bar:?}"
-        );
-        #[cfg(not(target_os = "macos"))]
-        assert!(
-            toggle.left() - dock_bar.left() <= px(16.0),
-            "titlebar-toggle-dock {toggle:?} must sit flush near left edge of dock-top-bar {dock_bar:?}"
-        );
-        #[cfg(target_os = "macos")]
-        assert!(
-            toggle.left() - dock_bar.left() >= px(75.5),
-            "titlebar-toggle-dock {toggle:?} must clear macOS 76px inset on {dock_bar:?}"
-        );
-        assert!(
-            back.left() - search.right() >= px(40.0),
-            "left nav {search:?} and right nav {back:?} must split symmetrically across 248px dock"
-        );
+
+        if custom_caption_bar {
+            assert!(
+                vcx.debug_bounds("dock-top-bar").is_none(),
+                "dock-top-bar must be omitted when custom caption bar hosts nav"
+            );
+            for removed_menu in [
+                "caption-menu-file",
+                "caption-menu-edit",
+                "caption-menu-view",
+            ] {
+                assert!(
+                    vcx.debug_bounds(removed_menu).is_none(),
+                    "{removed_menu} must be removed from custom caption bar"
+                );
+            }
+            let caption = vcx
+                .debug_bounds("window-caption-bar")
+                .expect("window-caption-bar must render on Screen::Main");
+            assert_eq!(caption.size.height, px(theme::WINDOW_CAPTION_HEIGHT));
+            for (name, btn) in [
+                ("toggle", toggle),
+                ("search", search),
+                ("back", back),
+                ("forward", forward),
+            ] {
+                assert!(
+                    btn.top() >= caption.top() - px(0.5)
+                        && btn.bottom() <= caption.bottom() + px(0.5),
+                    "{name} {btn:?} must sit inside caption bar {caption:?}"
+                );
+            }
+            assert!(
+                toggle.left() - caption.left() <= px(16.0),
+                "titlebar-toggle-dock {toggle:?} must start near left edge of caption bar {caption:?}"
+            );
+            assert!(
+                toggle.right() <= search.left()
+                    && search.right() < back.left()
+                    && back.right() <= forward.left(),
+                "nav controls must stay ordered left-to-right: toggle={toggle:?}, search={search:?}, back={back:?}, forward={forward:?}"
+            );
+
+            // Clicking titlebar-search inside window-caption-bar opens Quick Search.
+            vcx.simulate_click(search.center(), Modifiers::none());
+            settle_frames(&mut vcx);
+            app.read_with(&vcx, |app, _| {
+                assert_eq!(
+                    app.active_dialog,
+                    super::super::state::ActiveDialog::QuickSearch,
+                    "clicking titlebar-search in window-caption-bar must open QuickSearch"
+                );
+            });
+            app.update(&mut vcx, |app, cx| {
+                app.active_dialog = super::super::state::ActiveDialog::None;
+                cx.notify();
+            });
+            settle_frames(&mut vcx);
+
+            // Collapsing dock must not create duplicate shell nav controls across
+            // Studio, Automation, or More top bars.
+            app.update(&mut vcx, |app, cx| {
+                app.toggle_dock(cx);
+            });
+            for (name, section) in [
+                ("Studio", Section::Studio),
+                ("Automation", Section::Automation),
+                ("More", Section::More),
+            ] {
+                app.update(&mut vcx, |app, cx| {
+                    app.push_section(section, cx);
+                });
+                settle_frames(&mut vcx);
+                let visible_toggle_count = vcx.update(|window, _| {
+                    window
+                        .find_all_by_label(&toggle_label)
+                        .into_iter()
+                        .filter(|n| {
+                            n.visible() && n.role() == Some(gpui::Role::Button)
+                        })
+                        .count()
+                });
+                assert_eq!(
+                    visible_toggle_count, 1,
+                    "collapsing dock on {name} (Windows/Linux CSD) must keep exactly one toggle button in caption bar"
+                );
+            }
+        } else {
+            let dock_bar = vcx
+                .debug_bounds("dock-top-bar")
+                .expect("dock-top-bar must render on Screen::Main");
+            assert!(
+                dock_bar.right() - forward.right() <= px(16.0),
+                "titlebar-forward {forward:?} must sit flush near right edge of dock-top-bar {dock_bar:?}"
+            );
+            #[cfg(not(target_os = "macos"))]
+            assert!(
+                toggle.left() - dock_bar.left() <= px(16.0),
+                "titlebar-toggle-dock {toggle:?} must sit flush near left edge of dock-top-bar {dock_bar:?}"
+            );
+            #[cfg(target_os = "macos")]
+            assert!(
+                toggle.left() - dock_bar.left() >= px(75.5),
+                "titlebar-toggle-dock {toggle:?} must clear macOS 76px inset on {dock_bar:?}"
+            );
+            assert!(
+                back.left() - search.right() >= px(40.0),
+                "left nav {search:?} and right nav {back:?} must split symmetrically across 248px dock"
+            );
+        }
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);
@@ -951,10 +1073,8 @@ mod tests {
                 });
                 settle_frames(&mut vcx);
 
-                let dock_bar =
-                    vcx.debug_bounds("dock-top-bar").unwrap_or_else(|| {
-                        panic!("{width}x{height} {name}: missing dock-top-bar")
-                    });
+                let custom_caption_bar =
+                    app.read_with(&vcx, |app, _| app.custom_caption_bar);
                 let section_bar =
                     vcx.debug_bounds(bar_selector).unwrap_or_else(|| {
                         panic!(
@@ -962,24 +1082,51 @@ mod tests {
                         )
                     });
                 assert!(
-                    (f32::from(dock_bar.size.height) - theme::TOP_BAR_HEIGHT)
-                        .abs()
-                        < 1.0,
-                    "{width}x{height} {name}: dock-top-bar not 44px: {dock_bar:?}"
-                );
-                assert!(
                     (f32::from(section_bar.size.height)
                         - theme::TOP_BAR_HEIGHT)
                         .abs()
                         < 1.0,
                     "{width}x{height} {name}: {bar_selector} not 44px: {section_bar:?}"
                 );
-                assert!(
-                    (dock_bar.top() - section_bar.top()).abs() <= px(0.5)
-                        && (dock_bar.bottom() - section_bar.bottom()).abs()
-                            <= px(0.5),
-                    "{width}x{height} {name}: {bar_selector} not co-planar with dock-top-bar: {dock_bar:?} vs {section_bar:?}"
-                );
+                if custom_caption_bar {
+                    assert!(
+                        vcx.debug_bounds("dock-top-bar").is_none(),
+                        "{width}x{height} {name}: dock-top-bar must be omitted when custom caption bar hosts nav"
+                    );
+                    let caption = vcx
+                        .debug_bounds("window-caption-bar")
+                        .unwrap_or_else(|| {
+                            panic!("{width}x{height} {name}: missing window-caption-bar")
+                        });
+                    assert_eq!(
+                        caption.size.height,
+                        px(theme::WINDOW_CAPTION_HEIGHT)
+                    );
+                    assert!(
+                        caption.bottom() <= section_bar.top() + px(0.5),
+                        "{width}x{height} {name}: caption bar {caption:?} must sit above {bar_selector} {section_bar:?}"
+                    );
+                } else {
+                    let dock_bar =
+                        vcx.debug_bounds("dock-top-bar").unwrap_or_else(|| {
+                            panic!(
+                                "{width}x{height} {name}: missing dock-top-bar"
+                            )
+                        });
+                    assert!(
+                        (f32::from(dock_bar.size.height)
+                            - theme::TOP_BAR_HEIGHT)
+                            .abs()
+                            < 1.0,
+                        "{width}x{height} {name}: dock-top-bar not 44px: {dock_bar:?}"
+                    );
+                    assert!(
+                        (dock_bar.top() - section_bar.top()).abs() <= px(0.5)
+                            && (dock_bar.bottom() - section_bar.bottom()).abs()
+                                <= px(0.5),
+                        "{width}x{height} {name}: {bar_selector} not co-planar with dock-top-bar: {dock_bar:?} vs {section_bar:?}"
+                    );
+                }
 
                 let credit_trigger = app
                     .read_with(&vcx, |app, cx| {

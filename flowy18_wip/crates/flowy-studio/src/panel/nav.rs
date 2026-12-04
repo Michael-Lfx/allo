@@ -31,17 +31,6 @@ impl StudioPanel {
         }
     }
 
-    #[must_use]
-    pub const fn supports_drawer(&self) -> bool {
-        crate::studio::surface_supports_drawer(self.surface)
-    }
-
-    pub fn toggle_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        if self.supports_drawer() {
-            self.toggle_deliverables(cx);
-        }
-    }
-
     pub fn reset_session(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(current) = self.agent.active_session_id() {
             self.draft_quotes.remove(&current);
