@@ -1191,7 +1191,7 @@ mod tests {
             .iter()
             .filter_map(|b| b.as_text())
             .collect::<String>();
-        assert!(text.contains("src/types.rs"), "unexpected matches: {text}");
+        assert!(text.contains("src/lib.rs"), "unexpected matches: {text}");
     }
 
     #[tokio::test]

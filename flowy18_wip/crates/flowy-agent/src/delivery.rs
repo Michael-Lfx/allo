@@ -614,7 +614,7 @@ impl DeliveryStore {
         cache_insert(
             cache_key,
             JsonlCacheEntry {
-                meta: BoundaryMeta {
+                meta: JournalBoundaryDigest {
                     parsed_len: committed_len as u64,
                     head,
                     tail,
@@ -790,7 +790,7 @@ impl DeliveryStore {
         cache_insert(
             cache_key,
             JsonlCacheEntry {
-                meta: BoundaryMeta {
+                meta: JournalBoundaryDigest {
                     parsed_len: committed_len as u64,
                     head,
                     tail,
@@ -1599,7 +1599,7 @@ impl DeliveryStore {
 }
 
 #[derive(Clone)]
-struct BoundaryMeta {
+struct JournalBoundaryDigest {
     parsed_len: u64,
     head: Vec<u8>,
     tail: Vec<u8>,
@@ -1619,7 +1619,7 @@ enum CachedKind {
 
 #[derive(Clone)]
 struct JsonlCacheEntry {
-    meta: BoundaryMeta,
+    meta: JournalBoundaryDigest,
     kind: CachedKind,
     last_used_seq: u64,
 }

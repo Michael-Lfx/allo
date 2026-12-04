@@ -139,7 +139,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
 ];
 
 fn record_dispatched_mutating_effect(
-    state: &super::UiState,
+    state: &super::HostState,
     claim: Option<&(String, String)>,
     call_id: &str,
     tool_name: &str,
@@ -189,7 +189,7 @@ pub(super) struct PreToolHookSpec {
     pub(super) staging_output: Option<PathBuf>,
     pub(super) cwd: PathBuf,
     pub(super) origin: SessionOrigin,
-    pub(super) state: Arc<super::UiState>,
+    pub(super) state: Arc<super::HostState>,
     pub(super) registry: ToolRegistry,
     pub(super) providers: Vec<RegisteredProvider>,
     pub(super) mounted_provenance: HashMap<String, MountedToolProvenance>,
@@ -388,7 +388,7 @@ pub(super) fn mount_tool_providers(
     reason = "internal approval consumer shares shell and provider Ask paths"
 )]
 fn consume_or_request_approval(
-    state: &super::UiState,
+    state: &super::HostState,
     session_id: &str,
     tool_name: &str,
     args: &serde_json::Value,

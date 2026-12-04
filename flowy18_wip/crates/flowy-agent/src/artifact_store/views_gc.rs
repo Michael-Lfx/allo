@@ -16,7 +16,7 @@ use super::storage_io::{
 use super::{
     ArtifactStore, MAX_MANIFEST_BYTES, MAX_RETAINED_VIEW_COPIES,
     MAX_SCANNED_ENTRIES, MAX_STORE_BYTES, PREPARED_RETENTION_MS,
-    PublicationState, VIEW_COPY_RETENTION_MS, ViewCopy, ViewCopyMeta,
+    PublicationState, VIEW_COPY_RETENTION_MS, ViewCopy, ViewCopyManifest,
 };
 
 impl ArtifactStore {
@@ -291,7 +291,7 @@ impl ArtifactStore {
             let _ = fs::remove_dir_all(&dir);
             return Err(error);
         }
-        let meta = ViewCopyMeta {
+        let meta = ViewCopyManifest {
             request_id: request_id.clone(),
             artifact_id: artifact_id.to_owned(),
             file_name,
@@ -381,7 +381,7 @@ impl ArtifactStore {
                 continue;
             }
             let meta_path = self.view_meta_path(&dir_name);
-            let Ok(meta) = read_limited_json::<ViewCopyMeta>(
+            let Ok(meta) = read_limited_json::<ViewCopyManifest>(
                 &meta_path,
                 MAX_MANIFEST_BYTES,
             ) else {
@@ -529,7 +529,7 @@ impl ArtifactStore {
                     == Some("json")
             })
             .filter_map(|entry| {
-                read_limited_json::<ViewCopyMeta>(
+                read_limited_json::<ViewCopyManifest>(
                     &entry.path(),
                     MAX_MANIFEST_BYTES,
                 )
@@ -541,7 +541,7 @@ impl ArtifactStore {
 }
 
 struct ManagedViewCopy {
-    meta: ViewCopyMeta,
+    meta: ViewCopyManifest,
     dir: PathBuf,
     file_path: PathBuf,
     meta_path: PathBuf,

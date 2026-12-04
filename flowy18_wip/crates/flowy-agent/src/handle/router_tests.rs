@@ -5982,35 +5982,36 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
         })
         .to_string()
     };
-    let make_live = |receipt: Option<&str>, status: TurnStatus| Live {
-        projection: ChatProjection::from_lines(vec![ChatLine::User {
-            text: "turn 1".into(),
-            message_id: None,
-            submission: None,
-        }]),
-        title: "Worker".into(),
-        titled: true,
-        pinned: false,
-        archived: false,
-        auto_title_pending: false,
-        auto_title_in_flight: false,
-        auto_title_attempts: 0,
-        title_signal: CancelToken::new(),
-        status,
-        updated_at: 10,
-        turn_started_at: None,
-        workspace: None,
-        origin: SessionOrigin::Home,
-        session_workspace: None,
-        heartbeat: None,
-        role: SessionRole::Worker,
-        root_session_id: Some("r-1".into()),
-        access_mode: WorkAccessMode::ReadWrite,
-        active_turn_is_internal: false,
-        active_turn_prev_status: None,
-        card_receipts: BTreeMap::new(),
-        active_dispatch_receipt_id: receipt.map(str::to_owned),
-    };
+    let make_live =
+        |receipt: Option<&str>, status: TurnStatus| LiveSessionState {
+            projection: ChatProjection::from_lines(vec![ChatLine::User {
+                text: "turn 1".into(),
+                message_id: None,
+                submission: None,
+            }]),
+            title: "Worker".into(),
+            titled: true,
+            pinned: false,
+            archived: false,
+            auto_title_pending: false,
+            auto_title_in_flight: false,
+            auto_title_attempts: 0,
+            title_signal: CancelToken::new(),
+            status,
+            updated_at: 10,
+            turn_started_at: None,
+            workspace: None,
+            origin: SessionOrigin::Home,
+            session_workspace: None,
+            heartbeat: None,
+            role: SessionRole::Worker,
+            root_session_id: Some("r-1".into()),
+            access_mode: WorkAccessMode::ReadWrite,
+            active_turn_is_internal: false,
+            active_turn_prev_status: None,
+            card_receipts: BTreeMap::new(),
+            active_dispatch_receipt_id: receipt.map(str::to_owned),
+        };
 
     // Case A: trailing un-claimed `submission-` turn must clear stale `active_dispatch_receipt_id`.
     let mut live_a = make_live(Some("rcpt-1"), TurnStatus::Completed);

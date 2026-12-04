@@ -134,10 +134,10 @@ pub struct PrepareArtifact {
 
 #[derive(Clone)]
 pub struct ArtifactStore {
-    pub(in crate::artifact_store) inner: Arc<StoreInner>,
+    pub(in crate::artifact_store) inner: Arc<ArtifactStoreState>,
 }
 
-pub(in crate::artifact_store) struct StoreInner {
+pub(in crate::artifact_store) struct ArtifactStoreState {
     pub(in crate::artifact_store) root: PathBuf,
     serial: Mutex<()>,
     pub(in crate::artifact_store) cleanup_diagnostics: Mutex<Vec<String>>,
@@ -156,7 +156,7 @@ struct PreferencesFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::artifact_store) struct ViewCopyMeta {
+pub(in crate::artifact_store) struct ViewCopyManifest {
     pub(in crate::artifact_store) request_id: String,
     pub(in crate::artifact_store) artifact_id: String,
     pub(in crate::artifact_store) file_name: String,
@@ -192,7 +192,7 @@ impl ArtifactStore {
             reject_link(&dir)?;
         }
         let store = Self {
-            inner: Arc::new(StoreInner {
+            inner: Arc::new(ArtifactStoreState {
                 root,
                 serial: Mutex::new(()),
                 cleanup_diagnostics: Mutex::new(Vec::new()),
@@ -1341,15 +1341,17 @@ impl ArtifactStore {
         Ok(ids)
     }
 
-    pub(in crate::artifact_store) fn scan_locked(&self) -> io::Result<Scan> {
+    pub(in crate::artifact_store) fn scan_locked(
+        &self,
+    ) -> io::Result<StoreDiskScan> {
         self.scan_with_diagnostics_locked(true)
     }
 
     pub(in crate::artifact_store) fn scan_with_diagnostics_locked(
         &self,
         strict: bool,
-    ) -> io::Result<Scan> {
-        let mut scan = Scan::default();
+    ) -> io::Result<StoreDiskScan> {
+        let mut scan = StoreDiskScan::default();
         let mut directories = vec![self.inner.root.clone()];
         let mut manifests = BTreeMap::<PathBuf, PathBuf>::new();
         while let Some(directory) = directories.pop() {
@@ -1607,7 +1609,7 @@ impl ArtifactStore {
 }
 
 #[derive(Default)]
-pub(in crate::artifact_store) struct Scan {
+pub(in crate::artifact_store) struct StoreDiskScan {
     pub(in crate::artifact_store) manifests: Vec<ArtifactManifest>,
     pub(in crate::artifact_store) payload_bytes: u64,
     pub(in crate::artifact_store) payload_files: usize,

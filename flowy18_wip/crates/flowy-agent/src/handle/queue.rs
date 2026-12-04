@@ -7,9 +7,9 @@ use super::AcceptedSubmitHook;
 use super::{
     ACCEPTED_MAX_ATTEMPTS, ACCEPTED_RELEASE_BASE_MS, ACCEPTED_RELEASE_MAX_MS,
     AcceptanceQueue, AcceptedClaim, AcceptedMessage, AcceptedRun, AgentHandle,
-    AgentUpdate, AgentWorkspace, Arc, CancelToken, Engine, Harness, HashMap,
-    Live, Ordering, RECEIPT_SUPERSEDED_ERR, ReceiptState, TurnStatus, UiState,
-    lock, now_ms, submission_committed_in_session,
+    AgentRuntime, AgentUpdate, AgentWorkspace, Arc, CancelToken, Engine,
+    HashMap, HostState, LiveSessionState, Ordering, RECEIPT_SUPERSEDED_ERR,
+    ReceiptState, TurnStatus, lock, now_ms, submission_committed_in_session,
 };
 use flowy_agent_core::{
     DraftTarget, PromptSubmission, SessionOrigin, SessionRole,
@@ -523,7 +523,7 @@ impl AgentHandle {
     }
 }
 
-impl Harness {
+impl AgentRuntime {
     pub(super) fn has_active_claim(&self) -> bool {
         !lock(&self.state.active_claims).is_empty()
     }
@@ -616,7 +616,7 @@ impl Harness {
     }
 
     /// Validate a session's bound workspace by consulting the engine
-    /// `SessionRecord` when hydrated, falling back to in-memory `Live` state
+    /// `SessionRecord` when hydrated, falling back to in-memory `LiveSessionState` state
     /// while the engine is unavailable.
     fn validate_session_bound_workspace(
         &self,
@@ -1511,7 +1511,7 @@ impl Harness {
             }
             let cancel = harness.state.drain_cancel.clone();
             let sleep_flag = Arc::clone(&harness.state);
-            // Drop strong Harness reference before sleeping.
+            // Drop strong AgentRuntime reference before sleeping.
             drop(harness);
             tokio::select! {
                 () = cancel.cancelled() => {
@@ -1734,7 +1734,7 @@ impl Harness {
 }
 
 fn select_primary_claim_locked(
-    live: &HashMap<String, Live>,
+    live: &HashMap<String, LiveSessionState>,
     claims: &HashMap<String, AcceptedClaim>,
 ) -> Option<AcceptedClaim> {
     if claims.is_empty() {
@@ -1756,7 +1756,7 @@ fn select_primary_claim_locked(
 }
 
 fn settle_and_notify_failed_attempt(
-    state: &UiState,
+    state: &HostState,
     queue: &AcceptanceQueue,
     receipt_id: &str,
     attempt_id: &str,
@@ -1768,7 +1768,7 @@ fn settle_and_notify_failed_attempt(
 }
 
 fn settle_and_notify_failed_attempt_with_error(
-    state: &UiState,
+    state: &HostState,
     queue: &AcceptanceQueue,
     receipt_id: &str,
     attempt_id: &str,
@@ -1866,7 +1866,7 @@ pub(super) fn settle_failed_attempt(
 }
 
 pub(super) fn push_reconciled_receipt_updates(
-    state: &UiState,
+    state: &HostState,
     events: Vec<(String, ReceiptState)>,
 ) {
     for (id, receipt_state) in events {
@@ -1887,7 +1887,7 @@ pub(super) fn push_reconciled_receipt_updates(
 /// on disk before the process could append `Completed` to the journal, and
 /// surface quarantined receipts detected during journal replay.
 pub(super) fn reconcile_committed_acceptances(
-    state: &UiState,
+    state: &HostState,
     engine: &Engine,
     live_attempts: &[(String, String)],
     awaiting_result: &mut std::collections::BTreeSet<String>,

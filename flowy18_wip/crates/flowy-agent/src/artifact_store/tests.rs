@@ -4,7 +4,8 @@ const NO_DIAGNOSTICS: [String; 0] = [];
 
 use super::{
     ArtifactStore, MAX_RETAINED_VIEW_COPIES, PREPARED_RETENTION_MS,
-    PrepareArtifact, PublicationState, VIEW_COPY_RETENTION_MS, ViewCopyMeta,
+    PrepareArtifact, PublicationState, VIEW_COPY_RETENTION_MS,
+    ViewCopyManifest,
 };
 use flowy_agent_core::{DeliveryCommit, SessionOrigin};
 use std::fs;
@@ -1212,7 +1213,7 @@ fn prepare_and_commit_markdown(
     receipt
 }
 
-fn read_view_meta(store: &ArtifactStore, request_id: &str) -> ViewCopyMeta {
+fn read_view_meta(store: &ArtifactStore, request_id: &str) -> ViewCopyManifest {
     let bytes = fs::read(store.view_meta_path(request_id)).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
@@ -1275,7 +1276,7 @@ fn view_copy_gc_retains_newest_five_and_evicts_oldest_two() {
         fs::create_dir_all(&dir).unwrap();
         let file_path = dir.join("artifact.md");
         fs::write(&file_path, b"# report\n").unwrap();
-        let meta = ViewCopyMeta {
+        let meta = ViewCopyManifest {
             request_id: req_id.to_owned(),
             artifact_id: receipt.artifact_id.clone(),
             file_name: "artifact.md".to_owned(),
@@ -1434,7 +1435,7 @@ fn view_copy_gc_preserves_legacy_and_corrupt_entries_and_runs_on_open() {
     fs::write(mismatch_dir.join("artifact.md"), b"deck bytes").unwrap();
     fs::write(
         store.view_meta_path("mismatch-copy"),
-        serde_json::to_vec(&ViewCopyMeta {
+        serde_json::to_vec(&ViewCopyManifest {
             request_id: "other-id".to_owned(),
             artifact_id: receipt.artifact_id.clone(),
             file_name: "artifact.md".to_owned(),
@@ -1448,7 +1449,7 @@ fn view_copy_gc_preserves_legacy_and_corrupt_entries_and_runs_on_open() {
     // Orphaned sidecar without a directory under views/.
     fs::write(
         store.view_meta_path("orphan-copy"),
-        serde_json::to_vec(&ViewCopyMeta {
+        serde_json::to_vec(&ViewCopyManifest {
             request_id: "orphan-copy".to_owned(),
             artifact_id: receipt.artifact_id.clone(),
             file_name: "artifact.md".to_owned(),

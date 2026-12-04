@@ -31,7 +31,7 @@ use flowy_automation::{
 use super::observer::persist_index;
 use super::router::DispatchWorkRequest;
 use super::work_events::extract_worker_submission_output;
-use super::{AgentHandle, ChatLine, Harness, lock};
+use super::{AgentHandle, AgentRuntime, ChatLine, lock};
 
 const POLL: Duration = Duration::from_millis(500);
 /// How many times a write-back waits for the conversation's running turn to
@@ -77,7 +77,7 @@ pub(super) fn is_run_worker_record(
     })
 }
 
-impl Harness {
+impl AgentRuntime {
     /// The service and owning conversation for this turn's automation tools.
     /// Only read-write Workers in a conversation qualify; Workers started by
     /// a run never do, so an automation cannot create automations.
@@ -295,7 +295,7 @@ impl Harness {
 
 struct AgentRunExecutor {
     /// Weak so the worker never keeps the agent (and its runtime) alive.
-    harness: Weak<Harness>,
+    harness: Weak<AgentRuntime>,
 }
 
 impl RunExecutor for AgentRunExecutor {
@@ -389,7 +389,7 @@ impl AgentRunExecutor {
     /// async workers.
     async fn blocking<T: Send + 'static>(
         &self,
-        call: impl FnOnce(&Arc<Harness>) -> T + Send + 'static,
+        call: impl FnOnce(&Arc<AgentRuntime>) -> T + Send + 'static,
     ) -> Option<T> {
         let harness = self.harness.clone();
         tokio::task::spawn_blocking(move || {

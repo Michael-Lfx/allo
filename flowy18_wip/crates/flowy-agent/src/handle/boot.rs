@@ -23,8 +23,8 @@ use super::queue::{
     push_reconciled_receipt_updates, reconcile_committed_acceptances,
 };
 use super::{
-    AgentHandle, AgentUpdate, ArtifactStore, ChatLine, ChatProjection, Live,
-    LlmConfig, SessionIndex, TurnStatus, engine_config, lock,
+    AgentHandle, AgentUpdate, ArtifactStore, ChatLine, ChatProjection,
+    LiveSessionState, LlmConfig, SessionIndex, TurnStatus, engine_config, lock,
     log_storage_io_error, now_ms,
 };
 
@@ -259,7 +259,7 @@ impl AgentHandle {
                 }
                 live.insert(
                     record.id,
-                    Live {
+                    LiveSessionState {
                         projection: ChatProjection::from_lines(lines),
                         title: record.title,
                         titled: record.titled,

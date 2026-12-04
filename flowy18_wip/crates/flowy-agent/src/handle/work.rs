@@ -19,12 +19,12 @@ use super::router::{
     dispatch_fingerprint, verify_child_ownership,
 };
 use super::{
-    AcceptanceQueue, AcceptedMessage, AgentHandle, AgentUpdate,
+    AcceptanceQueue, AcceptedMessage, AgentHandle, AgentRuntime, AgentUpdate,
     ApprovedToolGrant, ArtifactStore, BTreeSet, CancelOutcome, CardAction,
-    CardActionOutcome, CardSelection, ChatLine, Engine, Harness, MessageSource,
-    Ordering, PendingCard, ProviderApprovalBinding, ReceiptState,
-    ResumedSubmission, Role, ScopedFileEditLock, SessionRecord,
-    SubmissionOutcome, TaskTarget, TurnState, TurnStatus, UiState, WorkStatus,
+    CardActionOutcome, CardSelection, ChatLine, Engine, HostState,
+    MessageSource, Ordering, PendingCard, ProviderApprovalBinding,
+    ReceiptState, ResumedSubmission, Role, ScopedFileEditLock, SessionRecord,
+    SubmissionOutcome, TaskTarget, TurnState, TurnStatus, WorkStatus,
     WorkspaceTargetCandidate, clear_live_heartbeat, lock, log_storage_io_error,
     now_ms, persist_index,
 };
@@ -1512,7 +1512,7 @@ impl AgentHandle {
     }
 }
 
-impl Harness {
+impl AgentRuntime {
     pub(super) fn schedule_pending_card_resolutions(self: &Arc<Self>) {
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()
@@ -1923,7 +1923,7 @@ impl AgentHandle {
     }
 }
 
-impl Harness {
+impl AgentRuntime {
     pub(super) fn cancel_task(
         &self,
         target: TaskTarget,
@@ -3106,7 +3106,7 @@ fn collect_predecessor_version_evidence(
 
 pub(super) fn evaluate_predecessor(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     queue: &AcceptanceQueue,
     store: Option<&ArtifactStore>,
     spec: &WorkDependencySpec,
@@ -3288,7 +3288,7 @@ pub(super) fn evaluate_predecessor(
 /// Recover prepared deliveries under the dispatch lock, or before startup publishes the engine.
 pub(super) fn recover_session_deliveries(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     store: &ArtifactStore,
     record: &flowy_agent_core::SessionRecord,
     submission_id: Option<&str>,
@@ -3317,7 +3317,7 @@ pub(super) fn recover_session_deliveries(
 
 fn commit_with_current_dependency(
     engine: &Engine,
-    state: &UiState,
+    state: &HostState,
     store: &ArtifactStore,
     commit: &DeliveryCommit,
 ) -> std::io::Result<()> {
@@ -3356,7 +3356,7 @@ fn commit_with_current_dependency(
 pub(super) struct DependencyValidatingCommitter {
     store: ArtifactStore,
     engine: Arc<Engine>,
-    state: Arc<super::UiState>,
+    state: Arc<super::HostState>,
     dependency: flowy_agent_core::DeliveryDependency,
 }
 
@@ -3364,7 +3364,7 @@ impl DependencyValidatingCommitter {
     pub(super) fn new(
         store: ArtifactStore,
         engine: Arc<Engine>,
-        state: Arc<super::UiState>,
+        state: Arc<super::HostState>,
         context: &DependencyContext,
     ) -> Self {
         Self {

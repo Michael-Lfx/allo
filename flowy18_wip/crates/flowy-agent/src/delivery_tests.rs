@@ -751,7 +751,7 @@ fn delivery_tail_cache_stays_bounded_under_max_entries() {
 fn cache_get_preserves_hot_entry_against_lru_eviction() {
     let _cache_guard = lock_delivery_cache_test();
     let empty_entry = || JsonlCacheEntry {
-        meta: BoundaryMeta {
+        meta: JournalBoundaryDigest {
             parsed_len: 0,
             head: Vec::new(),
             tail: Vec::new(),

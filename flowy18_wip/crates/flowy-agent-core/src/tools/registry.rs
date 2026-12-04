@@ -220,7 +220,7 @@ pub enum ToolPolicyDecision {
 pub type ToolPolicy =
     Arc<dyn Fn(&ToolCallArgs) -> ToolPolicyDecision + Send + Sync>;
 
-struct Inner {
+struct ToolRegistryState {
     tools: Mutex<HashMap<String, Arc<ToolDefinition>>>,
     guards: Mutex<Vec<ToolGuard>>,
     policy: Mutex<Option<ToolPolicy>>,
@@ -231,10 +231,10 @@ struct Inner {
 /// Scoped tool registry. Cheap to clone.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
-    inner: Arc<Inner>,
+    inner: Arc<ToolRegistryState>,
 }
 
-impl Default for Inner {
+impl Default for ToolRegistryState {
     fn default() -> Self {
         Self {
             tools: Mutex::new(HashMap::new()),
@@ -271,9 +271,9 @@ impl ToolRegistry {
     #[must_use]
     pub fn new_rejecting_duplicates() -> Self {
         Self {
-            inner: Arc::new(Inner {
+            inner: Arc::new(ToolRegistryState {
                 reject_duplicates: true,
-                ..Inner::default()
+                ..ToolRegistryState::default()
             }),
         }
     }
@@ -388,7 +388,7 @@ impl ToolRegistry {
         let guards = lock(&self.inner.guards).clone();
         let policy = lock(&self.inner.policy).clone();
         Self {
-            inner: Arc::new(Inner {
+            inner: Arc::new(ToolRegistryState {
                 tools: Mutex::new(tools),
                 guards: Mutex::new(guards),
                 policy: Mutex::new(policy),

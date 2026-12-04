@@ -175,7 +175,7 @@ impl std::fmt::Display for RunError {
     }
 }
 
-struct Inner {
+struct EngineState {
     index: SessionIndex,
     config: EngineConfig,
     fences: HashMap<String, Arc<RunFence>>,
@@ -206,7 +206,7 @@ struct CancelSettlementContext<'a> {
 /// Owns the durable index and the per-session run fences.
 pub struct Engine {
     root: PathBuf,
-    inner: Mutex<Inner>,
+    inner: Mutex<EngineState>,
     observer: Arc<dyn TurnObserver>,
 }
 
@@ -232,7 +232,7 @@ impl Engine {
         let index = SessionIndex::load(&root)?;
         Ok(Self {
             root,
-            inner: Mutex::new(Inner {
+            inner: Mutex::new(EngineState {
                 index,
                 config,
                 fences: HashMap::new(),
@@ -247,7 +247,7 @@ impl Engine {
         &self.root
     }
 
-    fn lock_inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, EngineState> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

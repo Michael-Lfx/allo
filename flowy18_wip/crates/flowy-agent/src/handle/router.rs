@@ -21,10 +21,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    AgentUpdate, ChatLine, ChatProjection, ContentBlock, Harness, Live,
-    MessageSource, Ordering, RouterTurnSubmissionContext, ScopedFileEditLock,
-    TurnStatus, WorkspaceTargetCandidate, lock, log_storage_io_error,
-    next_stamp, normalize_skill_invocations, now_ms, persist_index,
+    AgentRuntime, AgentUpdate, ChatLine, ChatProjection, ContentBlock,
+    LiveSessionState, MessageSource, Ordering, RouterTurnSubmissionContext,
+    ScopedFileEditLock, TurnStatus, WorkspaceTargetCandidate, lock,
+    log_storage_io_error, next_stamp, normalize_skill_invocations, now_ms,
+    persist_index,
 };
 
 /// Hard character budget for the Router read-only child-Work status header.
@@ -90,7 +91,7 @@ pub struct RoutedPendingCard {
     pub card: PendingCard,
 }
 
-/// Parsed request handed from the `dispatch_work` tool to [`Harness`].
+/// Parsed request handed from the `dispatch_work` tool to [`AgentRuntime`].
 #[derive(Clone, Debug)]
 pub(super) struct DispatchWorkRequest {
     pub(super) brief: String,
@@ -596,7 +597,7 @@ fn arg_opt_str(args: &Value, key: &str) -> Option<String> {
 /// Build the Router's dedicated [`PreToolHook`] intercepting `ask_user_choice`
 /// and suspending the turn immediately (`PreToolDecision::SuspendWithCard`).
 pub(super) fn build_router_pre_tool_hook(
-    harness: Weak<Harness>,
+    harness: Weak<AgentRuntime>,
     router_id: String,
 ) -> PreToolHook {
     Arc::new(move |_call_id: &str, tool_name: &str, args: &Value| {
@@ -754,7 +755,7 @@ pub(super) fn build_router_pre_tool_hook(
 ///   `dispatch_work`, `control_work`, and `ask_user_choice`, leaving only
 ///   read-only `query_work_status` to prevent failure-announcement retry storms.
 pub(super) fn router_tool_registry(
-    harness: Weak<Harness>,
+    harness: Weak<AgentRuntime>,
     router_id: String,
     is_announcement: bool,
 ) -> ToolRegistry {
@@ -776,7 +777,7 @@ pub(super) fn router_tool_registry(
 }
 
 pub(super) fn dispatch_work_tool(
-    harness: Weak<Harness>,
+    harness: Weak<AgentRuntime>,
     router_id: String,
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
@@ -1319,7 +1320,7 @@ struct RestrictedReadInput<'a> {
 }
 
 fn persist_paste_result(
-    harness: &Harness,
+    harness: &AgentRuntime,
     engine: &Engine,
     router_id: &str,
     record: flowy_agent_core::QuestionResultRecord,
@@ -1350,7 +1351,7 @@ fn persist_paste_result(
 }
 
 fn record_paste_no_text(
-    harness: &Harness,
+    harness: &AgentRuntime,
     engine: &Engine,
     router_id: &str,
     req_key: &str,
@@ -1390,7 +1391,7 @@ fn record_paste_no_text(
 }
 
 fn handle_restricted_artifact_read(
-    harness: &Harness,
+    harness: &AgentRuntime,
     engine: &Engine,
     input: RestrictedReadInput<'_>,
 ) -> Result<Value, (&'static str, String)> {
@@ -1608,7 +1609,7 @@ fn handle_restricted_artifact_read(
 }
 
 fn query_work_status_tool(
-    harness: Weak<Harness>,
+    harness: Weak<AgentRuntime>,
     router_id: String,
     is_announcement: bool,
 ) -> Arc<ToolDefinition> {
@@ -1789,7 +1790,7 @@ fn query_work_status_tool(
 }
 
 fn control_work_tool(
-    harness: Weak<Harness>,
+    harness: Weak<AgentRuntime>,
     router_id: String,
 ) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
@@ -2042,7 +2043,7 @@ fn child_work_to_json(
 /// Build the Router's system prompt plus a bounded (~200 tokens / 900 chars)
 /// read-only status header summarizing up to 8 recent child Works.
 pub(super) fn build_router_system_prompt(
-    harness: &Harness,
+    harness: &AgentRuntime,
     router_id: &str,
     is_announcement: bool,
 ) -> String {
@@ -2184,7 +2185,10 @@ pub(super) fn normalize_router_provider_hint(
     ))
 }
 
-fn append_worker_capabilities_section(harness: &Harness, out: &mut String) {
+fn append_worker_capabilities_section(
+    harness: &AgentRuntime,
+    out: &mut String,
+) {
     let mut lines = Vec::new();
     let mut total_chars = 0_usize;
     for entry in harness.tool_providers() {
@@ -2224,7 +2228,7 @@ fn append_worker_capabilities_section(harness: &Harness, out: &mut String) {
     out.truncate(out.trim_end().len());
 }
 
-impl Harness {
+impl AgentRuntime {
     /// Check whether an explicit `request_id` or durable `dispatch_identity`
     /// already exists on `router_id` (consulting both `SessionRecord::dispatch_requests`
     /// and the `AcceptanceQueue` journal so crashes between receipt acceptance
@@ -2734,7 +2738,7 @@ impl Harness {
                     );
                     lock(&self.state.live).insert(
                         worker_id.clone(),
-                        Live {
+                        LiveSessionState {
                             projection: ChatProjection::new(),
                             title: worker_title.clone(),
                             titled: true,
