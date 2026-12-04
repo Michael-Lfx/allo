@@ -1,6 +1,6 @@
 # Agent Store SDK 存储复用、资源清单与运行时瘦身 · 技术方案
 
-> **状态**：🔧 **S1–S5、S6（部分）已实施**（2026-11-19：资源清单与 `store/resources`、`store-core` 安装 profile、内置语料剥离、Gateway/Remote 移出、app-server `runtime` 面拆分、导出零拷贝物化、`nomifun-cron` 源侧裁剪、`companion`/`idmm`/`requirement`/`customer-service` 四个运行面域退出装配、`notify`/`webhook` 对 `requirement` 改可选（依赖图收敛，字节不变）、`nomifun-voice-models` 可选化（`.text` 159.8 → **119.12 MB**，file 221.4 → **158.8 MB**）；S6 剩余仅宿主引擎层（`ai-agent`/`conversation`/`learning`/`agent-execution`/`channel` 的「公共层 / 运行面」两层装配重构）未做，见 §6.4）
+> **状态**：🔧 **S1–S5、S6（部分）已实施**（2026-11-19：资源清单与 `store/resources`、`store-core` 安装 profile、内置语料剥离、Gateway/Remote 移出、app-server `runtime` 面拆分、导出零拷贝物化、`nomifun-cron` 源侧裁剪、`companion`/`idmm`/`requirement`/`customer-service` 四个运行面域退出装配、`notify`/`webhook` 对 `requirement` 改可选（依赖图收敛，字节不变）、`nomifun-voice-models` 可选化、媒体族五域（`media`/`vimax`/`canvas`/`briefing`/`office`）退出装配（`.text` 159.8 → **105.75 MB**，file 221.4 → **142.2 MB**）；S6 剩余仅宿主引擎层（`ai-agent`/`conversation`/`learning`/`agent-execution`/`channel` 的「公共层 / 运行面」两层装配重构）未做，见 §6.4）
 > **核心原则**：**一份字节、多次引用** —— 安装只登记不复制，清单只给路径不给副本，宿主按 profile 裁剪而不是全量链接；桌面端既有 Preset 链路零回归。
 > **回应工单**：业务方三问 —— ① 安装后能否复用 dataDir 下的目录、避免导出时的转换与复制；② dataDir 里的内置技能是否必须占用；③ SDK 携带的 200MB 级 runtime 能否瘦身。
 > **关联文档**：[`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md)、[`14-binary-size-trimming.zh.md`](file:///c:/workspace/allo/docs/agent-store/14-binary-size-trimming.zh.md)、[`32-expert-pack-export.zh.md`](file:///c:/workspace/allo/docs/agent-store/32-expert-pack-export.zh.md)、[`35-sdk-expert-export.zh.md`](file:///c:/workspace/allo/docs/agent-store/35-sdk-expert-export.zh.md)、[`24-external-agent-skill-and-mcp-access.zh.md`](file:///c:/workspace/allo/docs/agent-store/24-external-agent-skill-and-mcp-access.zh.md)、[`52-skill-connector-dependency.zh.md`](file:///c:/workspace/allo/docs/agent-store/52-skill-connector-dependency.zh.md)
@@ -365,6 +365,13 @@ store-core 关），语料与落盘逻辑同时消失。
 −14.76 MB）；⏳ 其余仍在链接，其中 `ai-agent` / `conversation` / `nomi-*` 与 `channel` 的移除
 分别依赖 app-server 运行面拆分与 `create_router` 渠道初始化手术（§6.4）。
 
+**更新（第八刀）**：媒体族五域（`nomifun-media` / `nomifun-vimax` / `nomifun-canvas` /
+`nomifun-briefing` / `nomifun-office`）已随 `runtime` feature 退出 store-core 图（`.text` 再
+−13.37 MB）。按 2026-12-04 的反查，`nomifun-ssh` / `nomifun-robot` 仍只有 `nomifun-app` 一条边
+（可继续按域切），而 `nomifun-terminal` / `nomifun-audio` / `nomifun-insights` / `nomifun-poi`
+已由引擎层（`ai-agent` / `channel` / `conversation`）重新拉回，只能随 §6.4 第一段的组合根重构
+一并处理。
+
 #### 3.6.3 三处耦合（工作量所在）
 
 1. **`nomifun-app-server` 一个 crate 两张脸**：资源面与 run 面同文件，crate 整体依赖 `nomifun-agent-execution` / `nomifun-ai-agent` / `nomifun-conversation` / `nomifun-learning`。需要 `runtime` feature；`run/*`、`conversation/*`、`team/run`、`agent/run` 在 store-core 返回 `unsupported_operation`（I6：不删方法）。
@@ -391,6 +398,7 @@ store-core 关），语料与落盘逻辑同时消失。
 | ⑤ 再让 `companion` / `idmm` / `requirement` / `customer-service` 退出装配 | **166,773,248 B（159.0 MiB）** | **119.30 MB** | 34.52 MB | 相对 ④：file **−24.00 MB**，`.text` **−18.26 MB**，`.rdata` **−3.84 MB**（四个运行面域的装配点全部 `cfg(feature = "runtime")`；前三个 crate 直接退出 `nomifun-app` 的依赖图） |
 | ⑥ `notify` / `webhook` 对 `requirement` 改可选 | 166,773,248 B（159.0 MiB）（不变） | 119.30 MB（不变） | 34.52 MB（不变） | 相对 ⑤：**0 字节** —— 可执行路径已在 ⑤ 切断，本刀只做依赖图收敛：`nomifun-requirement` 退出 `store-core` 图（§6.4） |
 | ⑦ `nomifun-voice-models` 改可选 | **166,528,000 B（158.8 MiB）** | **119.12 MB** | 34.47 MB | 相对 ⑥：file **−0.23 MB**，`.text` **−0.18 MB**，`.rdata` **−0.05 MB**（该 crate 的使用点全在 `runtime` 面；store-core 图不再含它，manifest 的 `unused_dependencies` 警告消失） |
+| ⑧ 媒体族五域 `media`/`vimax`/`canvas`/`briefing`/`office` 改可选 | **149,075,968 B（142.2 MiB）** | **105.75 MB** | 31.73 MB | 相对 ⑦：file **−17.45 MB**，`.text` **−13.37 MB**，`.rdata` **−2.74 MB**，`.pdata` −0.50 MB（五个域的服务字段/构造、`ModuleStates` 与路由组全部 `cfg(feature = "runtime")`；五个 crate 直接退出 `nomifun-app` 依赖图） |
 
 即：语料剥离只动 `.rdata`（−5.9 MB）；Gateway/Remote 前端移出减少 `.text` 14.76 MB；app-server
 运行面关闭再减 3.72 MB；`nomifun-cron` 源侧裁剪再减 3.76 MB；四个运行面域退出装配再减 18.26 MB。
@@ -405,6 +413,14 @@ store-core 关），语料与落盘逻辑同时消失。
 ⑦ 把 `nomifun-voice-models` 改为 optional（它只在 `runtime` 面被引用，store-core 从不构造语音模型面），
 是六刀之后唯一还在 store-core 图里、却完全没被使用的直接依赖。相对旧 vendored 的累计读数因此更新为：
 file **−55.9 MB（−25.1%）**，`.text` **−36.1 MB（−23.2%）**。
+
+⑧ 是第五刀之后**最大的一刀**：沿用"先切域、再切引擎"的粒度，把整族媒体域（`nomifun-media` /
+`nomifun-vimax` / `nomifun-canvas` / `nomifun-briefing` / `nomifun-office`）一次改成 optional。
+五个域的**服务字段与构造、`ModuleStates` 字段与初始化、路由组与 public 面、桌面关机钩子**全部
+`cfg(feature = "runtime")`，一次编译只有 2 个装配错误（`desktop.rs` 的两处 `interrupt_all()`
+关机密闭化），远小于第五刀的 56 个——说明"域级 crate 一整刀"是这个组合根上最省力的粒度。
+相对旧 vendored 的累计读数：file 222,450,176 → **149,075,968 B（−33.0%）**，
+`.text` 155.2 → **105.75 MB（−31.9%）**。
 
 ### 3.7 内置技能处置
 
@@ -464,7 +480,7 @@ refcount == 0 ──GC──► 删除目录
 | **S3** | store-core 下 install 只登记（skill 硬链接零字节、agent/team 不建 Preset） | `runtime_ref` 扩展 | S2 · ✅ 已实施 |
 | **S4** | 技能读面保持可用：落盘布局不变，由硬链接满足（不新增扫描根） | 无 | S3 · ✅ 已实施（形态调整） |
 | **S5** | 导出改从快照行取 persona、`link-or-copy` + `linked/copied` | `materializeInstalled` 返回新字段（SDK 侧） | S1 · ✅ 已实施（服务端去 Preset 门禁 + SDK 清单物化） |
-| **S6** | `store-core` feature 组 + 体积基线 | 无 | 无 · 🔧 部分实施（profile + 语料剥离 + Gateway/Remote 移出 + app-server `runtime` 面 + cron 源侧 + 四个运行面域退出装配 + `notify`/`webhook` 的 `requirement` 边可选化（⑥，0 字节、仅收敛依赖图）+ `nomifun-voice-models` 可选化（⑦，−0.23 MB）：`.text` **−36.1 MB**，file **−55.9 MB**；剩余仅宿主引擎层 `ai-agent`/`conversation`/`learning`/`agent-execution` + `channel`（`notify`/`webhook` 传递边已在 ⑥ 拆掉），见 §6.4） |
+| **S6** | `store-core` feature 组 + 体积基线 | 无 | 无 · 🔧 部分实施（profile + 语料剥离 + Gateway/Remote 移出 + app-server `runtime` 面 + cron 源侧 + 四个运行面域退出装配 + `notify`/`webhook` 的 `requirement` 边可选化（⑥，0 字节、仅收敛依赖图）+ `nomifun-voice-models` 可选化（⑦，−0.23 MB）+ 媒体族五域退出装配（⑧，−17.45 MB）：`.text` **−49.5 MB（−31.9%）**，file **−73.4 MB（−33.0%）**；剩余仅宿主引擎层 `ai-agent`/`conversation`/`learning`/`agent-execution` + `channel`（`notify`/`webhook` 传递边已在 ⑥ 拆掉），见 §6.4） |
 | **S7** | SDK 类型化封装 + README/站点文档 | 随 S1/S2 | S1/S2 · ✅ 已实施 |
 
 S1/S2 是纯增量、零行为变更，可先行；S3 之后才开始真正省掉复制。
@@ -706,7 +722,8 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   `companion`(19) / `idmm`(16) / `requirement`(12) / `customer-service`(2)。
 - 已完成的裁剪见 §3.6.4：`.text` 159.8 → **119.30 MB**（累计 −35.9 MB），file
   221.4 → **159.0 MB**（累计 −55.7 MB）。截至第七刀更新为 `.text` **119.12 MB**（累计
-  −36.1 MB）、file **158.8 MB**（累计 −55.9 MB）。
+  −36.1 MB）、file **158.8 MB**（累计 −55.9 MB）；截至第八刀（媒体族）为 `.text` **105.75 MB**
+  （累计 −49.5 MB）、file **142.2 MB**（累计 −73.4 MB）。
 
   **2026-11-19 源侧裁剪第二刀：`nomifun-app` 接入 cron（已实施）**。`nomifun-app` 的
   `nomifun-cron` 依赖改为 optional + `default-features = false`，新增 `cron = ["dep:nomifun-cron",
@@ -814,6 +831,44 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   `.rdata` **34.47 MB**（−0.05 MB）、`.pdata` 4.58 MB。真机 WS 探针在新二进制上复跑：`fp-22`
   握手、同一组 `capabilities`、`run/get` → `unsupported_operation`、`store/resources` →
   `not_found`、四个 `*/list` 返回空集、dataDir 无 `builtin-skills/`。
+
+  **2026-12-04 源侧裁剪第六刀：媒体族五域退出装配（已实施）**。第五刀之后仍留在 store-core 图里、
+  且只由 `nomifun-app` 单边拉入的运行面域只剩媒体族：`nomifun-media`（媒体生成设置/额度/工作流）、
+  `nomifun-vimax`（ViMax 视频会话）、`nomifun-canvas`（视频画布）、`nomifun-briefing`（新闻简报）、
+  `nomifun-office`（office 文档代理）。五个 crate 按第五刀同款模式一次性 optional：
+
+  | 位置 | 处理 |
+  | --- | --- |
+  | `AppServices` | `media_service` / `vimax_service` / `video_canvas_service` / `briefing_service` 的字段、构造块与字段赋值随 `runtime`（briefing 的 `attach_voice` + 两个 Sqlite 仓储构造收进构造块内） |
+  | `ModuleStates` | `media` / `vimax` / `briefing` / `video_canvas` / `office` 字段与初始化；`build_office_state` 整函数 |
+  | 路由 | media / vimax / briefing / video canvas / office 五组 authenticated 与 `office_proxy`、`video_canvas_public` 两个 public 面改为 cfg'd merge（媒体族统一进一个 block，public 面单独一个） |
+  | 桌面 | `desktop.rs` 关机路径里 `vimax.interrupt_all()` / `briefing.interrupt_all()` 两个 `if let` 块随 `runtime` |
+
+  这一刀一次编译只出 **2 个**装配错误（都在 `desktop.rs`），对照第五刀 56 个、前三次 154/171，
+  再次印证"一个域 crate 一整刀"是这套组合根上最省力的粒度。
+
+  验证读数（2026-12-04）：`cargo check -p nomifun-app --no-default-features --features store-core` ✓
+  （11.13s）；`cargo check -p agent-store` ✓（11.74s）；默认特性
+  `RUSTFLAGS="-C target-feature=+crt-static" cargo check -p nomifun-app` ✓（1m32s，增量）；
+  store-core lib 测试 **447 passed / 1 failed / 2 ignored**（唯一失败仍是基线同族
+  `app_server_marketplace::archive_materialization_tests`，`http://127.0.0.1` payload URL 被 https
+  校验拒绝）。注意：本机 `cargo test` 必须带 `+crt-static`，否则 `sherpa-onnx-sys` 的 build script 会因
+  MD 目录缺失 panic（§6.3 环境注记）。
+
+  依赖图读数：`cargo tree -p nomifun-app --no-default-features --features store-core -i
+  nomifun-media|-nomifun-vimax|-nomifun-canvas|-nomifun-briefing|-nomifun-office` 五个全部
+  **"did not match any packages"**。
+
+  体积读数：重建 release（20m14s）**149,075,968 B（142.2 MiB）**，`.text` **105.75 MB**、`.rdata`
+  **31.73 MB**、`.data` 0.35 MB、`.pdata` **4.08 MB**、`.reloc` 0.30 MB。相对第七刀：file **−16.64 MiB
+  （−17.45 MB）**、`.text` **−13.37 MB**、`.rdata` −2.74 MB、`.pdata` −0.50 MB。
+
+  真机 WS/HTTP 探针（本刀二进制 + 空 dataDir）：`initialize` → `fp-22`，`capabilities` 与第七刀同口径
+  （`run_notifications`/`approvals`/`team_runtime`/`artifacts` = false，`resources`/`store`/`agents`/
+  `teams`/`skills`/`connectors` = true）；`run/get` → `unsupported_operation`；`store/resources
+  {snapshot_id:'nope'}` → `not_found`；四个 `*/list` 返回空集；`GET /api/media/settings`、
+  `/api/vimax/sessions`、`/api/briefing/sessions`、`/api/video-canvas/sessions`、`/api/office/start`
+  **全部 404**，而 `/api/skills` → **200**（资源面未受影响）；dataDir 内无 `builtin-skills/`。
 
   至此 S6 只剩**宿主引擎层**：`ai-agent` / `conversation` / `learning` / `agent-execution` /
   `channel`。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
