@@ -16,7 +16,7 @@
 ### 模块与文件名（snake_case）
 
 - **按领域对象或具体行为命名**：打开目录即可看出该文件管什么、不管什么。
-- **静态门禁硬禁泛名文件/目录**（由 [`scripts/lib/module-naming.mjs`](../scripts/lib/module-naming.mjs) 随 pre-push 与 CI 自动拦截）：禁止新建 `util(s)`、`helper(s)`、`misc`、`common`、`manager`、`data`、`extra`、`more`、`temp`、`tmp`、`stuff`，以及 `*_util(s)`、`*_helper(s)`、`*_misc`、`*_common`、`*_extra`、`part<N>` / `*_part<N>` 机械拆分名；仅 2 个历史文件留在只缩不增白名单。
+- **静态门禁硬禁泛名文件/目录**（由 [`scripts/lib/module-naming.mjs`](../scripts/lib/module-naming.mjs) 随 pre-push 与 CI 自动拦截）：禁止新建 `util(s)`、`helper(s)`、`misc`、`common`、`manager`、`data`、`extra`、`more`、`temp`、`tmp`、`stuff`，以及 `*_util(s)`、`*_helper(s)`、`*_misc`、`*_common`、`*_extra`、`part<N>` / `*_part<N>` 机械拆分名（全仓零历史豁免）。
 - **`types.rs` 边界**：仅允许极小共享协议/DTO 域使用且控制在 ~300 行内；一旦膨胀须按业务实体独立命名，禁止变成杂物抽屉。
 - **建议顶部 `//!` 职责说明**：新建模块顶部用一句 `//!` 写明「负责什么 / 不负责什么」。
 

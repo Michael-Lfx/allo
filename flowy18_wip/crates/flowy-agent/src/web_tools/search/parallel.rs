@@ -18,8 +18,8 @@ use flowy_mcp::remote::{
 };
 use serde_json::{Value, json};
 
-use super::common::{ReadyCache, unparsed};
 use super::host::RemoteToolHost;
+use super::remote_adapter::{ReadyCache, unparsed};
 use crate::web_tools::types::{
     ProviderError, ProviderOutcome, SearchProvider, SearchRequest, SearchResult,
 };

@@ -79,7 +79,7 @@ flowchart LR
 | `flowy-agent/src/web_tools/tool.rs` | `web_search` 定义：参数校验、总开关、调用 `SearchRouter`、包装结果 |
 | `web_tools/search/router.rs` | 顺序降级、总预算、取消 |
 | `web_tools/search/{parallel,exa,you}.rs` | 三个 adapter：硬编码工具名与参数映射，`tools/list` 校验（TTL 缓存） |
-| `web_tools/search/common.rs` | 共享的 `ReadyCache`、`unparsed`、限流文案识别 |
+| `web_tools/search/remote_adapter.rs` | 共享的 `ReadyCache`、`unparsed`、限流文案识别 |
 | `web_tools/untrusted.rs` | 不可信包装、URL 过滤去重、字段与总量限长 |
 | `flowy-mcp::remote` | 最小 Streamable HTTP 传输：JSON / SSE 响应、取消、错误分类 |
 | `flowy-agent/src/handle/{router,submit,guards}.rs` | 两种 Worker 挂载 `web_search` / `web_fetch`、保留名；Router 不挂载 |
