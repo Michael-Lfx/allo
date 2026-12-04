@@ -26,6 +26,7 @@ use nomifun_appearance::{appearance_public_routes, appearance_routes};
 use nomifun_customer_service::customer_service_routes;
 use nomifun_workshop::{workshop_public_routes, workshop_routes};
 use nomifun_creation::creation_routes;
+#[cfg(feature = "runtime")]
 use nomifun_canvas::{video_canvas_public_routes, video_canvas_routes};
 use nomifun_conversation::{conversation_ops_routes, conversation_routes};
 #[cfg(feature = "cron")]
@@ -38,11 +39,15 @@ use nomifun_knowledge::knowledge_routes;
 use nomifun_learning::learning_routes;
 use nomifun_poi::poi_routes;
 use nomifun_insights::insights_routes;
+#[cfg(feature = "runtime")]
 use nomifun_media::media_routes;
+#[cfg(feature = "runtime")]
 use nomifun_vimax::vimax_routes;
+#[cfg(feature = "runtime")]
 use nomifun_briefing::briefing_routes;
 use nomifun_cloud::cloud_routes;
 use nomifun_mcp::mcp_routes;
+#[cfg(feature = "runtime")]
 use nomifun_office::{office_proxy_routes, office_routes};
 use nomifun_agent_execution::{agent_execution_routes, agent_execution_template_routes};
 use nomifun_app_server::{AppServerRouterState, app_server_routes};
@@ -1120,21 +1125,25 @@ pub fn create_router_with_all_state(
     let insights_authenticated = insights_routes(states.insights)
         .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
+    #[cfg(feature = "runtime")]
     let media_authenticated = media_routes(states.media)
         .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
+    #[cfg(feature = "runtime")]
     let vimax_authenticated = protect_instance_owner(
         vimax_routes(states.vimax),
         &auth_mw_state,
         &instance_owner_state,
     );
 
+    #[cfg(feature = "runtime")]
     let briefing_authenticated = protect_instance_owner(
         briefing_routes(states.briefing),
         &auth_mw_state,
         &instance_owner_state,
     );
 
+    #[cfg(feature = "runtime")]
     let video_canvas_authenticated = protect_instance_owner(
         video_canvas_routes(states.video_canvas.clone()),
         &auth_mw_state,
@@ -1493,6 +1502,7 @@ pub fn create_router_with_all_state(
     );
 
     // Office routes protected by auth middleware
+    #[cfg(feature = "runtime")]
     let office_authenticated = protect_instance_owner(
         office_routes(states.office.clone()),
         &auth_mw_state,
@@ -1573,6 +1583,7 @@ pub fn create_router_with_all_state(
     // Office iframe GETs cannot carry the app auth header. Authenticated start
     // mints a high-entropy, in-memory session capability in the URL path; these
     // routes accept only that revocable capability and never a caller-owned port.
+    #[cfg(feature = "runtime")]
     let office_proxy = office_proxy_routes(states.office);
     let public_assets = asset_routes(AssetRouterState::default());
     // Figure-image serving — exempt from auth: `<img>`/`new Image()` can't carry
@@ -1589,6 +1600,7 @@ pub fn create_router_with_all_state(
     // preview and canvas gallery thumbnail. GET-only, opaque bare UUIDv7 asset
     // and canvas ids; listing/upload/mutation stay authenticated.
     let workshop_public = workshop_public_routes(states.workshop);
+    #[cfg(feature = "runtime")]
     let video_canvas_public = video_canvas_public_routes(states.video_canvas);
 
     // WebSocket upgrade route — exempt from CSRF (no cookie-based
@@ -1726,10 +1738,6 @@ pub fn create_router_with_all_state(
         .merge(learning_authenticated)
         .merge(poi_authenticated)
         .merge(insights_authenticated)
-        .merge(media_authenticated)
-        .merge(vimax_authenticated)
-        .merge(briefing_authenticated)
-        .merge(video_canvas_authenticated)
         .merge(cloud_authenticated)
         .merge(expert_install_authenticated)
         .merge(webhook_authenticated)
@@ -1738,12 +1746,22 @@ pub fn create_router_with_all_state(
         .merge(app_server_authenticated)
         .merge(secret_authenticated)
         .merge(terminal_authenticated)
-        .merge(office_authenticated)
         .merge(shell_authenticated)
         .merge(preset_authenticated);
 
     #[cfg(feature = "cron")]
     let router = router.merge(cron_authenticated);
+
+    // Media family (media generation / ViMax / video canvas / news briefing /
+    // office document proxy): agent-runtime surfaces, so the `store-core`
+    // profile serves none of these route groups (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
+    let router = router
+        .merge(media_authenticated)
+        .merge(vimax_authenticated)
+        .merge(briefing_authenticated)
+        .merge(video_canvas_authenticated)
+        .merge(office_authenticated);
 
     // Agent-runtime domains (requirements / smart decision / companion /
     // customer service). The `store-core` profile hosts resources only, so none
@@ -1793,13 +1811,16 @@ pub fn create_router_with_all_state(
     #[cfg(feature = "runtime")]
     let router = router.merge(companion_public);
 
+    // Office iframe proxy and video-canvas asset serving are part of the media
+    // family; the `store-core` profile serves neither (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
+    let router = router.merge(office_proxy).merge(video_canvas_public);
+
     let router = router
     .merge(ws_routes)
-    .merge(office_proxy)
     .merge(public_assets)
     .merge(appearance_public)
     .merge(workshop_public)
-    .merge(video_canvas_public)
     .merge(app_server_public)
     .merge(skill_icon_public);
 

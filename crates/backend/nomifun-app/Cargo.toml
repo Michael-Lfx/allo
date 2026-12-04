@@ -217,6 +217,14 @@ runtime = [
     # Voice model distribution (settings CRUD + companion daemon bridge): used
     # only by the runtime surface, so the `store-core` graph drops it entirely.
     "dep:nomifun-voice-models",
+    # Media-family domains: media generation, ViMax sessions, the video canvas,
+    # news briefings and the office document proxy. A resource-only host serves
+    # none of them, so the whole family stays out of its graph (doc `53` §3.6).
+    "dep:nomifun-media",
+    "dep:nomifun-vimax",
+    "dep:nomifun-canvas",
+    "dep:nomifun-briefing",
+    "dep:nomifun-office",
     # Completion bridges: the only edges that otherwise pull the requirement
     # crate (and its conversation/agent-engine chain) into the `store-core` graph.
     "nomifun-notify/runtime",
@@ -304,7 +312,7 @@ nomifun-realtime.workspace = true
 nomifun-auth.workspace = true
 nomifun-system.workspace = true
 nomifun-file.workspace = true
-nomifun-office.workspace = true
+nomifun-office = { workspace = true, optional = true }
 nomifun-shell.workspace = true
 nomifun-model-invoke.workspace = true
 nomifun-ai-agent.workspace = true
@@ -321,10 +329,10 @@ nomifun-link.workspace = true
 nomifun-learning.workspace = true
 nomifun-poi.workspace = true
 nomifun-insights.workspace = true
-nomifun-media.workspace = true
-nomifun-vimax.workspace = true
-nomifun-briefing.workspace = true
-nomifun-canvas.workspace = true
+nomifun-media = { workspace = true, optional = true }
+nomifun-vimax = { workspace = true, optional = true }
+nomifun-briefing = { workspace = true, optional = true }
+nomifun-canvas = { workspace = true, optional = true }
 nomifun-cloud.workspace = true
 nomifun-agent-execution.workspace = true
 nomifun-app-server = { workspace = true, default-features = false }

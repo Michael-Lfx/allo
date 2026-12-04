@@ -1257,7 +1257,9 @@ impl DesktopServer {
         }
 
         // Pause video-generation jobs so restart does not show a false "running" state.
-        // Checkpoints on disk remain; the UI offers "从断点继续".
+        // Checkpoints on disk remain; the UI offers "从断点继续". The media family
+        // (ViMax / briefing) exists only on the runtime surface (doc `53` §3.6).
+        #[cfg(feature = "runtime")]
         if let Some(vimax) = self
             ._keep_alive
             .services()
@@ -1280,6 +1282,7 @@ impl DesktopServer {
             }
         }
 
+        #[cfg(feature = "runtime")]
         if let Some(briefing) = self
             ._keep_alive
             .services()

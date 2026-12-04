@@ -1317,12 +1317,16 @@ pub struct AppServices {
     /// De-identified insights contribution pipeline.
     pub insights_service: Arc<nomifun_insights::InsightsService>,
     /// Flowy media generation settings, credits, and workflow history.
+    #[cfg(feature = "runtime")]
     pub media_service: Arc<nomifun_media::MediaApiService>,
     /// ViMax video-generation sessions / plan / render.
+    #[cfg(feature = "runtime")]
     pub vimax_service: Arc<nomifun_vimax::VimaxApiService>,
     /// News briefing sessions (cited beats; not a ViMax workflow).
+    #[cfg(feature = "runtime")]
     pub briefing_service: Arc<nomifun_briefing::BriefingApiService>,
     /// Video-generation Canvas mode (open-ai-canvas port) — independent of Workshop.
+    #[cfg(feature = "runtime")]
     pub video_canvas_service: Arc<nomifun_canvas::CanvasService>,
     /// Flowy cloud account (email OTP login, whoami).
     pub cloud_service: Arc<nomifun_cloud::CloudService>,
@@ -3872,22 +3876,28 @@ impl AppServices {
         let runtime_registry_delete_hook: Arc<dyn OnConversationDelete> = runtime_registry_concrete;
         let conversation_runtime_state = Arc::new(ConversationRuntimeStateService::default());
 
+        #[cfg(feature = "runtime")]
         let media_service = Arc::new(
             nomifun_media::MediaApiService::new(data_dir.clone())
                 .map_err(|e| anyhow::anyhow!("Failed to open media service: {e}"))?,
         );
+        #[cfg(feature = "runtime")]
         let vimax_service = Arc::new(
             nomifun_vimax::VimaxApiService::new(data_dir.clone())
                 .map_err(|e| anyhow::anyhow!("Failed to open vimax service: {e}"))?,
         );
-        let briefing_api = nomifun_briefing::BriefingApiService::new(data_dir.clone())
-            .map_err(|e| anyhow::anyhow!("Failed to open briefing service: {e}"))?;
-        briefing_api.attach_voice(
-            model_invoke_service.clone(),
-            Arc::new(SqliteClientPreferenceRepository::new(database.pool().clone())),
-            Arc::new(SqliteProviderModelRepository::new(database.pool().clone())),
-        );
-        let briefing_service = Arc::new(briefing_api);
+        #[cfg(feature = "runtime")]
+        let briefing_service = {
+            let briefing_api = nomifun_briefing::BriefingApiService::new(data_dir.clone())
+                .map_err(|e| anyhow::anyhow!("Failed to open briefing service: {e}"))?;
+            briefing_api.attach_voice(
+                model_invoke_service.clone(),
+                Arc::new(SqliteClientPreferenceRepository::new(database.pool().clone())),
+                Arc::new(SqliteProviderModelRepository::new(database.pool().clone())),
+            );
+            Arc::new(briefing_api)
+        };
+        #[cfg(feature = "runtime")]
         let video_canvas_service = nomifun_canvas::CanvasService::new(data_dir.clone());
         let cloud_service = Arc::new(
             nomifun_cloud::CloudService::new_with_host(
@@ -4046,9 +4056,13 @@ impl AppServices {
             learning_service,
             poi_service,
             insights_service,
+            #[cfg(feature = "runtime")]
             media_service,
+            #[cfg(feature = "runtime")]
             vimax_service,
+            #[cfg(feature = "runtime")]
             briefing_service,
+            #[cfg(feature = "runtime")]
             video_canvas_service,
             cloud_service,
             #[cfg(feature = "browser-use")]

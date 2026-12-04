@@ -53,9 +53,13 @@ use nomifun_knowledge::KnowledgeRouterState;
 use nomifun_learning::LearningRouterState;
 use nomifun_poi::PoiRouterState;
 use nomifun_insights::InsightsRouterState;
+#[cfg(feature = "runtime")]
 use nomifun_media::MediaRouterState;
+#[cfg(feature = "runtime")]
 use nomifun_vimax::VimaxRouterState;
+#[cfg(feature = "runtime")]
 use nomifun_briefing::BriefingRouterState;
+#[cfg(feature = "runtime")]
 use nomifun_canvas::CanvasRouterState;
 use nomifun_cloud::CloudRouterState;
 use nomifun_mcp::{
@@ -63,6 +67,7 @@ use nomifun_mcp::{
     McpConnectionTestService, McpRouterState, McpSyncService, NomiAdapter, NomifunAdapter, OpencodeAdapter,
     QwenAdapter,
 };
+#[cfg(feature = "runtime")]
 use nomifun_office::{
     OfficeRouterState, OfficecliWatchManager, ProxyService,
     SnapshotService as OfficeSnapshotService, StarOfficeDetector,
@@ -117,9 +122,13 @@ pub struct ModuleStates {
     pub learning: LearningRouterState,
     pub poi: PoiRouterState,
     pub insights: InsightsRouterState,
+    #[cfg(feature = "runtime")]
     pub media: MediaRouterState,
+    #[cfg(feature = "runtime")]
     pub vimax: VimaxRouterState,
+    #[cfg(feature = "runtime")]
     pub briefing: BriefingRouterState,
+    #[cfg(feature = "runtime")]
     pub video_canvas: CanvasRouterState,
     pub cloud: CloudRouterState,
     #[cfg(feature = "runtime")]
@@ -141,6 +150,7 @@ pub struct ModuleStates {
     /// and the gateway tools, so they share one install slot.
     pub presentation: nomifun_presentation::PresentationRouterState,
     pub terminal: TerminalRouterState,
+    #[cfg(feature = "runtime")]
     pub office: OfficeRouterState,
     pub shell: ShellRouterState,
     pub preset: PresetRouterState,
@@ -708,15 +718,19 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
             services.insights_service.clone(),
             services.insights_service.data_dir().to_path_buf(),
         ),
+        #[cfg(feature = "runtime")]
         media: MediaRouterState::new(
             services.media_service.clone(),
             services.media_service.data_dir().to_path_buf(),
         ),
+        #[cfg(feature = "runtime")]
         vimax: VimaxRouterState::new(
             services.vimax_service.clone(),
             services.video_canvas_service.clone(),
         ),
+        #[cfg(feature = "runtime")]
         briefing: BriefingRouterState::new(services.briefing_service.clone()),
+        #[cfg(feature = "runtime")]
         video_canvas: CanvasRouterState::new(services.video_canvas_service.clone()),
         cloud: CloudRouterState::new(
             services.cloud_service.clone(),
@@ -748,6 +762,7 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
         secret: build_secret_state(services),
         presentation: build_presentation_state(services),
         terminal: build_terminal_state(services),
+        #[cfg(feature = "runtime")]
         office: build_office_state(services),
         shell: build_shell_state(services),
         preset,
@@ -2465,6 +2480,7 @@ pub fn build_cron_state(
 }
 
 /// Build the default `OfficeRouterState` from application services.
+#[cfg(feature = "runtime")]
 pub fn build_office_state(services: &AppServices) -> OfficeRouterState {
     let data_dir = services.data_dir.as_path();
     let allowed_roots = default_allowed_roots(Some(services.work_dir.as_path()));
