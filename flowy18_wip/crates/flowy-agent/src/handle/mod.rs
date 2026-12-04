@@ -247,6 +247,80 @@ pub struct WorkStatus {
     pub missing_items: Vec<String>,
 }
 
+/// Read-only in-memory projection of one tool invocation recorded in a
+/// session's message history, pairing raw model JSON arguments with its
+/// matching tool result (when settled).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInvocationRecord {
+    pub turn_index: usize,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub output: Option<String>,
+    pub is_error: bool,
+}
+
+fn project_session_invocations(
+    messages: &[Message],
+) -> Vec<SessionInvocationRecord> {
+    let mut records = Vec::new();
+    let mut call_index_by_id: HashMap<&str, usize> = HashMap::new();
+    let mut current_turn: Option<usize> = None;
+
+    for message in messages {
+        if message.role == Role::User
+            && matches!(message.source, MessageSource::User)
+        {
+            current_turn = Some(current_turn.map_or(0, |turn| turn + 1));
+        }
+        let turn_index = current_turn.unwrap_or(0);
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    let idx = records.len();
+                    records.push(SessionInvocationRecord {
+                        turn_index,
+                        tool_call_id: id.clone(),
+                        tool_name: name.clone(),
+                        arguments_json: arguments.clone(),
+                        output: None,
+                        is_error: false,
+                    });
+                    if !id.is_empty() {
+                        call_index_by_id.insert(id.as_str(), idx);
+                    }
+                }
+                ContentBlock::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    ..
+                } => {
+                    let output = content
+                        .iter()
+                        .filter_map(ContentBlock::as_text)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let errored = is_error.unwrap_or(false)
+                        && !observer::is_suspension_control_signal(&output);
+                    if let Some(&idx) =
+                        call_index_by_id.get(tool_call_id.as_str())
+                    {
+                        records[idx].output = Some(output);
+                        records[idx].is_error = errored;
+                    }
+                }
+                ContentBlock::Text { .. } | ContentBlock::Reasoning { .. } => {}
+            }
+        }
+    }
+    records
+}
+
 /// Maximum automatic LLM title attempts per session before falling back
 /// permanently to the graceful fallback title (prevents offline retry loops).
 const MAX_AUTO_TITLE_ATTEMPTS: u8 = 2;
@@ -1132,6 +1206,25 @@ impl AgentHandle {
             .as_ref()
             .and_then(|engine| {
                 engine.with_session(session_id, |rec| rec.pending_cards.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Read-only in-memory projection of every tool call recorded in
+    /// `session_id`'s engine messages, pairing raw JSON arguments with its
+    /// matching tool result (zero disk I/O).
+    #[must_use]
+    pub fn session_invocation_records(
+        &self,
+        session_id: &str,
+    ) -> Vec<SessionInvocationRecord> {
+        let engine = lock(&self.inner.engine).clone();
+        engine
+            .as_ref()
+            .and_then(|engine| {
+                engine.with_session(session_id, |rec| {
+                    project_session_invocations(&rec.messages)
+                })
             })
             .unwrap_or_default()
     }

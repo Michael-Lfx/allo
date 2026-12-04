@@ -8,13 +8,7 @@ use gpui::{AnyElement, FontWeight, div, prelude::*, px};
 use crate::panel::StudioPanel;
 use crate::ports::{RedactedTraceEntry, TraceLevel, WorkContractProgress};
 
-/// Trace filter level for the window-root `BoardModal::AgentTrace` modal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TraceFilter {
-    #[default]
-    All,
-    WarnAndError,
-}
+pub use crate::ports::TraceFilter;
 
 impl StudioPanel {
     pub(crate) fn receipt_state_visual(
