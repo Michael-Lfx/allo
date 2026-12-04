@@ -5,7 +5,7 @@ on-disk layout, **no native binary**.
 
 | | Rust host (`flowy-agent-store.exe`) | Node host (this package) |
 | --- | --- | --- |
-| Ship size | 149,075,968 B（142.2 MiB） | **160 KB**（2,144 行源码，0 依赖） |
+| Ship size | 149,075,968 B（142.2 MiB） | **180 KB**（2,368 行源码，0 依赖） |
 | Start-up | spawn 进程 + WS 握手 | 同进程 `createHost()`，或 `flowy-agent-store-node` CLI |
 | Platform | 每个 OS/arch 一个 exe | 一份 JS |
 
@@ -25,10 +25,13 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `import/run` | 从本地 pack 目录导入为不可变快照（含 `expert-pack.json`） |
 | `install/run` | 技能按**硬链接**落地（零额外字节），agent 记路径、不建 Preset；返回 `resources` |
 | `install/status` / `install/uninstall` | 组件投影与卸载（只清行） |
+| `install/disable` / `install/enable` | 保留字节、翻转开关，读面（`skill/list`/`skill/get`）同步反映 |
 | `store/resources` | 资源清单：`root` + POSIX 相对路径 + 树摘要 |
-| `skill/list` / `skill/files` / `skill/file` | 目录清单、逐文件 sha256、base64 读面（含路径逃逸拒绝） |
+| `skill/list` / `skill/get` / `skill/files` / `skill/file` | 目录清单、单实体详情、逐文件 sha256、base64 读面（含路径逃逸拒绝） |
+| `models/list` | 本宿主不跑 agent，返回空目录（`capabilities.models` 仍为 false） |
 | `agent/list` / `team/list` | 已安装实体投影 |
-| `connector/list` / `mcp/tools` / `connector/call` | MCP stdio 客户端：`initialize` → `tools/list` → `tools/call` |
+| `connector/list` / `get` / `register` / `status` / `test` | 连接器注册（持久化到 state）与连通性自检 |
+| `connector/call` / `mcp/tools` | MCP stdio 客户端：`initialize` → `tools/list` → `tools/call` |
 | `import/list` / `import/get` / `import/assets` / `import/asset` | 快照清单、组件投影、插件级资产清单与字节读面 |
 | `market/add` / `list` / `get` / `refresh` / `remove` / `entry-import` | `directory`（CodeBuddy 五种布局 + 裸 pack 目录）、`index`、`url`、`zip`、`github`、`git` 源 |
 | `store/list` / `categories` / `install-entry` | 跨市场投影、复合 id `<marketplace>/<entry>`、从条目安装并返回 `resources` |
@@ -45,10 +48,28 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `github` | `owner/repo`、`https://github.com/owner/repo`、`/tree/<ref>`、`#ref` 都可；走 codeload 下 zip，校验后解包（GitHub 的 `<repo>-<ref>/` 包装层会自动下钻） |
 | `git` | 用系统 git `clone --depth 1`（支持 `#ref` → `--branch`），`resolved_revision` 是 **commit sha**，与 Rust 的 git 源同口径 |
 
+## HTTP 面
+
+`WS` 是主协议，但客户端的 `http-transport` 还会直接取资源。本宿主提供的路由：
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /api/health` | 存活探针 |
+| `GET /api/skills` | 已安装技能的最简清单 |
+| `GET /api/app-server/imports/:snapshot/assets/<path>` | 快照资产（`import/asset` 的 HTTP 形态） |
+| `GET /api/app-server/store/:market/entries/:entry/assets/<path>` | 市场条目资产——`store/list` 的 `avatar_url` 就指向这里 |
+
+资产路由只服务包内路径，越界（`..`）返回 400，未命中返回 404。
+
 ## 未实现（有意为之）
 
-- OAuth、审批、artifacts、`run_notifications`
-- 多段上传（HTTP 分片上传资产）；`import/asset` 的**读**面已实现
+SDK 的 56 个方法里已实现 45 个，剩下的分三类：
+
+- **运行面（11 个，Rust store-core 同样不提供）**：`agent/run`、`team/run`、`conversation/{list,get,delete,cancel}`、`run/{events,result,answer-decision}`、`workspace/{list,revoke}` —— 统一回 `unsupported_operation`
+- **凭据与 OAuth（6 个）**：`connector/credential/{get,set,clear}`、`connector/auth/{start,status,logout}`
+- **市场策略与商店升级（4 个）**：`market/{settings,settings-set,auto-update}`、`store/update-entry`
+
+另有：多段上传（HTTP 分片写资产）与审批/artifacts/`run_notifications`。
 
 ## 与 Rust 宿主的差异
 
@@ -56,7 +77,7 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 
 | 面 | 差异 |
 | --- | --- |
-| `capabilities` | Node 的 `models` / `oauth` 为 `false`（未实现），其余 18 项一致 |
+| `capabilities` | Node 的 `models` / `oauth` 为 `false`（`models/list` 能应答但目录为空；OAuth 未实现），其余 18 项一致 |
 | `market/add` | Node 额外返回 `description` / `version` / `resolved_revision` / `last_checked_at`（Rust 的 add 只回摘要） |
 | `store/install-entry` | Node 额外返回 `name` / `skipped`（协议 `InstallResult` 声明的字段，Rust 侧当前未填） |
 | `store/resources` | **字段集完全一致** |
@@ -101,6 +122,7 @@ const client = new AppServerClient({ url: host.url });
 node test/smoke.mjs        # import → install → resources → skill/*（含硬链接与路径逃逸断言）
 node test/mcp-smoke.mjs    # 真实 stdio MCP server：connector/list → mcp/tools → connector/call
 node test/market-smoke.mjs # 目录市场 + zip 市场（digest 校验/拒绝）、store 投影、导出确定性、级联删除
+node test/manage-smoke.mjs  # 连接器注册/自检、安装开关、skill/get、models/list、HTTP 资产路由
 node test/parity.mjs       # Rust 宿主 vs Node 宿主：同一脚本，逐字段 diff
 ```
 

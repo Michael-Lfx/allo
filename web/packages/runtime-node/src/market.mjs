@@ -165,6 +165,9 @@ export class Markets {
           installed_version: install ? (this.store.state.snapshots[install.snapshot_id]?.version ?? null) : null,
           blocked_reason: entry.blocked_reason ?? null,
           required_connectors: [],
+          avatar_url: entry.avatar_path
+            ? `/api/app-server/store/${record.marketplace_id}/entries/${entry.name}/assets/${entry.avatar_path}`
+            : null,
           items: [],
         });
       }
@@ -409,10 +412,19 @@ async function readManifest(dir) {
 async function resolveManifestEntry(base, entry) {
   const localPath = base ? path.resolve(base, entry.source ?? entry.name) : entry.source;
   const packFile = localPath ? path.join(localPath, "expert-pack.json") : null;
+  const pluginFile = localPath ? path.join(localPath, ".codebuddy-plugin", "plugin.json") : null;
   let pack = {};
   if (packFile && existsSync(packFile)) pack = JSON.parse(await fs.readFile(packFile, "utf8"));
+  else if (pluginFile && existsSync(pluginFile)) pack = JSON.parse(await fs.readFile(pluginFile, "utf8"));
+
+  // A declared avatar is only surfaced when the file is really there: an item
+  // must never point at bytes the host cannot serve (doc `51` INV-2).
+  const declaredAvatar = typeof pack.avatar === "string" ? pack.avatar : null;
+  const avatarPath =
+    declaredAvatar && localPath && existsSync(path.join(localPath, declaredAvatar)) ? declaredAvatar : null;
 
   return {
+    avatar_path: avatarPath,
     name: entry.name,
     kind: entry.kind ?? pack.kind ?? "agent",
     version: entry.version ?? pack.version ?? null,
@@ -467,6 +479,7 @@ export async function probeDirectory(root) {
       const localPath = path.resolve(root, source);
       const pluginFile = path.join(localPath, ".codebuddy-plugin", "plugin.json");
       const plugin = existsSync(pluginFile) ? JSON.parse(await fs.readFile(pluginFile, "utf8")) : null;
+      const declaredAvatar = typeof plugin?.avatar === "string" ? plugin.avatar : null;
       entries.push({
         ...emptyEntry(name),
         kind: row.kind ?? plugin?.kind ?? "agent",
@@ -475,6 +488,8 @@ export async function probeDirectory(root) {
         keywords: row.keywords ?? [],
         category: row.category ?? null,
         strict: row.strict ?? null,
+        avatar_path:
+          declaredAvatar && existsSync(path.join(localPath, declaredAvatar)) ? declaredAvatar : null,
         // `strict` + no plugin.json blocks the install but stays visible, so the
         // market can explain itself (doc `02` §11.1).
         blocked_reason: row.strict && !plugin ? "plugin_manifest_missing" : null,

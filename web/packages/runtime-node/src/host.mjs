@@ -71,7 +71,7 @@ export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpSer
   const markets = new Markets(store);
 
   const methods = buildMethods(store, mcp, markets);
-  const server = http.createServer((req, res) => serveHttp(store, req, res));
+  const server = http.createServer((req, res) => serveHttp(store, markets, req, res));
   const connections = new Set();
 
   attachWebSocket(server, "/api/app-server/ws", (connection) => {
@@ -189,6 +189,37 @@ function buildMethods(store, mcp, markets) {
     await store.save();
     return { snapshot_id: snapshotId, components: [], outcomes, errors: [] };
   });
+
+  // Disable / enable keeps the bytes on disk and flips a flag, which is what the
+  // runtime-less profile can honour: the skill corpus has no enable state of its
+  // own, so the outcome action is `marked` (doc `05` §4.5).
+  const setEnabled = async ({ snapshot_id: snapshotId, component_ids: componentIds }, enabled) => {
+    const install = store.state.installs[snapshotId];
+    if (!install) throw new RpcError("not_found", `snapshot ${snapshotId} is not installed`);
+    const ids = componentIds?.length ? componentIds : [
+      ...(install.skills ?? []).map((skill) => skill.id),
+      ...(install.personas ?? []).map((persona) => persona.id),
+    ];
+    const disabled = new Set(install.disabled ?? []);
+    const outcomes = [];
+    for (const id of ids) {
+      if (enabled) disabled.delete(id);
+      else disabled.add(id);
+      outcomes.push({
+        component_id: id,
+        kind: (install.skills ?? []).some((skill) => skill.id === id) ? "skill" : "agent",
+        action: enabled ? "enabled" : "disabled",
+        ok: true,
+        code: enabled ? "enabled" : "marked",
+      });
+    }
+    install.disabled = [...disabled];
+    await store.save();
+    return { snapshot_id: snapshotId, components: installStatusComponents(install), outcomes, errors: [] };
+  };
+
+  methods.set("install/disable", (params) => setEnabled(params, false));
+  methods.set("install/enable", (params) => setEnabled(params, true));
 
   // v0 import path: a local pack directory. The wire method keeps its name so a
   // later market/zip importer can slot in behind the same entry point.
@@ -324,6 +355,10 @@ function buildMethods(store, mcp, markets) {
 
   methods.set("store/list", () => ({ items: markets.storeItems() }));
 
+  // No model catalog on this host (it runs no agent), but the method has to
+  // answer: `capabilities.models` stays false so a client knows not to ask.
+  methods.set("models/list", () => []);
+
   methods.set("store/categories", () => {
     const seen = new Map();
     for (const item of markets.storeItems()) {
@@ -375,9 +410,17 @@ function buildMethods(store, mcp, markets) {
     const skills = [];
     for (const installed of store.installedSkills()) {
       const dir = path.join(store.dataDir, installed.path);
-      skills.push(await summarizeSkill(store, dir, installed));
+      skills.push(await summarizeSkill(store, dir, installed, isDisabled(store, installed)));
     }
     return skills;
+  });
+
+  methods.set("skill/get", async ({ skill_id: skillId }) => {
+    const installed = store.installedSkills().find((skill) => skill.id === skillId);
+    if (!installed) throw new RpcError("not_found", `skill ${skillId} not found`);
+    const dir = path.join(store.dataDir, installed.path);
+    if (!existsSync(dir)) throw new RpcError("not_found", `skill ${skillId} is not materialised`);
+    return summarizeSkill(store, dir, installed, isDisabled(store, installed));
   });
 
   methods.set("skill/files", async ({ skill_id: skillId }) => {
@@ -435,6 +478,82 @@ function buildMethods(store, mcp, markets) {
       for (const team of install.teams ?? []) teams.push(team);
     }
     return teams;
+  });
+
+  // ---- connector management -------------------------------------------------
+
+  methods.set("connector/register", async (params) => {
+    const id = params?.connector_id ?? params?.id;
+    const command = params?.command;
+    if (!id) throw new RpcError("invalid_params", "connector_id is required");
+    if (!Array.isArray(command) || command.length === 0) {
+      throw new RpcError("invalid_params", "command must be a non-empty array");
+    }
+    const config = {
+      name: params.name ?? id,
+      command,
+      env: params.env ?? {},
+      registered_at: new Date().toISOString(),
+    };
+    mcp.register(id, config);
+    store.state.connectors[id] = { id, name: config.name, command, env_keys: Object.keys(config.env) };
+    await store.save();
+    return {
+      id,
+      name: config.name,
+      kind: "mcp",
+      transport_summary: command.join(" "),
+      auth_transport: "none",
+      enabled: true,
+      status: "unknown",
+    };
+  });
+
+  methods.set("connector/get", async ({ connector_id: connectorId }) => {
+    const config = mcp.servers[connectorId];
+    if (!config) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    return {
+      id: connectorId,
+      name: config.name ?? connectorId,
+      kind: "mcp",
+      transport_summary: config.command?.join(" ") ?? "stdio",
+      auth_transport: "none",
+      enabled: true,
+      // Env *keys* only: the values are credentials and never leave the host.
+      env_keys: Object.keys(config.env ?? {}),
+      status: mcp.isConnected(connectorId) ? "connected" : "disconnected",
+    };
+  });
+
+  methods.set("connector/status", async ({ connector_id: connectorId }) => {
+    if (!mcp.servers[connectorId]) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    return {
+      id: connectorId,
+      status: mcp.isConnected(connectorId) ? "connected" : "disconnected",
+    };
+  });
+
+  methods.set("connector/test", async ({ connector_id: connectorId }) => {
+    if (!mcp.servers[connectorId]) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    const started = Date.now();
+    try {
+      const client = await mcp.client(connectorId);
+      const tools = await client.listTools();
+      return {
+        id: connectorId,
+        ok: true,
+        tool_count: tools.length,
+        elapsed_ms: Date.now() - started,
+      };
+    } catch (error) {
+      return {
+        id: connectorId,
+        ok: false,
+        tool_count: 0,
+        elapsed_ms: Date.now() - started,
+        error: String(error?.message ?? error),
+      };
+    }
   });
 
   methods.set("connector/list", async () => {
@@ -521,7 +640,7 @@ function inferSnapshot(store, agentId) {
   return null;
 }
 
-async function serveHttp(store, req, res) {
+async function serveHttp(store, markets, req, res) {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (url.pathname === "/api/health") return json(res, 200, { ok: true, host: "node" });
   if (url.pathname === "/api/skills") {
@@ -529,7 +648,41 @@ async function serveHttp(store, req, res) {
     for (const installed of store.installedSkills()) items.push({ id: installed.id, path: installed.path });
     return json(res, 200, { items });
   }
+
+  // Snapshot assets: `import/asset` over HTTP, and what store avatars point at.
+  const snapshotAsset = url.pathname.match(/^\/api\/app-server\/imports\/([^/]+)\/assets\/(.+)$/);
+  if (snapshotAsset) {
+    const [, snapshotId, relPath] = snapshotAsset;
+    const root = store.snapshotRoot(decodeURIComponent(snapshotId));
+    if (!existsSync(root)) return json(res, 404, { error: "not_found" });
+    return sendFile(res, root, decodeURIComponent(relPath));
+  }
+
+  // Market entry assets: `/api/app-server/store/<market>/entries/<entry>/assets/<path>`.
+  const entryAsset = url.pathname.match(/^\/api\/app-server\/store\/([^/]+)\/entries\/([^/]+)\/assets\/(.+)$/);
+  if (entryAsset) {
+    const [, marketplaceId, entryName, relPath] = entryAsset;
+    const entryDir = await markets.resolveEntryDir(decodeURIComponent(marketplaceId), decodeURIComponent(entryName));
+    if (!entryDir) return json(res, 404, { error: "not_found" });
+    return sendFile(res, entryDir, decodeURIComponent(relPath));
+  }
+
   return json(res, 404, { error: "not_found" });
+}
+
+/** Serve one file from inside `root`, refusing anything that escapes it. */
+async function sendFile(res, root, relPath) {
+  let target;
+  try {
+    target = safeJoin(root, relPath);
+  } catch {
+    return json(res, 400, { error: "invalid_path" });
+  }
+  if (!existsSync(target)) return json(res, 404, { error: "not_found" });
+  const data = await fs.readFile(target);
+  const type = CONTENT_TYPES.get(path.extname(target).toLowerCase()) ?? "application/octet-stream";
+  res.writeHead(200, { "content-type": type, "content-length": data.length, "cache-control": "no-cache" });
+  res.end(data);
 }
 
 function json(res, status, body) {
@@ -546,7 +699,31 @@ async function resolveSkillDir(store, skillId) {
   return dir;
 }
 
-async function summarizeSkill(store, dir, installed) {
+/** `install/disable` keeps the bytes and flips a flag; every read face honours it. */
+function isDisabled(store, installed) {
+  const install = store.state.installs[installed.snapshot_id];
+  return Boolean(install?.disabled?.includes(installed.id));
+}
+
+function installStatusComponents(install) {
+  const disabled = new Set(install.disabled ?? []);
+  return [
+    ...(install.skills ?? []).map((skill) => ({
+      id: skill.id,
+      kind: "skill",
+      name: skill.name ?? skill.id,
+      enabled: !disabled.has(skill.id),
+    })),
+    ...(install.personas ?? []).map((persona) => ({
+      id: persona.id,
+      kind: "agent",
+      name: persona.name,
+      enabled: !disabled.has(persona.id),
+    })),
+  ];
+}
+
+async function summarizeSkill(store, dir, installed, disabled = false) {
   const skillFile = path.join(dir, "SKILL.md");
   let description = null;
   if (existsSync(skillFile)) {
@@ -563,7 +740,7 @@ async function summarizeSkill(store, dir, installed) {
     origin: "marketplace",
     writable: false,
     compatibility_status: "compatible",
-    enabled: true,
+    enabled: !disabled,
     required_connectors: [],
   };
 }

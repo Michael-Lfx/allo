@@ -127,6 +127,29 @@ export class McpPool {
     return client;
   }
 
+  /** Register (or replace) a server at runtime; drops any cached connection. */
+  register(serverId, config) {
+    this.stop(serverId);
+    this.servers[serverId] = config;
+  }
+
+  remove(serverId) {
+    this.stop(serverId);
+    delete this.servers[serverId];
+  }
+
+  stop(serverId) {
+    const client = this.clients.get(serverId);
+    if (client) {
+      client.stop();
+      this.clients.delete(serverId);
+    }
+  }
+
+  isConnected(serverId) {
+    return this.clients.has(serverId);
+  }
+
   stopAll() {
     for (const client of this.clients.values()) client.stop();
     this.clients.clear();
