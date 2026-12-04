@@ -285,7 +285,11 @@ impl StudioPanel {
             .any(|(sid, _)| sid == session_id)
     }
 
-    fn tool_approval_args_hash(&self, session_id: &str, card_id: &str) -> Option<String> {
+    fn tool_approval_args_hash(
+        &self,
+        session_id: &str,
+        card_id: &str,
+    ) -> Option<String> {
         self.agent
             .session_pending_cards(session_id)
             .into_iter()
