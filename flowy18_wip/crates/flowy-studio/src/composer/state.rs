@@ -142,6 +142,25 @@ pub struct PendingSubmitTransaction {
     pub draft_key: String,
 }
 
+/// How to finalize an in-flight submission transaction once accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmitCommitDisposition<'a> {
+    /// Still on the submitted session (including Home -> newly created session)
+    /// and the user has not edited the submitted prompt text.
+    ClearActiveSession,
+    /// Still on the submitted session, but the user already typed a follow-up
+    /// draft while send was in flight: preserve follow-up text while removing
+    /// consumed attachments from both live tray and persisted draft.
+    PreserveFollowUp,
+    /// User switched to another session mid-send: remove the submitted origin
+    /// draft on disk without touching the destination session's live tray,
+    /// popup, or trigger state.
+    ClearBackgroundSession {
+        submitted_session_id: &'a str,
+        active_session_id: Option<&'a str>,
+    },
+}
+
 /// Outcome of accepting the currently highlighted `@` or `/` completion row.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CompletionAcceptOutcome {
@@ -163,6 +182,7 @@ pub struct ComposerHost {
     draft_store: ComposerDraftStore,
     attachment_tray: AttachmentTrayState,
     active_draft_key: String,
+    edited_under_active_key: bool,
     active_trigger: Option<TriggerMatch>,
     transaction: Option<PendingSubmitTransaction>,
     send_launch_epoch: u64,
@@ -198,6 +218,7 @@ impl ComposerHost {
             draft_store,
             attachment_tray: AttachmentTrayState::default(),
             active_draft_key: HOME_DRAFT_KEY.to_owned(),
+            edited_under_active_key: false,
             active_trigger: None,
             transaction: None,
             send_launch_epoch: 0,
@@ -285,9 +306,13 @@ impl ComposerHost {
             self.surface_flip_epoch = self.surface_flip_epoch.wrapping_add(1);
         }
         self.surface_mode = next_mode;
-        self.active_draft_key = active_session_id
+        let next_key = active_session_id
             .filter(|id| !id.is_empty())
             .map_or_else(|| HOME_DRAFT_KEY.to_owned(), str::to_owned);
+        if next_key != self.active_draft_key {
+            self.active_draft_key = next_key;
+            self.edited_under_active_key = false;
+        }
     }
 
     /// Evaluates `@`/`/`/`$` triggers for the current editor content and caret,
@@ -552,6 +577,7 @@ impl ComposerHost {
         );
         self.draft_store
             .upsert(self.active_draft_key.clone(), snapshot);
+        self.edited_under_active_key = true;
         self.draft_dirty = true;
     }
 
@@ -613,20 +639,11 @@ impl ComposerHost {
         remove_byte_range_preserving_tokens(prompt, range, None, window, cx);
     }
 
-    /// Clears persisted draft for the currently active draft key (`HomeDraft`
-    /// or `ActiveChat` session id) using the single key source of truth.
+    /// Clears persisted draft, live attachment tray, and popup state for the
+    /// currently active draft key (explicit `/clear`).
     pub fn clear_active_draft(&mut self) {
-        let key = self.active_draft_key.clone();
-        self.clear_draft_for(&key);
-    }
-
-    /// Clears persisted draft for `key` (after a successful send or explicit
-    /// `/clear`).
-    pub fn clear_draft_for(&mut self, key: &str) {
-        self.draft_store.remove(key);
-        if key == self.active_draft_key {
-            self.attachment_tray.clear();
-        }
+        self.draft_store.remove(&self.active_draft_key);
+        self.attachment_tray.clear();
         self.draft_dirty = true;
         self.trigger_machine.reset();
         self.close_popup();
@@ -649,14 +666,93 @@ impl ComposerHost {
         });
     }
 
-    /// Commits the in-flight submission transaction, optionally clearing its
-    /// persisted draft slot when the user has not already started a newer
-    /// follow-up draft while send was in flight.
-    pub fn commit_submit_transaction(&mut self, clear_draft: bool) {
-        if let Some(tx) = self.transaction.take()
-            && clear_draft
-        {
-            self.clear_draft_for(&tx.draft_key);
+    /// Commits the in-flight submission transaction according to `disposition`.
+    pub fn commit_submit_transaction(
+        &mut self,
+        disposition: SubmitCommitDisposition<'_>,
+    ) {
+        let Some(tx) = self.transaction.take() else {
+            return;
+        };
+        let submitted_keys: Vec<String> = tx
+            .attachments
+            .iter()
+            .map(|rec| {
+                crate::ports::canonical_path_key(&rec.path.to_string_lossy())
+            })
+            .filter(|k| !k.is_empty())
+            .collect();
+        match disposition {
+            SubmitCommitDisposition::ClearActiveSession => {
+                self.draft_store.remove(&tx.draft_key);
+                self.draft_store.remove(&self.active_draft_key);
+                for key in &submitted_keys {
+                    self.attachment_tray.remove(key);
+                }
+                if !self.attachment_tray.is_empty() {
+                    let snapshot = ComposerDraftSnapshot::from_parts(
+                        &InputContent::new(""),
+                        &self.token_catalog,
+                        None,
+                        self.attachment_tray.to_draft_records(),
+                    );
+                    self.draft_store
+                        .upsert(self.active_draft_key.clone(), snapshot);
+                }
+                self.draft_dirty = true;
+                self.trigger_machine.reset();
+                self.close_popup();
+            }
+            SubmitCommitDisposition::PreserveFollowUp => {
+                for key in &submitted_keys {
+                    self.attachment_tray.remove(key);
+                }
+                if tx.draft_key == HOME_DRAFT_KEY
+                    && self.active_draft_key != HOME_DRAFT_KEY
+                    && let Some(home_snap) =
+                        self.draft_store.take(HOME_DRAFT_KEY)
+                {
+                    if !self.edited_under_active_key
+                        && self
+                            .draft_store
+                            .chat_draft_for(&self.active_draft_key)
+                            .is_none()
+                        && (home_snap.text.trim() != tx.content.text().trim()
+                            || home_snap.active_quote != tx.active_quote)
+                    {
+                        self.draft_store
+                            .upsert(self.active_draft_key.clone(), home_snap);
+                    }
+                    self.draft_dirty = true;
+                }
+                if !submitted_keys.is_empty()
+                    && self.draft_store.prune_attachments(
+                        &self.active_draft_key,
+                        &submitted_keys,
+                    )
+                {
+                    self.draft_dirty = true;
+                }
+            }
+            SubmitCommitDisposition::ClearBackgroundSession {
+                submitted_session_id,
+                active_session_id,
+            } => {
+                let keep_key = active_session_id
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(HOME_DRAFT_KEY);
+                if tx.draft_key != keep_key {
+                    self.draft_store.remove(&tx.draft_key);
+                }
+                if !submitted_session_id.is_empty()
+                    && submitted_session_id != keep_key
+                {
+                    self.draft_store.remove(submitted_session_id);
+                }
+                self.draft_dirty = true;
+            }
+        }
+        if self.draft_dirty {
             self.flush_drafts();
         }
     }
@@ -672,14 +768,22 @@ impl ComposerHost {
         self.transaction.is_some()
     }
 
-    /// Rolls back a failed submission transaction, returning the saved content
-    /// and quote so `StudioPanel` can restore the editor cleanly.
+    /// Rolls back a failed submission transaction on the active context,
+    /// restoring its saved attachments into the live tray.
     pub fn rollback_submit_transaction(
         &mut self,
     ) -> Option<PendingSubmitTransaction> {
         let tx = self.transaction.take()?;
         self.attachment_tray.restore_records(&tx.attachments);
         Some(tx)
+    }
+
+    /// Discards an invalidated or superseded submission transaction without
+    /// touching the current session's live attachment tray.
+    pub const fn discard_submit_transaction(
+        &mut self,
+    ) -> Option<PendingSubmitTransaction> {
+        self.transaction.take()
     }
 
     /// Whether the `STOP_AFTER_SEND_GUARD` (`400ms`) window is still active.

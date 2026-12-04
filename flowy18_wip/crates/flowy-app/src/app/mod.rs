@@ -1684,7 +1684,10 @@ impl Render for FlowyApp {
         {
             root = root.child(banner);
         }
-        if self.storage_error && self.screen == Screen::Main {
+        if self.storage_error
+            && self.screen == Screen::Main
+            && !self.ui.overlays.read(cx).modal_active()
+        {
             let dismiss = self.t("model.got_it");
             root = root.child(
                 div()

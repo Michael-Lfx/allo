@@ -495,6 +495,7 @@ impl StudioPanel {
         }
         match self.agent.select_session(id) {
             Ok(()) => {
+                self.invalidate_submission(cx);
                 if self.surface == StudioSurface::Board {
                     self.board_state.close_action_drawer();
                     self.preview_state.clear();
@@ -534,7 +535,6 @@ impl StudioPanel {
                     }
                     self.reset_drawer();
                 }
-                self.invalidate_submission(cx);
                 // The journal is global, but re-read it on every open so the
                 // strip can never show a state older than the click that
                 // brought the user here.

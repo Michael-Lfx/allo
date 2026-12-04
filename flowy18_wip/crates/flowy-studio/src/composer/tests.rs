@@ -1031,8 +1031,8 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
     );
 
     // (b) invalidate_submission clears any active submit transaction.
-    // (c) commit_submit_transaction(false) preserves an in-flight follow-up
-    // draft while commit_submit_transaction(true) clears it on disk.
+    // (c) PreserveFollowUp keeps an in-flight follow-up draft on disk while
+    // ClearActiveSession clears the submitted draft slot.
     let session_id = vcx.update(|_window, cx| {
         panel.update(cx, |p, cx| {
             let sid = p
@@ -1081,7 +1081,10 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
                 );
                 composer.host_mut().flush_drafts();
                 // draft_matches == false -> keep follow-up draft intact!
-                composer.commit_submit_transaction(false, cx);
+                composer.commit_submit_transaction(
+                    SubmitCommitDisposition::PreserveFollowUp,
+                    cx,
+                );
             });
             sid
         })
@@ -1094,7 +1097,7 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
             .chat_draft_for(&session_id)
             .map(|d| d.text.as_str()),
         Some("In-flight follow-up draft"),
-        "commit_submit_transaction(false) must preserve in-flight follow-up draft on disk"
+        "PreserveFollowUp must preserve in-flight follow-up draft on disk"
     );
 
     vcx.update(|_window, cx| {
@@ -1107,7 +1110,10 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
                     None,
                     cx,
                 );
-                composer.commit_submit_transaction(true, cx);
+                composer.commit_submit_transaction(
+                    SubmitCommitDisposition::ClearActiveSession,
+                    cx,
+                );
             });
         });
     });
@@ -1116,7 +1122,7 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
         draft_store::ComposerDraftStore::load(&store_root);
     assert!(
         reloaded_cleared.chat_draft_for(&session_id).is_none(),
-        "commit_submit_transaction(true) must clear the submitted draft on disk"
+        "ClearActiveSession must clear the submitted draft on disk"
     );
 
     let _ = std::fs::remove_dir_all(&store_root);
@@ -2814,4 +2820,263 @@ fn quote_banner_renders_attachment_summary_and_preview_thumbnail(
             && f32::from(thumb.size.width) <= 28.0
     );
     let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn home_submit_clears_tray_after_active_draft_key_transitions_to_new_session() {
+    use crate::composer::state::ComposerHost;
+    use flowy_agent::AttachmentReference;
+
+    let root = canonical_temp_dir("home-submit-tray-clear");
+    let staged = root.join("composer_staged");
+    std::fs::create_dir_all(&staged).expect("create composer_staged");
+    let img_a = staged.join("home-shot.png");
+    let img_b = staged.join("session-b-shot.png");
+    let img_new = staged.join("mid-send-new.png");
+    std::fs::write(&img_a, b"png-a").expect("write home shot");
+    std::fs::write(&img_b, b"png-b").expect("write session-b shot");
+    std::fs::write(&img_new, b"png-new").expect("write mid-send shot");
+
+    let mut host = ComposerHost::new(Some(&root));
+
+    // (a) Home -> Chat `ClearActiveSession`: even if `sync_surface_mode` already
+    // switched `active_draft_key` to `s-new-1` AND a mid-send edit polluted
+    // `draft_store["s-new-1"]`, committing must clear both `__home__` and
+    // `s-new-1` on disk and remove consumed `img_a` from the live tray.
+    assert!(
+        host.attachment_tray_mut()
+            .add_verified(AttachmentReference {
+                path: img_a.clone(),
+                mime: "image/png".into(),
+                display_name: "sample_card.png".into(),
+                byte_len: 5,
+                staged: true,
+            })
+    );
+    let content = theme::InputContent::new("Identify colors");
+    host.record_draft_edit(&content, None);
+    host.flush_drafts();
+    host.begin_submit_transaction(content.clone(), None);
+    host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some("s-new-1"));
+    host.record_draft_edit(&content, None);
+    host.flush_drafts();
+    host.commit_submit_transaction(SubmitCommitDisposition::ClearActiveSession);
+
+    assert!(
+        host.attachment_tray().is_empty(),
+        "Home -> Chat commit must clear consumed attachments from live tray"
+    );
+    let (reloaded, _) = draft_store::ComposerDraftStore::load(&root);
+    assert!(
+        reloaded.recoverable_home_draft().is_none(),
+        "Home -> Chat commit must remove persisted __home__ draft"
+    );
+    assert!(
+        reloaded.chat_draft_for("s-new-1").is_none(),
+        "Home -> Chat commit must remove stale draft written under new session ID"
+    );
+
+    // (b) Unsubmitted attachment added mid-send while prompt text is unchanged:
+    // `ClearActiveSession` must prune only submitted `img_a` and preserve `img_new`
+    // in both live tray and disk draft.
+    assert!(
+        host.attachment_tray_mut()
+            .add_verified(AttachmentReference {
+                path: img_a.clone(),
+                mime: "image/png".into(),
+                display_name: "submitted.png".into(),
+                byte_len: 5,
+                staged: true,
+            })
+    );
+    host.begin_submit_transaction(theme::InputContent::new(""), None);
+    assert!(
+        host.attachment_tray_mut()
+            .add_verified(AttachmentReference {
+                path: img_new,
+                mime: "image/png".into(),
+                display_name: "mid-send-new.png".into(),
+                byte_len: 7,
+                staged: true,
+            })
+    );
+    host.commit_submit_transaction(SubmitCommitDisposition::ClearActiveSession);
+    assert_eq!(host.attachment_tray().items().len(), 1);
+    assert_eq!(
+        host.attachment_tray().items()[0].attachment.display_name,
+        "mid-send-new.png"
+    );
+    let (reloaded_mid, _) = draft_store::ComposerDraftStore::load(&root);
+    let mid_snap = reloaded_mid
+        .chat_draft_for("s-new-1")
+        .expect("mid-send unsubmitted attachment must persist");
+    assert_eq!(mid_snap.attachments.len(), 1);
+    assert_eq!(mid_snap.attachments[0].display_name, "mid-send-new.png");
+    host.clear_active_draft();
+    host.flush_drafts();
+
+    // (c) Home -> Chat `PreserveFollowUp`: user typed follow-up before render
+    // synced `active_draft_key` (saved under `__home__`), then commit eagerly
+    // syncs `s-new-2` -> follow-up migrates cleanly to `s-new-2`, `__home__` is
+    // removed, and consumed `img_a` is pruned from both live tray and disk.
+    host.sync_surface_mode(ComposerSurfaceMode::HomeDraft, None);
+    assert!(
+        host.attachment_tray_mut()
+            .add_verified(AttachmentReference {
+                path: img_a.clone(),
+                mime: "image/png".into(),
+                display_name: "sample_card.png".into(),
+                byte_len: 5,
+                staged: true,
+            })
+    );
+    host.begin_submit_transaction(theme::InputContent::new("Turn 1"), None);
+    let followup = theme::InputContent::new("Follow-up typed before sync");
+    host.record_draft_edit(&followup, None);
+    host.flush_drafts();
+    host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some("s-new-2"));
+    host.commit_submit_transaction(SubmitCommitDisposition::PreserveFollowUp);
+
+    assert!(
+        host.attachment_tray().is_empty(),
+        "consumed attachments must be pruned from live tray when follow-up text is preserved"
+    );
+    let (reloaded_followup, _) = draft_store::ComposerDraftStore::load(&root);
+    assert!(
+        reloaded_followup.recoverable_home_draft().is_none(),
+        "Home follow-up migration must not leave a zombie __home__ draft"
+    );
+    let snap = reloaded_followup
+        .chat_draft_for("s-new-2")
+        .expect("follow-up draft text must migrate to new session");
+    assert_eq!(snap.text, "Follow-up typed before sync");
+    assert!(
+        snap.attachments.is_empty(),
+        "consumed staged attachments must be pruned from migrated follow-up draft"
+    );
+
+    // (c2) Home -> Chat `PreserveFollowUp` after user clears editor mid-send:
+    // must NOT resurrect the already-submitted Home prompt into the new session.
+    host.sync_surface_mode(ComposerSurfaceMode::HomeDraft, None);
+    let submitted_home = theme::InputContent::new("Already submitted prompt");
+    host.record_draft_edit(&submitted_home, None);
+    host.flush_drafts();
+    host.begin_submit_transaction(submitted_home, None);
+    host.sync_surface_mode(
+        ComposerSurfaceMode::ActiveChat,
+        Some("s-new-clear"),
+    );
+    host.record_draft_edit(&theme::InputContent::new(""), None);
+    host.flush_drafts();
+    host.commit_submit_transaction(SubmitCommitDisposition::PreserveFollowUp);
+
+    let (reloaded_cleared_home, _) =
+        draft_store::ComposerDraftStore::load(&root);
+    assert!(
+        reloaded_cleared_home.recoverable_home_draft().is_none(),
+        "clearing editor mid-send must still clear __home__"
+    );
+    assert!(
+        reloaded_cleared_home
+            .chat_draft_for("s-new-clear")
+            .is_none(),
+        "clearing editor mid-send must never resurrect submitted Home text into new session"
+    );
+
+    // (d) `ClearBackgroundSession`: mid-send switch to Session B clears both
+    // submitted `__home__` and background `s-bg-3` drafts on disk (even before
+    // `sync_surface_mode` updates `active_draft_key` to `s-other-b`) while
+    // leaving Session B's live tray, persisted draft, and open popup untouched.
+    host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some("s-other-b"));
+    host.record_draft_edit(&theme::InputContent::new("Session B draft"), None);
+    host.sync_surface_mode(ComposerSurfaceMode::ActiveChat, Some("s-bg-3"));
+    host.record_draft_edit(&theme::InputContent::new("Stale bg-3 draft"), None);
+    host.sync_surface_mode(ComposerSurfaceMode::HomeDraft, None);
+    assert!(
+        host.attachment_tray_mut()
+            .add_verified(AttachmentReference {
+                path: img_a,
+                mime: "image/png".into(),
+                display_name: "home.png".into(),
+                byte_len: 5,
+                staged: true,
+            })
+    );
+    let home_turn = theme::InputContent::new("Home send before switch");
+    host.record_draft_edit(&home_turn, None);
+    host.flush_drafts();
+    host.begin_submit_transaction(home_turn, None);
+    // Simulate external session switch where `render()` has NOT yet synced
+    // `active_draft_key` to `s-other-b`, while Session B's tray & popup are live.
+    host.attachment_tray_mut().clear();
+    assert!(
+        host.attachment_tray_mut()
+            .add_verified(AttachmentReference {
+                path: img_b,
+                mime: "image/png".into(),
+                display_name: "session-b.png".into(),
+                byte_len: 5,
+                staged: true,
+            })
+    );
+    let slash = theme::InputContent::new("/");
+    let (popup_opened, _) = host.evaluate_completion(
+        &slash,
+        1,
+        &test_state(ComposerSurfaceMode::ActiveChat, false),
+        "New",
+        "Clear",
+    );
+    assert!(popup_opened && host.is_popup_open());
+    host.commit_submit_transaction(
+        SubmitCommitDisposition::ClearBackgroundSession {
+            submitted_session_id: "s-bg-3",
+            active_session_id: Some("s-other-b"),
+        },
+    );
+
+    assert_eq!(
+        host.attachment_tray().items().len(),
+        1,
+        "mid-send switch to another session must preserve destination session's live tray"
+    );
+    assert_eq!(
+        host.attachment_tray().items()[0].attachment.display_name,
+        "session-b.png"
+    );
+    assert!(
+        host.is_popup_open(),
+        "ClearBackgroundSession must not close destination session's completion popup"
+    );
+    let (reloaded_after_switch, _) =
+        draft_store::ComposerDraftStore::load(&root);
+    assert!(
+        reloaded_after_switch.recoverable_home_draft().is_none(),
+        "mid-send switch must clear submitted __home__ draft even before sync_surface_mode"
+    );
+    assert!(
+        reloaded_after_switch.chat_draft_for("s-bg-3").is_none(),
+        "mid-send switch must clear stale background submitted_session_id draft"
+    );
+    assert_eq!(
+        reloaded_after_switch
+            .chat_draft_for("s-other-b")
+            .map(|d| d.text.as_str()),
+        Some("Session B draft"),
+        "mid-send switch must preserve active destination session draft"
+    );
+
+    // (e) `discard_submit_transaction` drops pending transaction without
+    // overwriting the destination session's live tray.
+    host.begin_submit_transaction(theme::InputContent::new("Pending"), None);
+    assert!(host.has_pending_transaction());
+    assert!(host.discard_submit_transaction().is_some());
+    assert!(!host.has_pending_transaction());
+    assert_eq!(host.attachment_tray().items().len(), 1);
+    assert_eq!(
+        host.attachment_tray().items()[0].attachment.display_name,
+        "session-b.png"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -15,7 +15,10 @@ use flowy_agent::TurnStatus;
 
 pub use banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
 pub use completion::{DeliverableMentionSeed, ThreadMentionSeed};
-pub use state::{ComposerEvent, ComposerSurfaceMode, ComposerViewState};
+pub use state::{
+    ComposerEvent, ComposerSurfaceMode, ComposerViewState,
+    SubmitCommitDisposition,
+};
 pub use view::ChatComposer;
 pub use view::SubmitComposer;
 
