@@ -42,8 +42,8 @@
 | `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | closed（after-r3 最终验收 PASS，见 [报告](assets/ac9-final-acceptance-r3-2026-12-04.md)） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 | `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
 | `ac12` | 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲 | task | — | open（`7279b539e` 连击 6 轮批量提示开关缺省 off；探针待跑） | [tickets/ac12-verify-math-prewrite-spin.md](tickets/ac12-verify-math-prewrite-spin.md) |
-| `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | task | — | closed（`518d417d8`：「计划」只在排期语境算命中 + 豁免源扩到基础声明；真机复测待跑） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
-| `ac14` | 课时产物面卫生：内部规则编号泄漏、「旧称」别名直出、约束类核算缺口与图意一致性 | research | — | open（(1) 已并回 `ad60bc7da` 缺省 off；(2) 施工中；(3)(4) 归 ac8） | [tickets/ac14-output-hygiene.md](tickets/ac14-output-hygiene.md) |
+| `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | task | — | closed（`518d417d8`：「计划」只在排期语境算命中 + 豁免源扩到基础声明；r4 真机复验达标——同目标结构首试即过、`gd.no_schedule` 0 拒绝） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
+| `ac14` | 课时产物面卫生：内部规则编号泄漏、「旧称」别名直出、约束类核算缺口与图意一致性 | research | — | open（(1) `ad60bc7da`、(2) `0a3bc334d` 均已并回，开关缺省 off；探针待跑；(3)(4) 归 ac8） | [tickets/ac14-output-hygiene.md](tickets/ac14-output-hygiene.md) |
 | `ac15` | 「计划视觉未交付」连续拒收 → 连续 2 次后自动降级计划视觉（只立票） | research | — | open（归 ac8 线探针） | [tickets/ac15-planned-visual-downgrade.md](tickets/ac15-planned-visual-downgrade.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
@@ -63,7 +63,7 @@
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 已生成，待内行复核 + Q32） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
+| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 两批 + 第二遍模型复核完成；Q34 适用域条款开关缺省 off，门槛勘误 `511fa4631`，探针待跑） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
 | `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac7` | open | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
 
 ---
@@ -130,6 +130,12 @@
   - **Q36 文案**：链接「已经学过一些？（可选）」+ 示例占位；不用「我的基础」。
   - **Q37 快捷项先探针 → 不做**：[探针报告](assets/ac10-chip-level-basis-probe-2026-12-03.md)——仅水平词声明把地板抬到 A1 与 A2 之间（门位标签块 14 = A1，A2 是 28），且模型把「本专业基础课」默认成「气体动力学基础也会了」，目标最需要的可压缩入门梯段既没教也没立门。省的是打字，赌的是模型猜领域 → 维持一句话输入（Q36）。
   - **Q38 = Q32**：内行课从通用软件开发选——数据库事务隔离级别与 MVCC（快照隔离 → 可串行化）。
+- **2026-12-04 午间施工收口与勘误**（主干 `feat/learn1202` 尖端 `511fa4631`，集成工作树 `work/allo-learn1202`）：
+  - **P3 评审修复并回**（`ec4638078` CR-01..05 / `42cdbe5e2` CR-06 / `5a199ac53` 补审）：整体 code-review 0 P0/P1/P2，6 条 P3 全部处置；`nomifun-learning` 1357/0、`nomifun-ai-agent` 1271/0（含 CR-03 错误轮不清零钉）。
+  - **主树分支被外部切走**：11:44:28 主树被切到 `main`（非本波操作），当时 r4 发布构建在跑。处置 = 主树不动，集成改在专用工作树；r4 二进制以「逐 crate 分支独有字面指纹」核验为 `195eedc7f` 的干净构建（五个有差异的 crate 全命中），读数可托付。
+  - [`ac13`](tickets/ac13-schedule-redline-domain-words.md) **r4 真机复验达标**：同目标结构首试即过（83.8s / 2 调用，`gd.no_schedule` 0 拒绝）；首批生长选点由通用概念罗列变为朝目标走的机理原语，「隔离级别设置」一节对声明起点偏低（Q43 待 `ac6-1` 开关臂读数一并裁）。
+  - [`ac14`](tickets/ac14-output-hygiene.md) (2) 别名改措辞已落地（`0a3bc334d`，并回 `195eedc7f`；CR-06 off 臂整段全等钉）。
+  - [`ac7`](tickets/ac7-complex-content-accuracy-and-edge-cases.md) **Q34 门槛勘误**（修于 `511fa4631`）：施工把「`difficulty ≥ 3`」接到了 teaches 档位（= 只限能教档），只读普查 MVCC 课程 0 / 15 命中、全快照 2 / 55——催生条款的五节样本一节都够不到；改读节点行 `difficulty` 列（MVCC 9 / 15，五节全中），回归钉「行难度而非 teaches 档位」。行难度是深度水位执法面、带批次先后成分——记入雾区。
 
 ### 下一步入口（新会话接手用）
 
@@ -168,5 +174,6 @@
 - 存量课在界面上补录基础声明的入口（`ac10` 只做接口补传，不做补录界面）。
 - 《边界层》课时为迁就「不教厚度的定量定义」自造「u 恰好回升到外部值 6.0」判据——闸门过宽与教学失真的因果链，作为 `ac7` 的输入。
 - `ac7` 样本集 2（KB 权威资料锚定对照）与「成立前提与失效边界」写作条款（Q34）——等样本集 1 结果。
+- **Q34 条款门槛的尺子**：节点行 `difficulty` 是教练生长批的深度水位执法面（首批缺省 2，带批次先后成分），不是纯主题深度——首批深水节点多落在 2 档、够不到「≥ 3」的门槛（SWBLI 样本 2/2/2/2/3 只覆盖一节）。更合适的触发面（声明在场？teaches 档位 ∪ 行难度？）等 Q34 探针读数与档位语义（`ac5-2`）再议。
 - 评审线 B（声明基线放行）：声明在场时评审更准（样本 = 1、负例未测），不立项，留观察。
 - ~~建课输入口加水平预设快捷项~~：2026-12-03 晚已探针否决（见 Q37），除非将来有「按领域定制预设词」的新证据，不再重开。

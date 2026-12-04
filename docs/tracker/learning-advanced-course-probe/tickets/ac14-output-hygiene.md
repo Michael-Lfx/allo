@@ -46,4 +46,7 @@ ac7 两批样本（SWBLI 五节、MVCC 五节）过闸发布的正文里出现�
 - `lesson_draft.rs`：`INTERNAL_MARKER_LITERALS`（「分项落点」「写作成色」「受众语域（R」）+ `INTERNAL_MARKER_RULE_TERMS`（`R`+1–2 位数字后 0–2 字内接 条款 / 规则 / 纪律 / 写作面 / 材料面 / 交付面 / 受众语域 / 分项）；正文与题面（prompt / options / explanation）两面扫；danger finding `internal_marker_leak`，摘录封顶 4 条。负对照钉死：`R2 = 0.99`、`R²`、`R2DBC`、「规则」单独不触发。
 - **未加入粘滞 allowlist**：该表的文档注释要求「有死磕证据的 kind 才进」，新门尚无真机复现 ≥5 次的证据，且 danger 阻止 finish 本就会驱动修复段——理由写在两处扫点与开关文档里。
 - 开关 `NOMI_LEARNING_INTERNAL_MARKER_GATE` 缺省 off。`nomifun-learning` 1332 → 1337/0。
-- (2) 旧称模板改措辞施工中（工作树 `allo-ac12`，分支 `feat/learn1202-ac7q34`，与 Q34 条款同批）。
+- (2) 旧称模板改措辞已落地（`0a3bc334d`，并回 `195eedc7f`）：概念面「本课现用名」行改为
+  「现用名 X（别处也叫 a / b）」，指令改为正文只用现用名、首次出现可括注「亦称」；挂开关
+  `NOMI_LEARNING_ALIAS_WORDING` 缺省 off。off 臂整段全等钉（CR-06，`42cdbe5e2`）。
+  与 Q34 适用域条款、(1) 泄漏门同批进探针（读数待跑，见 `ac7` 票）。
