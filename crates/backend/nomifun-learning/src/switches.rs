@@ -632,6 +632,36 @@ pub fn verify_spin_hint_enabled() -> bool {
     )
 }
 
+/// 提示词内部标记泄露门开关（ac14 item 1，`NOMI_LEARNING_INTERNAL_MARKER_
+/// GATE`）：**缺省 off**——ac7 样本《读写反依赖》s1 实证系统提示词写作
+/// 纪律编号「R16 分项落点」整句漏进学习者可见正文
+///（`docs/tracker/learning-advanced-course-probe/assets/ac7-sample-set1-
+/// mvcc-2026-12-04.md`），但本门是新内容闸（danger 挡发布面），按探针
+/// 先行纪律缺省关、显式开：未设 / off / 0 / false = 关（审计 findings
+/// 逐字节基线——零扫描零 finding）；其它取值（on/1/true/…）= 开（节正文、
+/// 整课文档与题面/选项/解析命中内部标记签名即发 danger
+/// `internal_marker_leak`）。缺省值待真机 A/B（泄露课时被拦下 + 正常课时
+/// 零误报——签名表刻意保守，见 `lesson_draft::INTERNAL_MARKER_LITERALS`）
+/// 达标才翻 on。**刻意不入生成环粘滞白名单**（ai-agent
+/// `GENERATE_STICKY_FINDING_KINDS`）：该白名单坚持循证收口，本门尚无真机
+/// 死磕实证——danger 挡 finish 闸已驱动修复环自修，待实测观察到「泄露在
+/// 别的进展中持续 ≥5 份 patch 报告」再增补。
+pub const INTERNAL_MARKER_GATE_SWITCH_ENV: &str = "NOMI_LEARNING_INTERNAL_MARKER_GATE";
+
+/// 内部标记泄露门开关判定（**缺省关**——取值注入面，纯函数，测试不触
+/// 进程 env）：未设 / off / 0 / false = 关；其它取值 = 开。
+pub fn internal_marker_gate_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 内部标记泄露门开关的进程读数（[`internal_marker_gate_enabled_value`]
+/// 同款语义）。
+pub fn internal_marker_gate_enabled() -> bool {
+    internal_marker_gate_enabled_value(
+        std::env::var(INTERNAL_MARKER_GATE_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,6 +1126,23 @@ mod tests {
         }
         for value in ["on", "1", "true", "yes", ""] {
             assert!(verify_spin_hint_enabled_value(Some(value)), "{value:?} = 开（自旋提示在位）");
+        }
+    }
+
+    /// 提示词内部标记泄露门开关（ac14 item 1）：**缺省 off**（发布面新内容
+    /// 闸——探针先行，缺省关、显式开）；显式非 off 取值 = 开。纯函数面测试
+    /// （不触进程 env）。
+    #[test]
+    fn internal_marker_gate_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !internal_marker_gate_enabled_value(None),
+            "未设 = 关（缺省 off——findings 逐字节基线）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!internal_marker_gate_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(internal_marker_gate_enabled_value(Some(value)), "{value:?} = 开（泄露门在位）");
         }
     }
 }

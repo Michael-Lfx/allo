@@ -33,7 +33,7 @@ const MAX_ACTIVITIES: usize = 10;
 // 根的引用零改动）。
 pub(crate) use crate::switches::{
     EST_BUDGET_SWITCH_ENV, TIER_PRIORITY_SWITCH_ENV, est_budget_enabled, est_budget_enabled_value,
-    tier_priority_enabled,
+    internal_marker_gate_enabled, tier_priority_enabled,
 };
 
 /// u07 节长预算锚映射：teaches 档位的**最高档** → 文字预算档（与提示词
@@ -1316,6 +1316,91 @@ impl LessonDraft {
     }
 }
 
+// ── ac14 item 1：提示词内部标记泄露门（NOMI_LEARNING_INTERNAL_MARKER_GATE）──
+//
+// 证据：ac7 样本《读写反依赖》s1 原文整句输出系统提示词写作纪律编号——
+// 「R16 分项落点：x 是同一数据项」（docs/tracker/learning-advanced-course-
+// probe/assets/ac7-sample-set1-mvcc-2026-12-04.md，「正文泄漏系统提示词
+// 编号」）。签名表单点单源、刻意保守（R2 = 决定系数/电子学里的合法正文词，
+// 不得误伤）：字面内部词 + 「R + 1-2 位数字 + 0-2 字符内接条款词」形态。
+
+/// 字面内部标记（不与数字绑定的独词——正文合法携带这些词的概率≈0）。
+const INTERNAL_MARKER_LITERALS: &[&str] = &["分项落点", "写作成色", "受众语域（R"];
+
+/// 条款词表（`R` + 1-2 位数字后 0-2 字符内接本表词即命中——「R16 分项」「R14
+/// 条款」「R12，写作面」「R11）受众语域」形态）。三位数（R100+）不匹配；
+/// 数字后随字母不匹配（`R2DBC` 不受伤）。
+const INTERNAL_MARKER_RULE_TERMS: &[&str] = &[
+    "条款", "规则", "纪律", "写作面", "材料面", "交付面", "受众语域", "分项",
+];
+
+/// 单条 finding 的摘录上限（防病态正文把 finding 撑爆；超额报总数）。
+const INTERNAL_MARKER_EXCERPT_CAP: usize = 4;
+
+/// ac14(1)：单段文本的内部标记命中（去重保序）。纯函数——开关不在这里读
+/// （调用方读），同段双臂可测。
+fn internal_marker_hits(text: &str) -> Vec<String> {
+    fn push_unique(hits: &mut Vec<String>, value: String) {
+        if !hits.contains(&value) {
+            hits.push(value);
+        }
+    }
+    let mut hits: Vec<String> = Vec::new();
+    for literal in INTERNAL_MARKER_LITERALS {
+        if text.contains(*literal) {
+            push_unique(&mut hits, (*literal).to_owned());
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for index in 0..chars.len() {
+        if chars[index] != 'R' {
+            continue;
+        }
+        let mut cursor = index + 1;
+        let mut digits = 0usize;
+        while cursor < chars.len() && chars[cursor].is_ascii_digit() && digits < 2 {
+            cursor += 1;
+            digits += 1;
+        }
+        // 恰 1-2 位数字：零数字跳过；第三位还是数字 = 别的编号体系，跳过。
+        if digits == 0 || (cursor < chars.len() && chars[cursor].is_ascii_digit()) {
+            continue;
+        }
+        for gap in 0..=2usize {
+            let start = cursor + gap;
+            for term in INTERNAL_MARKER_RULE_TERMS {
+                let term_chars: Vec<char> = term.chars().collect();
+                let end = start + term_chars.len();
+                if end <= chars.len()
+                    && chars[start..end]
+                        .iter()
+                        .copied()
+                        .eq(term_chars.iter().copied())
+                {
+                    let matched: String = chars[index..end].iter().collect();
+                    push_unique(&mut hits, matched);
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// ac14(1)：finding 摘录渲染（去重保序已由 [`internal_marker_hits`] 保证；
+/// 超 [`INTERNAL_MARKER_EXCERPT_CAP`] 只列前 N 个并报总数）。
+fn render_marker_excerpts(hits: &[String]) -> String {
+    let listed = hits.len().min(INTERNAL_MARKER_EXCERPT_CAP);
+    let mut text = hits[..listed]
+        .iter()
+        .map(|hit| format!("「{hit}」"))
+        .collect::<Vec<_>>()
+        .join("");
+    if hits.len() > listed {
+        text.push_str(&format!("（另有 {} 处不同标记）", hits.len() - listed));
+    }
+    text
+}
+
 /// The deterministic audit: the fallback pipeline's document + activity
 /// rules, inlined with position-aware messages, plus draft-specific
 /// warnings. DANGER findings block the finish gate.
@@ -1658,6 +1743,32 @@ fn audit_findings(
                 ));
             }
         }
+        // ac14(1) 内部标记泄露门（题面半边）：题面/选项/解析同扫并聚合一条
+        //（判底揭示面也不得携带提示词内部标签）。开关 on 臂 danger（挡
+        // finish 闸，修复轮按 findings 重写）；off 臂零扫描零 finding（
+        // findings 逐字节基线）。刻意不入生成环粘滞白名单（ai-agent
+        // GENERATE_STICKY_FINDING_KINDS）：白名单坚持循证收口，本门尚无真机
+        // 死磕实证——danger 挡 finish 闸已驱动修复环自修，待实测观察到
+        // 「泄露在其它进展中持续 ≥5 份 patch 报告」再增补。
+        if internal_marker_gate_enabled() {
+            let mut hits = internal_marker_hits(activity.prompt.trim());
+            for option in &activity.options {
+                hits.extend(internal_marker_hits(option.as_str()));
+            }
+            hits.extend(internal_marker_hits(activity.explanation.as_str()));
+            hits.sort();
+            hits.dedup();
+            if !hits.is_empty() {
+                findings.push(danger(
+                    "internal_marker_leak",
+                    format!(
+                        "{at}: 题面/选项/解析出现提示词内部标记{}——条款编号与规则标签\
+                         不得进入学习者可见正文，update_activity 重写该题题面与选项",
+                        render_marker_excerpts(&hits)
+                    ),
+                ));
+            }
+        }
         // pf5 注册表面：deprecated 题型（注册表 is_deprecated 派生）发
         // warning finding——存量兼容、不挡发布（「随重生成自然消失」）；
         // 修复轮看见即可，不强制动作。新生成契约已不再提供该题型。
@@ -1850,6 +1961,32 @@ fn audit_findings(
             }
             if !hits.is_empty() {
                 findings.push(warning(kind, format!("{label}：{}", hits.join("；"))));
+            }
+        }
+        // ── ac14(1) 内部标记泄露门（正文半边，ac7 样本实证「R16 分项落点」
+        // 整句入文，签名表见 INTERNAL_MARKER_LITERALS）：节正文与整课文档
+        // 逐段扫，命中即发 **danger**（发布面不得携带提示词内部标记；节正
+        // 文 finding 带 section_key 寻址，文档 finding 归整课）。off 臂零
+        // 扫描零 finding（findings 逐字节基线）。
+        if internal_marker_gate_enabled() {
+            for (key, body) in &bodies {
+                let hits = internal_marker_hits(body);
+                if hits.is_empty() {
+                    continue;
+                }
+                let core = format!(
+                    "出现提示词内部标记{}——条款编号与规则标签不得进入学习者可见正文",
+                    render_marker_excerpts(&hits)
+                );
+                if key == "document" {
+                    findings.push(danger("internal_marker_leak", format!("正文{core}")));
+                } else {
+                    findings.push(section_danger(
+                        key,
+                        "internal_marker_leak",
+                        format!("节 {key} 正文{core}"),
+                    ));
+                }
             }
         }
     }
@@ -2442,6 +2579,171 @@ mod tests {
                 .any(|f| f.kind == "scope_boundary_hit"),
             "传统路径零扫描"
         );
+    }
+
+    // ── ac14 item 1：提示词内部标记泄露门（NOMI_LEARNING_INTERNAL_MARKER_GATE）──
+    //
+    // 票面证据：ac7 样本《读写反依赖》s1 原文整句输出系统提示词写作纪律
+    // 编号「R16 分项落点：x 是同一数据项」
+    //（docs/tracker/learning-advanced-course-probe/assets/ac7-sample-set1-
+    // mvcc-2026-12-04.md，「正文泄漏系统提示词编号」）。签名表刻意保守
+    // （R2 = 决定系数/电子学里的合法正文词，不受伤）。
+
+    /// ac14 内部标记门 env 窗口（`switch_env_guard` 便捷形）。
+    fn internal_marker_env_guard(value: &'static str) -> impl Drop {
+        crate::switches::switch_env_guard(crate::INTERNAL_MARKER_GATE_SWITCH_ENV, Some(value))
+    }
+
+    /// ac7 实证泄露形态的逐字正文（整课文档路径）。
+    fn marker_leaked_document() -> String {
+        let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(10);
+        format!(
+            "## 描述\n{body}R16 分项落点：x 是同一数据项（两处必须同一个）。\n## 例子\n{body}\n## 验证\n{body}\n"
+        )
+    }
+
+    /// off 臂（缺省关）：正文携带「R16 分项落点」也不产生任何
+    /// `internal_marker_leak` finding——findings 相对今日逐字节基线（本门
+    /// off 臂零扫描零 finding 是机械保证）。
+    #[test]
+    #[serial_test::serial]
+    fn internal_marker_leak_off_arm_yields_no_finding() {
+        let _gate = internal_marker_env_guard("off");
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![LessonOp::SetDocument {
+            document: marker_leaked_document(),
+        }]);
+        assert!(
+            !draft
+                .findings
+                .iter()
+                .any(|f| f.kind == "internal_marker_leak"),
+            "off 臂零泄露 finding（逐字节基线）: {:?}",
+            draft.findings
+        );
+    }
+
+    /// on 臂：泄露正文发 **danger** `internal_marker_leak`，message 带命中
+    /// 摘录与修复指引（条款编号与规则标签不得进入学习者可见正文）。
+    #[test]
+    #[serial_test::serial]
+    fn internal_marker_leak_fires_as_danger_with_excerpt_when_enabled() {
+        let _gate = internal_marker_env_guard("on");
+        let mut draft = LessonDraft::new(context());
+        draft.apply_ops(vec![LessonOp::SetDocument {
+            document: marker_leaked_document(),
+        }]);
+        let hits: Vec<&LessonFinding> = draft
+            .findings
+            .iter()
+            .filter(|f| f.kind == "internal_marker_leak")
+            .collect();
+        assert_eq!(hits.len(), 1, "泄露正文恰一条 finding: {:?}", hits);
+        assert_eq!(hits[0].severity, SEV_DANGER, "泄露门挡 finish 闸");
+        assert!(
+            hits[0].message.contains("R16 分项"),
+            "finding 带命中摘录: {}",
+            hits[0].message
+        );
+        assert!(
+            hits[0].message.contains("条款编号与规则标签不得进入学习者可见正文"),
+            "finding 带修复指引: {}",
+            hits[0].message
+        );
+    }
+
+    /// on 臂分节面 + 题面半边：节正文命中带 `section_key` 寻址；题面/选项/
+    /// 解析同扫并聚合成一条 finding（位置可寻址）。
+    #[test]
+    #[serial_test::serial]
+    fn internal_marker_leak_scans_section_bodies_and_activity_fields_when_enabled() {
+        let _gate = internal_marker_env_guard("on");
+        let mut draft = LessonDraft::new(context());
+        let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(12);
+        let leaked_section_body = format!(
+            "## 概念：期权的定义\n\n| 头寸 | 权利 |\n| --- | --- |\n| 买方 | 有 |\n\n{body}\nR14 条款：先实算再写入正文。\n"
+        );
+        let report = draft.apply_ops(vec![
+            LessonOp::SetSectionManifest {
+                sections: serde_json::from_value(serde_json::json!([
+                    { "section_key": "s1", "kind": "concept", "title": "概念：期权的定义", "points": "权利义务不对称", "visual": "表格" },
+                    { "section_key": "s2", "kind": "practice", "title": "练习：期权判断", "points": "判断题自测", "visual": "无" }
+                ]))
+                .expect("manifest sections"),
+                capacity_note: None,
+            },
+            LessonOp::SetSectionBody {
+                section_key: "s1".into(),
+                body: leaked_section_body,
+            },
+            LessonOp::AddActivity {
+                activity: activity_json(
+                    "single_choice",
+                    serde_json::json!({
+                        "prompt": "以下哪一项是 R16 分项落点 的要求？",
+                        "options": ["符号逐项说明指代对象", "随机撒点", "只写结论"],
+                        "answer": "符号逐项说明指代对象",
+                        "explanation": "写作成色条款要求逐项落点。",
+                        "evidence": "概念节逐项说明了每个符号指代什么对象。"
+                    }),
+                ),
+            },
+        ]);
+        assert!(
+            report.rejected.is_empty(),
+            "fixture ops must land, rejected: {:?}",
+            report.rejected
+        );
+        let hits: Vec<&LessonFinding> = draft
+            .findings
+            .iter()
+            .filter(|f| f.kind == "internal_marker_leak")
+            .collect();
+        assert_eq!(hits.len(), 2, "节正文一条 + 题面一条: {:?}", hits);
+        let section_hit = hits
+            .iter()
+            .find(|f| f.section_key.as_deref() == Some("s1"))
+            .expect("节正文 finding 带 section_key 寻址");
+        assert_eq!(section_hit.severity, SEV_DANGER);
+        assert!(section_hit.message.contains("R14 条款"), "{}", section_hit.message);
+        let activity_hit = hits
+            .iter()
+            .find(|f| f.section_key.is_none())
+            .expect("题面 finding");
+        assert!(
+            activity_hit.message.contains("activity at position 0"),
+            "题面 finding 位置可寻址: {}",
+            activity_hit.message
+        );
+        assert!(activity_hit.message.contains("R16 分项"), "{}", activity_hit.message);
+        assert!(activity_hit.message.contains("写作成色"), "解析也入扫: {}", activity_hit.message);
+    }
+
+    /// on 臂负样本（保守签名集的反向钉）：`R2 = 0.99`（决定系数）、`R²`、
+    /// `R2DBC`（无空格纯字母）、单独「规则」——都不得开火。
+    #[test]
+    #[serial_test::serial]
+    fn internal_marker_leak_negative_controls_stay_silent() {
+        let _gate = internal_marker_env_guard("on");
+        let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(10);
+        for marker in ["R2 = 0.99", "R²", "R2DBC", "该回归的 R2 很高", "这条规则很基础"] {
+            let mut draft = LessonDraft::new(context());
+            draft.apply_ops(vec![LessonOp::SetDocument {
+                document: format!("## 描述\n{body}样本内容：{marker}。\n## 例子\n{body}\n## 验证\n{body}\n"),
+            }]);
+            assert!(
+                !draft
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == "internal_marker_leak"),
+                "负样本「{marker}」不得开火: {:?}",
+                draft
+                    .findings
+                    .iter()
+                    .filter(|f| f.kind == "internal_marker_leak")
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     /// sq2（R-b/R-c）题面 scope 越界机械门：题干/选项命中 scope 排除概念
