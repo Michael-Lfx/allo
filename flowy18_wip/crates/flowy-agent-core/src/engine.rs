@@ -3564,7 +3564,7 @@ impl AgentEmitter for EngineEmitter {
                 AgentEvent::MessageUpdate {
                     assistant_message_event,
                     ..
-                } => match assistant_message_event {
+                } => match *assistant_message_event {
                     AssistantMessageEvent::Start { .. } => {
                         let mut tracker = stream_tracker
                             .lock()

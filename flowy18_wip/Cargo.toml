@@ -66,9 +66,9 @@ flowy-agent = { path = "crates/flowy-agent" }
 flowy-agent-core = { path = "crates/flowy-agent-core" }
 flowy-automation = { path = "crates/flowy-automation" }
 uuid = { version = "1.29.2", features = ["v7"] }
-rpi-agent = { git = "https://github.com/bigfish1913/pi-rust", rev = "300c1f3b560b653b812a8877956dc1a1776629b7" }
-rpi-ai = { git = "https://github.com/bigfish1913/pi-rust", rev = "300c1f3b560b653b812a8877956dc1a1776629b7", default-features = false, features = ["providers"] }
-rpi-tools = { git = "https://github.com/bigfish1913/pi-rust", rev = "300c1f3b560b653b812a8877956dc1a1776629b7" }
+rpi-agent = { version = "0.36.1" }
+rpi-ai = { version = "0.36.1", default-features = false, features = ["providers"] }
+rpi-tools = { version = "0.36.1" }
 flowy-i18n = { path = "crates/flowy-i18n" }
 flowy-ui = { path = "crates/flowy-ui" }
 flowy-shell = { path = "crates/flowy-shell" }

@@ -544,6 +544,7 @@ pub async fn run_turn(
         pending_message_count: None,
         before_tool_call,
         after_tool_call: Some(unknown_tool_hint_hook()),
+        provider_hooks: None,
         tool_execution: rpi_agent::ToolExecutionMode::Sequential,
         thinking_level: rpi_ai::types::ThinkingLevel::Off,
         api_key: None,

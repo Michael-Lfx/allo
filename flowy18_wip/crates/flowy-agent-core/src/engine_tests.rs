@@ -1021,11 +1021,11 @@ async fn cancelled_stream_cannot_publish_into_a_replacement_run() {
     let late = emitter.emit(AgentEvent::MessageUpdate {
         message_id: None,
         message: Arc::clone(&message),
-        assistant_message_event: AssistantMessageEvent::TextDelta {
+        assistant_message_event: Box::new(AssistantMessageEvent::TextDelta {
             content_index: 0,
             delta: "stale".into(),
             partial: message,
-        },
+        }),
     });
     engine.cancel("s1").unwrap();
     assert!(engine.is_cancelling("s1"));
