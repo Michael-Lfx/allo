@@ -222,7 +222,9 @@ impl StudioPanel {
                         .p(self.theme.space(12.))
                         .text_xs()
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("drawer.work_no_steps")))
+                        .child(crate::selectable::label(
+                            self.t("drawer.work_no_steps"),
+                        ))
                         .into_any_element()
                 }
             }
@@ -265,7 +267,9 @@ impl StudioPanel {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(self.t("chat.bg_tasks_this_chat"))),
+                                    .child(crate::selectable::label(
+                                        self.t("chat.bg_tasks_this_chat"),
+                                    )),
                             );
                         for (ix, work) in child_works.iter().enumerate() {
                             works_card =
@@ -285,7 +289,9 @@ impl StudioPanel {
                         .p(self.theme.space(12.))
                         .text_xs()
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("drawer.work_no_steps")))
+                        .child(crate::selectable::label(
+                            self.t("drawer.work_no_steps"),
+                        ))
                         .into_any_element()
                 }
             }
@@ -825,7 +831,9 @@ impl StudioPanel {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(crate::selectable::label(self.t("drawer.reason_title"))),
+                    .child(crate::selectable::label(
+                        self.t("drawer.reason_title"),
+                    )),
             )
             .when(!reason_text.is_empty(), |card| {
                 card.child(
@@ -1198,7 +1206,9 @@ impl StudioPanel {
                         .text_xs()
                         .text_color(self.theme.muted())
                         .text_center()
-                        .child(crate::selectable::label(self.t("deliverables.empty"))),
+                        .child(crate::selectable::label(
+                            self.t("deliverables.empty"),
+                        )),
                 )
                 .into_any_element();
         }
@@ -1267,7 +1277,9 @@ impl StudioPanel {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.danger())
-                            .child(crate::selectable::label(self.t("drawer.section_needs_fix"))),
+                            .child(crate::selectable::label(
+                                self.t("drawer.section_needs_fix"),
+                            )),
                     ),
             )
             .child(
@@ -1275,7 +1287,9 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(crate::selectable::label(self.t("drawer.needs_fix_hint"))),
+                    .child(crate::selectable::label(
+                        self.t("drawer.needs_fix_hint"),
+                    )),
             );
 
         for (index, item) in failures.iter().enumerate() {
@@ -1312,7 +1326,9 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(crate::selectable::label(item.summary.clone())),
+                            .child(crate::selectable::label(
+                                item.summary.clone(),
+                            )),
                     )
                     .child(
                         div()
@@ -1425,7 +1441,9 @@ impl StudioPanel {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("drawer.section_workspace"))),
+                            .child(crate::selectable::label(
+                                self.t("drawer.section_workspace"),
+                            )),
                     )
                     .when(show_scope_toggle, |row| {
                         row.child(
@@ -1611,7 +1629,9 @@ impl StudioPanel {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(crate::selectable::label(meta_line)),
+                                        .child(crate::selectable::label(
+                                            meta_line,
+                                        )),
                                 ),
                         ),
                 )
@@ -1659,7 +1679,9 @@ impl StudioPanel {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("drawer.section_published"))),
+                    .child(crate::selectable::label(
+                        self.t("drawer.section_published"),
+                    )),
             );
 
         for (index, item) in items.iter().enumerate() {
@@ -1746,7 +1768,9 @@ impl StudioPanel {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(crate::selectable::label(item.title.clone())),
+                                .child(crate::selectable::label(
+                                    item.title.clone(),
+                                )),
                         )
                         .when(!meta.is_empty(), |col| {
                             col.child(

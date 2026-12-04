@@ -385,13 +385,17 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("board.topo_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.topo_title"),
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(self.t("board.topo_click_hint"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.topo_click_hint"),
+                                    )),
                             ),
                     )
                     .child(seg),
@@ -551,7 +555,9 @@ impl StudioPanel {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("board.lead_assistant_name"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.lead_assistant_name"),
+                                    )),
                             )
                             .child(
                                 div()
@@ -837,116 +843,111 @@ impl StudioPanel {
                 }),
             );
 
-            let direct_body =
-                theme::interactive(
-                    "topo-node-router-direct",
-                    self.t("board.router_direct_title"),
-                    &self.theme,
-                )
-                .flex_1()
-                .min_w_0()
-                .p(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(self.render_persona_avatar(
-                            AgentPersonaRole::Lead,
-                            group.router_activity.action,
-                            34.0,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .font_weight(
-                                                    FontWeight::SEMIBOLD,
-                                                )
-                                                .text_color(self.theme.ink())
-                                                .child(crate::selectable::label(self.t(
+            let direct_body = theme::interactive(
+                "topo-node-router-direct",
+                self.t("board.router_direct_title"),
+                &self.theme,
+            )
+            .flex_1()
+            .min_w_0()
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(self.render_persona_avatar(
+                        AgentPersonaRole::Lead,
+                        group.router_activity.action,
+                        34.0,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(self.theme.ink())
+                                            .child(crate::selectable::label(
+                                                self.t(
                                                     "board.lead_assistant_name",
-                                                ))),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded(
-                                                    self.theme.radius_pill(),
-                                                )
-                                                .bg(router_state
-                                                    .soft_bg(self.theme))
-                                                .text_size(px(10.))
-                                                .font_weight(
-                                                    FontWeight::SEMIBOLD,
-                                                )
-                                                .text_color(
-                                                    router_state
-                                                        .pill_fg(self.theme),
-                                                )
-                                                .child(crate::selectable::label(
-                                                    self.t(
-                                                        router_state.label_key(),
-                                                    ),
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(self.t("board.router_no_works"))),
-                                ),
-                        ),
-                )
-                .child(
-                    self.render_stage_stepper(
-                        group.router_activity.stages,
-                        false,
+                                                ),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(self.theme.radius_pill())
+                                            .bg(router_state
+                                                .soft_bg(self.theme))
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(
+                                                router_state
+                                                    .pill_fg(self.theme),
+                                            )
+                                            .child(
+                                                crate::selectable::label(
+                                                    self.t(router_state
+                                                        .label_key()),
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(self.theme.muted())
+                                    .child(crate::selectable::label(
+                                        self.t("board.router_no_works"),
+                                    )),
+                            ),
                     ),
-                )
-                .child(
-                    div()
-                        .id("board-router-speech")
-                        .debug_selector(|| "board-router-speech".to_owned())
-                        .role(Role::Status)
-                        .aria_label(router_speech.clone())
-                        .w_full()
-                        .px(px(8.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(self.theme.hairline())
-                        .bg(self.theme.canvas())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(self.theme.ink())
-                        .child(router_speech)
-                        .test_support(),
-                )
-                .child(self.render_node_context_bar(router_pct, router_free))
-                .on_click(cx.listener(|panel, _, _, cx| {
-                    panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
-                    cx.notify();
-                }));
+            )
+            .child(
+                self.render_stage_stepper(group.router_activity.stages, false),
+            )
+            .child(
+                div()
+                    .id("board-router-speech")
+                    .debug_selector(|| "board-router-speech".to_owned())
+                    .role(Role::Status)
+                    .aria_label(router_speech.clone())
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(self.theme.hairline())
+                    .bg(self.theme.canvas())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(self.theme.ink())
+                    .child(router_speech)
+                    .test_support(),
+            )
+            .child(self.render_node_context_bar(router_pct, router_free))
+            .on_click(cx.listener(|panel, _, _, cx| {
+                panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
+                cx.notify();
+            }));
 
             let direct_card = div()
                 .w_full()
@@ -1087,14 +1088,18 @@ impl StudioPanel {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(self.theme.ink())
-                                .child(crate::selectable::label(self.t("board.lead_assistant_name"))),
+                                .child(crate::selectable::label(
+                                    self.t("board.lead_assistant_name"),
+                                )),
                         )
                         .child(
                             div()
                                 .text_size(px(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(router_state.pill_fg(self.theme))
-                                .child(crate::selectable::label(self.t(router_state.label_key()))),
+                                .child(crate::selectable::label(
+                                    self.t(router_state.label_key()),
+                                )),
                         ),
                 ),
         )
@@ -1326,7 +1331,9 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(st.pill_fg(self.theme))
-                            .child(crate::selectable::label(self.t(st.label_key()))),
+                            .child(crate::selectable::label(
+                                self.t(st.label_key()),
+                            )),
                     ),
             )
             .child(
@@ -1382,13 +1389,15 @@ impl StudioPanel {
                                         .flex_none()
                                         .text_size(px(10.))
                                         .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(self.tf(
-                                            "board.model_calls_total",
-                                            &[(
-                                                "count",
-                                                &tool_calls.to_string(),
-                                            )],
-                                        ))),
+                                        .child(crate::selectable::label(
+                                            self.tf(
+                                                "board.model_calls_total",
+                                                &[(
+                                                    "count",
+                                                    &tool_calls.to_string(),
+                                                )],
+                                            ),
+                                        )),
                                 )
                             })
                             .when(deliv_n > 0, |meta| {
@@ -1397,10 +1406,15 @@ impl StudioPanel {
                                         .flex_none()
                                         .text_size(px(10.))
                                         .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(self.tf(
-                                            "board.deliverable_count_unit",
-                                            &[("count", &deliv_n.to_string())],
-                                        ))),
+                                        .child(crate::selectable::label(
+                                            self.tf(
+                                                "board.deliverable_count_unit",
+                                                &[(
+                                                    "count",
+                                                    &deliv_n.to_string(),
+                                                )],
+                                            ),
+                                        )),
                                 )
                             })
                             .when(!work_rel.is_empty(), |meta| {
@@ -1446,7 +1460,9 @@ impl StudioPanel {
                                     .text_right()
                                     .text_size(px(9.5))
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(format!("{pct}%"))),
+                                    .child(crate::selectable::label(format!(
+                                        "{pct}%"
+                                    ))),
                             ),
                     ),
             )
@@ -1509,7 +1525,9 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.danger())
-                            .child(crate::selectable::label(self.t("board.topo_interrupted"))),
+                            .child(crate::selectable::label(
+                                self.t("board.topo_interrupted"),
+                            )),
                     )
                     .child(
                         div()
@@ -1778,11 +1796,9 @@ impl StudioPanel {
                         self.t("board.state_done"),
                     )),
             )
-            .child(
-                div()
-                    .text_color(self.theme.viz_teal_ink())
-                    .child(crate::selectable::label(self.t("board.topo_legend_note"))),
-            );
+            .child(div().text_color(self.theme.viz_teal_ink()).child(
+                crate::selectable::label(self.t("board.topo_legend_note")),
+            ));
 
         div()
             .w_full()
@@ -1809,18 +1825,20 @@ impl StudioPanel {
                     .items_center()
                     .justify_between()
                     .text_size(px(9.5))
-                    .child(
-                        div()
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("board.ctx_short_label"))),
-                    )
-                    .child(div().text_color(self.theme.ink()).child(crate::selectable::label(self.tf(
-                        "board.ctx_pct_and_free",
-                        &[
-                            ("used", &pct.to_string()),
-                            ("free", &free_pct.to_string()),
-                        ],
-                    )))),
+                    .child(div().text_color(self.theme.muted()).child(
+                        crate::selectable::label(
+                            self.t("board.ctx_short_label"),
+                        ),
+                    ))
+                    .child(div().text_color(self.theme.ink()).child(
+                        crate::selectable::label(self.tf(
+                            "board.ctx_pct_and_free",
+                            &[
+                                ("used", &pct.to_string()),
+                                ("free", &free_pct.to_string()),
+                            ],
+                        )),
+                    )),
             )
             .child(
                 div()
@@ -1887,12 +1905,9 @@ impl StudioPanel {
             .gap(px(10.))
             .text_size(px(10.5))
             .text_color(self.theme.muted())
-            .child(
-                div()
-                    .w(px(140.))
-                    .flex_none()
-                    .child(crate::selectable::label(self.t("board.gantt_lane_header"))),
-            )
+            .child(div().w(px(140.)).flex_none().child(
+                crate::selectable::label(self.t("board.gantt_lane_header")),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -2692,14 +2707,18 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.ctx_compare_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.ctx_compare_title"),
+                            )),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("board.ctx_compare_hint"))),
+                            .child(crate::selectable::label(
+                                self.t("board.ctx_compare_hint"),
+                            )),
                     ),
             )
             .child(rows)
@@ -2773,7 +2792,9 @@ impl StudioPanel {
                         div()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("board.session_exec_mix"))),
+                            .child(crate::selectable::label(
+                                self.t("board.session_exec_mix"),
+                            )),
                     )
                     .child(
                         div()
@@ -2784,7 +2805,9 @@ impl StudioPanel {
                             .text_size(px(10.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(router_state.pill_fg(self.theme))
-                            .child(crate::selectable::label(self.t(router_state.label_key()))),
+                            .child(crate::selectable::label(
+                                self.t(router_state.label_key()),
+                            )),
                     ),
             )
             .child(
@@ -2906,7 +2929,9 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.session_overview_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.session_overview_title"),
+                            )),
                     )
                     .when(!rel_time.is_empty(), |row| {
                         row.child(
@@ -3261,7 +3286,9 @@ impl StudioPanel {
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(self.theme.ink())
-                                        .child(crate::selectable::label(format!("T#{}", t_i + 1))),
+                                        .child(crate::selectable::label(
+                                            format!("T#{}", t_i + 1),
+                                        )),
                                 ),
                         )
                         .child(
@@ -3434,12 +3461,16 @@ impl StudioPanel {
                     .justify_between()
                     .gap(px(4.))
                     .text_size(px(11.))
+                    .child(div().text_color(self.theme.muted()).child(
+                        crate::selectable::label(
+                            self.t("board.session_credits_title"),
+                        ),
+                    ))
                     .child(
                         div()
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("board.session_credits_title"))),
-                    )
-                    .child(div().text_color(self.theme.muted()).child(crate::selectable::label(tag))),
+                            .child(crate::selectable::label(tag)),
+                    ),
             )
             .child(
                 div()

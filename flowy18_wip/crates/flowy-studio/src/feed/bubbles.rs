@@ -281,7 +281,9 @@ impl ChatFeed {
                     .truncate()
                     .text_xs()
                     .text_color(self.theme.muted().opacity(0.8))
-                    .child(crate::selectable::label(format!("\u{00b7} {glimpse}"))),
+                    .child(crate::selectable::label(format!(
+                        "\u{00b7} {glimpse}"
+                    ))),
             )
         })
         .child(div().flex_none().text_color(self.theme.muted()).child(

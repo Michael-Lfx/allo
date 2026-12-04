@@ -208,7 +208,9 @@ impl StudioPanel {
                     .font(theme::ui_font())
                     .text_size(self.theme.helper_size())
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("composer.skill_empty"))),
+                    .child(crate::selectable::label(
+                        self.t("composer.skill_empty"),
+                    )),
             );
         }
 
@@ -289,7 +291,9 @@ impl StudioPanel {
                                 .policy(policy)
                                 .controller(icon_ctrl),
                             )
-                            .child(crate::selectable::label(self.t("composer.add_connectors_heading"))),
+                            .child(crate::selectable::label(
+                                self.t("composer.add_connectors_heading"),
+                            )),
                     )
                     .child(
                         div()
@@ -300,7 +304,9 @@ impl StudioPanel {
                             .font(theme::ui_font())
                             .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("composer.add_connectors_soon"))),
+                            .child(crate::selectable::label(
+                                self.t("composer.add_connectors_soon"),
+                            )),
                     ),
             )
     }

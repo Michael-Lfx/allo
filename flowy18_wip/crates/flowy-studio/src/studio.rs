@@ -471,7 +471,9 @@ impl crate::panel::StudioPanel {
                             .text_size(self.theme.section_title_size())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .whitespace_normal()
-                            .child(crate::selectable::label(self.t("model.title"))),
+                            .child(crate::selectable::label(
+                                self.t("model.title"),
+                            )),
                     ),
             )
             .child(
@@ -606,7 +608,9 @@ impl crate::panel::StudioPanel {
                             .font(theme::ui_font())
                             .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("model.pro"))),
+                            .child(crate::selectable::label(
+                                self.t("model.pro"),
+                            )),
                     )
                 });
             let title_row = div()

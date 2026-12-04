@@ -706,7 +706,9 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("board.ctx_report_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.ctx_report_title"),
+                                    )),
                             )
                             .child(
                                 div()
@@ -738,7 +740,9 @@ impl StudioPanel {
                                             .text_size(px(11.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
-                                            .child(crate::selectable::label(badge_text)),
+                                            .child(crate::selectable::label(
+                                                badge_text,
+                                            )),
                                     ),
                             ),
                     )

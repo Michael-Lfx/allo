@@ -530,7 +530,9 @@ impl StudioPanel {
                         .font(theme::ui_font())
                         .text_size(self.theme.helper_size())
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("chat.status_running"))),
+                        .child(crate::selectable::label(
+                            self.t("chat.status_running"),
+                        )),
                 );
             } else {
                 for step in turn.steps {

@@ -408,7 +408,9 @@ impl ChatFeed {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.status_verified())
-                            .child(crate::selectable::label(self.t("verify.card.passed"))),
+                            .child(crate::selectable::label(
+                                self.t("verify.card.passed"),
+                            )),
                     )
                     .into_any_element()
             } else {
@@ -607,7 +609,9 @@ impl ChatFeed {
                                     .text_color(self.theme.muted())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(crate::selectable::label(display_path(artifact_path))),
+                                    .child(crate::selectable::label(
+                                        display_path(artifact_path),
+                                    )),
                             )
                             .when(!short_hash.is_empty(), |row| {
                                 row.child(
@@ -619,10 +623,12 @@ impl ChatFeed {
                                         .bg(self.theme.soft())
                                         .text_xs()
                                         .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(self.tf(
-                                            "verify.card.hash",
-                                            &[("hash", &short_hash)],
-                                        ))),
+                                        .child(crate::selectable::label(
+                                            self.tf(
+                                                "verify.card.hash",
+                                                &[("hash", &short_hash)],
+                                            ),
+                                        )),
                                 )
                             }),
                     );
@@ -654,7 +660,9 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.muted())
                         .whitespace_normal()
-                        .child(crate::selectable::label(self.t("verify.visual_disclaimer"))),
+                        .child(crate::selectable::label(
+                            self.t("verify.visual_disclaimer"),
+                        )),
                 );
                 let details_wrap = div()
                     .w_full()

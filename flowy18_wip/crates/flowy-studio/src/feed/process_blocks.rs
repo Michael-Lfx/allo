@@ -347,7 +347,9 @@ impl ChatFeed {
                         .text_xs()
                         .text_color(self.theme.muted())
                         .whitespace_normal()
-                        .child(crate::selectable::label(format!("{heading}: {detail_target}"))),
+                        .child(crate::selectable::label(format!(
+                            "{heading}: {detail_target}"
+                        ))),
                 );
             row = row.child(self.reveal_collapsible(
                 ("tool-reveal", row_id),
