@@ -38,6 +38,9 @@ pub use switches::{
     coach_findings_input_enabled,
     coach_findings_input_enabled_value, COACH_FINDINGS_INPUT_SWITCH_ENV,
     no_reference_swap_enabled, no_reference_swap_enabled_value, NO_REFERENCE_SWAP_SWITCH_ENV,
+    review_candidate_nouns_enabled, review_candidate_nouns_enabled_value,
+    REVIEW_CANDIDATE_NOUNS_SWITCH_ENV, review_fragment_compact_enabled,
+    review_fragment_compact_enabled_value, REVIEW_FRAGMENT_COMPACT_SWITCH_ENV,
 };
 
 pub use completer::{CallUsage, LearningCompleter, LlmUsageDelta, LlmUsageMeter};

@@ -26,3 +26,18 @@ goal-decomposition（知识结构）调用的原始模型输出（`response` 字
 约束：这些夹具归 ac13 所有，用于回放证明——修前四份产物过 `validate_structure`
 必带 `gd.no_schedule`，修后（「计划」收窄为排期语境命中）零 `gd.no_schedule`。
 不要改动其它票拥有的 `ac6-replay-*.json` 夹具。
+# ac6-2 Review Mechanical-Layer Replay Fixtures
+
+Zero-LLM replay fixtures exported verbatim from the 2026-12-03 live probe archives (`ac4` / `ac6`) to pin `derive_naming_list` / `grounding_runs` and `provenance_candidates_block` against real advanced-course (SWBLI) review inputs.
+
+| Fixture | Arm | Date | Archive Source | Archived Rows | Observed Review Death(s) |
+| --- | --- | --- | --- | ---: | --- |
+| `ac6-replay-baseline.json` | Zero-basis baseline | 2026-12-03 | `%LOCALAPPDATA%/Temp/ac-live-probe/ac4-probe/baseline/growth-calls.json` | 130 | Call 5 registry death (`声速定义` / `温度` vs symbol `T`); Call 6 fragment death (`流动压算出`) → `degraded pass` |
+| `ac6-replay-a2.json` | A2 (engineering undergrad) | 2026-12-03 | `%LOCALAPPDATA%/Temp/ac-live-probe/ac4-probe/growth-A2/snap/observation/learning-live/2026-12-03/calls.jsonl` | 84 | Call 1 fragment death (`辨认纹影图中`) → recovered on retry |
+| `ac6-replay-a3.json` | A3 (aerodynamics grad) | 2026-12-03 | `%LOCALAPPDATA%/Temp/ac-live-probe/ac4-probe/growth-A3/snap/observation/learning-live/2026-12-03/calls.jsonl` | 136 | Call 1 registry death (`控制目标分类` / `边界层干扰` vs definition `干扰控制诉求`) → recovered on retry |
+
+## Reproduction Notes
+
+- Each fixture holds the coach draft `batch`, `course_title`, `context_words` (`u04`), `registry_names` (active concept registry names + aliases at review time), `archived_merged_terms` (plus `archived_rendered_rows` with source tags for A2/A3), and verbatim death forensics.
+- For `baseline`, `registry_names` includes the 8 rows deprecated later that day at `updated_at = 1796294637000` (notably `参数`), matching the live DB state during the morning baseline run so `derive_naming_list` reproduces all 130 archived terms in exact order.
+- Loaded at compile time via `include_str!` in `fragment_verdict.rs` tests; no runtime filesystem dependency.

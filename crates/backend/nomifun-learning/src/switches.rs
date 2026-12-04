@@ -535,6 +535,52 @@ pub fn no_reference_swap_enabled() -> bool {
     )
 }
 
+/// 评审碎片切词压缩开关（ac6-2，`NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT`）：
+/// **缺省 off**——点名清单是模型可见输入，真机配对 A/B（off vs on，同冻结
+/// 二进制）验收前默认关闭。取值语义（同 `LESSON_HISTORY_COMPACT` 缺省关）：
+/// - 未设 / off / 0 / false = 关（现行 `grounding_runs` + `normalize_run`
+///   逐字节一致，基线对照臂）；
+/// - 其它取值（on / 1 / true / …）= 开（提取侧切词掩码补充领域无关的
+///   元语言/教学框架粘连词、修正 `LEAD` 剥「来」伤「来流」、剥除 ≥3 字片段
+///   尾随方位助词「中/内/上/下」与声明面范围动词前缀「教/做/判」，消灭
+///   「流动压算出」「辨认纹影图中」等跨词脏片并压缩碎片数，零真术语丢失）。
+pub const REVIEW_FRAGMENT_COMPACT_SWITCH_ENV: &str = "NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT";
+
+/// 评审碎片切词压缩开关判定（**缺省关**；取值注入面，纯函数——测试不触进程 env）。
+pub fn review_fragment_compact_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 评审碎片切词压缩开关的进程读数（[`review_fragment_compact_enabled_value`] 同款语义）。
+pub fn review_fragment_compact_enabled() -> bool {
+    review_fragment_compact_enabled_value(
+        std::env::var(REVIEW_FRAGMENT_COMPACT_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
+/// 挂号表候选名词细粒度抽取开关（ac6-2，`NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS`）：
+/// **缺省 off**——评审 user 的【挂号表候选词】块是模型可见输入，真机配对 A/B
+/// 验收前默认关闭。取值语义：
+/// - 未设 / off / 0 / false = 关（现行 `verbatim_cjk_candidates` 仅按标点切整句
+///   分句，与基线逐字节一致）；
+/// - 其它取值（on / 1 / true / …）= 开（在 `NOMI_LEARNING_REVIEW_CONTEXT_V2`
+///   开启前提下，改用机械切分的定义原文原子候选词——按虚字与领域无关元语言动词
+///   拆开长句，每条候选严格为定义原文逐字子串、过 `term_grounded`，让模型直接
+///   点选而非凭语义复述组词）。
+pub const REVIEW_CANDIDATE_NOUNS_SWITCH_ENV: &str = "NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS";
+
+/// 挂号表候选名词细粒度抽取开关判定（**缺省关**；纯函数——测试不触进程 env）。
+pub fn review_candidate_nouns_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 挂号表候选名词细粒度抽取开关的进程读数（[`review_candidate_nouns_enabled_value`] 同款语义）。
+pub fn review_candidate_nouns_enabled() -> bool {
+    review_candidate_nouns_enabled_value(
+        std::env::var(REVIEW_CANDIDATE_NOUNS_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 // ── ac6-1 基础语域条件化（learning-advanced-course-probe 波）──────────────
 // 两开关都**缺省 off**（取值语义与 [`lexicon_enforce_enabled_value`] 同款
 // 反向：未设 = 关；显式非 off 取值 = 开）。缺省值待真机 A/B（零基础课
@@ -1024,6 +1070,38 @@ mod tests {
                 Some(good.trim().parse::<u64>().unwrap()),
                 "{good:?} 合法 = 直通"
             );
+        }
+    }
+
+    /// ac6-2 评审碎片切词压缩开关：**缺省 off**（模型可见输入，真机 A/B 验收前
+    /// 保持默认关闭）；显式非 off 取值 = 开。纯函数面测试（不触进程 env）。
+    #[test]
+    fn review_fragment_compact_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !review_fragment_compact_enabled_value(None),
+            "未设 = 关（缺省 off，基线逐字节）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!review_fragment_compact_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(review_fragment_compact_enabled_value(Some(value)), "{value:?} = 开");
+        }
+    }
+
+    /// ac6-2 挂号表候选名词抽取开关：**缺省 off**（模型可见输入，真机 A/B 验收前
+    /// 保持默认关闭）；显式非 off 取值 = 开。纯函数面测试（不触进程 env）。
+    #[test]
+    fn review_candidate_nouns_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !review_candidate_nouns_enabled_value(None),
+            "未设 = 关（缺省 off，基线逐字节）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!review_candidate_nouns_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(review_candidate_nouns_enabled_value(Some(value)), "{value:?} = 开");
         }
     }
 

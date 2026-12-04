@@ -1766,8 +1766,18 @@ pub(crate) fn verify_reuse_rulings(
 /// 元语言（真机病历：候选词块含「记作/表示」却被要求逐字照抄）；过滤只
 /// 丢碎屑，其余候选仍是定义原文逐字子串（照抄语义不变、真词不删）。
 fn provenance_candidates_block(batch: &ProposedBatch) -> String {
-    fn append_candidate_line(lines: &mut String, name: &str, definition: &str) {
-        let candidates: Vec<String> = definition_audit::verbatim_cjk_candidates(definition)
+    fn append_candidate_line(
+        lines: &mut String,
+        name: &str,
+        definition: &str,
+        atomic_nouns: bool,
+    ) {
+        let raw = if atomic_nouns {
+            definition_audit::verbatim_candidate_nouns(definition)
+        } else {
+            definition_audit::verbatim_cjk_candidates(definition)
+        };
+        let candidates: Vec<String> = raw
             .into_iter()
             .filter(|candidate| !is_candidate_meta_debris(candidate))
             .collect();
@@ -1782,12 +1792,13 @@ fn provenance_candidates_block(batch: &ProposedBatch) -> String {
     if !review_context_v2_enabled() {
         return String::new();
     }
+    let atomic_nouns = crate::switches::review_candidate_nouns_enabled();
     let mut lines = String::new();
     for mint in &batch.mints {
-        append_candidate_line(&mut lines, &mint.canonical, &mint.definition);
+        append_candidate_line(&mut lines, &mint.canonical, &mint.definition, atomic_nouns);
     }
     for alias in &batch.new_aliases {
-        append_candidate_line(&mut lines, &alias.name, &alias.definition);
+        append_candidate_line(&mut lines, &alias.name, &alias.definition, atomic_nouns);
     }
     if lines.is_empty() {
         String::new()
@@ -4187,6 +4198,159 @@ mod tests {
         drop(_on);
         let _off = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, "off");
         assert!(provenance_candidates_block(&batch).is_empty(), "off 臂整块恒空");
+    }
+
+    /// ac6-2 挂号表逐字死因法证 + 细粒度候选名词开关（红测试先行）：
+    /// ①两起真机挂号表逐字死因（A3「边界层干扰」vs 定义「干扰控制诉求」换说法；
+    ///   基线「温度」vs 定义仅符号 `T`）经 `validate_term_provenance_domain` 仍严格
+    ///   返回 `Err("未逐字出现")`——不放宽 `term_grounded`、不松整份作废纪律；
+    /// ②`NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS=off`（缺省）时 `provenance_candidates_block`
+    ///   与今日逐字节一致（输出整句分句）；
+    /// ③`NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS=on` 时输出按虚字/元语言动词拆开的原子
+    ///   逐字候选名词（每条候选严格过 `term_grounded`，不再输出 20+ 字整句或
+    ///   「位置与走」这类截断残片，且「边界层干扰」「温度」不会误混入候选）。
+    #[test]
+    #[serial_test::serial]
+    fn ac6_registry_death_forensics_pin_verbatim_errors_and_candidate_nouns_switch() {
+        let a3_doc: serde_json::Value = serde_json::from_str(include_str!(
+            "fixtures/ac6-replay-a3.json"
+        ))
+        .expect("A3 夹具合法");
+        let bl_doc: serde_json::Value = serde_json::from_str(include_str!(
+            "fixtures/ac6-replay-baseline.json"
+        ))
+        .expect("baseline 夹具合法");
+        let a2_doc: serde_json::Value = serde_json::from_str(include_str!(
+            "fixtures/ac6-replay-a2.json"
+        ))
+        .expect("A2 夹具合法");
+
+        let a3_batch: ProposedBatch = serde_json::from_value(a3_doc["batch"].clone()).unwrap();
+        let bl_batch: ProposedBatch = serde_json::from_value(bl_doc["batch"].clone()).unwrap();
+        let a2_batch: ProposedBatch = serde_json::from_value(a2_doc["batch"].clone()).unwrap();
+
+        // ① 钉死两处真机死因：不放宽 term_grounded / provenance.rs:545 整份作废语义。
+        {
+            let mut a3_rows = vec![provenance::TermProvenance {
+                concept: "控制目标分类".into(),
+                term: "边界层干扰".into(),
+                source: provenance::TermSource::CommonSense,
+                ref_name: None,
+            }];
+            let err = provenance::validate_term_provenance_domain(
+                &mut a3_rows,
+                true,
+                &a3_batch,
+                &provenance::ProvenanceDomain::default(),
+                &[],
+                provenance::Stage1Mode::report_all(),
+                true,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("挂号行「边界层干扰」的名词未逐字出现在「控制目标分类」的定义里"),
+                "A3 死因必须保持不变：{err}"
+            );
+
+            let mut bl_rows = vec![provenance::TermProvenance {
+                concept: "声速定义".into(),
+                term: "温度".into(),
+                source: provenance::TermSource::CommonSense,
+                ref_name: None,
+            }];
+            let err = provenance::validate_term_provenance_domain(
+                &mut bl_rows,
+                false,
+                &bl_batch,
+                &provenance::ProvenanceDomain::default(),
+                &[],
+                provenance::Stage1Mode::report_all(),
+                true,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("挂号行「温度」的名词未逐字出现在「声速定义」的定义里"),
+                "baseline 死因必须保持不变：{err}"
+            );
+        }
+
+        // ② 缺省（unset）与显式 off：provenance_candidates_block 逐字节保持基线整句分句。
+        let _ctx_on = set_env(REVIEW_CONTEXT_V2_SWITCH_ENV, "on");
+        let off_a3 = {
+            let _cand_off = crate::switch_env_guard(
+                crate::switches::REVIEW_CANDIDATE_NOUNS_SWITCH_ENV,
+                Some("off"),
+            );
+            provenance_candidates_block(&a3_batch)
+        };
+        let default_a3 = {
+            let _cand_unset = crate::switch_env_guard(
+                crate::switches::REVIEW_CANDIDATE_NOUNS_SWITCH_ENV,
+                None,
+            );
+            provenance_candidates_block(&a3_batch)
+        };
+        assert_eq!(default_a3, off_a3, "未设 = 缺省 off（与今日逐字节一致）");
+        assert!(
+            off_a3.contains("干扰控制诉求划分为减小分离区"),
+            "off 臂维持既有整句分句：{off_a3}"
+        );
+
+        // ③ on 臂：原子逐字候选词——拆开长句，且每条候选都通过 term_grounded。
+        let _cand_on = crate::switch_env_guard(
+            crate::switches::REVIEW_CANDIDATE_NOUNS_SWITCH_ENV,
+            Some("on"),
+        );
+        let on_a3 = provenance_candidates_block(&a3_batch);
+        assert!(
+            !on_a3.contains("干扰控制诉求划分为减小分离区"),
+            "on 臂不再输出未切分的整句分句：{on_a3}"
+        );
+        assert!(
+            !on_a3.contains("壁面处由近壁速度梯度与黏性系数共同决定的切向应力"),
+            "on 臂不再输出 23 字整句：{on_a3}"
+        );
+        for want in ["近壁速度梯度", "黏性系数", "干扰控制诉求", "壁面静压", "氧分压"] {
+            assert!(on_a3.contains(want), "on 臂 A3 候选词应含「{want}」：{on_a3}");
+        }
+        assert!(
+            !on_a3.contains("边界层干扰"),
+            "「边界层干扰」不在定义原文，不得进候选：{on_a3}"
+        );
+
+        let on_a2 = provenance_candidates_block(&a2_batch);
+        assert!(
+            !on_a2.contains("根据纹影图像灰度变化辨认流场中密度梯度带的位置与走"),
+            "on 臂 A2 不再输出 25 字截断整句：{on_a2}"
+        );
+        for want in ["纹影图像", "密度梯度带", "壁面静压", "压强系数"] {
+            assert!(on_a2.contains(want), "on 臂 A2 候选词应含「{want}」：{on_a2}");
+        }
+
+        let on_bl = provenance_candidates_block(&bl_batch);
+        println!("AC6_CANDS_BL:{on_bl}\nAC6_CANDS_A2:{on_a2}\nAC6_CANDS_A3:{on_a3}");
+        for want in ["微弱压强扰动", "介质压缩性", "惯性", "理想气体", "比热比"] {
+            assert!(on_bl.contains(want), "on 臂 baseline 候选词应含「{want}」：{on_bl}");
+        }
+        // 核对每条渲染候选词都严格满足 term_grounded(cand, definition)。
+        for (batch, block) in [(&a3_batch, &on_a3), (&a2_batch, &on_a2), (&bl_batch, &on_bl)] {
+            for mint in &batch.mints {
+                let prefix = format!("- 提名「{}」挂号表候选词（取自定义原文，常识/缺失行请从中逐字照抄）：", mint.canonical);
+                let line = block
+                    .lines()
+                    .find(|l| l.starts_with(&prefix))
+                    .unwrap_or_else(|| panic!("应渲染提名「{}」的候选行：{block}", mint.canonical));
+                let items = &line[prefix.len()..];
+                for cand in items.split('、') {
+                    assert!(
+                        provenance::term_grounded(cand, &mint.definition),
+                        "候选词「{cand}」必须逐字落在「{}」定义「{}」内",
+                        mint.canonical,
+                        mint.definition
+                    );
+                }
+            }
+        }
     }
 
     // ── u04：课程语境词 + 评审翻案锁 + intent/scope 边界去重（ANTI_LOOP 两臂）
