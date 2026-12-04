@@ -27,22 +27,37 @@ export interface HostMcpServer {
   env?: Record<string, string>;
 }
 
+/** How the SDK reaches the host. */
+export type HostTransport = "memory" | "ws";
+
 export interface HostOptions {
   /** Data directory the host owns. Defaults to a fresh temp dir, removed on `close`. */
   dataDir?: string;
-  /** Bind address. Loopback only; the SDK refuses anything else (P0-4). */
+  /**
+   * `"memory"` (default) calls the host's method table directly — no port, no
+   * socket. `"ws"` binds loopback and serves the same methods over WebSocket,
+   * which is what an external consumer (or a wire-level test) needs.
+   */
+  transport?: HostTransport;
+  /** Bind address, `"ws"` only. Loopback only; the SDK refuses anything else (P0-4). */
   host?: string;
-  /** Port to bind. Defaults to `0` (OS-assigned) and is reported as `port`. */
+  /** Port to bind, `"ws"` only. Defaults to `0` (OS-assigned) and is reported as `port`. */
   port?: number;
   /** MCP servers registered at boot; more can be added with `connector/register`. */
   mcpServers?: Record<string, HostMcpServer>;
 }
 
 export interface HostHandle {
-  /** `http://host:port` — the root the client resolves store assets against. */
-  readonly url: string;
-  readonly host: string;
-  readonly port: number;
+  /** The transport chosen at start. */
+  readonly transport: HostTransport;
+  /** `http://host:port` in `"ws"` mode; `undefined` in `"memory"` mode. */
+  readonly url?: string;
+  /** Bind host in `"ws"` mode. */
+  readonly host?: string;
+  /** Bound port in `"ws"` mode; `undefined` in `"memory"` mode. */
+  readonly port?: number;
+  /** Direct method dispatch — only in `"memory"` mode. */
+  readonly dispatch?: (method: string, params: unknown) => Promise<unknown>;
   readonly dataDir: string;
   /** True when the host created the data dir (and will delete it on `close`). */
   readonly ownsDataDir: boolean;
@@ -62,21 +77,22 @@ export function assertProtocolCompatible(runtimeVersion: string): void {
 }
 
 export async function startHost(options: HostOptions = {}): Promise<HostHandle> {
+  const transport = options.transport ?? "memory";
   const host = options.host ?? "127.0.0.1";
-  if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
+  if (transport === "ws" && host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
     throw new Error(`refusing to bind the host outside loopback: ${host}`);
   }
 
   const ownsDataDir = options.dataDir === undefined;
   const dataDir = ownsDataDir ? await mkdtemp(join(tmpdir(), "agent-store-sdk-")) : (options.dataDir as string);
 
-  const { createHost } = await import("@flowy-agent-store/runtime-node");
-  const instance = await createHost({
-    dataDir,
-    host,
-    port: options.port ?? 0,
-    mcpServers: options.mcpServers ?? {},
-  });
+  const runtime = await import("@flowy-agent-store/runtime-node");
+  // `memory` has no HTTP routes, so store assets are published as absolute
+  // `file://` URLs instead of `/api/app-server/store/...`.
+  const instance =
+    transport === "memory"
+      ? await runtime.createService({ dataDir, mcpServers: options.mcpServers ?? {}, assetBase: "file" })
+      : await runtime.createHost({ dataDir, host, port: options.port ?? 0, mcpServers: options.mcpServers ?? {} });
 
   try {
     assertProtocolCompatible(instance.protocolVersion);
@@ -92,10 +108,11 @@ export async function startHost(options: HostOptions = {}): Promise<HostHandle> 
   });
 
   let closing: Promise<void> | null = null;
-  return {
-    url: instance.url,
-    host,
-    port: instance.port,
+  const handle: HostHandle = {
+    transport,
+    ...(transport === "ws"
+      ? { url: (instance as { url: string }).url, host, port: (instance as { port: number }).port }
+      : { dispatch: (instance as { dispatch: HostHandle["dispatch"] }).dispatch }),
     dataDir,
     ownsDataDir,
     protocolVersion: instance.protocolVersion,
@@ -112,4 +129,5 @@ export async function startHost(options: HostOptions = {}): Promise<HostHandle> 
       return closing;
     },
   };
+  return handle;
 }

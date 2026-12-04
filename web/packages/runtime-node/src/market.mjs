@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { unzipTo } from "./zip.mjs";
@@ -20,8 +21,9 @@ const execFileAsync = promisify(execFileCallback);
 const MANIFEST_NAMES = ["store.json", "index.json", "market.json"];
 
 export class Markets {
-  constructor(store) {
+  constructor(store, { assetBase = "http" } = {}) {
     this.store = store;
+    this.assetBase = assetBase;
     this.state = store.state.marketplaces ?? (store.state.marketplaces = {});
   }
 
@@ -61,6 +63,20 @@ export class Markets {
     record.auto_update = Boolean(enabled);
     await this.store.save();
     return summary(record);
+  }
+
+  /**
+   * URL for one entry asset.
+   *
+   * Over HTTP it is the route this host serves. An in-memory host has no server,
+   * so it publishes an absolute `file://` URL instead — absolute on purpose, so
+   * a client resolves it without needing the host's base URL.
+   */
+  assetUrl(marketplaceId, entryName, relPath, entryDir) {
+    if (this.assetBase === "file") {
+      return pathToFileURL(path.join(entryDir, relPath)).toString();
+    }
+    return `/api/app-server/store/${marketplaceId}/entries/${entryName}/assets/${relPath}`;
   }
 
   /** What version the market currently advertises for an entry. */
@@ -206,7 +222,7 @@ export class Markets {
           blocked_reason: entry.blocked_reason ?? null,
           required_connectors: [],
           avatar_url: entry.avatar_path
-            ? `/api/app-server/store/${record.marketplace_id}/entries/${entry.name}/assets/${entry.avatar_path}`
+            ? this.assetUrl(record.marketplace_id, entry.name, entry.avatar_path, entry.local_path)
             : null,
           items: [],
         });

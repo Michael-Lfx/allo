@@ -67,16 +67,49 @@ class RpcError extends Error {
 const unsupported = (what) =>
   new RpcError("unsupported_operation", `${what} is not served by the Agent Store SDK host`);
 
-export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpServers = {} } = {}) {
-  const store = await new Store(dataDir ?? path.join(process.cwd(), ".agent-store")).load();
-  const secrets = await new SecretStore(dataDir ?? path.join(process.cwd(), ".agent-store")).load();
+/**
+ * The host's services and method table, with **no listening socket**.
+ *
+ * `createHost` layers HTTP + WebSocket on top of this; the SDK can instead call
+ * `dispatch()` directly (an in-memory transport) and skip the port entirely.
+ * Both paths run the same method table, so behaviour cannot drift.
+ *
+ * `assetBase: "file"` makes asset URLs absolute `file://` URLs instead of the
+ * `/api/...` routes — that is what an in-memory host has to answer, because
+ * there is no server to serve those routes.
+ */
+export async function createService({ dataDir, mcpServers = {}, assetBase = "http" } = {}) {
+  const dir = dataDir ?? path.join(process.cwd(), ".agent-store");
+  const store = await new Store(dir).load();
+  const secrets = await new SecretStore(dir).load();
   // Stored credentials are injected into every spawned MCP server, so a token
   // entered once is used by tool calls without ever crossing the wire again.
   const mcp = new McpPool(mcpServers, (id) => secrets.values(id));
-  const markets = new Markets(store);
+  const markets = new Markets(store, { assetBase });
   const oauth = new OAuthFlows(secrets);
 
   const methods = buildMethods(store, mcp, markets, secrets, oauth);
+
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    store,
+    markets,
+    /** Invoke one method; throws the same `RpcError` shape the wire carries. */
+    async dispatch(method, params) {
+      const handler = methods.get(method);
+      if (!handler) throw unsupported(method);
+      return handler(params ?? {});
+    },
+    async close() {
+      mcp.stopAll();
+      oauth.closeAll();
+    },
+  };
+}
+
+export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpServers = {} } = {}) {
+  const service = await createService({ dataDir, mcpServers });
+  const { store, markets } = service;
   const server = http.createServer((req, res) => serveHttp(store, markets, req, res));
   const connections = new Set();
 
@@ -95,9 +128,7 @@ export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpSer
       if (!method) return;
       if (id === undefined) return; // notification
       try {
-        const handler = methods.get(method);
-        if (!handler) throw unsupported(method);
-        const result = await handler(params ?? {});
+        const result = await service.dispatch(method, params);
         connection.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
       } catch (error) {
         const code = error instanceof RpcError ? error.code : "internal_error";
@@ -128,8 +159,7 @@ export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpSer
     protocolVersion: PROTOCOL_VERSION,
     async close() {
       for (const connection of connections) connection.close();
-      mcp.stopAll();
-      oauth.closeAll();
+      await service.close();
       await new Promise((resolve) => server.close(resolve));
     },
   };

@@ -1,6 +1,6 @@
 # `@flowy-agent-store/sdk`
 
-Node.js SDK for the Agent Store (`docs/agent-store/12-sdk-packaging.md P1-3`): the host runs **in this process** (`@flowy-agent-store/runtime-node`) and the SDK connects to it over loopback with `@flowy-agent-store/client`. No native binary, no child process, no readiness line.
+Node.js SDK for the Agent Store (`docs/agent-store/12-sdk-packaging.md P1-3`): the host runs **in this process** (`@flowy-agent-store/runtime-node`) and the SDK talks to it **in memory** by default — no native binary, no child process, no socket, no port. `transport: "ws"` additionally binds loopback for external consumers.
 
 ```ts
 import { launchHarness } from "@flowy-agent-store/sdk";
@@ -35,7 +35,7 @@ await harness.store.setEnabled(items[0], false);
 const released = await harness.store.uninstall(items[0]);
 if (!released.ok) console.warn(released.components.filter((c) => !c.ok));
 
-// 一次 close 收掉传输与子进程（退订 → 关传输 → 杀进程 → 删临时 data-dir）
+// 一次 close 收掉传输与宿主（退订 → 关传输 → 停宿主 → 删临时 data-dir）
 await harness.close();
 ```
 
@@ -118,7 +118,7 @@ const result = await exportTeam(harness, teamId, dir, undefined, {
 
 **`launchHarness` 解析出的对象就是那个 client**（`docs/agent-store/31` §5 方案 B）：`harness.store` / `harness.conversations` / `harness.models` 直接可用，没有 `.client` 一跳；宿主是 `harness.host`（`url` / `dataDir` / `closed`），握手响应是 `harness.handshake`。
 
-五个动词都在 SDK 里可用，但**它们不是 `@flowy-agent-store/sdk` 自己实现的**：本包只负责进程与传输，返回的对象就是一个 `@flowy-agent-store/client` 的 `AppServerClient`（sdk 另挂 `server` / `handshake` / `close()`），其中 `store` 子客户端把 `install` / `uninstall` / `setEnabled` 编排成一条状态机（`search → install → … → uninstall`）。这样分层是刻意的——见 `docs/agent-store/12-sdk-packaging.md` §2 的职责划分。
+五个动词都在 SDK 里可用，但**它们不是 `@flowy-agent-store/sdk` 自己实现的**：本包只负责宿主生命周期与传输，返回的对象就是一个 `@flowy-agent-store/client` 的 `AppServerClient`（sdk 另挂 `server` / `handshake` / `close()`），其中 `store` 子客户端把 `install` / `uninstall` / `setEnabled` 编排成一条状态机（`search → install → … → uninstall`）。这样分层是刻意的——见 `docs/agent-store/12-sdk-packaging.md` §2 的职责划分。
 
 几条使用上的事实（都是实测结论，不是约定）：
 
@@ -138,7 +138,8 @@ const result = await exportTeam(harness, teamId, dir, undefined, {
 
 规则（P0 实测结论）：
 
-- 绑定固定 loopback；非回环一律拒绝（`isLoopbackUrl`）。
+- 默认 `transport: "memory"`：直接调宿主方法表，不起端口；资产 URL 是绝对 `file://` 路径。
+- `transport: "ws"` 时绑定 loopback（非回环一律拒绝，`isLoopbackUrl`），资产走 `/api/app-server/store/...` 路由。
 - 连接器在启动时就能注册，省掉第一次 `connector/register`：
 
   ```ts
@@ -150,7 +151,7 @@ const result = await exportTeam(harness, teamId, dir, undefined, {
   });
   ```
 - 默认自带临时 dataDir 并在 `close()` 删除；传自己的目录即保留（`harness.host.ownsDataDir` 说明是谁的）。
-- 绑定只在 loopback：`host` 只接受 `127.0.0.1` / `::1` / `localhost`，其余直接拒绝（P0-4）。
+- `transport: "ws"` 时 `host` 只接受 `127.0.0.1` / `::1` / `localhost`，其余直接拒绝（P0-4）；memory 模式不涉及绑定。
 - `port` 默认 `0`（系统分配），`harness.host.url` / `port` 给出真实值。
 - 宿主的 `protocolVersion` 与 SDK 期望不一致时直接关闭并报错（含两端版本）。该值是**契约指纹**，不是版本号：任何 wire 变更都会 bump。
 - 再也没有 `bin` / `AGENT_STORE_BIN` / 平台 runtime 包 / `PATH` 查找——SDK 不携带、也不寻找原生二进制。

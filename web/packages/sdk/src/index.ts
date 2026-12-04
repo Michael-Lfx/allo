@@ -15,6 +15,7 @@ import {
   AppServerClient,
   WebSocketTransport,
   isLoopbackUrl,
+  type Transport,
 } from "@flowy-agent-store/client";
 import type {
   ClientCapabilities,
@@ -31,7 +32,8 @@ import {
   type MarketStore,
   type MaterializeOptions,
 } from "./export";
-import { assertProtocolCompatible, startHost, type HostHandle, type HostMcpServer, type HostOptions } from "./host";
+import { assertProtocolCompatible, startHost, type HostHandle, type HostMcpServer, type HostOptions, type HostTransport } from "./host";
+import { MemoryTransport } from "./memory-transport";
 import {
   materializeInstalled,
   type InstalledMaterializeDeps,
@@ -39,7 +41,15 @@ import {
   type MaterializeInstalledResult,
 } from "./materialize-installed";
 
-export { assertProtocolCompatible, startHost, type HostHandle, type HostMcpServer, type HostOptions };
+export {
+  assertProtocolCompatible,
+  startHost,
+  MemoryTransport,
+  type HostHandle,
+  type HostMcpServer,
+  type HostOptions,
+  type HostTransport,
+};
 export {
   exportAgent,
   exportTeam,
@@ -99,17 +109,31 @@ export interface Harness extends AppServerClient {
  */
 export async function launchHarness(options: HarnessOptions): Promise<Harness> {
   const host = await startHost(options);
-  const serverRootUrl = host.url.replace(/\/$/, "");
-  const wsUrl = `${serverRootUrl.replace(/^http/, "ws")}/api/app-server/ws`;
-  if (!isLoopbackUrl(wsUrl)) {
-    await host.close();
-    throw new Error(`refusing to connect outside loopback: ${wsUrl}`);
-  }
-  const client = new AppServerClient({
-    transport: new WebSocketTransport(wsUrl, {
+
+  // `memory` calls the host's method table directly; `ws` dials the loopback the
+  // host just bound. Both hand `AppServerClient` the same `Transport` shape.
+  let transport: Transport;
+  let serverRootUrl: string;
+  if (host.transport === "memory" && host.dispatch) {
+    transport = new MemoryTransport(host.dispatch);
+    // No server to resolve against: the host already publishes absolute
+    // `file://` asset URLs, so this base is only a fallback.
+    serverRootUrl = `file://${host.dataDir.replace(/\\/g, "/")}`;
+  } else {
+    serverRootUrl = (host.url ?? "").replace(/\/$/, "");
+    const wsUrl = `${serverRootUrl.replace(/^http/, "ws")}/api/app-server/ws`;
+    if (!isLoopbackUrl(wsUrl)) {
+      await host.close();
+      throw new Error(`refusing to connect outside loopback: ${wsUrl}`);
+    }
+    transport = new WebSocketTransport(wsUrl, {
       requestTimeoutMs: options.requestTimeoutMs,
       token: options.token,
-    }),
+    });
+  }
+
+  const client = new AppServerClient({
+    transport,
     client: options.client,
     capabilities: options.capabilities,
     baseUrl: serverRootUrl,

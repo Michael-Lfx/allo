@@ -6,7 +6,7 @@ on-disk layout, **no native binary**.
 | | Rust host (`flowy-agent-store.exe`) | Node host (this package) |
 | --- | --- | --- |
 | Ship size | 149,075,968 B（142.2 MiB） | **220 KB**（2,850 行源码，0 依赖） |
-| Start-up | spawn 进程 + WS 握手 | 同进程 `createHost()`，或 `flowy-agent-store-node` CLI |
+| Start-up | spawn 进程 + WS 握手 | 同进程：`createService()` 直连（无端口）或 `createHost()` 起 WS，亦可 `flowy-agent-store-node` CLI |
 | Platform | 每个 OS/arch 一个 exe | 一份 JS |
 
 ## Why
