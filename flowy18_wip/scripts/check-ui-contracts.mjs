@@ -1,9 +1,13 @@
 #!/usr/bin/env bun
-/** GPUI UI and workspace source contracts. Run from any directory with Bun or Node. */
+/** GPUI UI, module-naming, and workspace source contracts. Run from any directory with Bun or Node. */
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import {
+  inspectModuleNaming,
+  selfTestModuleNaming,
+} from "./lib/module-naming.mjs";
 import {
   closing,
   codeOnly,
@@ -976,6 +980,8 @@ function selfTest() {
     "commented-out macro entry does not hide an orphan SVG",
   ));
 
+  selfTestModuleNaming(check);
+
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
 
@@ -1001,6 +1007,7 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
   const checkUi = uiCrates.has(crateName);
   return [
     ...(checkUi ? inspect(relPath, source, prepared) : []),
+    ...inspectModuleNaming(relPath),
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),
     ...inspectUnwraps(relPath, source, prepared),

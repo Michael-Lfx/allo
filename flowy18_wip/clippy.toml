@@ -1,0 +1,25 @@
+# Workspace-wide Rust naming guardrail enforced by `cargo clippy -- -D warnings`.
+# Extends Clippy's built-in defaults (`foo`, `baz`, `quux`) with unambiguous
+# placeholder bindings while avoiding legitimate Flowy domain nouns (`bar`,
+# `placeholder`, `obj`, `val`, `tmp`). See `flowy18_wip/docs/conventions.md`.
+disallowed-names = [
+    "..",
+    "asdf",
+    "blah",
+    "dummy",
+    "foobar",
+    "helper",
+    "helpers",
+    "junk",
+    "manager",
+    "mgr",
+    "misc",
+    "stuff",
+    "thing",
+    "things",
+    "util",
+    "utils",
+    "xxx",
+    "yyy",
+    "zzz",
+]
