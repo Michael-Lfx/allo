@@ -6,12 +6,16 @@
 // `resolved_revision` semantics, same refusal on a digest mismatch — a market
 // that cannot be verified is not a market we project entries from.
 
+import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { unzipTo } from "./zip.mjs";
+
+const execFileAsync = promisify(execFileCallback);
 
 const MANIFEST_NAMES = ["store.json", "index.json", "market.json"];
 
@@ -37,8 +41,10 @@ export class Markets {
     if (!["directory", "index", "zip", "url", "github", "git"].includes(kind)) {
       throw new Error(`unsupported marketplace source kind: ${kind}`);
     }
-    if (kind === "github" || kind === "git") {
-      throw new Error(`marketplace source kind '${kind}' is not implemented in the Node host yet`);
+    // A git source is either a clone URL or a path git can clone from (local
+    // repositories are legitimate, and they are what the tests use).
+    if (kind === "git" && !/^((https?|ssh|file):\/\/|git@)/i.test(source) && !existsSync(source)) {
+      throw new Error(`git source must be a clone URL or an existing path: ${source}`);
     }
     const marketplaceId = slug(name ?? path.basename(source, path.extname(source)) ?? "market");
     if (this.state[marketplaceId]) throw new Error(`marketplace ${marketplaceId} already exists`);
@@ -82,6 +88,12 @@ export class Markets {
         break;
       case "zip":
         await this._refreshZip(record, warnings);
+        break;
+      case "github":
+        await this._refreshGithub(record, warnings);
+        break;
+      case "git":
+        await this._refreshGit(record, warnings);
         break;
       default:
         throw new Error(`unsupported marketplace source kind: ${record.source_kind}`);
@@ -238,6 +250,103 @@ export class Markets {
     }
     record.resolved_revision = `zip:sha256:${archiveDigest}`;
   }
+
+  /**
+   * `owner/repo` (or a github URL, optionally `/tree/<ref>`): fetch the source
+   * archive from codeload, verify it when a digest was declared, unpack, probe.
+   */
+  async _refreshGithub(record, warnings) {
+    const { owner, repo, ref } = parseGithubSource(record.source);
+    const url = `https://codeload.github.com/${owner}/${repo}/zip/${encodeURIComponent(ref || "HEAD")}`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`failed to download ${owner}/${repo}: ${response.status}`);
+    const buffer = Buffer.from(await response.arrayBuffer());
+    const digest = sha256(buffer);
+    if (record.declared_digest && !digestMatches(record.declared_digest, digest)) {
+      throw new Error(
+        `digest mismatch for ${owner}/${repo}: declared ${record.declared_digest}, got sha256:${digest}`,
+      );
+    }
+
+    const liveDir = path.join(this.store.dataDir, "markets", record.marketplace_id, "live");
+    await fs.rm(liveDir, { recursive: true, force: true });
+    await fs.mkdir(liveDir, { recursive: true });
+    await unzipTo(buffer, liveDir);
+
+    // GitHub archives wrap everything in `<repo>-<ref>/`; probe inside it when
+    // the root itself carries no market layout.
+    const root = (await probeDirectory(liveDir)).length > 0 ? liveDir : await firstSubdirectory(liveDir);
+    const probeRoot = root ?? liveDir;
+    const manifest = await readManifest(probeRoot);
+    if (manifest) {
+      record.version = manifest.version ?? null;
+      record.description = manifest.description ?? null;
+      record.entries = await Promise.all(
+        (manifest.entries ?? []).map((entry) => resolveManifestEntry(probeRoot, entry)),
+      );
+    } else {
+      record.entries = await probeDirectory(probeRoot);
+      if (record.entries.length === 0) warnings.push(`no entries found in ${owner}/${repo}`);
+    }
+    record.resolved_revision = `github:${owner}/${repo}@${ref || "HEAD"}:sha256:${digest}`;
+  }
+
+  /** `git`: shallow clone with the system git, then probe. */
+  async _refreshGit(record, warnings) {
+    const [url, ref] = String(record.source).split("#");
+    const liveDir = path.join(this.store.dataDir, "markets", record.marketplace_id, "live");
+    await fs.rm(liveDir, { recursive: true, force: true });
+    await fs.mkdir(path.dirname(liveDir), { recursive: true });
+
+    const args = ["clone", "--depth", "1"];
+    if (ref) args.push("--branch", ref);
+    args.push(url, liveDir);
+    try {
+      await execFileAsync(process.env.GIT_BIN ?? "git", args, { timeout: 120_000 });
+    } catch (error) {
+      throw new Error(`git clone failed for ${url}: ${error?.message ?? error}`);
+    }
+    const head = (
+      await execFileAsync(process.env.GIT_BIN ?? "git", ["-C", liveDir, "rev-parse", "HEAD"])
+    ).stdout.trim();
+
+    const manifest = await readManifest(liveDir);
+    if (manifest) {
+      record.version = manifest.version ?? null;
+      record.description = manifest.description ?? null;
+      record.entries = await Promise.all(
+        (manifest.entries ?? []).map((entry) => resolveManifestEntry(liveDir, entry)),
+      );
+    } else {
+      record.entries = await probeDirectory(liveDir);
+      if (record.entries.length === 0) warnings.push(`no entries found in ${url}`);
+    }
+    // `resolved_revision` is the commit, so a client can tell whether the market
+    // actually moved (same contract as the Rust `git` source).
+    record.resolved_revision = `git:${head}`;
+  }
+}
+
+/** `owner/repo`, `https://github.com/owner/repo[/tree/<ref>]`, optional `#ref`. */
+export function parseGithubSource(source) {
+  const raw = String(source).trim().replace(/^github:/i, "").replace(/\.git$/, "");
+  const hashRef = raw.includes("#") ? raw.split("#")[1] : null;
+  const withoutHash = raw.split("#")[0];
+
+  const url = withoutHash.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/]+)\/([^/]+)(?:\/tree\/([^/]+))?/i);
+  if (url) {
+    return { owner: url[1], repo: url[2], ref: url[3] ?? hashRef ?? null };
+  }
+  const short = withoutHash.match(/^([^/]+)\/([^/]+)$/);
+  if (short) return { owner: short[1], repo: short[2], ref: hashRef ?? null };
+  throw new Error(`not a github source: ${source}`);
+}
+
+async function firstSubdirectory(dir) {
+  for (const dirent of await fs.readdir(dir, { withFileTypes: true })) {
+    if (dirent.isDirectory()) return path.join(dir, dirent.name);
+  }
+  return null;
 }
 
 function summary(record) {

@@ -15,6 +15,10 @@
     "node": ">=20"
   },
   "scripts": {
-    "smoke": "node test/smoke.mjs"
+    "smoke": "node test/smoke.mjs",
+    "smoke:mcp": "node test/mcp-smoke.mjs",
+    "smoke:market": "node test/market-smoke.mjs",
+    "smoke:sources": "node test/sources-smoke.mjs",
+    "parity": "node test/parity.mjs"
   }
 }

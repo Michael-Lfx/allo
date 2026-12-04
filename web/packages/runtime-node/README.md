@@ -5,7 +5,7 @@ on-disk layout, **no native binary**.
 
 | | Rust host (`flowy-agent-store.exe`) | Node host (this package) |
 | --- | --- | --- |
-| Ship size | 149,075,968 B（142.2 MiB） | **141 KB**（1,942 行源码，0 依赖） |
+| Ship size | 149,075,968 B（142.2 MiB） | **160 KB**（2,144 行源码，0 依赖） |
 | Start-up | spawn 进程 + WS 握手 | 同进程 `createHost()`，或 `flowy-agent-store-node` CLI |
 | Platform | 每个 OS/arch 一个 exe | 一份 JS |
 
@@ -29,7 +29,8 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `skill/list` / `skill/files` / `skill/file` | 目录清单、逐文件 sha256、base64 读面（含路径逃逸拒绝） |
 | `agent/list` / `team/list` | 已安装实体投影 |
 | `connector/list` / `mcp/tools` / `connector/call` | MCP stdio 客户端：`initialize` → `tools/list` → `tools/call` |
-| `market/add` / `list` / `get` / `refresh` / `remove` | `directory`（CodeBuddy 五种布局 + 裸 pack 目录）、`index`、`url`、`zip` 源 |
+| `import/list` / `import/get` / `import/assets` / `import/asset` | 快照清单、组件投影、插件级资产清单与字节读面 |
+| `market/add` / `list` / `get` / `refresh` / `remove` / `entry-import` | `directory`（CodeBuddy 五种布局 + 裸 pack 目录）、`index`、`url`、`zip`、`github`、`git` 源 |
 | `store/list` / `categories` / `install-entry` | 跨市场投影、复合 id `<marketplace>/<entry>`、从条目安装并返回 `resources` |
 | `agent/export` / `team/export` | `pack_format 4` 专家包：persona 原文、skills/assets 按引用、provenance 可当缓存键（两次导出一致） |
 | `run/*` · `conversation/*` | 显式 `unsupported_operation`（store-core 口径） |
@@ -41,12 +42,13 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `directory` | 按 Rust `probe_directory` 的顺序探测：`connectors.json` → `.codebuddy-skill/marketplace.json` → `.codebuddy-plugin/marketplace.json` → 根 `plugin.json` → `cli.json` → `plugins/<id>/` 集合；**额外支持**裸 pack 目录 |
 | `index` / `url` | JSON 索引，条目可带 `digest`；逐个条目做树摘要比对，不匹配的条目标 `blocked_reason: digest_mismatch` 而不是静默消失 |
 | `zip` | 解包前校验整包 `sha256`（`market/add` 可带 `digest`），解包后按同一套 probe 扫描；条目路径逃逸直接报错 |
+| `github` | `owner/repo`、`https://github.com/owner/repo`、`/tree/<ref>`、`#ref` 都可；走 codeload 下 zip，校验后解包（GitHub 的 `<repo>-<ref>/` 包装层会自动下钻） |
+| `git` | 用系统 git `clone --depth 1`（支持 `#ref` → `--branch`），`resolved_revision` 是 **commit sha**，与 Rust 的 git 源同口径 |
 
 ## 未实现（有意为之）
 
 - OAuth、审批、artifacts、`run_notifications`
-- `upload` / `import/asset` 的多段上传
-- `github` / `git` 源（Rust 侧走 git 克隆；Node 版先只做文件系统与 HTTP）
+- 多段上传（HTTP 分片上传资产）；`import/asset` 的**读**面已实现
 
 ## 与 Rust 宿主的差异
 
@@ -108,4 +110,5 @@ node test/parity.mjs       # Rust 宿主 vs Node 宿主：同一脚本，逐字�
 2. **写面**（已完成）：`import` / `install` / `uninstall` / `market/remove` 级联
 3. **市场面**（已完成）：`directory` / `index` / `url` / `zip` + digest 校验 + `store/install-entry`
 4. **导出**（已完成）：`agent/export` / `team/export`，`pack_format 4`
-5. 剩余：`github`/`git` 源、多段上传；这些落地后 SDK 默认走 Node 宿主，Rust 二进制只留给桌面端
+5. **源类型**（已完成）：`github`（codeload zip + 包装层下钻）与 `git`（浅克隆 + commit 作为 revision）
+6. 剩余：多段上传；落地后 SDK 默认走 Node 宿主，Rust 二进制只留给桌面端

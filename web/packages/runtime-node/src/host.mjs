@@ -14,7 +14,7 @@ import path from "node:path";
 import { exportPack, exportTeamPack } from "./export.mjs";
 import { Markets } from "./market.mjs";
 import { McpPool } from "./mcp.mjs";
-import { Store } from "./state.mjs";
+import { detectComponents, Store } from "./state.mjs";
 import { attachWebSocket } from "./ws-server.mjs";
 
 export const PROTOCOL_VERSION = "fp-22";
@@ -196,6 +196,77 @@ function buildMethods(store, mcp, markets) {
     if (!sourcePath) throw new RpcError("invalid_params", "path is required");
     const result = await store.importDirectory(sourcePath);
     return { ...result, components: [], warnings: [], errors: [] };
+  });
+
+  // ---- imports --------------------------------------------------------------
+
+  methods.set("import/list", () =>
+    Object.values(store.state.snapshots)
+      .sort((a, b) => String(b.imported_at).localeCompare(String(a.imported_at)))
+      .map((snapshot) => importSummary(store, snapshot)),
+  );
+
+  methods.set("import/get", async ({ snapshot_id: snapshotId }) => {
+    const snapshot = store.state.snapshots[snapshotId];
+    if (!snapshot) throw new RpcError("not_found", `snapshot ${snapshotId} not found`);
+    const components = await detectComponents(store.snapshotRoot(snapshotId));
+    const summary = importSummary(store, snapshot);
+    return {
+      ...summary,
+      content_digest: snapshot.content_digest,
+      component_status: COMPATIBLE,
+      warnings: [],
+      errors: [],
+      components: [
+        ...components.skills.map((skill) => ({
+          id: skill.id,
+          kind: "skill",
+          name: skill.name,
+          compatibility: COMPATIBLE,
+          warnings: [],
+        })),
+        ...components.personas.map((persona) => ({
+          id: persona.id,
+          kind: "agent",
+          name: persona.name,
+          compatibility: COMPATIBLE,
+          warnings: [],
+        })),
+      ],
+    };
+  });
+
+  methods.set("import/assets", async ({ snapshot_id: snapshotId }) => {
+    const manifest = await store.manifest(snapshotId);
+    if (!manifest) throw new RpcError("not_found", `snapshot ${snapshotId} not found`);
+    return { snapshot_id: snapshotId, assets: manifest.assets, truncated: false };
+  });
+
+  methods.set("import/asset", async ({ snapshot_id: snapshotId, path: relPath }) => {
+    const manifest = await store.manifest(snapshotId);
+    if (!manifest) throw new RpcError("not_found", `snapshot ${snapshotId} not found`);
+    const entry = manifest.assets.find((asset) => asset.path === relPath);
+    if (!entry) throw new RpcError("not_found", `asset ${relPath} not found in ${snapshotId}`);
+    const data = await fs.readFile(safeJoin(manifest.root, relPath));
+    return {
+      snapshot_id: snapshotId,
+      path: relPath,
+      content_type: CONTENT_TYPES.get(path.extname(relPath).toLowerCase()) ?? "application/octet-stream",
+      encoding: "base64",
+      content: data.toString("base64"),
+    };
+  });
+
+  // Import an entry without installing it (`market/entry-import`).
+  methods.set("market/entry-import", async ({ marketplace_id: marketplaceId, entry_name: entryName }) => {
+    if (!marketplaceId || !entryName) {
+      throw new RpcError("invalid_params", "marketplace_id and entry_name are required");
+    }
+    const entryDir = await markets.resolveEntryDir(marketplaceId, entryName);
+    if (!entryDir) throw new RpcError("not_found", `entry ${entryName} not found in ${marketplaceId}`);
+    const imported = await store.importDirectory(entryDir);
+    const snapshot = store.state.snapshots[imported.snapshot_id];
+    return importSummary(store, snapshot);
   });
 
   // ---- marketplaces ---------------------------------------------------------
@@ -418,6 +489,28 @@ function buildMethods(store, mcp, markets) {
 
   return methods;
 }
+
+/** Snapshot row → `ImportSummary` (protocol shape). */
+function importSummary(store, snapshot) {
+  const install = store.state.installs[snapshot.id];
+  const componentCount = install ? (install.skills?.length ?? 0) + (install.personas?.length ?? 0) : 0;
+  return {
+    snapshot_id: snapshot.id,
+    name: snapshot.name,
+    version: snapshot.version,
+    source_kind: snapshot.source_kind ?? "directory",
+    status: install ? "completed" : "completed",
+    component_count: componentCount,
+    imported_at: Date.parse(snapshot.imported_at ?? new Date().toISOString()),
+  };
+}
+
+const COMPATIBLE = {
+  semantic_status: "compatible",
+  runtime_status: "not-verified",
+  distribution_status: "local-only",
+  reasons: [],
+};
 
 /** Which installed snapshot owns this agent id (packs are one-persona in the SDK case). */
 function inferSnapshot(store, agentId) {
