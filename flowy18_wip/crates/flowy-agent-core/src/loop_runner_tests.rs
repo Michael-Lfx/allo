@@ -7,7 +7,7 @@ use crate::types::{CancelToken, ContentBlock, Message, MessageSource, Role};
 use rpi_agent::{AgentMessage, CollectorEmitter};
 use rpi_ai::types::{
     Api, AssistantMessage, AssistantMessageEvent, Content, DoneReason,
-    ErrorReason, StopReason,
+    ErrorReason, StopReason, UserContent,
 };
 use std::sync::Arc;
 
@@ -388,6 +388,7 @@ async fn orphaned_tool_call_is_repaired_before_the_provider_request() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         scripted_stream_capturing(
             "ok",
@@ -442,6 +443,7 @@ async fn successful_turn_returns_host_messages_not_raw_ok() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         scripted_stream("hello", StopReason::Stop),
         Arc::new(emitter),
@@ -472,6 +474,7 @@ async fn provider_error_is_failed_not_completed() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         scripted_stream("boom", StopReason::Error),
         Arc::new(emitter),
@@ -633,6 +636,7 @@ async fn run_turn_stops_at_max_tool_turns_cap() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -734,6 +738,7 @@ async fn long_tool_run_gets_one_steering_message_before_the_cap() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -859,6 +864,7 @@ async fn final_turn_strips_tools_and_converts_cap_into_grounded_answer() {
             ]),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -964,6 +970,7 @@ async fn final_turn_keeps_mutating_tools_available() {
             ]),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -1057,6 +1064,7 @@ async fn unknown_tool_error_lists_available_tools() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -1405,6 +1413,7 @@ async fn same_non_transient_error_trips_circuit_breaker_without_burning_24_turns
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "write_file",
@@ -1461,6 +1470,7 @@ async fn transient_readonly_tool_error_allows_one_retry_before_tripping() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "read_file",
@@ -1571,6 +1581,7 @@ async fn different_args_on_same_file_do_not_false_trip_circuit_breaker() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -1625,6 +1636,7 @@ async fn intervening_successful_tool_evidence_resets_error_breaker() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "write_file",
@@ -1683,6 +1695,7 @@ async fn before_tool_call_ask_suspends_cleanly_without_executing_tool() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: Some(hook),
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "powershell",
@@ -1854,6 +1867,7 @@ async fn cancelled_turn_takes_priority_over_pre_tool_approval() {
             read_only_tools: std::collections::HashSet::new(),
             signal,
             pre_tool_hook: Some(hook),
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "powershell",
@@ -1932,6 +1946,7 @@ async fn custom_read_only_metadata_allows_one_transient_retry_while_mutating_tri
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "custom_probe",
@@ -1962,6 +1977,7 @@ async fn custom_read_only_metadata_allows_one_transient_retry_while_mutating_tri
             ]),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         make_tool_stream(
             "custom_probe",
@@ -2069,6 +2085,7 @@ async fn s2_t0_repro_24_turn_scratch_loop_without_final_body() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -2161,6 +2178,7 @@ async fn s2_t2a_turn_24_normal_final_answer_still_completes() {
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream,
         Arc::new(emitter),
@@ -2257,6 +2275,7 @@ async fn s2_t2a_turn_24_cancel_approval_and_provider_error_preserve_semantics()
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: Some(hook_ask),
+            ..TurnRequest::default()
         },
         stream_ask,
         Arc::new(e1),
@@ -2320,6 +2339,7 @@ async fn s2_t2a_turn_24_cancel_approval_and_provider_error_preserve_semantics()
             read_only_tools: std::collections::HashSet::new(),
             signal: sig,
             pre_tool_hook: Some(hook_ab),
+            ..TurnRequest::default()
         },
         stream_ab,
         Arc::new(e2),
@@ -2381,6 +2401,7 @@ async fn s2_t2a_turn_24_cancel_approval_and_provider_error_preserve_semantics()
             read_only_tools: std::collections::HashSet::new(),
             signal: CancelToken::new(),
             pre_tool_hook: None,
+            ..TurnRequest::default()
         },
         stream_err,
         Arc::new(e3),
@@ -2415,4 +2436,265 @@ fn breaker_log_target_never_exposes_web_tool_targets() {
 fn breaker_log_target_keeps_targets_of_other_tools() {
     let trip = trip_for("read_file", "src/main.rs");
     assert_eq!(breaker_log_target(&trip), "src/main.rs");
+}
+
+fn mm_temp_dir(tag: &str) -> std::path::PathBuf {
+    let raw = std::env::temp_dir()
+        .join(format!("flowy-loop-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raw);
+    std::fs::create_dir_all(&raw).unwrap();
+    let canon = std::fs::canonicalize(&raw).unwrap_or(raw);
+    let txt = canon.to_string_lossy();
+    txt.strip_prefix(r"\\?\")
+        .map_or_else(|| canon.clone(), std::path::PathBuf::from)
+}
+
+fn write_test_png(path: &std::path::Path) -> ContentBlock {
+    const PNG1X1: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDAT\x08\xd7c\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82";
+    std::fs::write(path, PNG1X1).unwrap();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    ContentBlock::Image {
+        path: path.to_path_buf(),
+        mime_type: "image/png".into(),
+        display_name: name,
+        byte_len: PNG1X1.len() as u64,
+        width: None,
+        height: None,
+        sha256: None,
+    }
+}
+
+fn user_img_counts(ctx: &rpi_ai::types::Context) -> Vec<usize> {
+    ctx.messages
+        .iter()
+        .filter_map(|msg| match msg {
+            rpi_ai::types::Message::User(usr) => Some(match &usr.content {
+                UserContent::Blocks(blks) => blks
+                    .iter()
+                    .filter(|blk| matches!(blk, Content::Image(_)))
+                    .count(),
+                UserContent::Text(_) => 0,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn push_reply(
+    mid: String,
+    text: Option<&str>,
+    err: Option<&str>,
+    partial: bool,
+) -> rpi_ai::event_stream::AssistantMessageEventStream {
+    use rpi_ai::types::{AssistantMessageEvent as Ev, ErrorReason};
+    let (mut tx, rx) =
+        rpi_ai::event_stream::create_assistant_message_event_stream();
+    let mut msg =
+        AssistantMessage::empty(Api::Other("test".into()), "flowy", mid, 0);
+    let (txt, err_s) = (text.map(str::to_owned), err.map(str::to_owned));
+    tokio::spawn(async move {
+        if partial {
+            tx.push(Ev::Start {
+                partial: Arc::new(msg.clone()),
+            })
+            .await;
+            msg.content = vec![Content::text("partial ")];
+            let ev = Ev::TextDelta {
+                content_index: 0,
+                delta: "partial ".into(),
+                partial: Arc::new(msg.clone()),
+            };
+            tx.push(ev).await;
+        }
+        if let Some(reason) = err_s {
+            msg.stop_reason = StopReason::Error;
+            msg.error_message = Some(reason);
+            tx.push(Ev::Error {
+                reason: ErrorReason::Error,
+                error: msg,
+            })
+            .await;
+        } else {
+            msg.content = vec![Content::text(txt.unwrap_or_default())];
+            msg.stop_reason = StopReason::Stop;
+            tx.push(Ev::Done {
+                reason: DoneReason::Stop,
+                message: msg,
+            })
+            .await;
+        }
+    });
+    rx
+}
+
+async fn run_mm(
+    sid: &str,
+    img: ContentBlock,
+    vision: bool,
+    stream: rpi_agent::StreamFn,
+) -> (
+    crate::TurnResult,
+    Vec<crate::multimodal::VisionDowngradeReason>,
+) {
+    let mut rt = route();
+    rt.supports_vision = vision;
+    let dgs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dc = Arc::clone(&dgs);
+    let (emit, _) = CollectorEmitter::new();
+    let req = TurnRequest {
+        session_id: Some(sid.into()),
+        prompt: "inspect\n[SubmissionContext]".into(),
+        prompt_images: vec![img],
+        route: rt,
+        on_vision_downgrade: Some(Arc::new(move |rsn| {
+            dc.lock().unwrap().push(rsn);
+        })),
+        ..TurnRequest::default()
+    };
+    let res = run_turn(req, stream, Arc::new(emit)).await.unwrap();
+    let rec = dgs.lock().unwrap().clone();
+    (res, rec)
+}
+
+#[tokio::test]
+async fn vision_route_non_vision_and_http_400_fallback_matrix() {
+    use crate::multimodal::VisionDowngradeReason as Dg;
+    use rpi_ai::types::InputModality::Image;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let dir = mm_temp_dir("vision-matrix");
+    let img = write_test_png(&dir.join("diagram.png"));
+
+    let s1 = rpi_agent::stream_fn(|md, ctx, _| {
+        assert!(md.input.contains(&Image) && user_img_counts(ctx) == vec![1]);
+        push_reply(md.id.clone(), Some("saw image"), None, false)
+    });
+    let (r1, d1) = run_mm("s-vis", img.clone(), true, s1).await;
+    assert_eq!(
+        (r1.outcome, r1.vision_downgraded, d1),
+        (LoopOutcome::Completed, None, vec![])
+    );
+
+    let s2 = rpi_agent::stream_fn(|md, ctx, _| {
+        assert!(!md.input.contains(&Image) && user_img_counts(ctx) == vec![0]);
+        push_reply(md.id.clone(), Some("text fallback"), None, false)
+    });
+    let (r2, d2) = run_mm("s-nv", img.clone(), false, s2).await;
+    assert_eq!(
+        (r2.outcome, r2.vision_downgraded, d2),
+        (
+            LoopOutcome::Completed,
+            Some(Dg::ModelDoesNotSupportVision),
+            vec![Dg::ModelDoesNotSupportVision]
+        )
+    );
+
+    let ca = Arc::new(AtomicUsize::new(0));
+    let cc = Arc::clone(&ca);
+    let sa = rpi_agent::stream_fn(move |md, ctx, _| {
+        let has_i = user_img_counts(ctx) == vec![1];
+        if cc.fetch_add(1, SeqCst) == 0 {
+            assert!(has_i && md.input.contains(&Image));
+            let er = "http error 400: invalid_request_error: image_url is not supported";
+            push_reply(md.id.clone(), None, Some(er), false)
+        } else {
+            assert!(!has_i && !md.input.contains(&Image));
+            push_reply(md.id.clone(), Some("recovered"), None, false)
+        }
+    });
+    let (ra, da) = run_mm("s-400", img.clone(), true, sa).await;
+    assert!(ra.outcome == LoopOutcome::Completed && ca.load(SeqCst) == 2);
+    assert_eq!(
+        (ra.vision_downgraded, da),
+        (
+            Some(Dg::GatewayRejectedImageInput),
+            vec![Dg::GatewayRejectedImageInput]
+        )
+    );
+
+    for (sid, err_msg, mid) in [
+        ("s-400-o", "http error 400: context_length_exceeded", false),
+        (
+            "s-400-m",
+            "http error 400: image_url stream interrupted",
+            true,
+        ),
+    ] {
+        let cnt = Arc::new(AtomicUsize::new(0));
+        let cc = Arc::clone(&cnt);
+        let st = rpi_agent::stream_fn(move |md, _, _| {
+            cc.fetch_add(1, SeqCst);
+            push_reply(md.id.clone(), None, Some(err_msg), mid)
+        });
+        let (res, dg) = run_mm(sid, img.clone(), true, st).await;
+        assert!(res.outcome == LoopOutcome::Failed && cnt.load(SeqCst) == 1);
+        assert!(res.vision_downgraded.is_none() && dg.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn engine_persists_image_metadata_without_base64_and_enforces_k3_window()
+{
+    struct Quiet;
+    impl crate::engine::TurnObserver for Quiet {}
+    let root = mm_temp_dir("engine-k3");
+    let mut vr = route();
+    vr.supports_vision = true;
+    let cfg = crate::engine::EngineConfig {
+        route: vr,
+        api_key: None,
+        system: String::new(),
+        registry: crate::tools::ToolRegistry::new(),
+        cwd: None,
+        todos: None,
+        delivery_committer: None,
+        work_contract: None,
+        pre_tool_hook: None,
+        pre_activated_tools: Vec::new(),
+    };
+    let eng = Arc::new(
+        crate::engine::Engine::open(root.clone(), cfg.clone(), Arc::new(Quiet))
+            .unwrap(),
+    );
+    eng.create_session("s-k3".into(), 1).unwrap();
+    let obs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let oc = Arc::clone(&obs);
+    let st = rpi_agent::stream_fn(move |md, ctx, _| {
+        oc.lock().unwrap().push(user_img_counts(ctx));
+        push_reply(md.id.clone(), Some("ok"), None, false)
+    });
+    for idx in 1..=4 {
+        let img = write_test_png(&root.join(format!("img-{idx}.png")));
+        let turn = crate::types::PromptTurn::plain(format!("t{idx}"))
+            .with_images(vec![img]);
+        let fut = eng
+            .start_with_config(
+                "s-k3".into(),
+                turn,
+                cfg.clone(),
+                Some(Arc::clone(&st)),
+                None,
+            )
+            .unwrap();
+        assert_eq!(fut.await.unwrap(), LoopOutcome::Completed);
+    }
+    let cnts = obs.lock().unwrap().clone();
+    assert!(cnts.len() == 4 && cnts[3] == vec![0, 1, 1, 1]);
+    let rec = eng.session("s-k3").unwrap();
+    let um: Vec<_> = rec
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .collect();
+    assert_eq!(um.len(), 4);
+    assert!(um.iter().all(|m| {
+        m.content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }))
+    }));
+    let hp = crate::session::SessionIndex::path(&root);
+    let raw = std::fs::read_to_string(&hp).unwrap();
+    assert!(raw.contains("\"image\"") && !raw.contains("data:image"));
+    assert!(!raw.contains("iVBORw0KGgo"));
+    let _ = std::fs::remove_dir_all(&root);
 }

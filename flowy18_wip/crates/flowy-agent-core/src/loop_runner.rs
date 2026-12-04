@@ -8,16 +8,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use futures::future::BoxFuture;
 use rpi_agent::hooks::AgentLoopConfig;
 use rpi_agent::{
-    AgentContext, AgentEmitter, AgentMessage, AgentTool, BeforeToolCallResult,
-    StreamFn, run_agent_loop,
+    AgentContext, AgentEmitter, AgentEvent, AgentMessage, AgentTool,
+    BeforeToolCallResult, StreamFn, run_agent_loop,
 };
 use rpi_ai::types::{
-    Api, AssistantMessage, Content, StopReason, ThinkingContent, ToolCall,
-    ToolCallType, ToolResultMessage, ToolResultRole, UserContent, UserMessage,
+    Api, AssistantMessage, AssistantMessageEvent, Content, StopReason,
+    ThinkingContent, ToolCall, ToolCallType, ToolResultMessage, ToolResultRole,
+    UserContent, UserMessage,
 };
 
+use crate::multimodal::{
+    MultimodalWindowBudget, VisionDowngradeReason, apply_multimodal_window,
+    build_user_content_with_images, is_vision_unsupported_400_error,
+};
 use crate::session::PendingCard;
 use crate::tools::ActivatedToolSet;
 use crate::types::{CancelToken, ContentBlock, Message, MessageSource, Role};
@@ -115,6 +121,10 @@ pub type PreToolHook = Arc<
     dyn Fn(&str, &str, &serde_json::Value) -> PreToolDecision + Send + Sync,
 >;
 
+/// Host callback notified when a turn carrying images falls back to Phase 1
+/// text path references instead of sending native multimodal image blocks.
+pub type VisionDowngradeHook = Arc<dyn Fn(VisionDowngradeReason) + Send + Sync>;
+
 /// Deterministic canonical JSON representation of `(tool_name, args)`.
 ///
 /// Recursively sorts object keys and strips cosmetic shell metadata
@@ -176,11 +186,14 @@ fn next_approval_card_id(now: u64) -> String {
 }
 
 /// Inputs for one turn.
+#[derive(Default)]
 pub struct TurnRequest {
     pub session_id: Option<String>,
     pub system: String,
     pub history: Vec<Message>,
     pub prompt: String,
+    /// Authorized `ContentBlock::Image` metadata blocks attached to `prompt`.
+    pub prompt_images: Vec<ContentBlock>,
     pub route: ModelRoute,
     pub tools: Vec<Arc<dyn AgentTool>>,
     pub deferred_tools: Vec<Arc<dyn AgentTool>>,
@@ -188,6 +201,7 @@ pub struct TurnRequest {
     pub read_only_tools: HashSet<String>,
     pub signal: CancelToken,
     pub pre_tool_hook: Option<PreToolHook>,
+    pub on_vision_downgrade: Option<VisionDowngradeHook>,
 }
 
 impl std::fmt::Debug for TurnRequest {
@@ -195,11 +209,16 @@ impl std::fmt::Debug for TurnRequest {
         f.debug_struct("TurnRequest")
             .field("history", &self.history.len())
             .field("prompt_len", &self.prompt.len())
+            .field("prompt_images", &self.prompt_images.len())
             .field("route", &self.route)
             .field("tools", &self.tools.len())
             .field("deferred_tools", &self.deferred_tools.len())
             .field("read_only_tools", &self.read_only_tools.len())
             .field("has_pre_tool_hook", &self.pre_tool_hook.is_some())
+            .field(
+                "has_on_vision_downgrade",
+                &self.on_vision_downgrade.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -214,6 +233,8 @@ pub struct TurnResult {
     /// Populated when [`LoopOutcome::WaitingForUser`] suspended before a
     /// medium-risk tool call requiring explicit confirmation.
     pub pending_approval: Option<PendingCard>,
+    /// Populated when images in this turn fell back to text path references.
+    pub vision_downgraded: Option<VisionDowngradeReason>,
 }
 
 /// Truncate text for diagnostic logs (UTF-8 safe by character count).
@@ -237,6 +258,124 @@ pub enum LoopOutcome {
     WaitingForUser,
 }
 
+struct OutputTrackingEmitter {
+    inner: Arc<dyn AgentEmitter>,
+    emitted_output: Arc<AtomicBool>,
+}
+
+impl AgentEmitter for OutputTrackingEmitter {
+    fn emit(&self, event: AgentEvent) -> BoxFuture<'static, ()> {
+        let mark = match &event {
+            AgentEvent::MessageUpdate {
+                assistant_message_event,
+                ..
+            } => {
+                matches!(
+                    assistant_message_event.as_ref(),
+                    AssistantMessageEvent::TextDelta { delta, .. }
+                        | AssistantMessageEvent::ThinkingDelta { delta, .. }
+                        if !delta.is_empty()
+                ) || matches!(
+                    assistant_message_event.as_ref(),
+                    AssistantMessageEvent::ToolCallStart { .. }
+                        | AssistantMessageEvent::ToolCallDelta { .. }
+                        | AssistantMessageEvent::ToolCallEnd { .. }
+                )
+            }
+            AgentEvent::ToolExecutionStart { .. } => true,
+            _ => false,
+        };
+        if mark {
+            self.emitted_output.store(true, Ordering::Release);
+        }
+        self.inner.emit(event)
+    }
+}
+
+struct PreparedOutboundInputs {
+    prompts: Vec<AgentMessage>,
+    history: Vec<AgentMessage>,
+    live_image_count: usize,
+}
+
+fn image_refs(blocks: &[ContentBlock]) -> Vec<&ContentBlock> {
+    blocks
+        .iter()
+        .filter(|b| matches!(b, ContentBlock::Image { .. }))
+        .collect()
+}
+
+fn prepare_outbound_inputs(
+    history_messages: &[Message],
+    prompt: &str,
+    prompt_images: &[ContentBlock],
+    supports_vision: bool,
+) -> Result<PreparedOutboundInputs, String> {
+    let budget = MultimodalWindowBudget::default();
+    let (mut rem_turns, mut rem_total, mut live_total) =
+        (budget.recent_image_turns, budget.max_total_images, 0_usize);
+    let mut take_slots = |count: usize, avail: usize| -> usize {
+        if !supports_vision || count == 0 || rem_turns == 0 || avail == 0 {
+            return 0;
+        }
+        rem_turns -= 1;
+        count.min(budget.max_images_per_turn).min(avail)
+    };
+
+    let p_refs = image_refs(prompt_images);
+    let p_slots = take_slots(p_refs.len(), rem_total);
+    let (prompt_content, p_live) = build_user_content_with_images(
+        prompt,
+        &p_refs,
+        p_slots,
+        supports_vision,
+    );
+    rem_total = rem_total.saturating_sub(p_live);
+    live_total = live_total.saturating_add(p_live);
+
+    let mut hist_user = vec![None; history_messages.len()];
+    if supports_vision {
+        for (idx, msg) in history_messages.iter().enumerate().rev() {
+            if msg.role != Role::User {
+                continue;
+            }
+            let refs = image_refs(&msg.content);
+            if refs.is_empty() {
+                continue;
+            }
+            let slots = take_slots(refs.len(), rem_total);
+            let (content, live) =
+                build_user_content_with_images(&msg.text(), &refs, slots, true);
+            rem_total = rem_total.saturating_sub(live);
+            live_total = live_total.saturating_add(live);
+            hist_user[idx] = Some(content);
+        }
+    }
+
+    let mut history = Vec::with_capacity(history_messages.len());
+    for (idx, msg) in history_messages.iter().enumerate() {
+        if let Some(uc) = hist_user[idx].take() {
+            history.push(AgentMessage::User(UserMessage::new(uc, now_ms())));
+        } else if let Some(conv) = to_agent_message(msg)? {
+            history.push(conv);
+        }
+    }
+    Ok(PreparedOutboundInputs {
+        prompts: vec![AgentMessage::User(UserMessage::new(
+            prompt_content,
+            now_ms(),
+        ))],
+        history: repair_tool_call_history(history),
+        live_image_count: live_total,
+    })
+}
+
+struct TurnAttemptOutcome {
+    result: Result<TurnResult, String>,
+    attempted_live_images: usize,
+    emitted_output: bool,
+}
+
 /// Run one turn.
 ///
 /// `Err` means the loop itself failed to start or returned an error; a provider
@@ -248,6 +387,73 @@ pub async fn run_turn(
     stream_fn: StreamFn,
     emit: Arc<dyn AgentEmitter>,
 ) -> Result<TurnResult, String> {
+    let has_prompt_images = request
+        .prompt_images
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }));
+
+    if !request.route.supports_vision {
+        let downgrade = has_prompt_images
+            .then_some(VisionDowngradeReason::ModelDoesNotSupportVision);
+        if let Some(reason) = downgrade
+            && let Some(hook) = request.on_vision_downgrade.as_ref()
+        {
+            hook(reason);
+        }
+        let attempt = run_turn_attempt(&request, false, stream_fn, emit).await;
+        return attempt.result.map(|mut res| {
+            res.vision_downgraded = downgrade;
+            res
+        });
+    }
+
+    let first = run_turn_attempt(
+        &request,
+        true,
+        Arc::clone(&stream_fn),
+        Arc::clone(&emit),
+    )
+    .await;
+    let should_fallback_retry = first.attempted_live_images > 0
+        && !first.emitted_output
+        && !request.signal.is_cancelled()
+        && match &first.result {
+            Ok(TurnResult {
+                outcome: LoopOutcome::Failed,
+                error: Some(err),
+                ..
+            })
+            | Err(err) => is_vision_unsupported_400_error(err),
+            _ => false,
+        };
+    if !should_fallback_retry {
+        return first.result;
+    }
+
+    tracing::warn!(
+        target: "flowy.prompt",
+        stage = "run_turn",
+        model = %request.route.model,
+        attempted_live_images = first.attempted_live_images,
+        "gateway rejected multimodal image input with HTTP 400 before assistant output; retrying once as text-only"
+    );
+    if let Some(hook) = request.on_vision_downgrade.as_ref() {
+        hook(VisionDowngradeReason::GatewayRejectedImageInput);
+    }
+    let retry = run_turn_attempt(&request, false, stream_fn, emit).await;
+    retry.result.map(|mut res| {
+        res.vision_downgraded =
+            Some(VisionDowngradeReason::GatewayRejectedImageInput);
+        res
+    })
+}
+
+async fn run_turn_attempt(
+    request: &TurnRequest,
+    supports_vision: bool,
+    stream_fn: StreamFn,
+    emit: Arc<dyn AgentEmitter>,
+) -> TurnAttemptOutcome {
     tracing::debug!(
         target: "flowy.prompt",
         stage = "run_turn",
@@ -256,36 +462,68 @@ pub async fn run_turn(
         history = request.history.len(),
         tools = request.tools.len(),
         chars = request.prompt.chars().count(),
+        supports_vision,
         "→ run_agent_loop"
     );
     // Length only: the prompt may carry user content such as search topics.
     let prompt_chars = request.prompt.chars().count();
-    let prompts = vec![AgentMessage::User(UserMessage::new(
-        UserContent::Text(request.prompt),
-        now_ms(),
-    ))];
-    let mut history = Vec::new();
-    for message in &request.history {
-        if let Some(converted) = to_agent_message(message)? {
-            history.push(converted);
+    let has_any_images = request
+        .prompt_images
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+        || request.history.iter().any(|message| {
+            message.role == Role::User
+                && message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Image { .. }))
+        });
+    let outbound_result = if supports_vision && has_any_images {
+        let history = request.history.clone();
+        let prompt = request.prompt.clone();
+        let prompt_images = request.prompt_images.clone();
+        tokio::task::spawn_blocking(move || {
+            prepare_outbound_inputs(&history, &prompt, &prompt_images, true)
+        })
+        .await
+        .map_err(|err| format!("multimodal preparation task failed: {err}"))
+        .and_then(|res| res)
+    } else {
+        prepare_outbound_inputs(
+            &request.history,
+            &request.prompt,
+            &request.prompt_images,
+            supports_vision,
+        )
+    };
+    let outbound = match outbound_result {
+        Ok(outbound) => outbound,
+        Err(error) => {
+            return TurnAttemptOutcome {
+                result: Err(error),
+                attempted_live_images: 0,
+                emitted_output: false,
+            };
         }
-    }
-    let history = repair_tool_call_history(history);
-    let initial_tools = request.tools;
+    };
+    let attempted_live_images = outbound.live_image_count;
+    let initial_tools = request.tools.clone();
     let prepare_next_turn = Some(build_prepare_next_turn(
         &initial_tools,
-        request.deferred_tools,
-        request.activated_tools,
+        request.deferred_tools.clone(),
+        request.activated_tools.clone(),
         request.read_only_tools.clone(),
     ));
     let context = AgentContext {
-        system_prompt: request.system,
-        messages: history,
+        system_prompt: request.system.clone(),
+        messages: outbound.history,
         tools: initial_tools,
     };
-    let pi_model = request.route.rpi_model();
-    let char_budget = if request.route.context_window > 0 {
-        usize::try_from(request.route.context_window)
+    let mut attempt_route = request.route.clone();
+    attempt_route.supports_vision = supports_vision;
+    let pi_model = attempt_route.rpi_model();
+    let char_budget = if attempt_route.context_window > 0 {
+        usize::try_from(attempt_route.context_window)
             .unwrap_or(usize::MAX / 4)
             .saturating_mul(3)
             .max(16_000)
@@ -302,7 +540,7 @@ pub async fn run_turn(
         Arc::new(Mutex::new(None));
     let cancel_for_hook = request.signal.clone();
     let before_tool_call: Option<rpi_agent::hooks::BeforeToolCall> =
-        request.pre_tool_hook.map(|hook| {
+        request.pre_tool_hook.clone().map(|hook| {
             let slot = Arc::clone(&suspended_card);
             let cb: rpi_agent::hooks::BeforeToolCall =
                 Arc::new(move |ctx, _signal| {
@@ -413,8 +651,8 @@ pub async fn run_turn(
     let normalized_readonly: Arc<HashSet<String>> = Arc::new(
         request
             .read_only_tools
-            .into_iter()
-            .map(|name| normalize_signature(&name, 80))
+            .iter()
+            .map(|name| normalize_signature(name, 80))
             .collect(),
     );
     let should_stop_after_turn: rpi_agent::hooks::ShouldStopAfterTurn =
@@ -560,13 +798,32 @@ pub async fn run_turn(
         max_retries: Some(0),
         max_retry_delay: None,
         cache_retention: rpi_ai::provider::CacheRetention::default(),
-        session_id: request.session_id,
+        session_id: request.session_id.clone(),
         signal,
     };
-    let new_messages =
-        run_agent_loop(prompts, context, config, emit, stream_fn)
-            .await
-            .map_err(|error| error.to_string())?;
+    let emitted_output = Arc::new(AtomicBool::new(false));
+    let tracked_emit: Arc<dyn AgentEmitter> = Arc::new(OutputTrackingEmitter {
+        inner: emit,
+        emitted_output: Arc::clone(&emitted_output),
+    });
+    let new_messages = match run_agent_loop(
+        outbound.prompts,
+        context,
+        config,
+        tracked_emit,
+        stream_fn,
+    )
+    .await
+    {
+        Ok(messages) => messages,
+        Err(error) => {
+            return TurnAttemptOutcome {
+                result: Err(error.to_string()),
+                attempted_live_images,
+                emitted_output: emitted_output.load(Ordering::Acquire),
+            };
+        }
+    };
     let mut pending_approval = suspended_card
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -606,6 +863,8 @@ pub async fn run_turn(
         (raw_outcome, failure_detail(&new_messages))
     };
     let messages = to_host_messages(&new_messages);
+    let has_emitted_output = emitted_output.load(Ordering::Acquire)
+        || has_assistant_or_tool_output(&new_messages);
     if outcome == LoopOutcome::Failed {
         tracing::warn!(
             target: "flowy.prompt",
@@ -625,11 +884,30 @@ pub async fn run_turn(
             "done"
         );
     }
-    Ok(TurnResult {
-        messages,
-        outcome,
-        error,
-        pending_approval,
+    TurnAttemptOutcome {
+        result: Ok(TurnResult {
+            messages,
+            outcome,
+            error,
+            pending_approval,
+            vision_downgraded: None,
+        }),
+        attempted_live_images,
+        emitted_output: has_emitted_output,
+    }
+}
+
+fn has_assistant_or_tool_output(messages: &[AgentMessage]) -> bool {
+    messages.iter().any(|msg| match msg {
+        AgentMessage::ToolResult(_) => true,
+        AgentMessage::Assistant(assistant) => {
+            assistant.content.iter().any(|block| match block {
+                Content::Text(t) => !t.text.is_empty(),
+                Content::Thinking(t) => !t.thinking.is_empty(),
+                Content::ToolCall(_) | Content::Image(_) => true,
+            })
+        }
+        AgentMessage::User(_) | AgentMessage::Custom(_) => false,
     })
 }
 
@@ -813,6 +1091,7 @@ pub async fn complete_text(
             system: system.to_owned(),
             history: Vec::new(),
             prompt: prompt.to_owned(),
+            prompt_images: Vec::new(),
             route,
             tools: Vec::new(),
             deferred_tools: Vec::new(),
@@ -820,6 +1099,7 @@ pub async fn complete_text(
             read_only_tools: HashSet::new(),
             signal,
             pre_tool_hook: None,
+            on_vision_downgrade: None,
         },
         stream,
         Arc::new(emitter),
@@ -1217,6 +1497,7 @@ fn message_char_len(message: &AgentMessage) -> usize {
                 .iter()
                 .map(|b| match b {
                     Content::Text(t) => t.text.chars().count(),
+                    Content::Image(_) => 1024,
                     _ => 0,
                 })
                 .sum(),
@@ -1262,6 +1543,7 @@ fn compact_context_messages(
     mut messages: Vec<AgentMessage>,
     char_budget: usize,
 ) -> Vec<AgentMessage> {
+    apply_multimodal_window(&mut messages, MultimodalWindowBudget::default());
     for message in &mut messages {
         if let AgentMessage::ToolResult(result) = message {
             for block in &mut result.content {
@@ -1529,6 +1811,12 @@ fn to_pi_content(blocks: &[ContentBlock]) -> Result<Vec<Content>, String> {
                     redacted: false,
                 }))
             }
+            ContentBlock::Image {
+                display_name, path, ..
+            } => Ok(Content::text(format!(
+                "[Attached image: {display_name} (path: {})]",
+                path.display()
+            ))),
             ContentBlock::ToolCall {
                 id,
                 name,

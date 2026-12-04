@@ -178,9 +178,9 @@ fn to_loop_content(content: &[ContentBlock]) -> Vec<TextContentOrImage> {
             ContentBlock::Text { text } | ContentBlock::Reasoning { text } => {
                 Some(TextContentOrImage::text(text.clone()))
             }
-            ContentBlock::ToolCall { .. } | ContentBlock::ToolResult { .. } => {
-                None
-            }
+            ContentBlock::ToolCall { .. }
+            | ContentBlock::ToolResult { .. }
+            | ContentBlock::Image { .. } => None,
         })
         .collect()
 }
@@ -310,6 +310,7 @@ mod tests {
                 read_only_tools: std::collections::HashSet::new(),
                 signal: CancelToken::new(),
                 pre_tool_hook: None,
+                ..TurnRequest::default()
             },
             stream,
             Arc::new(emitter),

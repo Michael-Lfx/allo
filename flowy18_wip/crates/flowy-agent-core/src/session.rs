@@ -689,7 +689,7 @@ pub fn brief_fingerprint(brief: &str) -> String {
 }
 
 /// One durable session: metadata plus the full structured message history.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub id: String,
     #[serde(default)]
@@ -1085,7 +1085,7 @@ impl SessionRecord {
 }
 
 /// The whole session file.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionIndex {
     #[serde(default)]
     pub active: Option<String>,

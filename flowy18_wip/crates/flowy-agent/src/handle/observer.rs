@@ -670,6 +670,20 @@ impl TurnObserver for UiObserver {
                 .bind_committed_assistant_message_ids(messages);
         }
     }
+
+    fn vision_downgraded(
+        &self,
+        session: &str,
+        reason: flowy_agent_core::VisionDowngradeReason,
+    ) {
+        tracing::info!(
+            target: "flowy.prompt",
+            stage = "UiObserver::vision_downgraded",
+            session = %session,
+            ?reason,
+            "multimodal turn fell back to Phase 1 text path references"
+        );
+    }
 }
 
 pub(super) fn clear_live_heartbeat(live: &mut Live) {
@@ -2482,6 +2496,7 @@ fn project_messages_with_legacy(
                                 live: false,
                             });
                         }
+                        ContentBlock::Image { .. } => {}
                         ContentBlock::ToolCall {
                             id,
                             name,

@@ -314,7 +314,9 @@ fn project_session_invocations(
                         records[idx].is_error = errored;
                     }
                 }
-                ContentBlock::Text { .. } | ContentBlock::Reasoning { .. } => {}
+                ContentBlock::Text { .. }
+                | ContentBlock::Reasoning { .. }
+                | ContentBlock::Image { .. } => {}
             }
         }
     }
@@ -4499,6 +4501,60 @@ fn append_submission_context_to_prompt(
     }
     prompt.model.push_str("[SubmissionContext]\n");
     prompt.model.push_str(&lines.join("\n"));
+}
+
+fn extract_authorized_image_blocks(
+    data_root: &Path,
+    owner_session_id: &str,
+    submission: &PromptSubmission,
+) -> Vec<ContentBlock> {
+    let mut seen = std::collections::HashSet::new();
+    let mut images = Vec::new();
+    for attachment in &submission.attachments {
+        let Some(mime_type) = flowy_agent_core::normalize_vision_image_mime(
+            &attachment.mime,
+            Some(&attachment.path),
+        ) else {
+            continue;
+        };
+        let Some(raw) = attachment.path.to_str() else {
+            continue;
+        };
+        let Some(safe) = crate::local_path::resolve_safe_local_file(raw) else {
+            continue;
+        };
+        if attachment.staged {
+            if !crate::session_attachments::is_authorized_managed_attachment(
+                data_root,
+                owner_session_id,
+                &safe,
+            ) {
+                continue;
+            }
+        } else if crate::session_attachments::is_under_managed_attachment_dir(
+            data_root, &safe,
+        ) {
+            continue;
+        }
+        #[cfg(windows)]
+        let dedup_key =
+            safe.to_string_lossy().replace('/', "\\").to_lowercase();
+        #[cfg(not(windows))]
+        let dedup_key = safe.to_string_lossy().into_owned();
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        images.push(ContentBlock::Image {
+            path: crate::local_path::strip_verbatim_prefix(&safe),
+            mime_type: mime_type.to_owned(),
+            display_name: attachment.display_name.clone(),
+            byte_len: attachment.byte_len,
+            width: None,
+            height: None,
+            sha256: None,
+        });
+    }
+    images
 }
 
 const BASE_BEHAVIOR_PROMPT: &str = "Always respond in the same language as the user's latest message unless explicitly asked otherwise.";

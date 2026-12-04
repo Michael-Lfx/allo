@@ -51,8 +51,8 @@ pub use flowy_agent_core::{
     SubmissionOutcome, TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition,
     ToolExecutionResult, ToolExposure, ToolPolicyContext, ToolProvider,
     ToolProviderContext, ToolRegistry, ToolRunContext, ToolSource,
-    TrackedObject, TrackedObjectKind, WorkAccessMode, WorkContract,
-    WorkspaceTargetCandidate, is_trusted_flowy_origin,
+    TrackedObject, TrackedObjectKind, VisionDowngradeReason, WorkAccessMode,
+    WorkContract, WorkspaceTargetCandidate, is_trusted_flowy_origin,
     tools::{
         SHELL_CONFIRM_REQUIRED, SandboxAvailability, SandboxBackend,
         SandboxPolicy, ShellPolicyDecision, detect_sandbox_availability,
