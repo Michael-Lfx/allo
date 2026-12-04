@@ -1,10 +1,8 @@
-use flowy_obs::{BootNoteLevel, LogGuards, Telemetry, TelemetryConfig};
-use std::sync::{Arc, OnceLock};
+use flowy_obs::{BootNoteLevel, Telemetry, TelemetryConfig};
+use std::sync::Arc;
 
 #[cfg(windows)]
 mod migration;
-
-static LOG_GUARDS: OnceLock<LogGuards> = OnceLock::new();
 
 fn report_startup_error(message: &str) {
     eprintln!("{message}");
@@ -196,7 +194,9 @@ fn main() {
         std::path::PathBuf::from,
     );
     let level = std::env::var("FLOWY_LOG_LEVEL").ok();
-    let _ = LOG_GUARDS.set(flowy_obs::init_tracing(&log_dir, level.as_deref()));
+    // Held as a local after `_instance` so tracing and Sentry flush on clean
+    // `main` exit (Windows/Linux) before `instance.lock` is released.
+    let _log_guards = flowy_obs::init_tracing(&log_dir, level.as_deref());
     tracing::debug!(
         target: "flowy.boot",
         stage = "main::init_tracing",

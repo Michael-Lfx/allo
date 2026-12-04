@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 flowy-net = { workspace = true }
 minisign-verify = "0.2"
