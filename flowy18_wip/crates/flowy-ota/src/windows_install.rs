@@ -374,8 +374,11 @@ mod tests {
         fs::create_dir_all(&spaced).unwrap();
         let marker = spaced.join("ran.txt");
         let fake_setup = spaced.join("fake setup.cmd");
-        fs::write(&fake_setup, "@echo off\r\necho %1>\"%~dp0ran.txt\"\r\n")
-            .unwrap();
+        fs::write(
+            &fake_setup,
+            "@echo off\r\necho %1>\"%~dp0ran.txt.tmp\"\r\nmove /y \"%~dp0ran.txt.tmp\" \"%~dp0ran.txt\" >nul\r\n",
+        )
+        .unwrap();
 
         let bins =
             resolve_system_binaries(WindowsInstallerKind::Setup).unwrap();
@@ -417,13 +420,46 @@ mod tests {
             "waiter exited before parent finished"
         );
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !marker.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let output = fs::read_to_string(&marker)
-            .expect("fake setup script should write marker after parent exits");
+        let output = read_marker_after_handoff(&marker, Duration::from_secs(5));
         assert_eq!(output.trim(), "/S");
+    }
+
+    fn read_marker_after_handoff(marker: &Path, timeout: Duration) -> String {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match fs::read_to_string(marker) {
+                Ok(text) if !text.trim().is_empty() => return text,
+                Ok(text) if Instant::now() >= deadline => panic!(
+                    "handoff stub marker {} remained empty after {timeout:?} (raw={text:?})",
+                    marker.display()
+                ),
+                Err(err) if Instant::now() >= deadline => panic!(
+                    "handoff stub should write marker {} within {timeout:?}: {err}",
+                    marker.display()
+                ),
+                Ok(_) | Err(_) => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marker_reader_waits_for_bytes_when_file_is_created_empty_before_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("msi-args.txt");
+        // Simulates `cmd.exe` output redirection creating a 0-byte file before
+        // flushing the echoed command line under Windows CI runner load.
+        fs::File::create(&marker).unwrap();
+        let recorded = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(80));
+                fs::write(&marker, "/i \"C:\\Flowy.msi\" /qn /norestart\r\n")
+                    .unwrap();
+            });
+            read_marker_after_handoff(&marker, Duration::from_secs(2))
+        });
+        assert_eq!(recorded.trim(), "/i \"C:\\Flowy.msi\" /qn /norestart");
     }
 
     #[test]
@@ -437,7 +473,7 @@ mod tests {
         let fake_msiexec = tricky.join("fake-msiexec.cmd");
         fs::write(
             &fake_msiexec,
-            "@echo off\r\nchcp 65001 >nul\r\necho %*>\"%~dp0msi-args.txt\"\r\n",
+            "@echo off\r\nchcp 65001 >nul\r\necho %*>\"%~dp0msi-args.txt.tmp\"\r\nmove /y \"%~dp0msi-args.txt.tmp\" \"%~dp0msi-args.txt\" >nul\r\n",
         )
         .unwrap();
 
@@ -473,12 +509,8 @@ mod tests {
         let status = waiter.wait().unwrap();
         assert!(status.success(), "msi waiter should succeed after exit");
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !marker.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let recorded = fs::read_to_string(&marker)
-            .expect("fake msiexec should record command line");
+        let recorded =
+            read_marker_after_handoff(&marker, Duration::from_secs(5));
         let expected = format!("/i \"{}\" /qn /norestart", fake_msi.display());
         assert_eq!(recorded.trim(), expected);
     }
