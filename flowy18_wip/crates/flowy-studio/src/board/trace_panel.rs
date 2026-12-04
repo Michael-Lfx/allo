@@ -350,11 +350,9 @@ impl StudioPanel {
                             .text_color(fg)
                             .child(entry.event),
                     )
-                    .child(
-                        div()
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(format!("#{}", entry.seq))),
-                    ),
+                    .child(div().text_color(self.theme.muted()).child(
+                        crate::selectable::label(format!("#{}", entry.seq)),
+                    )),
             )
             .child(
                 div()

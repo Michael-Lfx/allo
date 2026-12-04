@@ -527,7 +527,10 @@ impl PreviewPanel {
             .items_center()
             .gap(px(6.))
             .child(out)
-            .child(crate::selectable::label(format!("{:.0}%", self.effective_zoom * 100.)))
+            .child(crate::selectable::label(format!(
+                "{:.0}%",
+                self.effective_zoom * 100.
+            )))
             .child(zoom_in)
             .child(fit)
             .child(actual)

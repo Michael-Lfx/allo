@@ -779,7 +779,9 @@ impl StudioPanel {
                         FontWeight::NORMAL
                     })
                     .text_color(self.theme.ink())
-                    .child(crate::selectable::label(self.t("board.scope_global"))),
+                    .child(crate::selectable::label(
+                        self.t("board.scope_global"),
+                    )),
             )
             .when(is_global, |row| {
                 row.child(

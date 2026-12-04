@@ -5,68 +5,55 @@
 //! disabling scroll, stale `viewport_size`, and unreliable absolute positioning
 //! are all behaviours that compile fine and fail only when run.
 
-pub(crate) mod backdrop_blur;
-mod button;
-mod chrome;
-mod context;
-mod controls;
-
+mod components;
+#[path = "icons/drawn.rs"]
 pub mod drawn_icon;
-mod feedback;
-mod layout;
-pub mod motion;
-mod native_titlebar;
-mod overlays;
-mod panel_resize;
-pub mod scroll;
-mod theme;
-mod tooltip;
-mod top_bar;
-mod typeface;
-mod window_caption_bar;
-
 pub mod icons;
-pub mod selectable;
+mod tokens;
+mod window;
 
-pub use button::{
+pub use components::button::{
     Button, IconButton, button, install_initial_tab_focus, interactive,
 };
-pub use chrome::{
+pub use components::feedback::*;
+pub use components::form_controls::*;
+pub use components::overlays::*;
+pub use components::scroll::{
+    self, ScrollArea, ScrollbarAxis, ScrollbarMode, install_scrollbar_motion,
+    scroll_area, scroll_list_host,
+};
+pub use components::segmented_tabs::{
     FilterTabs, SegmentedControl, SegmentedOption, filter_chip, icon_segment,
     icon_segment_group,
 };
-pub use context::*;
-pub use controls::*;
-pub use feedback::*;
-pub use layout::{
+pub use components::selectable;
+pub use components::surfaces::{
     ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
 };
-pub use native_titlebar::sync_native_titlebar_appearance;
-pub use overlays::*;
-pub use panel_resize::{
-    PANEL_RESIZE_HIT_W, PanelResizeDrag, PanelResizeEdge, h_resize_handle,
-    panel_resize_capture,
-};
-pub use scroll::{
-    ScrollArea, ScrollbarAxis, ScrollbarMode, install_scrollbar_motion,
-    scroll_area, scroll_list_host,
-};
-pub use theme::*;
-pub use tooltip::tooltip_trigger;
-pub use top_bar::{
-    ShellNavCommand, ShellNavLabels, ShellNavState, TOP_BAR_HEIGHT, TopBar,
-    TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_caption_controls,
-    shell_nav_controls, shell_nav_split_groups, top_bar_badge,
-    top_bar_control_height, top_bar_title,
-};
-pub use typeface::{
+pub use components::tooltip::tooltip_trigger;
+pub use tokens::context::*;
+pub use tokens::motion;
+pub use tokens::theme::*;
+pub use tokens::typeface::{
     PAGE_INSET, PAGE_MAX_WIDTH, PageColumn, SectionHeader, Text, TextRole,
     Title, TitleLevel, TypeMetrics, init_system_fonts, mono_font, page_inset,
     ui_font, ui_font_for_locale,
 };
-pub use window_caption_bar::{
+pub(crate) use window::backdrop_blur;
+pub use window::caption_bar::{
     MACOS_TRAFFIC_LIGHT_INSET, WINDOW_CAPTION_HEIGHT, WindowCaptionBar,
     WindowCaptionLabels, should_render_custom_caption_bar,
+};
+pub use window::native_titlebar::sync_native_titlebar_appearance;
+pub use window::panel_resize::{
+    PANEL_RESIZE_HIT_W, PanelResizeDrag, PanelResizeEdge, h_resize_handle,
+    panel_resize_capture,
+};
+pub use window::top_bar::{
+    ShellNavCommand, ShellNavLabels, ShellNavState, TOP_BAR_HEIGHT, TopBar,
+    TopBarSurface, TopBarTab, TopBarTabStrip, shell_nav_caption_controls,
+    shell_nav_controls, shell_nav_split_groups, top_bar_badge,
+    top_bar_control_height, top_bar_title,
 };
 
 use gpui::{Div, Stateful};

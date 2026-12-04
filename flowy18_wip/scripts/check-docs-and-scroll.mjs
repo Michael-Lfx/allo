@@ -18,11 +18,11 @@ export { stripTestCode };
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// Shrink-only allowlist of legacy raw scroll viewports outside flowy-ui/src/scroll.rs.
+// Shrink-only allowlist of legacy raw scroll viewports outside flowy-ui/src/components/scroll.rs.
 // flowy-studio/src/markdown.rs has migrated to ScrollArea (0); only legacy
-// popover_with_direction in flowy-ui/src/overlays.rs remains (1).
+// popover_with_direction in flowy-ui/src/components/overlays.rs remains (1).
 const rawScrollAllowlist = new Map([
-  ["flowy-ui/src/overlays.rs", 1],
+  ["flowy-ui/src/components/overlays.rs", 1],
 ]);
 
 // Shrink-only baseline of historical docs/plans links predating this check.
@@ -32,7 +32,7 @@ const legacyDocLinkAllowlist = new Map([
 ]);
 
 export function inspectScrollUsage(path, source) {
-  if (path === "flowy-ui/src/scroll.rs") return [];
+  if (path === "flowy-ui/src/components/scroll.rs") return [];
   const production = stripTestCode(source);
   const code = codeOnly(production);
   const issues = [];
@@ -49,7 +49,7 @@ export function inspectScrollUsage(path, source) {
     );
   }
   for (const match of code.matchAll(/\.scrollbar_width\s*\(/g)) {
-    add(match.index, "do not set .scrollbar_width() outside flowy-ui/src/scroll.rs");
+    add(match.index, "do not set .scrollbar_width() outside flowy-ui/src/components/scroll.rs");
   }
   return issues;
 }
@@ -171,12 +171,12 @@ export function selfTest() {
   let count = 0;
   const check = (fn) => { fn(); count++; };
 
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/scroll.rs", "fn wrap() { div().overflow_y_scroll().scrollbar_width(px(10.0)); }"), []));
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/components/scroll.rs", "fn wrap() { div().overflow_y_scroll().scrollbar_width(px(10.0)); }"), []));
   check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1));
   check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1));
   check(() => assert.deepEqual(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []));
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []));
-  check(() => assert.equal(inspectScrollUsage("flowy-ui/src/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/components/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []));
+  check(() => assert.equal(inspectScrollUsage("flowy-ui/src/components/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
   check(() => assert.equal(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); }").length, 1));
 
   // Verify out-of-line #[cfg(test)] mod files are skipped via shared rust-scan.mjs

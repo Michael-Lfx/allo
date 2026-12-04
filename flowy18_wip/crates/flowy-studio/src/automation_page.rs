@@ -131,10 +131,15 @@ impl StudioPanel {
         page: &AutomationPage,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let unavailable =
-            || div().child(crate::selectable::label(self.t("auto.unavailable"))).into_any_element();
+        let unavailable = || {
+            div()
+                .child(crate::selectable::label(self.t("auto.unavailable")))
+                .into_any_element()
+        };
         let content = if page.loading {
-            div().child(crate::selectable::label(self.t("library.loading"))).into_any_element()
+            div()
+                .child(crate::selectable::label(self.t("library.loading")))
+                .into_any_element()
         } else {
             match page.view {
                 AutomationView::List => self.automation_list(page, cx),
@@ -182,13 +187,15 @@ impl StudioPanel {
                             .gap(px(16.))
                             .when_some(page.error, |body, key| {
                                 body.child(
-                                    div()
-                                        .text_color(self.theme.ink())
-                                        .child(crate::selectable::label(self.t(key))),
+                                    div().text_color(self.theme.ink()).child(
+                                        crate::selectable::label(self.t(key)),
+                                    ),
                                 )
                             })
                             .when_some(page.feedback, |body, key| {
-                                body.child(crate::selectable::label(self.t(key)))
+                                body.child(crate::selectable::label(
+                                    self.t(key),
+                                ))
                             })
                             .child(content),
                     ),
@@ -346,13 +353,19 @@ impl StudioPanel {
             .flex_col()
             .gap(px(12.))
             .child(self.automation_back(AutomationView::List, cx))
-            .child(div().text_size(px(20.)).child(crate::selectable::label(item.title.clone())))
-            .child(div().text_color(self.theme.muted()).child(crate::selectable::label(format!(
-                "{} · {} · {}",
-                self.t(state_key(item)),
-                self.trigger_text(&item.trigger),
-                self.t(access_key(item.access))
-            ))))
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .child(crate::selectable::label(item.title.clone())),
+            )
+            .child(div().text_color(self.theme.muted()).child(
+                crate::selectable::label(format!(
+                    "{} · {} · {}",
+                    self.t(state_key(item)),
+                    self.trigger_text(&item.trigger),
+                    self.t(access_key(item.access))
+                )),
+            ))
             .when_some(item.next_run_at_ms, |body, time| {
                 body.child(
                     self.i18n.tf(
@@ -433,7 +446,11 @@ impl StudioPanel {
             .flex()
             .flex_wrap()
             .gap(px(8.))
-            .child(div().w_full().child(crate::selectable::label(self.t("auto.delete_confirm"))))
+            .child(
+                div().w_full().child(crate::selectable::label(
+                    self.t("auto.delete_confirm"),
+                )),
+            )
             .child(
                 ui::Button::new("auto-delete-cancel", self.t("auto.back"))
                     .render(
@@ -623,7 +640,11 @@ impl StudioPanel {
                 ),
             )
             .when_some(title, |body, title| {
-                body.child(div().text_size(px(20.)).child(crate::selectable::label(title)))
+                body.child(
+                    div()
+                        .text_size(px(20.))
+                        .child(crate::selectable::label(title)),
+                )
             })
             .child(self.automation_runs(
                 std::slice::from_ref(run),
@@ -668,11 +689,11 @@ impl StudioPanel {
                     .child(automation_time(
                         run.started_at_ms.unwrap_or(run.created_at_ms),
                     ))
-                    .child(
-                        div()
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t(status_key(run.status)))),
-                    );
+                    .child(div().text_color(self.theme.muted()).child(
+                        crate::selectable::label(
+                            self.t(status_key(run.status)),
+                        ),
+                    ));
                 let inner = if detail {
                     row.when_some(run.error.clone(), |row, error| {
                         row.child(crate::selectable::label(error))
@@ -901,20 +922,19 @@ impl StudioPanel {
                             div()
                                 .text_xs()
                                 .text_color(self.theme.muted())
-                                .child(crate::selectable::label(
-                                    self.i18n.tf(
-                                        "auto.next_run",
-                                        &[("time", &automation_time(time))],
-                                    ),
-                                )),
+                                .child(crate::selectable::label(self.i18n.tf(
+                                    "auto.next_run",
+                                    &[("time", &automation_time(time))],
+                                ))),
                         )
                     })
                     .when(unconfirmed, |col| {
                         col.child(
-                            div()
-                                .text_xs()
-                                .text_color(self.theme.ink())
-                                .child(crate::selectable::label(self.t("auto.needs_confirm"))),
+                            div().text_xs().text_color(self.theme.ink()).child(
+                                crate::selectable::label(
+                                    self.t("auto.needs_confirm"),
+                                ),
+                            ),
                         )
                         .child(
                             div()
@@ -931,7 +951,9 @@ impl StudioPanel {
                             div()
                                 .text_xs()
                                 .text_color(self.theme.muted())
-                                .child(crate::selectable::label(self.t(access_key(automation.access)))),
+                                .child(crate::selectable::label(
+                                    self.t(access_key(automation.access)),
+                                )),
                         )
                     })
                     .child(

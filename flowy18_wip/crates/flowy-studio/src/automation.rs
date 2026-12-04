@@ -144,13 +144,16 @@ impl StudioPanel {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(crate::selectable::label(self.t(mode.title()))),
+                            .child(crate::selectable::label(
+                                self.t(mode.title()),
+                            )),
                     )
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t(mode.description()))),
+                        div().text_sm().text_color(self.theme.muted()).child(
+                            crate::selectable::label(
+                                self.t(mode.description()),
+                            ),
+                        ),
                     ),
             )
     }
@@ -252,6 +255,11 @@ impl StudioPanel {
                     .flex_shrink_0()
                     .text_color(self.theme.ink()),
             )
-            .child(div().min_w_0().text_sm().child(crate::selectable::label(self.t(label))))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_sm()
+                    .child(crate::selectable::label(self.t(label))),
+            )
     }
 }

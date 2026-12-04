@@ -272,7 +272,10 @@ pub fn quote_banner(
                         .text_size(theme.helper_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.status_active())
-                        .child(crate::selectable::label(format!("{}:", i18n.t("chat.quoted_label")))),
+                        .child(crate::selectable::label(format!(
+                            "{}:",
+                            i18n.t("chat.quoted_label")
+                        ))),
                 )
                 .child(
                     div()

@@ -772,10 +772,12 @@ impl Renderer<'_> {
                             ("markdown-code-body", code_id),
                             display.clone(),
                         )
-                        .text_style(gpui::TextStyleRefinement {
-                            font_family: Some(theme::mono_font().family),
-                            ..Default::default()
-                        });
+                        .text_style(
+                            gpui::TextStyleRefinement {
+                                font_family: Some(theme::mono_font().family),
+                                ..Default::default()
+                            },
+                        );
                         let code_el = div()
                             .w_full()
                             .min_w_0()

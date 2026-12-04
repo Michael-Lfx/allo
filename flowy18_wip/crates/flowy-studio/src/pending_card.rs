@@ -721,7 +721,9 @@ impl StudioPanel {
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(fg)
-                                        .child(crate::selectable::label(badge_text)),
+                                        .child(crate::selectable::label(
+                                            badge_text,
+                                        )),
                                 )
                                 .when(!title.is_empty(), |row| {
                                     row.child(
@@ -731,7 +733,9 @@ impl StudioPanel {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
                                             .whitespace_normal()
-                                            .child(crate::selectable::label(title.clone())),
+                                            .child(crate::selectable::label(
+                                                title.clone(),
+                                            )),
                                     )
                                 }),
                         )
@@ -961,7 +965,9 @@ impl StudioPanel {
                             .text_xs()
                             .text_color(self.theme.muted())
                             .whitespace_normal()
-                            .child(crate::selectable::label(self.t("chat.attention_none_action"))),
+                            .child(crate::selectable::label(
+                                self.t("chat.attention_none_action"),
+                            )),
                     );
                 }
                 detail = detail.child(actions_row);
@@ -1134,7 +1140,9 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .whitespace_normal()
-                    .child(crate::selectable::label(self.t("card.disambig_empty_hint"))),
+                    .child(crate::selectable::label(
+                        self.t("card.disambig_empty_hint"),
+                    )),
             );
         }
         for option in options {

@@ -923,7 +923,9 @@ impl StudioPanel {
                                     .text_size(self.theme.helper_size())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("chat.bg_tasks_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("chat.bg_tasks_title"),
+                                    )),
                             )
                             .child(
                                 div()
@@ -1101,7 +1103,9 @@ impl StudioPanel {
                     .text_xs()
                     .text_color(self.theme.muted())
                     .text_center()
-                    .child(crate::selectable::label(self.t("chat.bg_tasks_empty"))),
+                    .child(crate::selectable::label(
+                        self.t("chat.bg_tasks_empty"),
+                    )),
             );
         }
 
@@ -1638,7 +1642,9 @@ impl StudioPanel {
                                     .text_size(self.theme.helper_size())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("chat.stop_tasks_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("chat.stop_tasks_title"),
+                                    )),
                             )
                             .child(
                                 theme::Button::new(

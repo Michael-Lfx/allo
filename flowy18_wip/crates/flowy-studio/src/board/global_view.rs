@@ -888,7 +888,9 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("board.kpi_flowy_key_desc")))
+                        .child(crate::selectable::label(
+                            self.t("board.kpi_flowy_key_desc"),
+                        ))
                         .into_any_element(),
                     None,
                 )
@@ -926,7 +928,9 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.))
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("board.kpi_signed_out_desc")))
+                    .child(crate::selectable::label(
+                        self.t("board.kpi_signed_out_desc"),
+                    ))
                     .into_any_element(),
                 None,
             ),
@@ -1393,7 +1397,8 @@ impl StudioPanel {
                 legend = legend
                     .child(div().size(px(10.)).rounded(px(2.)).bg(sq_color));
             }
-            legend = legend.child(crate::selectable::label(self.t("board.heatmap_more")));
+            legend = legend
+                .child(crate::selectable::label(self.t("board.heatmap_more")));
 
             (
                 sub,
@@ -1503,7 +1508,9 @@ impl StudioPanel {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(subtitle)),
+                                        .child(crate::selectable::label(
+                                            subtitle,
+                                        )),
                                 )
                             }),
                     )
@@ -1530,7 +1537,9 @@ impl StudioPanel {
                                     .min_w_0()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(self.t("board.heatmap_hover_hint"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.heatmap_hover_hint"),
+                                    )),
                             )
                             .child(footer_right),
                     ),
@@ -1830,7 +1839,9 @@ impl StudioPanel {
                         .text_size(px(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.viz_warn_ink())
-                        .child(crate::selectable::label(self.t("board.checkin_auto_failed"))),
+                        .child(crate::selectable::label(
+                            self.t("board.checkin_auto_failed"),
+                        )),
                 )
                 .child(
                     theme::Button::new(
@@ -1868,7 +1879,9 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("board.checkin_auto_syncing"))),
+                        .child(crate::selectable::label(
+                            self.t("board.checkin_auto_syncing"),
+                        )),
                 )
                 .into_any_element(),
         };
@@ -2247,7 +2260,9 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("board.work_access_empty")))
+                        .child(crate::selectable::label(
+                            self.t("board.work_access_empty"),
+                        ))
                         .into_any_element()
                 };
             return div()
@@ -2272,13 +2287,17 @@ impl StudioPanel {
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(self.theme.ink())
-                                .child(crate::selectable::label(self.t("board.work_access_title"))),
+                                .child(crate::selectable::label(
+                                    self.t("board.work_access_title"),
+                                )),
                         )
                         .child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(self.theme.muted())
-                                .child(crate::selectable::label(self.t("board.local_stats_tag"))),
+                                .child(crate::selectable::label(
+                                    self.t("board.local_stats_tag"),
+                                )),
                         ),
                 )
                 .child(body)
@@ -2330,7 +2349,9 @@ impl StudioPanel {
             div()
                 .text_size(px(11.5))
                 .text_color(self.theme.muted())
-                .child(crate::selectable::label(self.t("board.model_calls_empty_desc")))
+                .child(crate::selectable::label(
+                    self.t("board.model_calls_empty_desc"),
+                ))
                 .into_any_element()
         } else {
             let denom_credits = total_credits.max(1);
@@ -2404,7 +2425,9 @@ impl StudioPanel {
                                         .whitespace_nowrap()
                                         .truncate()
                                         .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(name.clone())),
+                                        .child(crate::selectable::label(
+                                            name.clone(),
+                                        )),
                                 ),
                         )
                         .child(
@@ -2477,7 +2500,9 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.model_dist_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.model_dist_title"),
+                            )),
                     )
                     .child(
                         div()
@@ -2551,7 +2576,9 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("board.deliverables_skills_empty")))
+                        .child(crate::selectable::label(
+                            self.t("board.deliverables_skills_empty"),
+                        ))
                         .into_any_element()
                 } else {
                     let total: usize = rows.iter().map(|r| r.1).sum();
@@ -2578,7 +2605,9 @@ impl StudioPanel {
                     div()
                         .text_size(px(11.5))
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(self.t("board.deliverables_skills_empty")))
+                        .child(crate::selectable::label(
+                            self.t("board.deliverables_skills_empty"),
+                        ))
                         .into_any_element()
                 } else {
                     let max_c =
@@ -2761,7 +2790,9 @@ impl StudioPanel {
                                             .whitespace_nowrap()
                                             .truncate()
                                             .text_color(self.theme.muted())
-                                            .child(crate::selectable::label(name)),
+                                            .child(crate::selectable::label(
+                                                name,
+                                            )),
                                     ),
                             )
                             .child(
@@ -2854,7 +2885,9 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("board.billing_load_failed")))
+                    .child(crate::selectable::label(
+                        self.t("board.billing_load_failed"),
+                    ))
                     .into_any_element(),
             ),
         };
@@ -2884,7 +2917,9 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.credits_mix_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.credits_mix_title"),
+                            )),
                     )
                     .when(!sub_label.is_empty(), |row| {
                         row.child(
@@ -3039,13 +3074,17 @@ impl StudioPanel {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.empty_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.empty_title"),
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("board.empty_detail"))),
+                            .child(crate::selectable::label(
+                                self.t("board.empty_detail"),
+                            )),
                     ),
             );
         } else {
@@ -3172,13 +3211,17 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("board.multi_task_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.multi_task_title"),
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(self.t("board.multi_task_hint"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.multi_task_hint"),
+                                    )),
                             ),
                     )
                     .child(seg),
@@ -3235,7 +3278,9 @@ impl StudioPanel {
                 .truncate()
                 .text_size(px(11.))
                 .text_color(self.theme.muted())
-                .child(crate::selectable::label(self.t("board.direct_turn_tag")))
+                .child(crate::selectable::label(
+                    self.t("board.direct_turn_tag"),
+                ))
                 .into_any_element()
         } else {
             let mut row =
@@ -3379,7 +3424,9 @@ impl StudioPanel {
                         .text_right()
                         .text_size(px(11.))
                         .text_color(self.theme.muted())
-                        .child(crate::selectable::label(format!("{peak_pct}%"))),
+                        .child(crate::selectable::label(format!(
+                            "{peak_pct}%"
+                        ))),
                 ),
         )
         .child(
@@ -3509,7 +3556,9 @@ impl StudioPanel {
                 div()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("board.workspace_empty"))),
+                    .child(crate::selectable::label(
+                        self.t("board.workspace_empty"),
+                    )),
             );
         } else {
             for (ws, total, attn, run, done) in rows {
@@ -3543,10 +3592,15 @@ impl StudioPanel {
                                         .flex_none()
                                         .text_size(px(11.))
                                         .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(self.tf(
-                                            "board.workspace_task_count",
-                                            &[("count", &total.to_string())],
-                                        ))),
+                                        .child(crate::selectable::label(
+                                            self.tf(
+                                                "board.workspace_task_count",
+                                                &[(
+                                                    "count",
+                                                    &total.to_string(),
+                                                )],
+                                            ),
+                                        )),
                                 ),
                         )
                         .child(
@@ -3619,14 +3673,18 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.workspace_dist_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.workspace_dist_title"),
+                            )),
                     )
                     .child(
                         div()
                             .flex_none()
                             .text_size(px(11.))
                             .text_color(self.theme.muted())
-                            .child(crate::selectable::label(self.t("board.workspace_dist_sub"))),
+                            .child(crate::selectable::label(
+                                self.t("board.workspace_dist_sub"),
+                            )),
                     ),
             )
             .child(list)
@@ -3706,7 +3764,9 @@ impl StudioPanel {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.theme.ink())
-                            .child(crate::selectable::label(self.t("board.rhythm_24h_title"))),
+                            .child(crate::selectable::label(
+                                self.t("board.rhythm_24h_title"),
+                            )),
                     )
                     .child(
                         div()
@@ -3817,167 +3877,164 @@ impl StudioPanel {
         );
 
         let locale = self.i18n.locale();
-        let scroll_content: AnyElement =
-            if self.board_credits.ledger.is_loading() && all_entries.is_empty()
-            {
+        let scroll_content: AnyElement = if self
+            .board_credits
+            .ledger
+            .is_loading()
+            && all_entries.is_empty()
+        {
+            div()
+                .w_full()
+                .h(px(LEDGER_FIXED_HEIGHT_PX - 2.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(self.theme.muted())
+                .child(crate::selectable::label(self.t("credits.loading")))
+                .into_any_element()
+        } else if visible.is_empty() {
+            div()
+                .w_full()
+                .h(px(LEDGER_FIXED_HEIGHT_PX - 2.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(self.theme.muted())
+                .child(crate::selectable::label(self.t("board.ledger_empty")))
+                .into_any_element()
+        } else {
+            let mut rows = div().w_full().flex().flex_col();
+            // Table header row
+            rows = rows.child(
                 div()
                     .w_full()
-                    .h(px(LEDGER_FIXED_HEIGHT_PX - 2.0))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .rounded_t(self.theme.radius_tile())
+                    .bg(self.theme.soft())
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .text_size(px(12.))
+                    .gap(px(10.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("credits.loading")))
-                    .into_any_element()
-            } else if visible.is_empty() {
-                div()
-                    .w_full()
-                    .h(px(LEDGER_FIXED_HEIGHT_PX - 2.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.))
-                    .text_color(self.theme.muted())
-                    .child(crate::selectable::label(self.t("board.ledger_empty")))
-                    .into_any_element()
-            } else {
-                let mut rows = div().w_full().flex().flex_col();
-                // Table header row
+                    .child(div().w(px(136.)).flex_none().child(
+                        crate::selectable::label(
+                            self.t("board.ledger_col_time"),
+                        ),
+                    ))
+                    .child(div().flex_1().min_w_0().child(
+                        crate::selectable::label(
+                            self.t("board.ledger_col_detail"),
+                        ),
+                    ))
+                    .child(div().w(px(120.)).flex_none().child(
+                        crate::selectable::label(
+                            self.t("board.ledger_col_reason"),
+                        ),
+                    ))
+                    .child(div().w(px(116.)).flex_none().child(
+                        crate::selectable::label(
+                            self.t("board.ledger_col_expire"),
+                        ),
+                    ))
+                    .child(div().w(px(88.)).flex_none().text_right().child(
+                        crate::selectable::label(
+                            self.t("board.ledger_col_delta"),
+                        ),
+                    )),
+            );
+            rows = rows.child(theme::h_divider(&self.theme));
+
+            let current_year = Local::now().year();
+            for (row_idx, entry) in visible.iter().enumerate() {
+                if row_idx > 0 {
+                    rows = rows.child(theme::h_divider(&self.theme));
+                }
+                let time_str = entry.occurred_at.as_deref().map_or_else(
+                    || "—".to_owned(),
+                    |raw| format_ledger_local_time(raw, current_year),
+                );
+                let desc = localized_ledger_explanation(entry, locale);
+                let reason_str = ledger_reason_i18n_key(&entry.reason)
+                    .map_or_else(|| entry.reason.clone(), |k| self.t(k));
+                let expire_str = format_ledger_expire_time(
+                    entry.expire_at.as_deref(),
+                    current_year,
+                );
+                let delta_color = if entry.delta > 0 {
+                    self.theme.status_verified()
+                } else {
+                    self.theme.ink()
+                };
+
                 rows = rows.child(
                     div()
+                        .id(("board-ledger-row", row_idx as u64))
                         .w_full()
                         .px(px(12.))
-                        .py(px(7.))
-                        .rounded_t(self.theme.radius_tile())
-                        .bg(self.theme.soft())
+                        .py(px(8.))
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(self.theme.muted())
+                        .text_size(px(12.))
                         .child(
                             div()
                                 .w(px(136.))
                                 .flex_none()
-                                .child(crate::selectable::label(self.t("board.ledger_col_time"))),
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_color(self.theme.muted())
+                                .child(time_str),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(crate::selectable::label(self.t("board.ledger_col_detail"))),
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(self.theme.ink())
+                                .child(desc),
                         )
                         .child(
                             div()
                                 .w(px(120.))
                                 .flex_none()
-                                .child(crate::selectable::label(self.t("board.ledger_col_reason"))),
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_color(self.theme.muted())
+                                .child(crate::selectable::label(reason_str)),
                         )
                         .child(
                             div()
                                 .w(px(116.))
                                 .flex_none()
-                                .child(crate::selectable::label(self.t("board.ledger_col_expire"))),
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(self.theme.muted())
+                                .child(expire_str),
                         )
                         .child(
                             div()
                                 .w(px(88.))
                                 .flex_none()
                                 .text_right()
-                                .child(crate::selectable::label(self.t("board.ledger_col_delta"))),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(delta_color)
+                                .child(format_signed_credits(entry.delta)),
                         ),
                 );
-                rows = rows.child(theme::h_divider(&self.theme));
-
-                let current_year = Local::now().year();
-                for (row_idx, entry) in visible.iter().enumerate() {
-                    if row_idx > 0 {
-                        rows = rows.child(theme::h_divider(&self.theme));
-                    }
-                    let time_str = entry.occurred_at.as_deref().map_or_else(
-                        || "—".to_owned(),
-                        |raw| format_ledger_local_time(raw, current_year),
-                    );
-                    let desc = localized_ledger_explanation(entry, locale);
-                    let reason_str = ledger_reason_i18n_key(&entry.reason)
-                        .map_or_else(|| entry.reason.clone(), |k| self.t(k));
-                    let expire_str = format_ledger_expire_time(
-                        entry.expire_at.as_deref(),
-                        current_year,
-                    );
-                    let delta_color = if entry.delta > 0 {
-                        self.theme.status_verified()
-                    } else {
-                        self.theme.ink()
-                    };
-
-                    rows = rows.child(
-                        div()
-                            .id(("board-ledger-row", row_idx as u64))
-                            .w_full()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .text_size(px(12.))
-                            .child(
-                                div()
-                                    .w(px(136.))
-                                    .flex_none()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_color(self.theme.muted())
-                                    .child(time_str),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(self.theme.ink())
-                                    .child(desc),
-                            )
-                            .child(
-                                div()
-                                    .w(px(120.))
-                                    .flex_none()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(reason_str)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(116.))
-                                    .flex_none()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(self.theme.muted())
-                                    .child(expire_str),
-                            )
-                            .child(
-                                div()
-                                    .w(px(88.))
-                                    .flex_none()
-                                    .text_right()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(delta_color)
-                                    .child(format_signed_credits(entry.delta)),
-                            ),
-                    );
-                }
-                rows.into_any_element()
-            };
+            }
+            rows.into_any_element()
+        };
 
         let fixed_scroll = div()
             .w_full()
@@ -4029,13 +4086,17 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("board.ledger_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.ledger_title"),
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(self.t("board.ledger_subtitle"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.ledger_subtitle"),
+                                    )),
                             ),
                     )
                     .child(seg),

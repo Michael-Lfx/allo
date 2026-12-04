@@ -519,7 +519,9 @@ impl StudioPanel {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .child(crate::selectable::label(parent)),
+                                        .child(crate::selectable::label(
+                                            parent,
+                                        )),
                                 )
                             }),
                     )
@@ -563,7 +565,9 @@ impl StudioPanel {
                         .size(px(14.))
                         .text_color(self.theme.muted()),
                 )
-                .child(crate::selectable::label(self.t("library.preview.loading")))
+                .child(crate::selectable::label(
+                    self.t("library.preview.loading"),
+                ))
                 .into_any_element(),
             PreviewBody::Notice(key) => {
                 let reveal_path = path.to_owned();
@@ -589,7 +593,9 @@ impl StudioPanel {
                                     .text_xs()
                                     .text_color(self.theme.muted())
                                     .whitespace_normal()
-                                    .child(crate::selectable::label(self.t(key))),
+                                    .child(crate::selectable::label(
+                                        self.t(key),
+                                    )),
                             )
                             .child(
                                 div()
@@ -670,7 +676,9 @@ impl StudioPanel {
                                 div()
                                     .text_xs()
                                     .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(self.t("drawer.table_truncated"))),
+                                    .child(crate::selectable::label(
+                                        self.t("drawer.table_truncated"),
+                                    )),
                             )
                         })
                         .into_any_element()

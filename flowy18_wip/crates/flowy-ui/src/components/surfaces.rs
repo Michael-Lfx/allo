@@ -282,7 +282,7 @@ impl std::fmt::Debug for SettingSection {
             .field("top_divider", &self.top_divider)
             .field("divided_rows", &self.divided_rows)
             .field("row_count", &self.rows.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
