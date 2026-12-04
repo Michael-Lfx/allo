@@ -43,6 +43,7 @@ pub use switches::{
     INTERNAL_MARKER_GATE_SWITCH_ENV,
     applicability_clause_enabled, applicability_clause_enabled_value,
     APPLICABILITY_CLAUSE_SWITCH_ENV,
+    alias_wording_enabled, alias_wording_enabled_value, ALIAS_WORDING_SWITCH_ENV,
     review_candidate_nouns_enabled, review_candidate_nouns_enabled_value,
     REVIEW_CANDIDATE_NOUNS_SWITCH_ENV, review_fragment_compact_enabled,
     review_fragment_compact_enabled_value, REVIEW_FRAGMENT_COMPACT_SWITCH_ENV,

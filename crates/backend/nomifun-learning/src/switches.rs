@@ -734,6 +734,29 @@ pub fn applicability_clause_enabled() -> bool {
     )
 }
 
+/// 别名措辞开关（ac14 item 2，`NOMI_LEARNING_ALIAS_WORDING`）：**缺省
+/// off**——概念面「本课现用名」行是模型可见输入，真机 ac7 样本《读写反
+/// 依赖》实证模型把「旧称：」标签格式照抄进正文（「旧称 write skew /
+/// first-updater-wins」），改措辞后需配对探针验证才翻缺省。取值语义
+/// （[`LESSON_HISTORY_COMPACT_SWITCH_ENV`] 同款缺省关）：未设 / off / 0 /
+/// false = 关（别名行逐字节基线——「现用名 X（旧称：a/b）」+「必要时括注
+/// 一次」指令）；其它取值（on/1/true/…）= 开（别名行改「现用名 X（别处
+/// 也叫 a / b）」+ 指令改「正文只用现用名……不要把别名清单抄进正文」——
+/// on 臂全段零「旧称」子串）。装配面见 `lesson_draft::GraphConceptFaces::
+/// render_text`（进程读数）/ `render_text_with_alias_wording`（纯函数臂）。
+pub const ALIAS_WORDING_SWITCH_ENV: &str = "NOMI_LEARNING_ALIAS_WORDING";
+
+/// 别名措辞开关判定（**缺省关**——取值注入面，纯函数，测试不触进程 env）：
+/// 未设 / off / 0 / false = 关；其它取值（on/1/true/…）= 开。
+pub fn alias_wording_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 别名措辞开关的进程读数（[`alias_wording_enabled_value`] 同款语义）。
+pub fn alias_wording_enabled() -> bool {
+    alias_wording_enabled_value(std::env::var(ALIAS_WORDING_SWITCH_ENV).ok().as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1284,5 +1307,40 @@ mod tests {
         drop(_off);
         let _unset = switch_env_guard(APPLICABILITY_CLAUSE_SWITCH_ENV, None);
         assert!(!applicability_clause_enabled(), "未设 = 关（缺省 off）");
+    }
+
+    /// 别名措辞开关（ac14 item 2）：**缺省 off**（模型可见输入——真机
+    /// ac7 样本「旧称」标签照抄病灶，改措辞配对探针验收前不缺省开）；
+    /// 显式非 off 取值 = 开。纯函数面测试（不触进程 env）。
+    #[test]
+    fn alias_wording_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !alias_wording_enabled_value(None),
+            "未设 = 关（缺省 off——别名行逐字节基线）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!alias_wording_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                alias_wording_enabled_value(Some(value)),
+                "{value:?} = 开（别名行改「别处也叫」措辞）"
+            );
+        }
+    }
+
+    /// 别名措辞开关的进程读数（env 是进程全局态：`#[serial]` + Drop 恢复
+    /// 守卫——仓库铁律）。
+    #[test]
+    #[serial_test::serial]
+    fn alias_wording_env_reader_follows_switch() {
+        let _on = switch_env_guard(ALIAS_WORDING_SWITCH_ENV, Some("on"));
+        assert!(alias_wording_enabled(), "on = 开");
+        drop(_on);
+        let _off = switch_env_guard(ALIAS_WORDING_SWITCH_ENV, Some("off"));
+        assert!(!alias_wording_enabled(), "显式 off = 关");
+        drop(_off);
+        let _unset = switch_env_guard(ALIAS_WORDING_SWITCH_ENV, None);
+        assert!(!alias_wording_enabled(), "未设 = 关（缺省 off）");
     }
 }

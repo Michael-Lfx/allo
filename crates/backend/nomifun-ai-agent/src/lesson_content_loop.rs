@@ -3140,8 +3140,11 @@ mod tests {
     }
 
     /// 概念面投影（j07）：图节点路径的用户回合渲染概念面段（首现/非首现/
-    /// 引用名/旧叫法）；传统路径（graph = None）不出现该段。
+    /// 引用名/旧叫法）；传统路径（graph = None）不出现该段。ac14 item 2 起
+    /// `render_text` 读进程 env（别名措辞开关，缺省臂 = 基线行）——env 是
+    /// 进程全局态：`#[serial]`。
     #[test]
+    #[serial_test::serial]
     fn lesson_user_text_renders_concept_faces_for_graph_nodes_only() {
         let mut context = lesson_context();
         context.clear_grounding();
@@ -3181,6 +3184,65 @@ mod tests {
         plain.clear_grounding();
         let text = lesson_user_text(&plain);
         assert!(!text.contains("概念面"));
+    }
+
+    /// ac14 item 2 on 臂（`NOMI_LEARNING_ALIAS_WORDING`，env 是进程全局态：
+    /// `#[serial]` + 守卫恢复）：用户回合的概念面别名行改措辞——「现用名 X
+    /// （别处也叫 a / b）」+ 指令改「正文只用现用名……不要把别名清单抄进
+    /// 正文」；模型可见全段零「旧称」子串（与 ac14(1) 泄露门若扩到标签措
+    /// 辞不互搏）；off 臂回基线行（守卫恢复后逐字回「（旧称：…）」）。
+    #[test]
+    #[serial_test::serial]
+    fn lesson_user_text_alias_wording_on_arm_replaces_the_old_label_line() {
+        let mut context = lesson_context();
+        context.clear_grounding();
+        context.graph = Some(GraphLessonContext {
+            goal: "g".into(),
+            degree_statement: "d".into(),
+            prerequisite_path: String::new(),
+            upcoming_nodes: String::new(),
+            concept_faces: Some(nomifun_learning::GraphConceptFaces {
+                first_seen: Vec::new(),
+                returning: vec!["衍生品".into()],
+                ref_names: Vec::new(),
+                aliases: vec![("衍生品".into(), vec!["衍生工具".into(), "期权".into()])],
+            }),
+            est_minutes: Some(20),
+            known_names: None,
+            teaches_tiers: Vec::new(),
+            precedents: Vec::new(),
+            intent: None,
+            scope: None,
+            learner_basis: String::new(),
+        });
+
+        let _on = nomifun_learning::switch_env_guard(
+            nomifun_learning::ALIAS_WORDING_SWITCH_ENV,
+            Some("on"),
+        );
+        let text = lesson_user_text(&context);
+        assert!(
+            text.contains("现用名 衍生品（别处也叫 衍生工具 / 期权）"),
+            "{text}"
+        );
+        assert!(text.contains("正文只用现用名"), "{text}");
+        assert!(
+            text.contains("不要把别名清单抄进正文"),
+            "新指令在场: {text}"
+        );
+        assert!(!text.contains("旧称"), "模型可见全段零「旧称」子串: {text}");
+
+        // off 臂回基线（守卫恢复后再渲染 = 基线行逐字）。
+        drop(_on);
+        let off_text = lesson_user_text(&context);
+        assert!(
+            off_text.contains("（旧称：衍生工具/期权）"),
+            "off 臂 = 基线行: {off_text}"
+        );
+        assert!(
+            off_text.contains("别处可能见过的旧叫法正文不使用，必要时括注一次帮助辨认"),
+            "off 臂 = 基线指令: {off_text}"
+        );
     }
 
     /// k03：图路径注入「时长预算」行（est 值在场）；开关关闭或无 est 时

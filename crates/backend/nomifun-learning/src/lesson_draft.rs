@@ -395,8 +395,25 @@ impl GraphConceptFaces {
     }
 
     /// 渲染进节点内容生成上下文的「概念面」段（含 R2/R5 条款——概念面
-    /// 条款只进图节点路径，本渲染即其唯一落点）。
+    /// 条款只进图节点路径，本渲染即其唯一落点）。别名行措辞随
+    /// `NOMI_LEARNING_ALIAS_WORDING` 取臂（进程读数——单节重写
+    /// `service::lesson` 与 ai-agent `lesson_user_text` 两个装配点同臂）；
+    /// 纯函数臂见 [`Self::render_text_with_alias_wording`]（测试不触进程
+    /// env）。
     pub fn render_text(&self) -> String {
+        self.render_text_with_alias_wording(crate::alias_wording_enabled())
+    }
+
+    /// 别名行措辞的取值注入臂（ac14 item 2，纯函数——同进程双臂可测）：
+    /// - off 臂 = 基线逐字：别名行「现用名 X（旧称：a/b）」+「必要时括注
+    ///   一次」指令（p02 D 方向化措辞）。真机 ac7 样本《读写反依赖》实证
+    ///   模型把「旧称：」标签格式照抄进正文（「旧称 write skew /
+    ///   first-updater-wins」）——病灶在标签本身，不在指令强度。
+    /// - on 臂 = 标签格式整段退场：别名行「现用名 X（别处也叫 a / b）」+
+    ///   指令改「正文只用现用名……首次出现时可以括注『亦称 X』一次，不要
+    ///   把别名清单抄进正文」；on 臂全段零「旧称」子串（测试钉——ac14(1)
+    ///   泄露门若扩到标签措辞，两者不互搏）。
+    pub fn render_text_with_alias_wording(&self, alias_wording: bool) -> String {
         let mut lines = vec![
             "概念面（本节点要教的概念如何登场——只约束本节点 teaches 的概念）：".to_owned(),
             "- 登场纪律：首现概念先用情境引出再给正式定义；非首现概念一两句话回收即可，不重新讲授。".to_owned(),
@@ -421,19 +438,38 @@ impl GraphConceptFaces {
             lines.push(format!("- 引用名（正文用它开讲）：{rows}"));
         }
         if !self.aliases.is_empty() {
-            // p02 D 方向化措辞：「本课现用名（旧称：…）」——首现概念与
-            // 旧叫法并读不再可能误读（旧「X 又叫 Y + 正文不使用」的方向
-            // 读法易误伤首现概念）；数据面零改动（aliases 仍为活跃别名池
-            // 投影）。
-            let rows = self
-                .aliases
-                .iter()
-                .map(|(canonical, aliases)| format!("{canonical}（旧称：{}）", aliases.join("/")))
-                .collect::<Vec<_>>()
-                .join("；");
-            lines.push(format!(
-                "- 本课现用名（别处可能见过的旧叫法正文不使用，必要时括注一次帮助辨认）：{rows}"
-            ));
+            if !alias_wording {
+                // p02 D 方向化措辞：「本课现用名（旧称：…）」——首现概念与
+                // 旧叫法并读不再可能误读（旧「X 又叫 Y + 正文不使用」的方向
+                // 读法易误伤首现概念）；数据面零改动（aliases 仍为活跃别名池
+                // 投影）。
+                let rows = self
+                    .aliases
+                    .iter()
+                    .map(|(canonical, aliases)| {
+                        format!("{canonical}（旧称：{}）", aliases.join("/"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("；");
+                lines.push(format!(
+                    "- 本课现用名（别处可能见过的旧叫法正文不使用，必要时括注一次帮助辨认）：{rows}"
+                ));
+            } else {
+                // ac14 item 2：标签格式（「旧称：」）整段退场——现用名方向
+                // 不变（「本课现用名」行头照旧），别名降为辨认线索（「别处
+                // 也叫」），并明令不抄清单。
+                let rows = self
+                    .aliases
+                    .iter()
+                    .map(|(canonical, aliases)| {
+                        format!("现用名 {canonical}（别处也叫 {}）", aliases.join(" / "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("；");
+                lines.push(format!(
+                    "- 本课现用名（正文只用现用名；学习者可能在别处见过别的叫法，首次出现时可以括注『亦称 X』一次，不要把别名清单抄进正文）：{rows}"
+                ));
+            }
         }
         lines.join("\n")
     }
@@ -3507,8 +3543,11 @@ mod tests {
     /// 旧叫法并读不再可能误读（真机首现概念恰为行内正名，「X 又叫 Y +
     /// 正文不使用」的方向读法易误伤）；数据面零改动（aliases 仍为活跃
     /// 别名池投影）。夹具用「实际波动率」作历史波动率的同义名（u11 同款
-    /// 事实勘误：贝塔系数是市场敏感度，不是波动率的别名）。
+    /// 事实勘误：贝塔系数是市场敏感度，不是波动率的别名）。ac14 item 2 起
+    /// `render_text` 读进程 env（别名措辞开关）——env 是进程全局态：
+    /// `#[serial]` + 缺省臂（无守卫即基线）。
     #[test]
+    #[serial_test::serial]
     fn concept_faces_aliases_line_reads_direction_explicitly() {
         let faces = GraphConceptFaces {
             first_seen: vec!["历史波动率".into()],
@@ -3567,6 +3606,62 @@ mod tests {
         assert_eq!(difficulty(&[("快照", "知道")]), Some(1), "知道 = 难度 1");
         assert_eq!(difficulty(&[]), None, "空 teaches = 无难度");
         assert_eq!(difficulty(&[("快照", "?")]), None, "档位不可识别 = None（宽容降级）");
+    }
+
+    /// ac14 item 2 别名行措辞（`NOMI_LEARNING_ALIAS_WORDING`，纯函数双臂
+    /// 面——env 不进单测）：off 臂 = 基线行逐字（「旧称：」标签 +「必要时
+    /// 括注一次」指令——真机 ac7 样本里模型把标签格式照抄进正文的病灶
+    /// 行）；on 臂 =「现用名 X（别处也叫 a / b）」+ 指令改「正文只用现用名
+    /// ……不要把别名清单抄进正文」，全段零「旧称」子串（ac14(1) 泄露门
+    /// 若扩到标签措辞，两者不互搏）。无别名的概念面两臂逐字节一致（开关
+    /// 只碰别名行）。
+    #[test]
+    fn concept_faces_alias_wording_off_arm_is_baseline_and_on_arm_drops_the_label() {
+        let faces = GraphConceptFaces {
+            first_seen: vec!["历史波动率".into()],
+            returning: Vec::new(),
+            ref_names: Vec::new(),
+            aliases: vec![(
+                "历史波动率".into(),
+                vec!["实际波动率".into(), "Beta".into()],
+            )],
+        };
+        // off 臂：基线行逐字（与 render_text() 缺省臂同形——p02 D 钉测试
+        // 的字面）。
+        let off = faces.render_text_with_alias_wording(false);
+        assert!(
+            off.contains(
+                "- 本课现用名（别处可能见过的旧叫法正文不使用，必要时括注一次帮助辨认）：历史波动率（旧称：实际波动率/Beta）"
+            ),
+            "{off}"
+        );
+
+        // on 臂：标签格式整段退场，改「别处也叫」方向 + 指令改写。
+        let on = faces.render_text_with_alias_wording(true);
+        assert!(
+            on.contains("现用名 历史波动率（别处也叫 实际波动率 / Beta）"),
+            "{on}"
+        );
+        assert!(
+            on.contains(
+                "正文只用现用名；学习者可能在别处见过别的叫法，首次出现时可以括注『亦称 X』一次，不要把别名清单抄进正文"
+            ),
+            "{on}"
+        );
+        assert!(!on.contains("旧称"), "on 臂零「旧称」子串: {on}");
+        assert!(
+            !on.contains("别处可能见过的旧叫法正文不使用"),
+            "旧指令整句退场: {on}"
+        );
+
+        // 无别名：开关只碰别名行——两臂逐字节一致。
+        let mut no_aliases = faces.clone();
+        no_aliases.aliases = Vec::new();
+        assert_eq!(
+            no_aliases.render_text_with_alias_wording(true),
+            no_aliases.render_text_with_alias_wording(false),
+            "无别名的概念面两臂逐字节一致"
+        );
     }
 
     /// 声明面骨架行（absorb-8 z03，learnhub #205 契约 v2.17）：两字段齐 =
