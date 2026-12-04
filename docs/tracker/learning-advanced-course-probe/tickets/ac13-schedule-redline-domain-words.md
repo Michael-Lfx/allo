@@ -2,7 +2,7 @@
 id: ac13
 title: 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败）
 type: research
-status: open
+status: closed
 assignee:
 blocked_by: []
 part_of: ../map.md
@@ -72,3 +72,11 @@ ac10 真机核验（2026-12-04，[报告](../assets/ac10-live-check-2026-12-04.m
   + 既有 `gd_no_schedule_*` 测试全绿 + 真机 GOAL_C 结构一次生成成功（Q43：随后在同
   一门课上重跑首批生长看选点）。
 - 施工：工作树 `allo-ac13`，分支 `feat/learn1202-ac13`。
+
+## Resolution（2026-12-04 施工收口，并回 `518d417d8`）
+
+- `structure_contract.rs`：`PLAN_SCHEDULE_CONTEXT`（15 个语境词）+ 纯函数 `schedule_hit(text, marker)`——「计划」仅当某一处出现的前后 2 字内有语境词才命中，其余 11 个 marker 保持 `contains`；`validate_structure_with_exemptions(value, exemption_texts)` 为新入口，`validate_structure` 成了空豁免包装（逐字节一致有测试钉死）；豁免仍按 marker 计（与目标回执豁免同语义，测试写明）。生产调用点 `structure_gen.rs:346` 传入课程行基础声明。
+- 提示词第 45 行（基线与地板版同改）：「排期、日程、时间表、进度一类语词与排期义的「计划」（学习计划 / 课程计划 / 排期）…不得作为顺序承诺与时间表出现，「执行计划」「查询计划」一类仅同字的领域术语照常使用」；golden 同步，地板版与基线仍只差第 33 行。
+- 回放夹具四份（归档的 goal-decomposition 原始输出，未解析未改动）+ README 溯源；红测试证据：改前 6 处全触 `gd.no_schedule`（含报告未引用的第 6 处 edge note「计划输出里的…」），改后零。
+- `nomifun-learning` 1331 → 1336 / 0；既有 `gd_no_schedule_*` 三个只扩不弱。
+- 待办：真机 GOAL_C 结构一次生成成功 + MVCC 课首批生长复测（Q43），随下一轮二进制。

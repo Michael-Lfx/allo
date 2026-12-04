@@ -42,7 +42,7 @@
 | `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | closed（after-r3 最终验收 PASS，见 [报告](assets/ac9-final-acceptance-r3-2026-12-04.md)） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 | `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
 | `ac12` | 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲 | research | — | open（只立票，候选 A 批量提示待探针） | [tickets/ac12-verify-math-prewrite-spin.md](tickets/ac12-verify-math-prewrite-spin.md) |
-| `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | research | — | open（只立票，闸门语义待裁决） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
+| `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | task | — | closed（`518d417d8`：「计划」只在排期语境算命中 + 豁免源扩到基础声明；真机复测待跑） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
 | `ac14` | 课时产物面卫生：内部规则编号泄漏、「旧称」别名直出、约束类核算缺口与图意一致性 | research | — | open（(1) 施工中；(2) 待查；(3)(4) 归 ac8） | [tickets/ac14-output-hygiene.md](tickets/ac14-output-hygiene.md) |
 | `ac15` | 「计划视觉未交付」连续拒收 → 连续 2 次后自动降级计划视觉（只立票） | research | — | open（归 ac8 线探针） | [tickets/ac15-planned-visual-downgrade.md](tickets/ac15-planned-visual-downgrade.md) |
 
