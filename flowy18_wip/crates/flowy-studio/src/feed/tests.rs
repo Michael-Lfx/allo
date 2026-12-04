@@ -3304,6 +3304,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
 
                 if last_user.contains("feed-news-brief")
                     || last_user.contains("Turn 20 reached")
+                    || last_user.contains("Final turn: ")
                 {
                     let idx = w1c.fetch_add(1, Ordering::SeqCst);
                     if idx == 0 {

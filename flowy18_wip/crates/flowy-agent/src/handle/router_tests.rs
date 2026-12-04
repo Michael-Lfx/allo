@@ -857,7 +857,8 @@ impl RouterMockServer {
                                     // router-test routing keyed to the original user turn.
                                     if text.starts_with(
                                         "Turn 20 reached. Stop broad discovery.",
-                                    ) {
+                                    ) || text.starts_with("Final turn: ")
+                                    {
                                         return None;
                                     }
                                     Some(text.to_owned())
