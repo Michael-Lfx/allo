@@ -20,9 +20,9 @@ const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Shrink-only allowlist of legacy raw scroll viewports outside flowy-ui/src/components/scroll.rs.
 // flowy-studio/src/markdown.rs has migrated to ScrollArea (0); only legacy
-// popover_with_direction in flowy-ui/src/components/overlays.rs remains (1).
+// popover_with_placement in flowy-ui/src/components/overlays/popover.rs remains (1).
 const rawScrollAllowlist = new Map([
-  ["flowy-ui/src/components/overlays.rs", 1],
+  ["flowy-ui/src/components/overlays/popover.rs", 1],
 ]);
 
 // Shrink-only baseline of historical docs/plans links predating this check.
@@ -175,8 +175,8 @@ export function selfTest() {
   check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1));
   check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1));
   check(() => assert.deepEqual(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []));
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/components/overlays.rs", "fn a() { div().overflow_y_scroll(); }"), []));
-  check(() => assert.equal(inspectScrollUsage("flowy-ui/src/components/overlays.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
+  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/components/overlays/popover.rs", "fn a() { div().overflow_y_scroll(); }"), []));
+  check(() => assert.equal(inspectScrollUsage("flowy-ui/src/components/overlays/popover.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
   check(() => assert.equal(inspectScrollUsage("flowy-studio/src/markdown.rs", "fn a() { div().overflow_x_scroll(); }").length, 1));
 
   // Verify out-of-line #[cfg(test)] mod files are skipped via shared rust-scan.mjs
