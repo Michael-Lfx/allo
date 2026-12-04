@@ -1185,6 +1185,12 @@ pub struct AppServerInstallResult {
     /// treat a missing value as "no detail available", never as "nothing ran".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<AppServerInstallOutcome>,
+    /// Resolved local view of what was just installed (doc `53` §3.3), when the
+    /// host wires `store/resources`. Best effort: an install that succeeded is
+    /// never reported as failed because the manifest could not be resolved —
+    /// re-read it with `store/resources`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<AppServerResourceManifest>,
 }
 
 /// Result of replacing one installed snapshot with another (`36` D5).
@@ -1220,6 +1226,88 @@ pub struct AppServerInstallStatus {
     /// Human-readable failures; mirrors the `ok: false` outcomes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+}
+
+/// Resolved local view of one **installed** snapshot (doc `53` §3.3).
+///
+/// The manifest exists so a caller that brings its own agent runtime can use
+/// installed assets **in place** instead of pulling them again through
+/// `skill/files` + `import/asset` and writing a second copy. It carries no
+/// bytes: only identifiers and paths.
+///
+/// Path discipline: `root` is the one absolute path (the immutable snapshot
+/// directory, host-local). Every other path here is POSIX-separated and
+/// relative to `root`; a consumer joins the two and reads the file directly.
+/// Paths never point into the market tree, because a market refresh replaces
+/// `live/` atomically and would invalidate them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppServerResourceManifest {
+    pub snapshot_id: String,
+    pub version: String,
+    /// Expert-pack format the snapshot was imported as
+    /// (`APP_SERVER_EXPERT_PACK_FORMAT`).
+    pub pack_format: u32,
+    /// Absolute path of the immutable snapshot root.
+    pub root: String,
+    /// Snapshot tree digest — a consumer uses it to decide whether a cached
+    /// manifest is still current.
+    pub content_digest: String,
+    /// Persona bodies for the expert (agent) or every team member.
+    #[serde(default)]
+    pub personas: Vec<AppServerResourcePersona>,
+    /// Installed skills, by directory. `path` is the skill *directory*,
+    /// relative to `root`; `SKILL.md` and its peers live inside it.
+    #[serde(default)]
+    pub skills: Vec<AppServerResourceSkill>,
+    /// Plugin-level assets (`avatars/`, `bin/`, `scripts/`), in the same
+    /// coordinates the expert pack publishes.
+    #[serde(default)]
+    pub assets: Vec<AppServerExpertAssetRef>,
+    /// The asset inventory hit the snapshot-asset ceiling and is incomplete.
+    /// Reported rather than silently truncated — the same honesty rule
+    /// `import/assets` follows (doc `38`).
+    #[serde(default)]
+    pub assets_truncated: bool,
+    /// Installed connectors. `id` is the connector id `connector/call` takes;
+    /// `mcp_server_id` is the host's MCP server row behind it.
+    #[serde(default)]
+    pub connectors: Vec<AppServerResourceConnector>,
+}
+
+/// One persona body inside the snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppServerResourcePersona {
+    /// Component id (`wb-<plugin>-<slug>`) — stable across snapshot versions.
+    pub id: String,
+    pub name: String,
+    /// Snapshot-relative POSIX path to the Markdown file.
+    pub path: String,
+}
+
+/// One installed skill directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppServerResourceSkill {
+    pub id: String,
+    pub name: String,
+    /// Snapshot-relative POSIX path of the skill **directory**.
+    pub path: String,
+    /// Skill-directory-relative icon path, when the author declared one
+    /// (doc `51` §3.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// One installed connector registration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppServerResourceConnector {
+    /// Connector id — the identifier `connector/*` methods take.
+    pub id: String,
+    pub name: String,
+    /// Host MCP server row id behind this connector, when registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_server_id: Option<String>,
+    /// `false` when the component is installed-but-disabled.
+    pub enabled: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1717,6 +1805,11 @@ pub struct AppServerStoreInstallResult {
     /// different reasons for the same honest number.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub released_count: usize,
+    /// Resolved local view of the installed snapshot (doc `53` §3.3), when the
+    /// host wires `store/resources` — same best-effort rule as
+    /// `AppServerInstallResult.resources`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<AppServerResourceManifest>,
 }
 
 /// `skip_serializing_if` for the counters above: absent when zero, so an

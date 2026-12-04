@@ -3,13 +3,23 @@ name = "nomifun-webhook"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["runtime"]
+# Requirement-completion bridge (`CompletionNotifierImpl`). On for every
+# agent-hosting build; the Agent Store `store-core` host disables it so this
+# crate never pulls `nomifun-requirement` (and therefore the requirement /
+# conversation / agent-engine chain) into its graph (doc `53` §6.4). The CRUD
+# surface (routes / service / state / sender) is requirement-independent and
+# stays compiled.
+runtime = ["dep:nomifun-requirement"]
+
 [dependencies]
 nomifun-common.workspace = true
 nomifun-db.workspace = true
 nomifun-net.workspace = true
 nomifun-api-types.workspace = true
 nomifun-auth.workspace = true
-nomifun-requirement.workspace = true
+nomifun-requirement = { workspace = true, optional = true }
 axum.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

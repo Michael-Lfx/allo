@@ -18,6 +18,7 @@ use nomifun_db::{
     IAgentExecutionRepository, IAgentExecutionTemplateRepository,
     IClientPreferenceRepository, IConversationRepository,
 };
+#[cfg(feature = "runtime")]
 use nomifun_idmm::sidecar::PREF_BACKUP_PROVIDER;
 use nomifun_system::provider_deletion::ProviderDeletionCoordinator;
 
@@ -25,7 +26,9 @@ use nomifun_system::provider_deletion::ProviderDeletionCoordinator;
 /// `ProviderDeletionCoordinator` hook `ProviderService::delete` calls.
 pub struct AppProviderDeletionCoordinator {
     pub provider_lifecycle: Arc<ProviderLifecycleBarrier>,
+    #[cfg(feature = "runtime")]
     pub companion: Arc<nomifun_companion::CompanionService>,
+    #[cfg(feature = "runtime")]
     pub customer_service: Arc<nomifun_customer_service::CustomerServiceService>,
     pub workshop: Arc<nomifun_workshop::WorkshopService>,
     pub client_prefs: Arc<dyn IClientPreferenceRepository>,
@@ -51,7 +54,9 @@ impl ProviderDeletionCoordinator for AppProviderDeletionCoordinator {
             .map_err(|error| AppError::BadRequest(format!("invalid provider_id: {error}")))?;
 
         let mut out = Vec::new();
+        #[cfg(feature = "runtime")]
         out.extend(self.companion.providers_in_use(provider_id).await);
+        #[cfg(feature = "runtime")]
         out.extend(self.customer_service.providers_in_use(provider_id).await);
 
         // 智能决策 (smart decision): the global backup model is a hard binding
@@ -59,11 +64,13 @@ impl ProviderDeletionCoordinator for AppProviderDeletionCoordinator {
         // models are soft references: the provider repository clears matching
         // `bypass_model` objects from Conversation and terminal JSON in the same
         // transaction that deletes the Provider.
+        #[cfg(feature = "runtime")]
         let rows = self
             .client_prefs
             .get_by_keys(&[PREF_BACKUP_PROVIDER])
             .await
             .map_err(|e| AppError::Internal(format!("read idmm backup pref: {e}")))?;
+        #[cfg(feature = "runtime")]
         if rows
             .iter()
             .any(|r| r.key == PREF_BACKUP_PROVIDER && r.value == provider_id)
@@ -124,7 +131,7 @@ impl ProviderDeletionCoordinator for AppProviderDeletionCoordinator {
 
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "runtime"))]
 mod tests {
     use super::*;
     use nomifun_common::{

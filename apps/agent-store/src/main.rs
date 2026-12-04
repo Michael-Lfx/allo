@@ -350,6 +350,10 @@ async fn serve(
     // turn's terminal `Finish`, so leaving it on shows up to clients as a
     // 6–15s "still processing" tail after the answer is already complete
     // (doc 16 / D-STREAM-2). Absent key = upstream default (ON).
+    //
+    // Distillation is an agent-runtime hook; the `store-core` profile runs no
+    // agent, so the override has no consumer and is compiled out (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
     if let Some(enabled) = agent_store_config
         .as_ref()
         .and_then(|config| config.memory.as_ref())

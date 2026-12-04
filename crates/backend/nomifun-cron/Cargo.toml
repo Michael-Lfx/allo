@@ -3,15 +3,27 @@ name = "nomifun-cron"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["runtime"]
+# Agent-turn execution: needs the AI agent engine and the conversation service.
+# A host that only stores/schedules cron jobs can build without it; the
+# execution-side modules are then compiled out.
+runtime = [
+  "dep:nomifun-ai-agent",
+  "dep:nomifun-conversation",
+  "dep:nomifun-auth",
+  "dep:nomifun-preset",
+]
+
 [dependencies]
 nomifun-common.workspace = true
 nomifun-db.workspace = true
 nomifun-api-types.workspace = true
 nomifun-realtime.workspace = true
-nomifun-conversation.workspace = true
-nomifun-preset.workspace = true
-nomifun-ai-agent.workspace = true
-nomifun-auth.workspace = true
+nomifun-conversation = { workspace = true, optional = true }
+nomifun-preset = { workspace = true, optional = true }
+nomifun-ai-agent = { workspace = true, optional = true }
+nomifun-auth = { workspace = true, optional = true }
 axum.workspace = true
 cron.workspace = true
 chrono.workspace = true

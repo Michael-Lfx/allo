@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use include_dir::{Dir, include_dir};
+use include_dir::Dir;
+#[cfg(feature = "builtin-skills")]
+use include_dir::include_dir;
 use nomifun_api_types::{SkillCatalogSource, SkillId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,8 +23,17 @@ use crate::error::ExtensionError;
 /// authoritative at build time; an optional on-disk override
 /// (`NOMIFUN_BUILTIN_SKILLS_PATH`) is consulted at runtime for rapid
 /// iteration and E2E fixtures.
+///
+/// Compiled out under `--no-default-features` (the Agent Store `store-core`
+/// profile): the host runs no agent, so the corpus has no consumer and its
+/// ~8.2 MB of assets must not ship (doc `53` §3.7). The empty corpus keeps
+/// every downstream type unchanged.
+#[cfg(feature = "builtin-skills")]
 static BUILTIN_SKILLS: Dir<'static> =
     include_dir!("$CARGO_MANIFEST_DIR/../nomifun-app/assets/builtin-skills");
+
+#[cfg(not(feature = "builtin-skills"))]
+static BUILTIN_SKILLS: Dir<'static> = Dir::new("", &[]);
 
 /// Name of the environment variable that, when set, overrides the embedded
 /// corpus with an on-disk directory. Consumed by

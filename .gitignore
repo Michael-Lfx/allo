@@ -134,3 +134,6 @@ web/packages/runtime/vendor/
 
 # Flowy 1.8 local UI captures, logs, and scratch binaries
 /flowy18_wip/.scratch/
+
+.probe-s6/
+.alma-snapshots

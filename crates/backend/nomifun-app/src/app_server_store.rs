@@ -1128,6 +1128,7 @@ impl StoreProvider for AppServerStoreProvider {
                     previous_version: None,
                     previous_snapshot_id: None,
                     released_count: 0,
+                    resources: None,
                 });
             }
         }
@@ -1162,6 +1163,7 @@ impl StoreProvider for AppServerStoreProvider {
                         previous_version: None,
                         previous_snapshot_id: None,
                         released_count: 0,
+                        resources: None,
                     });
                 }
                 if row.version == live {
@@ -1190,6 +1192,7 @@ impl StoreProvider for AppServerStoreProvider {
                             previous_version: None,
                             previous_snapshot_id: None,
                             released_count: 0,
+                            resources: None,
                         });
                     }
                     result.snapshot_id
@@ -1220,6 +1223,7 @@ impl StoreProvider for AppServerStoreProvider {
                         previous_version: None,
                         previous_snapshot_id: None,
                         released_count: 0,
+                        resources: None,
                     });
                 }
                 result.snapshot_id
@@ -1247,6 +1251,7 @@ impl StoreProvider for AppServerStoreProvider {
             previous_version: None,
             previous_snapshot_id: None,
             released_count: 0,
+            resources: None,
         })
     }
 
@@ -1330,6 +1335,7 @@ impl StoreProvider for AppServerStoreProvider {
                 previous_version: None,
                 previous_snapshot_id: None,
                 released_count: 0,
+                resources: None,
             });
         }
 
@@ -1355,6 +1361,7 @@ impl StoreProvider for AppServerStoreProvider {
                 previous_version: None,
                 previous_snapshot_id: None,
                 released_count: 0,
+                resources: None,
             });
         }
 
@@ -1386,6 +1393,7 @@ impl StoreProvider for AppServerStoreProvider {
             previous_version: Some(existing.version),
             previous_snapshot_id: Some(existing.snapshot_id),
             released_count: replaced.released_count,
+            resources: None,
         })
     }
 

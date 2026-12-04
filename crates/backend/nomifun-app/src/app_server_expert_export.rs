@@ -258,34 +258,53 @@ impl AppServerExpertExport {
         top_level: bool,
     ) -> Result<AppServerExpertPack, ExpertPackError> {
         let value = payload(row);
-        let preset_id = recorded_preset_id(row).ok_or_else(|| {
-            ExpertPackError::NotInstalled(format!(
-                "expert {} is not installed; run install/* before exporting it",
-                row.component_id
-            ))
-        })?;
-        if !self
-            .presets
-            .is_enabled(preset_id)
-            .await
-            .map_err(|error| ExpertPackError::Internal(format!("preset lookup: {error}")))?
-        {
-            return Err(ExpertPackError::Disabled(format!(
-                "expert {} is disabled; enable it before exporting it",
-                row.component_id
-            )));
-        }
-        let snapshot = self
-            .presets
-            .resolved(preset_id)
-            .await
-            .map_err(|error| ExpertPackError::Internal(format!("preset resolve: {error}")))?;
+        // Two admissible install shapes (doc `53` §3.2 / §3.4):
+        // - `Full` hosts register a Preset, the execution binding, and it is the
+        //   only source of a *resolved* model / revision;
+        // - the `store-core` host registers a snapshot pack with **no Preset** at
+        //   all — the caller's own agent resolves everything. Export must still
+        //   work there, so the gate becomes the row's own `installed` flag and
+        //   the model hints stay declared-only.
+        let preset_id = recorded_preset_id(row);
+        let (resolved_model, preset_revision) = match preset_id {
+            Some(preset_id) => {
+                if !self
+                    .presets
+                    .is_enabled(preset_id)
+                    .await
+                    .map_err(|error| ExpertPackError::Internal(format!("preset lookup: {error}")))?
+                {
+                    return Err(ExpertPackError::Disabled(format!(
+                        "expert {} is disabled; enable it before exporting it",
+                        row.component_id
+                    )));
+                }
+                let snapshot = self
+                    .presets
+                    .resolved(preset_id)
+                    .await
+                    .map_err(|error| ExpertPackError::Internal(format!("preset resolve: {error}")))?;
+                (
+                    snapshot.resolved_model.as_ref().map(|model| AppServerExpertModelRef {
+                        provider_id: model.provider_id.clone(),
+                        model: model.model.clone(),
+                    }),
+                    Some(snapshot.preset_revision),
+                )
+            }
+            None => {
+                // No execution binding on this host: the row is the authority.
+                if row.installed != 1 {
+                    return Err(ExpertPackError::NotInstalled(format!(
+                        "expert {} is not installed; run install/* before exporting it",
+                        row.component_id
+                    )));
+                }
+                (None, None)
+            }
+        };
 
         let declared_model = string_field(&value, "model");
-        let resolved_model = snapshot.resolved_model.as_ref().map(|model| AppServerExpertModelRef {
-            provider_id: model.provider_id.clone(),
-            model: model.model.clone(),
-        });
 
         Ok(AppServerExpertPack {
             pack_format: APP_SERVER_EXPERT_PACK_FORMAT,
@@ -338,8 +357,8 @@ impl AppServerExpertExport {
                 source: string_field(&value, "source").unwrap_or_else(|| "imported".into()),
                 snapshot_id: row.snapshot_id.clone(),
                 content_digest: content_digest.to_owned(),
-                preset_id: Some(preset_id.to_owned()),
-                preset_revision: Some(snapshot.preset_revision),
+                preset_id: preset_id.map(str::to_owned),
+                preset_revision,
             },
             runtime_binding: AppServerExpertRuntimeBinding {
                 runtime: EXPERT_RUNTIME.to_owned(),
@@ -950,6 +969,39 @@ mod tests {
     /// The three Presets the standard fixture records: both Agents and the Team.
     fn recorded_presets() -> FakePresets {
         FakePresets::with(&[LEAD_PRESET, MEMBER_PRESET, "preset-team"])
+    }
+
+    /// `store-core` shape (doc `53` §3.2 / §3.4): installs record an
+    /// `expert-pack` runtime ref and create **no Preset**. Export must still
+    /// work — persona from the snapshot, declared-only model, no revision — or
+    /// the resource host would have no export at all.
+    #[tokio::test]
+    async fn store_core_installed_expert_exports_without_a_preset() {
+        let repo = seeded_repo("snapshot persona").await;
+        install(
+            &repo,
+            &[
+                (AGENT_ID, "expert-pack", SNAPSHOT),
+                (MEMBER_ID, "expert-pack", SNAPSHOT),
+                (TEAM_ID, "expert-pack", SNAPSHOT),
+                (SKILL_ID, "skill", SKILL_PATH),
+            ],
+        )
+        .await;
+        // Empty preset reader: any Preset read would answer "disabled", so a
+        // passing export proves the adapter no longer needs one.
+        let export = exporter(repo, FakePresets::with(&[]), ExpertExportPolicy::allow_all());
+
+        let pack = export.export_agent(AGENT_ID).await.expect("store-core export");
+        assert_eq!(pack.persona.instructions, "snapshot persona");
+        assert!(pack.provenance.preset_id.is_none());
+        assert!(pack.provenance.preset_revision.is_none());
+        assert!(pack.model.resolved.is_none());
+        assert_eq!(pack.model.declared.as_deref(), Some("gpt-5-mini"));
+
+        let team = export.export_team(TEAM_ID).await.expect("store-core team export");
+        let roster = team.team.expect("team pack carries the roster");
+        assert_eq!(roster.members.len(), 2);
     }
 
     /// The standard fixture: everything installed and enabled.

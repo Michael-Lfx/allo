@@ -10,6 +10,10 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Agent runtime hooks on this host. The `store-core` profile runs no agent, so
+# this stays off: the only consumer is the memory-distillation override, which
+# configures an engine that is never built here (doc `53` §3.6).
+runtime = ["dep:nomifun-ai-agent"]
 # Embed (release) / serve-from-disk (debug) the Agent Store Web UI
 # (`web/dist`). Enabling this feature requires `bun --cwd web run build` to
 # have produced `web/dist` first — exactly like `nomifun-web`'s same-named
@@ -30,10 +34,16 @@ anyhow.workspace = true
 #   lark/.../nostr) and the Bedrock/Silero-VAD native stacks — none of them
 #   serve the store's browse/install/run surface (no voice pipeline, no
 #   channel inboxes, no AWS catalog fetch). Cuts ~90 MB off the binary.
-# - Only the channel the store actually uses is re-enabled below.
-nomifun-app = { workspace = true, default-features = false, features = ["qqbot"] }
-nomifun-ai-agent.workspace = true
-nomifun-app-server.workspace = true
+# - The `store-core` profile (doc `53` §3.6) is selected on top: installs
+#   register resources for a caller-owned agent (skills as hard links, experts
+#   without a Preset), and the builtin-skill corpus is not shipped — the host
+#   runs no agent to consume it. No chat channel is needed either: the store is
+#   browsed/installed through the App Server protocol.
+nomifun-app = { workspace = true, default-features = false, features = ["store-core"] }
+nomifun-ai-agent = { workspace = true, optional = true }
+# The resource host disables the App Server's agent/conversation surface; the
+# `store-core` profile on `nomifun-app` keeps it off (doc `53` §3.6).
+nomifun-app-server = { workspace = true, default-features = false }
 nomifun-common.workspace = true
 nomifun-runtime.workspace = true
 serde_json.workspace = true

@@ -18,7 +18,18 @@ use nomifun_channel::ChannelRouterState;
 use nomifun_common::{AppError, OnConversationDelete, OnTerminalDelete};
 use nomifun_conversation::service::QuiescentOrphanReconciliation;
 use nomifun_conversation::{ConversationRouterState, ConversationService};
+#[cfg(feature = "cron")]
 use nomifun_cron::{CronEventEmitter, CronRouterState};
+
+/// The cron execution handle a host passes into the conversation assembly.
+///
+/// Present only when the `cron` feature is on; the no-cron build has no
+/// `CronService` type at all, so the signature keeps a placeholder `Infallible`
+/// and callers pass `None`.
+#[cfg(feature = "cron")]
+pub type CronServiceHandle = Arc<nomifun_cron::service::CronService>;
+#[cfg(not(feature = "cron"))]
+pub type CronServiceHandle = std::convert::Infallible;
 use nomifun_db::{
     IAcpSessionRepository, IAgentExecutionRepository, IAgentExecutionTemplateRepository,
     IAgentMetadataRepository,
@@ -36,6 +47,7 @@ use nomifun_extension::{
     resolve_scan_paths_for_data_dir, resolve_state_file_path,
 };
 use nomifun_file::{FileRouterState, FileService, FileWatchService, SnapshotService};
+#[cfg(feature = "runtime")]
 use nomifun_idmm::{IdmmManager, IdmmRouterState};
 use nomifun_knowledge::KnowledgeRouterState;
 use nomifun_learning::LearningRouterState;
@@ -56,11 +68,13 @@ use nomifun_office::{
     SnapshotService as OfficeSnapshotService, StarOfficeDetector,
 };
 use nomifun_agent_execution::{AgentExecutionEngine, AgentExecutionEngineConfig};
+#[cfg(feature = "runtime")]
 use nomifun_companion::CompanionRouterState;
 use nomifun_appearance::AppearanceRouterState;
 use nomifun_workshop::WorkshopRouterState;
 use nomifun_creation::CreationRouterState;
 use nomifun_realtime::WsHandlerState;
+#[cfg(feature = "runtime")]
 use nomifun_requirement::RequirementRouterState;
 use nomifun_shell::ShellRouterState;
 use nomifun_system::{
@@ -93,8 +107,11 @@ pub struct ModuleStates {
     pub hub: HubRouterState,
     pub skill: SkillRouterState,
     pub channel: ChannelRouterState,
+    #[cfg(feature = "cron")]
     pub cron: CronRouterState,
+    #[cfg(feature = "runtime")]
     pub requirement: RequirementRouterState,
+    #[cfg(feature = "runtime")]
     pub idmm: IdmmRouterState,
     pub knowledge: KnowledgeRouterState,
     pub learning: LearningRouterState,
@@ -105,9 +122,11 @@ pub struct ModuleStates {
     pub briefing: BriefingRouterState,
     pub video_canvas: CanvasRouterState,
     pub cloud: CloudRouterState,
+    #[cfg(feature = "runtime")]
     pub companion: CompanionRouterState,
     pub appearance: AppearanceRouterState,
     /// 客服独立域 (customer-service domain).
+    #[cfg(feature = "runtime")]
     pub customer_service: nomifun_customer_service::CustomerServiceRouterState,
     /// 创意工坊 (Creative Workshop) canvas/asset domain.
     pub workshop: WorkshopRouterState,
@@ -536,7 +555,9 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
     );
 
     let preset = build_preset_state(services, ext_state.registry.clone());
+    #[cfg(feature = "cron")]
     let cron = build_cron_state(services, preset.service.clone());
+    #[cfg(feature = "cron")]
     cron.cron_service.with_preset_service(preset.service.clone());
 
     // Construct the route ConversationService before any producer starts, then
@@ -547,8 +568,11 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
     // persisted resume, channel/plugin receive loops, and router publication.
     let snapshot_root = services.data_dir.join("file-snapshots");
     let snapshot_service = Arc::new(SnapshotService::with_snapshot_root(snapshot_root));
+    #[cfg(feature = "cron")]
     let conversation =
         build_conversation_state(services, Some(cron.cron_service.clone()), snapshot_service.clone());
+    #[cfg(not(feature = "cron"))]
+    let conversation = build_conversation_state(services, None, snapshot_service.clone());
     conversation.service.with_preset_service(preset.service.clone());
     if let Err(error) = conversation.service.recover_pending_auto_titles().await {
         tracing::warn!(
@@ -565,10 +589,13 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
     )
     .await;
 
+    #[cfg(feature = "cron")]
     cron.cron_service.init().await;
     // Register the process CronService so the agent's native cron tools (wired
     // via AgentFactoryDeps.cron_sink_factory) can reach it. (Phase 4)
+    #[cfg(feature = "cron")]
     nomifun_cron::sink::set_process_cron_service(cron.cron_service.clone());
+    #[cfg(feature = "cron")]
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis(),
         "startup: cron state initialized"
@@ -603,7 +630,9 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
         elapsed_ms = boot.elapsed().as_millis(),
         "startup: module states bundle started"
     );
+    #[cfg(feature = "runtime")]
     let (requirement_state, idmm_state) = build_requirement_state(services);
+    #[cfg(feature = "runtime")]
     let companion_state = build_companion_state(
         services,
         channel_components.manager.clone(),
@@ -614,8 +643,11 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
     // Arm the shared service before execution recovery can start. Every clone
     // shares this hook slot, so normal chat and Agent attempts observe the same
     // IDMM supervisor without a boot-time race.
+    #[cfg(feature = "runtime")]
     let idmm_hook = Arc::new(idmm_state.service.manager().clone());
+    #[cfg(feature = "runtime")]
     conversation.service.with_supervision_hook(idmm_hook.clone());
+    #[cfg(feature = "runtime")]
     services.terminal_service.with_terminal_supervision_hook(idmm_hook);
     let execution_conversation = conversation.service.clone();
     let eval_session_bridge = Arc::new(nomifun_conversation::ConversationEvalSessionBridge::new(
@@ -663,8 +695,11 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
         hub: hub_state,
         skill: skill_state,
         channel: channel_state,
+        #[cfg(feature = "cron")]
         cron,
+        #[cfg(feature = "runtime")]
         requirement: requirement_state,
+        #[cfg(feature = "runtime")]
         idmm: idmm_state,
         knowledge: KnowledgeRouterState::new(services.knowledge_service.clone()),
         learning: LearningRouterState::new(services.learning_service.clone()),
@@ -690,8 +725,10 @@ pub async fn build_module_states(services: &AppServices) -> (ModuleStates, Chann
             Arc::new(SqliteClientPreferenceRepository::new(services.database.pool().clone())),
             services.encryption_key,
         ),
+        #[cfg(feature = "runtime")]
         companion: companion_state,
         appearance: AppearanceRouterState::new(services.appearance_service.clone()),
+        #[cfg(feature = "runtime")]
         customer_service: nomifun_customer_service::CustomerServiceRouterState {
             service: services.customer_service_service.clone(),
             channel_repo: Arc::new(nomifun_db::SqliteChannelRepository::new(
@@ -767,7 +804,9 @@ pub fn build_system_state(services: &AppServices) -> SystemRouterState {
         Arc::new(SqliteAgentExecutionTemplateRepository::new(pool.clone()));
     let deletion_coordinator = Arc::new(crate::provider_deletion::AppProviderDeletionCoordinator {
         provider_lifecycle: services.provider_lifecycle.clone(),
+        #[cfg(feature = "runtime")]
         companion: services.companion_service.clone(),
+        #[cfg(feature = "runtime")]
         customer_service: services.customer_service_service.clone(),
         workshop: services.workshop_service.clone(),
         client_prefs: client_pref_repo,
@@ -836,7 +875,7 @@ fn trace_build_info() -> nomifun_ai_agent::BuildInfo {
 /// Build the default `ConversationRouterState` from application services.
 pub fn build_conversation_state(
     services: &AppServices,
-    cron_service: Option<Arc<nomifun_cron::service::CronService>>,
+    cron_service: Option<CronServiceHandle>,
     snapshot_service: Arc<SnapshotService>,
 ) -> ConversationRouterState {
     let pool = services.database.pool().clone();
@@ -897,7 +936,9 @@ pub fn build_conversation_state(
     // Drop the conversation's knowledge binding when the conversation goes away.
     conversation_service.with_delete_hook(services.knowledge_service.clone());
     // Clear the conversation-domain owner of any requirement this conversation
-    // owned; the ownership boundary has no FK cascade (spec §9.B).
+    // owned; the ownership boundary has no FK cascade (spec §9.B). No
+    // Requirements runtime in the `store-core` profile, so no hook there.
+    #[cfg(feature = "runtime")]
     conversation_service.with_delete_hook(
         services.requirement_service.clone() as Arc<dyn OnConversationDelete>,
     );
@@ -936,10 +977,13 @@ pub fn build_conversation_state(
             BrowserLaneConversationCascade { hub },
         ));
     }
+    #[cfg(feature = "cron")]
     if let Some(cron_service) = cron_service {
         conversation_service.with_delete_hook(cron_service.clone());
         conversation_service.with_cron_service(Some(cron_service));
     }
+    #[cfg(not(feature = "cron"))]
+    let _ = cron_service;
     let provider_repo = Arc::new(SqliteProviderRepository::new(services.database.pool().clone()));
     let provider_model_repo = Arc::new(nomifun_db::SqliteProviderModelRepository::new(
         services.database.pool().clone(),
@@ -1076,11 +1120,13 @@ pub fn build_mcp_state(services: &AppServices) -> McpRouterState {
 /// Channel sessions with no per-platform model fall back to the bound
 /// companion's configured model, so its model choice travels with it to remote
 /// sessions.
+#[cfg(feature = "runtime")]
 struct CompanionChannelAgentProfile {
     companion_service: Arc<nomifun_companion::CompanionService>,
     channel_settings: Arc<nomifun_channel::channel_settings::ChannelSettingsService>,
 }
 
+#[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 impl nomifun_channel::message_service::ChannelAgentProfile for CompanionChannelAgentProfile {
     async fn channel_companion_id(&self, platform: &str) -> Option<String> {
@@ -1144,11 +1190,13 @@ impl nomifun_channel::message_service::ChannelAgentProfile for CompanionChannelA
 /// stateless dialogue engine to the channel layer through the [`CsRouting`]
 /// trait. `Ok("")` from `handle_visitor_message` means "merged into another
 /// in-flight batch — send nothing" (the engine's `Ok(None)`).
+#[cfg(feature = "runtime")]
 struct AppCsRouting {
     service: Arc<nomifun_customer_service::CustomerServiceService>,
     engine: Arc<nomifun_customer_service::CsDialogueEngine>,
 }
 
+#[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 impl nomifun_channel::message_service::CsRouting for AppCsRouting {
     async fn binding_for(&self, channel_plugin_id: &str) -> Option<String> {
@@ -1229,31 +1277,34 @@ pub async fn build_channel_state(
     // `agent.select` action mirrors `ChannelSettingsService`'s default
     // ("nomi") so the two resolution paths cannot drift apart.
     // 客服域接缝: one adapter instance shared by the message service (turn
-    // routing) and the action executor (stranger auto-serve gate).
+    // routing) and the action executor (stranger auto-serve gate). Absent in
+    // the `store-core` profile, which has no customer-service runtime.
+    #[cfg(feature = "runtime")]
     let cs_routing: Arc<dyn nomifun_channel::message_service::CsRouting> =
         Arc::new(AppCsRouting {
             service: services.customer_service_service.clone(),
             engine: services.cs_dialogue_engine.clone(),
         });
-    let action_executor = Arc::new(
-        nomifun_channel::action::ActionExecutor::new(
-            Arc::clone(&pairing_service),
-            Arc::clone(&session_manager),
-            Arc::clone(&channel_settings),
-            "nomi",
-        )
-        // Opt-in IM → requirement pipeline: the creator is always wired, but the
-        // per-platform `routeToRequirement` setting (default off) gates it, so
-        // behaviour is unchanged until a channel enables it.
-        .with_requirement_creator(Some(
-            nomifun_requirement::RequirementServiceSink::creator_arc(
-                services.requirement_service.clone(),
-            ),
-        ))
-        // 客服自动接待: a stranger on a cs-bound bot bypasses the pairing gate
-        // (the one-shot session's read-only tool whitelist is the boundary).
-        .with_cs_routing(Some(Arc::clone(&cs_routing))),
+    let action_executor = nomifun_channel::action::ActionExecutor::new(
+        Arc::clone(&pairing_service),
+        Arc::clone(&session_manager),
+        Arc::clone(&channel_settings),
+        "nomi",
     );
+    // Opt-in IM → requirement pipeline: the creator is always wired, but the
+    // per-platform `routeToRequirement` setting (default off) gates it, so
+    // behaviour is unchanged until a channel enables it.
+    #[cfg(feature = "runtime")]
+    let action_executor = action_executor.with_requirement_creator(Some(
+        nomifun_requirement::RequirementServiceSink::creator_arc(
+            services.requirement_service.clone(),
+        ),
+    ));
+    // 客服自动接待: a stranger on a cs-bound bot bypasses the pairing gate
+    // (the one-shot session's read-only tool whitelist is the boundary).
+    #[cfg(feature = "runtime")]
+    let action_executor = action_executor.with_cs_routing(Some(Arc::clone(&cs_routing)));
+    let action_executor = Arc::new(action_executor);
 
     let conv_repo: Arc<dyn nomifun_db::IConversationRepository> = Arc::new(
         nomifun_db::SqliteConversationRepository::new(services.database.pool().clone()),
@@ -1310,33 +1361,34 @@ pub async fn build_channel_state(
     // Channel Agent profile: per-platform companion binding + model resolution
     // and companion-id validation for the binding write route. One instance
     // shared by the message service and the router state.
+    #[cfg(feature = "runtime")]
     let channel_agent_profile: Arc<dyn nomifun_channel::message_service::ChannelAgentProfile> =
         Arc::new(CompanionChannelAgentProfile {
             companion_service: services.companion_service.clone(),
             channel_settings: Arc::clone(&channel_settings),
         });
 
-    let message_service = Arc::new(
-        nomifun_channel::message_service::ChannelMessageService::new(
-            conversation_svc,
-            services.agent_runtime_registry.clone(),
-            Arc::clone(&channel_settings),
-            repo.clone(),
-            owner_user_id,
-        )
-        // Per-channel companion binding (with platform fallback) + model
-        // resolution falls back to the bound companion when the
-        // platform has no config of its own.
-        .with_channel_agent_profile(Arc::clone(&channel_agent_profile))
-        // 客服域接缝: cs-bound bots route their whole inbound turn to the
-        // customer-service domain instead of any Conversation.
-        .with_cs_routing(Arc::clone(&cs_routing))
-        // Outbound media: resolve bare Workshop asset UUIDv7 values to bytes so
-        // channel replies can send AI-generated images/files.
-        .with_asset_resolver(Arc::new(crate::channel_asset_resolver::ChannelAssetResolver::new(
-            services.workshop_service.clone(),
-        ))),
+    let message_service = nomifun_channel::message_service::ChannelMessageService::new(
+        conversation_svc,
+        services.agent_runtime_registry.clone(),
+        Arc::clone(&channel_settings),
+        repo.clone(),
+        owner_user_id,
     );
+    // Per-channel companion binding (with platform fallback) + model
+    // resolution falls back to the bound companion when the
+    // platform has no config of its own.
+    #[cfg(feature = "runtime")]
+    let message_service = message_service.with_channel_agent_profile(Arc::clone(&channel_agent_profile));
+    // 客服域接缝: cs-bound bots route their whole inbound turn to the
+    // customer-service domain instead of any Conversation.
+    #[cfg(feature = "runtime")]
+    let message_service = message_service.with_cs_routing(Arc::clone(&cs_routing));
+    // Outbound media: resolve bare Workshop asset UUIDv7 values to bytes so
+    // channel replies can send AI-generated images/files.
+    let message_service = Arc::new(message_service.with_asset_resolver(Arc::new(
+        crate::channel_asset_resolver::ChannelAssetResolver::new(services.workshop_service.clone()),
+    )));
 
     let message_loop = nomifun_channel::message_loop::ChannelMessageLoop::new(
         action_executor,
@@ -1362,7 +1414,10 @@ pub async fn build_channel_state(
         repo,
         plugin_factory: Arc::clone(&plugin_factory),
         settings_service: channel_settings,
+        #[cfg(feature = "runtime")]
         channel_agent_profile: Some(channel_agent_profile),
+        #[cfg(not(feature = "runtime"))]
+        channel_agent_profile: None,
         extension_registry,
     };
 
@@ -1404,6 +1459,9 @@ pub fn build_meeting_state(services: &AppServices) -> nomifun_audio::MeetingRout
             conversation_repo: services.conversation_repo.clone(),
         },
     ));
+    // Meeting action items can be promoted into the Requirements Platform; the
+    // `store-core` profile has no requirement runtime to create them in.
+    #[cfg(feature = "runtime")]
     services.meeting_service.set_requirement_creator(
         nomifun_requirement::RequirementServiceSink::creator_arc(
             services.requirement_service.clone(),
@@ -1477,6 +1535,7 @@ pub fn build_terminal_state(services: &AppServices) -> TerminalRouterState {
     // Clear the terminal-domain owner of any requirement this terminal owned;
     // the ownership boundary has no FK cascade (spec §9.B). Mirror of the
     // conversation delete hook.
+    #[cfg(feature = "runtime")]
     services
         .terminal_service
         .with_delete_hook(services.requirement_service.clone() as Arc<dyn OnTerminalDelete>);
@@ -1514,6 +1573,7 @@ pub fn build_terminal_state(services: &AppServices) -> TerminalRouterState {
 /// clone for AutoWork config persistence, builds the AutoWork runner, and
 /// constructs the IDMM supervisor sharing the same live-session collaborators
 /// (threaded back into the runner as its `IdmmHandle`).
+#[cfg(feature = "runtime")]
 pub fn build_requirement_state(services: &AppServices) -> (RequirementRouterState, IdmmRouterState) {
     let pool = services.database.pool().clone();
 
@@ -1722,6 +1782,7 @@ pub fn build_secret_state(services: &AppServices) -> SecretRouterState {
 /// IDMM supervises the same live sessions AutoWork + the UI drive. Constructs
 /// fresh provider/client-preference repos from the pool, while reusing the
 /// process-wide persistent data-encryption key from [`AppServices`].
+#[cfg(feature = "runtime")]
 pub fn build_idmm_state(
     services: &AppServices,
     conv_service: ConversationService,
@@ -1813,6 +1874,7 @@ fn spawn_idmm_record_janitor(records: Arc<dyn IIdmmInterventionRepository>) {
 /// before the agent factory, which holds its memory sink) and late-wires the
 /// companion thread manager with a `ConversationService` so companion chats
 /// run as real nomi conversations.
+#[cfg(feature = "runtime")]
 pub fn build_companion_state(
     services: &AppServices,
     channel_manager: Arc<nomifun_channel::manager::ChannelManager>,
@@ -1910,10 +1972,12 @@ pub fn build_companion_state(
 /// Companion-delete cascade hook: drops the deleted companion's knowledge binding via
 /// `KnowledgeService::delete_binding("companion", …)`. Failures are logged, never
 /// propagated (hook contract —the companion is already gone).
+#[cfg(feature = "runtime")]
 struct CompanionKnowledgeCleanup {
     knowledge: Arc<nomifun_knowledge::KnowledgeService>,
 }
 
+#[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 impl nomifun_companion::service::CompanionCleanupHook for CompanionKnowledgeCleanup {
     async fn on_companion_deleted(&self, companion_id: &str) {
@@ -2208,10 +2272,12 @@ impl OnTerminalDelete for IdmmRecordCascade {
 /// the single source of truth; when it changes (or the companion is deleted), the
 /// channel sessions bound to that companion are cleared so the next inbound IM message
 /// recreates the backing conversation with the current model. Best-effort.
+#[cfg(feature = "runtime")]
 struct CompanionChannelModelSync {
     manager: Arc<nomifun_channel::manager::ChannelManager>,
 }
 
+#[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 impl nomifun_companion::service::CompanionCleanupHook for CompanionChannelModelSync {
     async fn on_companion_deleted(&self, companion_id: &str) {
@@ -2231,12 +2297,14 @@ impl nomifun_companion::service::CompanionCleanupHook for CompanionChannelModelS
 /// Robot threads are intentionally not part of the companion chat registry,
 /// but they carry the same backend-owned `extra.companion_id` identity and use
 /// the companion chat model as their source of truth.
+#[cfg(feature = "runtime")]
 struct CompanionRobotModelSync {
     conversations: Arc<ConversationService>,
     runtime_registry: Arc<dyn AgentRuntimeRegistry>,
     owner_user_id: Arc<str>,
 }
 
+#[cfg(feature = "runtime")]
 impl CompanionRobotModelSync {
     async fn sync(
         &self,
@@ -2273,6 +2341,7 @@ impl CompanionRobotModelSync {
 }
 
 #[async_trait::async_trait]
+#[cfg(feature = "runtime")]
 impl nomifun_companion::service::CompanionCleanupHook for CompanionRobotModelSync {
     async fn on_companion_deleted(&self, _companion_id: &str) {}
 
@@ -2288,6 +2357,7 @@ impl nomifun_companion::service::CompanionCleanupHook for CompanionRobotModelSyn
 }
 
 /// Build the default `CronRouterState` from application services.
+#[cfg(feature = "cron")]
 pub fn build_cron_state(
     services: &AppServices,
     preset_service: Arc<nomifun_preset::PresetService>,
@@ -2445,6 +2515,7 @@ pub fn build_shell_state(services: &AppServices) -> ShellRouterState {
 
 /// Helper to break the circular reference between CronScheduler and CronService.
 #[derive(Default)]
+#[cfg(feature = "cron")]
 struct CronServiceTickRef(std::sync::Mutex<Option<Arc<nomifun_cron::service::CronService>>>);
 
 /// `[import].strict_dependencies` (`16` R23 / `17` §7) as **this host** declares

@@ -202,7 +202,44 @@ name = "connector_tools_e2e"
 path = "tests/connector_tools_e2e.rs"
 
 [features]
-default = ["telegram", "lark", "dingtalk", "weixin", "wecom", "discord", "matrix", "mattermost", "slack", "twitch", "nostr", "qqbot", "bedrock", "silero-vad", "local-stt"]
+default = ["telegram", "lark", "dingtalk", "weixin", "wecom", "discord", "matrix", "mattermost", "slack", "twitch", "nostr", "qqbot", "bedrock", "silero-vad", "local-stt", "builtin-skills", "gateway", "runtime", "cron"]
+# Forward the App Server's agent runtime surface (`agent/run`, `team/run`,
+# `run/*`, `conversation/*`). On for every agent-hosting build; the
+# `store-core` host disables it, so those wire methods answer
+# `unsupported_operation` and the app-server's engine crates stay unlinked
+# (doc `53` §3.6).
+runtime = [
+    "nomifun-app-server/runtime",
+    "dep:nomifun-companion",
+    "dep:nomifun-idmm",
+    "dep:nomifun-requirement",
+    "dep:nomifun-customer-service",
+    # Voice model distribution (settings CRUD + companion daemon bridge): used
+    # only by the runtime surface, so the `store-core` graph drops it entirely.
+    "dep:nomifun-voice-models",
+    # Completion bridges: the only edges that otherwise pull the requirement
+    # crate (and its conversation/agent-engine chain) into the `store-core` graph.
+    "nomifun-notify/runtime",
+    "nomifun-webhook/runtime",
+]
+# Scheduled-job execution (agent turns). On for every agent-hosting build; the
+# `store-core` host disables it, so `nomifun-cron` is built without its executor
+# modules and the AI agent / conversation crates are not pulled through cron.
+cron = ["dep:nomifun-cron", "nomifun-cron/runtime"]
+# Embed + materialize the builtin Skills corpus. On for every agent-hosting
+# build; the `store-core` host leaves it off (doc `53` §3.7).
+builtin-skills = ["nomifun-extension/builtin-skills"]
+# Platform Gateway MCP (`nomi_*` tools for host-owned agent sessions) and the
+# Remote front door built on its registry (`/mcp`, `/v1`). Every agent-hosting
+# build needs it; the `store-core` host does not — it runs no agent and its
+# callers reach tools through `connector/call` (doc `53` §3.6).
+gateway = ["dep:nomifun-gateway", "dep:nomifun-public"]
+# Agent Store "resource host" profile (doc `53` §3.6): install registers what a
+# caller's own agent consumes instead of materializing runtime artifacts —
+# skills land as zero-byte hard links, agents/teams are recorded without a
+# Preset, and the builtin corpus is not shipped. Compose it with
+# `default-features = false`; it never flips on its own.
+store-core = []
 telegram = ["nomifun-channel/telegram"]
 lark = ["nomifun-channel/lark"]
 dingtalk = ["nomifun-channel/dingtalk"]
@@ -220,7 +257,7 @@ qqbot = ["nomifun-channel/qqbot"]
 # ACP sessions get the same computer-use; web/headless builds omit them entirely.
 computer-use = [
     "nomifun-ai-agent/computer-use",
-    "nomifun-gateway/computer-use",
+    "nomifun-gateway?/computer-use",
     "dep:nomi-computer",
     "dep:nomi-tools",
     "dep:nomi-types",
@@ -235,8 +272,8 @@ computer-use = [
 # omit the feature → the gateway registers no browser tools.
 browser-use = [
     "nomifun-ai-agent/browser-use",
-    "nomifun-gateway/browser-use",
-    "nomifun-public/browser-use",
+    "nomifun-gateway?/browser-use",
+    "nomifun-public?/browser-use",
     "dep:nomi-browser",
     "dep:nomi-browser-engine",
     "dep:nomifun-browser-platform",
@@ -275,10 +312,10 @@ nomifun-mcp.workspace = true
 nomifun-conversation.workspace = true
 nomifun-extension.workspace = true
 nomifun-channel.workspace = true
-nomifun-cron.workspace = true
-nomifun-requirement.workspace = true
-nomifun-notify.workspace = true
-nomifun-idmm.workspace = true
+nomifun-cron = { workspace = true, optional = true, default-features = false }
+nomifun-requirement = { workspace = true, optional = true }
+nomifun-notify = { workspace = true, default-features = false }
+nomifun-idmm = { workspace = true, optional = true }
 nomifun-knowledge.workspace = true
 nomifun-link.workspace = true
 nomifun-learning.workspace = true
@@ -290,23 +327,27 @@ nomifun-briefing.workspace = true
 nomifun-canvas.workspace = true
 nomifun-cloud.workspace = true
 nomifun-agent-execution.workspace = true
-nomifun-app-server.workspace = true
+nomifun-app-server = { workspace = true, default-features = false }
 nomifun-importer.workspace = true
-nomifun-companion.workspace = true
+nomifun-companion = { workspace = true, optional = true }
 nomifun-appearance.workspace = true
 nomifun-robot.workspace = true
-nomifun-customer-service.workspace = true
+nomifun-customer-service = { workspace = true, optional = true }
 nomifun-workshop.workspace = true
 nomifun-creation.workspace = true
-nomifun-gateway.workspace = true
-nomifun-public.workspace = true
-nomifun-webhook.workspace = true
+nomifun-gateway = { workspace = true, optional = true }
+nomifun-public = { workspace = true, optional = true }
+nomifun-webhook = { workspace = true, default-features = false }
 # P3-X2: per-pet browser-use credential secret CRUD endpoints (web feature mounts routes).
 nomifun-secret = { workspace = true, features = ["web"] }
 nomifun-terminal.workspace = true
 nomifun-ssh.workspace = true
 nomifun-audio.workspace = true
-nomifun-voice-models.workspace = true
+# Voice model distribution surface (settings routes + companion daemon bridge).
+# Every use site sits inside the `runtime` surface; the `store-core` host ships
+# no voice session and distributes no models, so it stays out of that graph
+# (doc `53` §3.6).
+nomifun-voice-models = { workspace = true, optional = true }
 # Presentation capability (ppt-master install + readiness); see
 # docs/architecture/presentation-ppt-master.zh.md.
 nomifun-presentation.workspace = true

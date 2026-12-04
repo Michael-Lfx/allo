@@ -1,5 +1,8 @@
 //! Tests for `CompletionNotifierImpl`: routes a finished requirement to its tag's
 //! bound + enabled webhook, skips otherwise. Uses real in-memory repos + a mock sender.
+//!
+//! The bridge only exists with the `runtime` feature (doc `53` §6.4).
+#![cfg(feature = "runtime")]
 
 use std::sync::Arc;
 use std::sync::Mutex;

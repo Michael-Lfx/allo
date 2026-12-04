@@ -328,6 +328,20 @@ impl Handover {
     }
 }
 
+/// Which host profile an install runs under (doc `53` §3.6).
+///
+/// `Full` is every agent-hosting build: skills are copied into an independent
+/// managed tree and experts become Presets so the Nomi runtime can run them.
+/// `StoreCore` is the Agent Store resource host: the caller brings its own
+/// agent, so installs register what that agent consumes — skills as zero-byte
+/// hard links, experts as snapshot-pack references with **no Preset**.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InstallProfile {
+    #[default]
+    Full,
+    StoreCore,
+}
+
 /// Composition-root Installer. Owns the runtime seams; the InstallerService in
 /// `nomifun-importer` owns the copy primitive.
 #[derive(Clone)]
@@ -336,6 +350,7 @@ pub struct AppServerInstallProvider {
     repo: Arc<dyn IPluginSnapshotRepository>,
     presets: Arc<dyn PresetRegistrar>,
     mcp: Arc<dyn McpRegistrar>,
+    profile: InstallProfile,
 }
 
 impl AppServerInstallProvider {
@@ -346,8 +361,19 @@ impl AppServerInstallProvider {
         presets: Arc<dyn PresetRegistrar>,
         mcp: Arc<dyn McpRegistrar>,
     ) -> Self {
+        Self::new_with_profile(snapshot_root, skills_root, repo, presets, mcp, InstallProfile::Full)
+    }
+
+    pub fn new_with_profile(
+        snapshot_root: std::path::PathBuf,
+        skills_root: std::path::PathBuf,
+        repo: Arc<dyn IPluginSnapshotRepository>,
+        presets: Arc<dyn PresetRegistrar>,
+        mcp: Arc<dyn McpRegistrar>,
+        profile: InstallProfile,
+    ) -> Self {
         let installer = InstallerService::new(InstallerConfig { snapshot_root, skills_root });
-        Self { installer, repo, presets, mcp }
+        Self { installer, repo, presets, mcp, profile }
     }
 
     /// Flip the recorded flag *and* the runtime state it is supposed to mean.
@@ -430,6 +456,23 @@ impl AppServerInstallProvider {
                                  only — uninstall to remove the skill from the runtime"
                                     .to_owned()
                             }),
+                        });
+                    } else if runtime_type == "expert-pack" {
+                        // `store-core`: an expert is a snapshot reference with no
+                        // execution binding on this host (doc `53` §3.2), so the
+                        // flag is a catalogue marker — claiming "enabled" would
+                        // describe a runtime state that does not exist here.
+                        outcomes.push(AppServerInstallOutcome {
+                            component_id: row.component_id.clone(),
+                            kind: row.kind.clone(),
+                            action: "marked".to_owned(),
+                            ok: true,
+                            code: Some("expert_pack_flag_only".to_owned()),
+                            message: Some(
+                                "this host registers the pack but owns no execution binding; \
+                                 the flag is a catalogue marker only"
+                                    .to_owned(),
+                            ),
                         });
                     } else {
                         outcomes.push(ok_outcome(
@@ -514,11 +557,18 @@ impl AppServerInstallProvider {
         let mut pending: Vec<Pending> = Vec::new();
 
         // 1. skills → managed skills root
-        let materialized = self
-            .installer
-            .materialize_skills(&snapshot_id)
-            .await
-            .map_err(|error| AppError::Internal(error.to_string()))?;
+        //
+        // `StoreCore` links instead of copying (doc `53` §3.3): the caller's
+        // own agent reads the bytes in place, so a second physical copy would
+        // have no reader. The layout is identical, which is what keeps
+        // `skill/list` and `skill/files` unchanged (S4).
+        let materialized = match self.profile {
+            InstallProfile::StoreCore => {
+                self.installer.materialize_skills_linked(&snapshot_id).await
+            }
+            InstallProfile::Full => self.installer.materialize_skills(&snapshot_id).await,
+        }
+        .map_err(|error| AppError::Internal(error.to_string()))?;
         for location in &materialized.skills {
             let suffix = format!("{}/SKILL.md", location.slug);
             let component_id = components
@@ -598,6 +648,27 @@ impl AppServerInstallProvider {
         // refreshes the content in place and keeps the id).
         for component in &components {
             if component.kind != "agent" && component.kind != "team" {
+                continue;
+            }
+            // `StoreCore` (doc `53` §3.2): record the pack, create no Preset.
+            // The caller's own agent resolves the definition from the snapshot
+            // through `store/resources`, so a Preset would be a row nothing
+            // reads — and an execution binding this host does not own.
+            if self.profile == InstallProfile::StoreCore {
+                let already_installed = installed_state
+                    .get(&component.component_id)
+                    .is_some_and(|row| row.installed == 1);
+                outcomes.push(ok_outcome(
+                    &component.component_id,
+                    &component.kind,
+                    if already_installed { "reused" } else { "created" },
+                ));
+                pending.push(Pending {
+                    component_id: component.component_id.clone(),
+                    runtime_type: "expert-pack",
+                    location: snapshot_id.clone(),
+                    mcp_server_id: None,
+                });
                 continue;
             }
             let own = recorded_preset_id(installed_state.get(&component.component_id));
@@ -860,6 +931,9 @@ impl AppServerInstallProvider {
             warnings,
             errors,
             outcomes,
+            // Filled in by the protocol layer after a successful install
+            // (`store/resources`, doc `53` §3.3); the installer owns no reader.
+            resources: None,
         })
     }
 
@@ -1279,6 +1353,9 @@ async fn release_component(
                 .map(|_removed| ())
                 .map_err(|error| ComponentFailure::new("skill_remove_failed", error.to_string()))
         }
+        // `store-core` experts own no runtime artifact (doc `53` §3.2): the
+        // snapshot stays cached and the row is cleared by the caller.
+        "expert-pack" => Ok(()),
         "preset" => {
             let preset_id = recorded_preset_id(Some(row)).ok_or_else(|| {
                 ComponentFailure::bad_ref(&row.component_id, "has no recorded preset id")
@@ -1324,6 +1401,10 @@ async fn set_component_runtime_enabled(
     match runtime.get("type").and_then(|value| value.as_str()).unwrap_or_default() {
         // Catalogue marker only — see the doc comment above.
         "skill" => Ok(()),
+        // `store-core` experts are snapshot references with no execution
+        // binding on this host (doc `53` §3.2): the flag is a catalogue marker,
+        // exactly like a skill.
+        "expert-pack" => Ok(()),
         "preset" => {
             let preset_id = recorded_preset_id(Some(row)).ok_or_else(|| {
                 ComponentFailure::bad_ref(&row.component_id, "has no recorded preset id")
@@ -1519,4 +1600,207 @@ mod tests {
         assert_eq!(status.components[0].runtime_location.as_deref(), Some("/x/SKILL.md"));
         assert_eq!(status.components[1].state, AppServerInstallState::NotInstalled);
     }
+
+    // --- store-core profile (doc `53` §3.2 / §3.3) -------------------------
+
+    #[derive(Default)]
+    struct CountingPresets {
+        creates: std::sync::atomic::AtomicUsize,
+        deletes: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl PresetRegistrar for CountingPresets {
+        async fn create_agent_store_preset(
+            &self,
+            _name: &str,
+            _description: Option<&str>,
+            _instructions: Option<&str>,
+            _agent_id: Option<&str>,
+            _model: Option<nomifun_api_types::ModelPreference>,
+        ) -> Result<String, AppError> {
+            self.creates.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("preset-should-not-exist".into())
+        }
+
+        async fn preset_exists(&self, _preset_id: &str) -> Result<bool, AppError> {
+            Ok(false)
+        }
+
+        async fn update_agent_store_preset(
+            &self,
+            _preset_id: &str,
+            _name: &str,
+            _description: Option<&str>,
+            _instructions: Option<&str>,
+            _agent_id: Option<&str>,
+            _model: Option<nomifun_api_types::ModelPreference>,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        async fn delete_preset(&self, _preset_id: &str) -> Result<(), AppError> {
+            self.deletes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn set_preset_enabled(
+            &self,
+            _preset_id: &str,
+            _enabled: bool,
+        ) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingMcp {
+        upserts: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl McpRegistrar for CountingMcp {
+        async fn upsert(&self, _name: &str, _transport_json: &str) -> Result<String, AppError> {
+            self.upserts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("srv-should-not-exist".into())
+        }
+
+        async fn remove(&self, _server_id: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        async fn set_enabled(&self, _server_id: &str, _enabled: bool) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn store_core_install_links_skills_and_skips_presets() {
+        use nomifun_db::{
+            IPluginSnapshotRepository, NewPluginSnapshot, NewPluginSnapshotComponent,
+            SqlitePluginSnapshotRepository, init_database_memory,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let snapshot_root = temp.path().join("agent-store-imports");
+        let skills_root = temp.path().join("skills");
+        let snapshot_id = nomifun_common::generate_id();
+        let snapshot_dir = snapshot_root.join(&snapshot_id);
+        let skill_dir = snapshot_dir.join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: demo\n---\nbody").unwrap();
+        std::fs::create_dir_all(snapshot_dir.join("agents")).unwrap();
+        std::fs::write(snapshot_dir.join("agents").join("lead.md"), "---\nname: lead\n---\nbody")
+            .unwrap();
+
+        let database = init_database_memory().await.unwrap();
+        let repo = std::sync::Arc::new(SqlitePluginSnapshotRepository::new(
+            database.pool().clone(),
+        ));
+        repo.insert_snapshot_with_components(NewPluginSnapshot {
+            snapshot_id: &snapshot_id,
+            name: "Demo",
+            version: "1.0.0",
+            source_kind: "workbuddy-skill-market",
+            source_uri: None,
+            plugin_id: "demo",
+            declared_version: "1.0.0",
+            resolved_revision: None,
+            content_digest: "sha256:demo",
+            status: "completed",
+            marketplace_id: None,
+            entry_name: None,
+            source_revision: None,
+            components: vec![
+                NewPluginSnapshotComponent {
+                    component_id: "wb-demo-lead",
+                    kind: "agent",
+                    name: "Lead",
+                    relative_path: Some("agents/lead.md"),
+                    compatibility_json: "{}",
+                    payload_json: "{}",
+                },
+                NewPluginSnapshotComponent {
+                    component_id: "wb-demo-demo",
+                    kind: "skill",
+                    name: "demo",
+                    relative_path: Some("skills/demo/SKILL.md"),
+                    compatibility_json: "{}",
+                    payload_json: "{}",
+                },
+            ],
+        })
+        .await
+        .unwrap();
+
+        let presets = std::sync::Arc::new(CountingPresets::default());
+        let mcp = std::sync::Arc::new(CountingMcp::default());
+        let provider = AppServerInstallProvider::new_with_profile(
+            snapshot_root.clone(),
+            skills_root.clone(),
+            repo.clone(),
+            presets.clone(),
+            mcp.clone(),
+            InstallProfile::StoreCore,
+        );
+
+        let result = nomifun_app_server::InstallProvider::install(
+            &provider,
+            AppServerInstallRequest { snapshot_id: snapshot_id.clone() },
+        )
+        .await
+        .expect("store-core install");
+        assert_eq!(result.installed_count, 2);
+
+        // No execution binding is minted on a resource host.
+        assert_eq!(
+            presets.creates.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "store-core must not create a Preset"
+        );
+        assert_eq!(mcp.upserts.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let rows = repo.list_installation_state(Some(&snapshot_id)).await.unwrap();
+        let agent = rows.iter().find(|row| row.component_id == "wb-demo-lead").unwrap();
+        assert_eq!(agent.installed, 1);
+        assert!(
+            agent.runtime_ref.as_deref().unwrap_or_default().contains("expert-pack"),
+            "agent must be recorded as a snapshot pack, got {:?}",
+            agent.runtime_ref
+        );
+
+        // The managed tree exists at the layout the skill reader already scans.
+        let managed = skills_root
+            .join("agent-store")
+            .join(&snapshot_id)
+            .join("demo")
+            .join("SKILL.md");
+        assert!(managed.is_file());
+
+        // And it shares bytes with the snapshot when the filesystem can link.
+        let probe = temp.path().join("probe");
+        let probe_link = temp.path().join("probe-link");
+        std::fs::write(&probe, b"probe").unwrap();
+        if std::fs::hard_link(&probe, &probe_link).is_ok() {
+            std::fs::remove_file(&probe_link).unwrap();
+            std::fs::write(&managed, "changed").unwrap();
+            assert_eq!(
+                std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(),
+                "changed"
+            );
+        }
+
+        // Uninstall clears the rows and touches no execution artifact.
+        nomifun_app_server::InstallProvider::uninstall(
+            &provider,
+            &snapshot_id,
+            &["wb-demo-lead".to_owned(), "wb-demo-demo".to_owned()],
+        )
+        .await
+        .expect("store-core uninstall");
+        assert_eq!(presets.deletes.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let rows = repo.list_installation_state(Some(&snapshot_id)).await.unwrap();
+        assert!(rows.iter().all(|row| row.installed == 0));
+    }
+
 }
