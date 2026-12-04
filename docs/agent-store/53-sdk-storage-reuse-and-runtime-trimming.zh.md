@@ -879,7 +879,23 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   **全部 404**，而 `/api/skills` → **200**（资源面未受影响）；dataDir 内无 `builtin-skills/`。
 
   至此 S6 只剩**宿主引擎层**：`ai-agent` / `conversation` / `learning` / `agent-execution` /
-  `channel`。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
+  `channel`。
+
+  **2026-12-04 另一条路线：Node 宿主（`web/packages/runtime-node`）**。按"SDK 只需要资源管理 +
+  MCP client + MCP 管理"的口径，把宿主整体改用 Node 重写了一个 v0：`initialize`（`fp-22`）+
+  `import/run`（本地 pack 目录 → 不可变快照）+ `install/run`（技能硬链接、agent 只记路径）+
+  `store/resources` + `skill/list|files|file` + `agent/list` + `connector/list` / `mcp/tools` /
+  `connector/call`（真实 stdio MCP 客户端）；`run/*`、`conversation/*` 按 store-core 口径返回
+  `unsupported_operation`。
+
+  规模对照：**65 KB（1,015 行、零运行依赖）** vs Rust 宿主 149,075,968 B（142.2 MiB）。两个 smoke
+  全绿：端到端（import → install → resources → skill 读面，含**硬链接字节共享**与**路径逃逸拒绝**
+  断言）与 MCP 链路（`connector/list` → `mcp/tools` → `connector/call`，对着真实 stdio server）。
+
+  未实现：市场面（`market/*`、zip/index 源、digest 校验）、专家包导出、OAuth、多段上传——这几块
+  是 Rust 侧 2,536 + 1,704 行的主体，需要逐块迁移。定位上这不是 S6 的一刀，而是**替代路线**：
+  若迁移完成，SDK 不再携带原生二进制，Rust 宿主只保留给桌面端与尚未迁移的方法。DB 不需对齐
+  （SDK 用临时 dataDir、关闭即删），但**目录布局必须对齐**，因为调用方自己的 agent 直接读快照文件。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
   `notify` / `webhook` 七个曾经的"公共层拉回方"已全部不再把 `requirement` 拉回图，但
   第三次实测的结论仍然成立：`ai-agent` 与 `conversation` 由 `nomifun-app` 直连、`agent-execution`、
   `channel` 三条边保留，必须先做 `from_config_with_capabilities` 与 `build_module_states` 的
