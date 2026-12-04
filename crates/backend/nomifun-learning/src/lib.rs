@@ -47,6 +47,8 @@ pub use switches::{
     review_candidate_nouns_enabled, review_candidate_nouns_enabled_value,
     REVIEW_CANDIDATE_NOUNS_SWITCH_ENV, review_fragment_compact_enabled,
     review_fragment_compact_enabled_value, REVIEW_FRAGMENT_COMPACT_SWITCH_ENV,
+    lesson_web_sources_enabled, lesson_web_sources_enabled_value,
+    LESSON_WEB_SOURCES_SWITCH_ENV,
 };
 
 pub use completer::{CallUsage, LearningCompleter, LlmUsageDelta, LlmUsageMeter};
@@ -64,7 +66,8 @@ pub use course_outline::draft::{
 pub use lesson_draft::{
     ExcerptRole, GraphConceptFaces, GraphLessonContext, LessonContentAgentEngine,
     LessonDraftView, LessonExcerpt, LessonGenerationContext, LessonInspectView, LessonOp,
-    LessonPatchReport, LessonPrecedent, LessonSectionBodySummary, normalize_capacity_note,
+    LessonPatchReport, LessonPrecedent, LessonSectionBodySummary, SourceTier,
+    normalize_capacity_note,
     render_est_budget_line, render_graph_goal_degree_lines, render_graph_no_brief_note,
     render_intent_scope_lines, render_known_names_line, render_learner_basis_line,
     render_precedent_block, render_prerequisite_path_block,
@@ -227,6 +230,8 @@ pub use service::{LessonGenerationAccepted, LessonRunStats};
 /// 时引用同一常量——占位文本单源（判底/作答原文不进观测面）。
 pub use service::{REDACTED_GROUNDING_PLACEHOLDER, REDACTED_RESPONSE_PLACEHOLDER};
 pub use learning_graph::mint_evidence::MintResearchStats;
+// ac16 参考来源块复用铸名门的不可信外部输入防线句（同口径、单一出处）。
+pub use learning_graph::mint_evidence::EVIDENCE_GUARD_SENTENCE;
 /// 铸名门外部证据开关（m11）：`NOMI_LEARNING_MINT_RESEARCH` 判定与取值。
 pub use switches::{MINT_RESEARCH_SWITCH_ENV, mint_research_enabled};
 pub use settle::{

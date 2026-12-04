@@ -223,21 +223,59 @@ pub fn normalize_capacity_note(note: Option<&str>) -> Option<String> {
 
 /// Grounding 片段的角色（t3 锚定纪律）：`Primary` = 大纲引用的主 source
 /// （全文；检索命中**永不替换它**），`Supplement` = 检索命中扩读的相关文件
-/// 片段。旧构造点（快照兜底/描述流）只有 primary。
+/// 片段。旧构造点（快照兜底/描述流）只有 primary。`Reference` = 图课课时
+/// 动笔前的联网参考来源片段（ac16，ADR-0021）——不读库、出处是 URL，
+/// 与库片段（文件路径）走不同的渲染面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExcerptRole {
     #[default]
     Primary,
     Supplement,
+    Reference,
+}
+
+/// 参考来源的级别（ac16 严格三级，第一版只注入前两级）：`Official` =
+/// 官方文档与标准（厂商文档 / 标准组织），`Encyclopedia` = 百科，
+/// `General` = 一般网页与博客（**只记录不注入**——实测博客会带着课时的
+/// 同款错误原样背书）。级别标签进提示词（「官方文档」/「百科」），参考
+/// 锚定的窄声明条款按它取臂。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceTier {
+    Official,
+    Encyclopedia,
+    General,
+}
+
+impl SourceTier {
+    /// 提示词与留痕里的级别标签。
+    pub fn label(&self) -> &'static str {
+        match self {
+            SourceTier::Official => "官方文档",
+            SourceTier::Encyclopedia => "百科",
+            SourceTier::General => "一般网页",
+        }
+    }
+
+    /// 留痕行里的机器名（lesson-sources.jsonl 的 tier 字段）。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SourceTier::Official => "official",
+            SourceTier::Encyclopedia => "encyclopedia",
+            SourceTier::General => "general",
+        }
+    }
 }
 
 /// Grounding excerpt for the kb flow: the sampled file the lesson cites.
 /// t3 扩为多片段：`path`/`text` 是兼容位（旧消费方只读这两个字段），
 /// `kb_id`/`kb_name` 是库归属，`heading` 是检索命中的章节标题，`role`
 /// 区分主引用与补充片段——补充片段靠这些字段可溯源（库+文件+章节）。
+/// ac16 参考来源片段（`role = Reference`）复用同一形状：`path` 装 URL，
+/// `source_title` 装页面标题，`source_tier` 装级别；库归属字段恒空。
 #[derive(Debug, Clone)]
 pub struct LessonExcerpt {
-    /// 库内相对路径（primary = 大纲引用的 source 路径）。
+    /// 库内相对路径（primary = 大纲引用的 source 路径；Reference = 来源 URL）。
     pub path: String,
     /// 片段文本（primary = 主 source 全文，按片段预算截断）。
     pub text: String,
@@ -247,8 +285,12 @@ pub struct LessonExcerpt {
     pub kb_name: Option<String>,
     /// 检索命中的章节标题（`search_bases` 的 `heading`；primary 恒为 `None`）。
     pub heading: Option<String>,
-    /// 主引用 / 检索补充。
+    /// 主引用 / 检索补充 / 联网参考来源。
     pub role: ExcerptRole,
+    /// 参考来源级别（ac16；仅 `Reference` 在场，库片段恒 `None`）。
+    pub source_tier: Option<SourceTier>,
+    /// 参考来源页面标题（ac16；仅 `Reference` 在场，库片段恒 `None`）。
+    pub source_title: Option<String>,
 }
 
 impl LessonExcerpt {
@@ -261,6 +303,28 @@ impl LessonExcerpt {
             kb_name: None,
             heading: None,
             role: ExcerptRole::Primary,
+            source_tier: None,
+            source_title: None,
+        }
+    }
+
+    /// 参考来源构造（ac16）：URL + 级别 + 页面标题 + 文本。库归属字段恒空
+    /// ——参考来源的出处面是 URL，不是库/文件/章节。
+    pub fn reference(
+        url: impl Into<String>,
+        tier: SourceTier,
+        title: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: url.into(),
+            text: text.into(),
+            kb_id: None,
+            kb_name: None,
+            heading: None,
+            role: ExcerptRole::Reference,
+            source_tier: Some(tier),
+            source_title: Some(title.into()),
         }
     }
 
@@ -269,12 +333,27 @@ impl LessonExcerpt {
         match self.role {
             ExcerptRole::Primary => "主引用",
             ExcerptRole::Supplement => "补充片段",
+            ExcerptRole::Reference => "参考来源",
         }
     }
 
     /// 片段出处标签（提示词与披露共用）：文件 + 库归属 + 命中章节。主引用
     /// 在快照兜底时没有库归属，只有文件——它是大纲引用的源，身份已明确。
+    /// 参考来源（ac16）走 URL 面：级别 + 页面标题 + URL。
     pub fn provenance_label(&self) -> String {
+        if self.role == ExcerptRole::Reference {
+            let tier = self
+                .source_tier
+                .map(|tier| tier.label())
+                .unwrap_or("参考来源");
+            let title = self
+                .source_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .unwrap_or(self.path.as_str());
+            return format!("{tier}「{title}」 {}", self.path);
+        }
         let mut label = format!("文件 {}", self.path);
         let kb = self
             .kb_name
@@ -878,8 +957,15 @@ impl LessonDraft {
             module_title: self.context.module_title.clone(),
             lesson_title: self.context.lesson_title.clone(),
             purpose: self.context.purpose.clone(),
-            grounding: match self.context.grounding().first() {
-                // 披露多片段结构（t3）：主引用路径 + 补充片段计数。
+            grounding: match self
+                .context
+                .grounding()
+                .into_iter()
+                .find(|excerpt| excerpt.role != ExcerptRole::Reference)
+            {
+                // 披露多片段结构（t3）：主引用路径 + 补充片段计数。ac16
+                // 参考来源片段不进披露（图节点草稿的 disclosure 保持
+                // 「course_brief」基线——来源留痕走 lesson-sources.jsonl）。
                 Some(excerpt) => {
                     let supplements = self.context.grounding().len().saturating_sub(1);
                     if supplements > 0 {

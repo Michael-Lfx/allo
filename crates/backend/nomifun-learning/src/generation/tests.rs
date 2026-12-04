@@ -949,6 +949,8 @@ evidence: None,
                 kb_name: Some("数学笔记".into()),
                 heading: Some("聚类分析要点".into()),
                 role: ExcerptRole::Supplement,
+                source_tier: None,
+                source_title: None,
             },
         ];
         let rendered = render_grounding_fragments(&excerpts);
@@ -974,6 +976,8 @@ evidence: None,
             kb_name: None,
             heading: None,
             role: ExcerptRole::Supplement,
+            source_tier: None,
+            source_title: None,
         };
         let kept = enforce_grounding_budget(
             vec![

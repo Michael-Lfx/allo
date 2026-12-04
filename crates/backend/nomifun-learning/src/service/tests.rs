@@ -23728,3 +23728,82 @@ async fn successful_generation_writes_back_model_proficiency_when_column_null() 
         "learner_basis is never written from the artifacts: the row keeps the seed declaration"
     );
 }
+
+// ── ac16 图课参考来源检索步（builder 级开关钉，ADR-0021）────────────────
+
+struct GraphSourcesMustNotSearch;
+#[async_trait::async_trait]
+impl flowy_web::provider::SearchProvider for GraphSourcesMustNotSearch {
+    fn name(&self) -> &str {
+        "graph-sources-must-not-be-called"
+    }
+    async fn search(
+        &self,
+        _: flowy_web::SearchQuery,
+    ) -> Result<flowy_web::SearchResult, flowy_web::types::WebError> {
+        panic!("开关 off / 无提供方臂不得发搜索");
+    }
+}
+
+/// ac16 off 臂（builder 级回归钉）：开关未设（缺省关）时，检索步零行为——
+/// 提供方与数据目录都在场也不触网络、不建缓存、不写留痕（与今天逐字节
+/// 一致是机械保证）。on 臂 + 无提供方 = no-provider 留痕照写（缺席可见）。
+#[tokio::test]
+#[serial_test::serial]
+async fn graph_reference_sources_switch_off_is_noop_and_on_without_provider_journals() {
+    let database = nomifun_db::init_database_memory().await.unwrap();
+    let service = LearningService::new(database.pool().clone());
+    service.set_lesson_source_search_provider(Arc::new(GraphSourcesMustNotSearch));
+    let data_dir = tempfile::tempdir().unwrap();
+    service.set_data_dir(data_dir.path().to_path_buf());
+    let lesson_id = LearningLessonId::new();
+    let course_id = nomifun_common::LearningCourseId::new();
+    let args = (
+        &lesson_id,
+        &course_id,
+        "并发控制",
+        "首更新者获胜",
+        "理解事务隔离",
+    );
+
+    // off 臂（未设 = 缺省关）：零行为。
+    {
+        let _guard = crate::switch_env_guard(crate::LESSON_WEB_SOURCES_SWITCH_ENV, None);
+        let fragments = service
+            .graph_lesson_reference_sources(args.0, args.1, args.2, args.3, args.4, &[], &[])
+            .await;
+        assert!(fragments.is_empty());
+        assert!(
+            !data_dir.path().join("learning-web-cache").exists(),
+            "off 臂零缓存"
+        );
+        assert!(
+            !data_dir.path().join("observation").exists(),
+            "off 臂零留痕"
+        );
+    }
+    // on 臂 + 提供方缺席（另一实例）：检索步跳过，no-provider 留痕照写。
+    let bare = LearningService::new(database.pool().clone());
+    bare.set_data_dir(data_dir.path().to_path_buf());
+    let _on = crate::switch_env_guard(crate::LESSON_WEB_SOURCES_SWITCH_ENV, Some("on"));
+    let fragments = bare
+        .graph_lesson_reference_sources(args.0, args.1, args.2, args.3, args.4, &[], &[])
+        .await;
+    assert!(fragments.is_empty(), "无提供方 = 跳过（fail-open）");
+    // no-provider 留痕行照写（缺席可见）。
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let journal = data_dir
+        .path()
+        .join("observation")
+        .join("learning-live")
+        .join(day)
+        .join("lesson-sources.jsonl");
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&journal)
+        .expect("no-provider journal line written")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], "no-provider");
+    assert_eq!(rows[0]["lesson_id"], lesson_id.as_str());
+}

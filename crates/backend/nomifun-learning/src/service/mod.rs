@@ -200,6 +200,14 @@ pub struct LearningService {
     /// 索（fail-open 无证据）。组合根接线 DDG 无 key 提供方；开关
     /// `NOMI_LEARNING_MINT_RESEARCH` 在机制内再闸一道。
     mint_search: Arc<RwLock<Option<Arc<dyn SearchProvider>>>>,
+    /// 图课参考来源搜索提供方（ac16，ADR-0021）：`None` = 检索步跳过
+    /// （fail-open，照写 no-provider 留痕）。组合根与铸名门共用同一
+    /// DDG 提供方实例；开关 `NOMI_LEARNING_LESSON_WEB_SOURCES` 在机制内
+    /// 再闸一道（off = 零行为）。
+    lesson_source_search: Arc<RwLock<Option<Arc<dyn SearchProvider>>>>,
+    /// 数据目录（ac16：参考来源文件缓存 + lesson-sources.jsonl 留痕的
+    /// 落盘根）。`None` = 检索步跳过（缓存与留痕无处写）。
+    data_dir: Arc<RwLock<Option<std::path::PathBuf>>>,
     /// 最近一次生长的铸名门外部证据读数（搜索/命中/扩邻/降级，m11 smoke
     /// grow 读数面；读数面非门禁）。内存态，仅诊断。
     mint_research_stats: Arc<Mutex<Option<crate::learning_graph::mint_evidence::MintResearchStats>>>,
@@ -319,6 +327,8 @@ impl LearningService {
             growth_run_stats: Arc::new(Mutex::new(None)),
             lesson_run_stats: Arc::new(Mutex::new(None)),
             mint_search: Arc::new(RwLock::new(None)),
+            lesson_source_search: Arc::new(RwLock::new(None)),
+            data_dir: Arc::new(RwLock::new(None)),
             mint_research_stats: Arc::new(Mutex::new(None)),
             companion_xp_sink: Arc::new(RwLock::new(None)),
             growth_wakes: Arc::new(Mutex::new(HashMap::new())),
@@ -363,6 +373,26 @@ impl LearningService {
             .mint_search
             .write()
             .expect("learning mint search lock poisoned") = Some(provider);
+    }
+
+    /// 注入图课参考来源搜索提供方（ac16，[`Self::set_mint_search_provider`]
+    /// 同缝：组合根接同一 DDG 无 key 提供方实例；不注入 = 检索步跳过，
+    /// fail-open 并照写 no-provider 留痕）。
+    pub fn set_lesson_source_search_provider(&self, provider: Arc<dyn SearchProvider>) {
+        *self
+            .lesson_source_search
+            .write()
+            .expect("learning lesson source search lock poisoned") = Some(provider);
+    }
+
+    /// 注入数据目录（ac16：参考来源文件缓存 `learning-web-cache/` 与留痕
+    /// `observation/learning-live/<date>/lesson-sources.jsonl` 的落盘根；
+    /// 不注入 = 检索步跳过）。
+    pub fn set_data_dir(&self, data_dir: std::path::PathBuf) {
+        *self
+            .data_dir
+            .write()
+            .expect("learning data dir lock poisoned") = Some(data_dir);
     }
 
     pub fn set_generation_dependencies(
@@ -746,6 +776,7 @@ mod generate;
 mod growth_wake;
 mod lesson;
 mod lesson_draft;
+pub(crate) mod lesson_sources;
 mod memory;
 mod open_judge;
 mod progress;

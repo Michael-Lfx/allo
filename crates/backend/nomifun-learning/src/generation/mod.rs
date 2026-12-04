@@ -524,6 +524,7 @@ pub(crate) use self::completer::{
 pub(crate) use self::lesson::{
     build_adjacent_context, build_outline_tree, enforce_grounding_budget, generate_lesson,
     render_grounding_fragments, rewrite_section_body, validate_lesson_document,
+    GROUNDING_SUPPLEMENT_MAX_BYTES, GROUNDING_TOTAL_MAX_BYTES, GROUNDING_TRUNCATION_MARKER,
 };
 pub use self::lesson::{
     CONTENT_DISCIPLINE_V2_BLOCK, CONTENT_DISCIPLINE_V2_SWITCH_ENV, content_discipline_v2_enabled,

@@ -761,6 +761,31 @@ pub fn alias_wording_enabled() -> bool {
     alias_wording_enabled_value(std::env::var(ALIAS_WORDING_SWITCH_ENV).ok().as_deref())
 }
 
+/// 图课课时联网参考来源开关（ac16，ADR-0021，`NOMI_LEARNING_LESSON_WEB_
+/// SOURCES`）：**缺省 off**——模型可见输入（课时上下文多一块参考来源），
+/// 按探针先行纪律缺省关、显式开，off 臂与今天逐字节一致（builder 侧
+/// Vec::new + 提示词零追加，回归钉见 tests）。取值语义（ac 系缺省关
+/// 同款）：未设 / off / 0 / false = 关（图课课时零检索、零缓存、零留痕
+/// ——生产缺省即今天的「学习图节点不读库」）；其它取值（on/1/true/…）
+/// = 开（动笔前检索 DuckDuckGo + 维基百科 + 官方文档页，片段按
+/// 「参考来源」注入）。缺省是否翻转只看 ac16 探针 Q56 达标结果，翻前
+/// 报用户（只改本判定，不动装配）。
+pub const LESSON_WEB_SOURCES_SWITCH_ENV: &str = "NOMI_LEARNING_LESSON_WEB_SOURCES";
+
+/// 图课联网参考来源开关判定（**缺省关**——取值注入面，纯函数，测试不触
+/// 进程 env）：未设 / off / 0 / false = 关；其它取值 = 开。
+pub fn lesson_web_sources_enabled_value(value: Option<&str>) -> bool {
+    value.map(|value| !is_off_switch_value(value)).unwrap_or(false)
+}
+
+/// 图课联网参考来源开关的进程读数（[`lesson_web_sources_enabled_value`]
+/// 同款语义）。
+pub fn lesson_web_sources_enabled() -> bool {
+    lesson_web_sources_enabled_value(
+        std::env::var(LESSON_WEB_SOURCES_SWITCH_ENV).ok().as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1346,5 +1371,40 @@ mod tests {
         drop(_off);
         let _unset = switch_env_guard(ALIAS_WORDING_SWITCH_ENV, None);
         assert!(!alias_wording_enabled(), "未设 = 关（缺省 off）");
+    }
+
+    /// 图课联网参考来源开关（ac16）：**缺省 off**（off 臂与今天逐字节
+    /// 一致——零检索零缓存零留痕是机械保证）；显式非 off 取值 = 开。
+    /// 纯函数面测试（不触进程 env）。
+    #[test]
+    fn lesson_web_sources_switch_defaults_off_and_requires_explicit_on() {
+        assert!(
+            !lesson_web_sources_enabled_value(None),
+            "未设 = 关（缺省 off——学习图节点不读库基线）"
+        );
+        for value in ["off", "OFF", "0", "false", " False ", " off "] {
+            assert!(!lesson_web_sources_enabled_value(Some(value)), "{value:?} = 关");
+        }
+        for value in ["on", "1", "true", "yes", ""] {
+            assert!(
+                lesson_web_sources_enabled_value(Some(value)),
+                "{value:?} = 开（动笔前联网检索）"
+            );
+        }
+    }
+
+    /// 图课联网参考来源开关的进程读数（env 是进程全局态：`#[serial]` +
+    /// Drop 恢复守卫——仓库铁律）。
+    #[test]
+    #[serial_test::serial]
+    fn lesson_web_sources_env_reader_follows_switch() {
+        let _on = switch_env_guard(LESSON_WEB_SOURCES_SWITCH_ENV, Some("on"));
+        assert!(lesson_web_sources_enabled(), "on = 开");
+        drop(_on);
+        let _off = switch_env_guard(LESSON_WEB_SOURCES_SWITCH_ENV, Some("off"));
+        assert!(!lesson_web_sources_enabled(), "显式 off = 关");
+        drop(_off);
+        let _unset = switch_env_guard(LESSON_WEB_SOURCES_SWITCH_ENV, None);
+        assert!(!lesson_web_sources_enabled(), "未设 = 关（缺省 off）");
     }
 }

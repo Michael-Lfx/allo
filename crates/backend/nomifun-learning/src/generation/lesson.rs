@@ -21,8 +21,9 @@ pub(crate) const GROUNDING_PRIMARY_MAX_BYTES: usize = 24 * 1024;
 pub(crate) const GROUNDING_SUPPLEMENT_MAX_BYTES: usize = 8 * 1024;
 pub(crate) const GROUNDING_TOTAL_MAX_BYTES: usize = 40 * 1024;
 
-/// 截断标记（也计入片段预算，因此交付的片段永不超过预算）。
-const GROUNDING_TRUNCATION_MARKER: &str = "\n\n……（此片段已达预算上限，后续内容已截断）";
+/// 截断标记（也计入片段预算，因此交付的片段永不超过预算）。ac16 参考来源
+/// 片段预算（`service::lesson_sources`）复用同一标记——截断语义一致。
+pub(crate) const GROUNDING_TRUNCATION_MARKER: &str = "\n\n……（此片段已达预算上限，后续内容已截断）";
 
 /// 按角色与总量预算收敛片段清单（t3）：入参按优先级排序（primary 在前、
 /// 补充按检索相关度降序），逐片段截到 `min(角色上限, 剩余总量)`；剩余总量连
@@ -40,6 +41,10 @@ pub(crate) fn enforce_grounding_budget(
         let role_cap = match excerpt.role {
             ExcerptRole::Primary => GROUNDING_PRIMARY_MAX_BYTES,
             ExcerptRole::Supplement => GROUNDING_SUPPLEMENT_MAX_BYTES,
+            // ac16 参考来源片段：与补充片段同一单片段上限（kb 流不产生该
+            // 角色——图课预算在 `service::lesson_sources` 内自管，本臂只是
+            // match 完备性的防御面）。
+            ExcerptRole::Reference => GROUNDING_SUPPLEMENT_MAX_BYTES,
         };
         let cap = role_cap.min(remaining);
         if cap <= GROUNDING_TRUNCATION_MARKER.len() {

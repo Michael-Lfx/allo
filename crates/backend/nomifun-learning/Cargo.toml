@@ -16,6 +16,11 @@ nomifun-realtime.workspace = true
 # 铸名门外部通行名证据（m11）：无 key 搜索缝（SearchProvider + DDG）。
 # backend → flowy-web 直依赖先例 = nomifun-briefing（Cargo.toml 同款）。
 flowy-web.workspace = true
+# ac16 图课参考来源：维基百科 API 直查的 HTTP 客户端（DDG 走 flowy-web
+# 提供方；页面抓取复用 nomifun-knowledge 的 SSRF 护栏 HttpFetcher）。
+reqwest.workspace = true
+# ac16：维基客户端与 flowy-web 提供方同款代理感知（nomifun_net::proxy）。
+nomifun-net.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true

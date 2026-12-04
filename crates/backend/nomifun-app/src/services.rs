@@ -2959,9 +2959,14 @@ impl AppServices {
         // 铸名门外部通行名证据（m11，ADR-0030 门内增强）：接线 DDG 无 key
         // 搜索提供方；`NOMI_LEARNING_MINT_RESEARCH=off` = 零搜索零证据 =
         // 现行为。接线失败 = 零搜索（fail-open 同律），只留结构化日志。
+        // 同一实例再喂图课参考来源检索步（ac16，ADR-0021）——提供方无状态，
+        // 铸名门与课时检索共用一个 DDG 客户端；课时检索另有进程级节流/
+        // 冷却（`NOMI_LEARNING_LESSON_WEB_SOURCES` 缺省 off = 零行为）。
         match flowy_web::provider::DuckDuckGoSearchProvider::try_new() {
             Ok(provider) => {
-                learning_service.set_mint_search_provider(std::sync::Arc::new(provider));
+                let provider = std::sync::Arc::new(provider);
+                learning_service.set_mint_search_provider(provider.clone());
+                learning_service.set_lesson_source_search_provider(provider);
             }
             Err(error) => {
                 tracing::warn!(
@@ -2970,6 +2975,10 @@ impl AppServices {
                 );
             }
         }
+        // 数据目录（ac16）：图课参考来源的文件缓存（`learning-web-cache/`）
+        // 与留痕（`observation/learning-live/<date>/lesson-sources.jsonl`）
+        // 落盘根；不注入 = 检索步跳过。
+        learning_service.set_data_dir(data_dir.clone());
         // 学习图生长不再走 agent 循环（ADR-0009）：教练单次调用 + 结构门
         // + AI 概念评审都在 nomifun-learning 内部完成，注入点已删除。
         // Course outline agent engine: the two-loop tool-driven pipeline

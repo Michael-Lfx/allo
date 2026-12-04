@@ -250,6 +250,8 @@ async fn read_lesson_supplements(
                 kb_name: Some(hit.kb_name),
                 heading: Some(hit.heading).filter(|heading| !heading.trim().is_empty()),
                 role: ExcerptRole::Supplement,
+                source_tier: None,
+                source_title: None,
             }),
             // 命中文件读不到：跳过该条，不降级整步（主引用仍在）。
             Ok(_) | Err(_) => continue,
@@ -434,6 +436,8 @@ impl LearningService {
                         kb_name,
                         heading: None,
                         role: ExcerptRole::Primary,
+                        source_tier: None,
+                        source_title: None,
                     });
                 }
                 _ => {
@@ -1139,6 +1143,57 @@ impl LearningService {
         Ok((view, stats))
     }
 
+    /// 图课参考来源检索步（ac16，ADR-0021）：开关 off = 零行为（不触提供
+    /// 方、不触文件系统——与今天逐字节一致）；on = 查询词机械派生 + 进程级
+    /// 节流/冷却 + 文件缓存 + 搜索/百科/取页（fail-open，任何失败 = 更少的
+    /// 片段）。提供方与数据目录由组合根注入（[`Self::set_lesson_source_
+    /// search_provider`] / [`Self::set_data_dir`]），缺任一 = 跳过并留痕。
+    pub(super) async fn graph_lesson_reference_sources(
+        &self,
+        lesson_id: &LearningLessonId,
+        course_id: &LearningCourseId,
+        course_title: &str,
+        lesson_title: &str,
+        course_goal: &str,
+        teaches_tiers: &[(String, String)],
+        aliases: &[(String, Vec<String>)],
+    ) -> Vec<LessonExcerpt> {
+        if !crate::lesson_web_sources_enabled() {
+            return Vec::new();
+        }
+        let search = self
+            .lesson_source_search
+            .read()
+            .expect("learning lesson source search lock poisoned")
+            .clone();
+        let data_dir = self
+            .data_dir
+            .read()
+            .expect("learning data dir lock poisoned")
+            .clone();
+        // 生产外部能力：维基直查（构建失败 = 百科臂跳过）+ SSRF 护栏取页。
+        let wiki = crate::service::lesson_sources::wikipedia_lookup();
+        let page_fetcher = crate::service::lesson_sources::production_page_fetcher();
+        let deps = crate::service::lesson_sources::LessonSourceDeps {
+            search: search.as_deref(),
+            wiki: wiki.as_deref(),
+            pages: page_fetcher.as_ref(),
+            data_dir: data_dir.as_deref(),
+            clock: crate::service::lesson_sources::system_clock(),
+        };
+        let input = crate::service::lesson_sources::LessonSourceInput {
+            lesson_id: lesson_id.as_str(),
+            course_id: course_id.as_str(),
+            // 课程标题不进查询词（机械派生只用标题 + 概念英文词），只进留痕。
+            course_title,
+            course_goal,
+            lesson_title,
+            teaches_tiers,
+            aliases,
+        };
+        crate::service::lesson_sources::retrieve_lesson_reference_sources(&input, &deps).await
+    }
+
     /// 学习图课程节点的内容生成（beta）。学习图课程没有蓝图快照：上下文
     /// 来自课程行（学习目标/学习范围）与概念网（本课 assumes 的概念由哪些
     /// 节点跨课程教授 + 下游禁止清单，ADR-0009）。只走注入的 agent 引擎
@@ -1202,6 +1257,26 @@ impl LearningService {
         // 投影，j07）。
         let topology = self.graph_node_topology(course_id, lesson_id).await?;
 
+        // ac16 参考来源检索步（ADR-0021，动笔前预检索）：开关 off = 零行为
+        // （逐字节基线）；on = 检索 + 留痕，任何失败降级为空片段集。片段挂
+        // `excerpts`（`ExcerptRole::Reference`——图节点仍不读库，读的是联网
+        // 来源；引擎与修复面经 lesson_user_text 同一块渲染）。
+        let reference_sources = self
+            .graph_lesson_reference_sources(
+                lesson_id,
+                course_id,
+                &course_title,
+                &lesson_title,
+                &goal,
+                &topology.teaches_tiers,
+                topology
+                    .concept_faces
+                    .as_ref()
+                    .map(|faces| faces.aliases.as_slice())
+                    .unwrap_or(&[]),
+            )
+            .await;
+
         let context = LessonGenerationContext {
             lesson_id: lesson_id.as_str().to_owned(),
             course_title,
@@ -1216,8 +1291,8 @@ impl LearningService {
             next_lesson_title: None,
             purpose,
             excerpt: None,
-            // 学习图节点不读库：grounding 走到课程目标/范围/前置段落为止。
-            excerpts: Vec::new(),
+            // 学习图节点不读库；参考来源片段（ac16，开关 on 才非空）挂这里。
+            excerpts: reference_sources,
             outline_tree: String::new(),
             adjacent_context: String::new(),
             graph: Some(GraphLessonContext {

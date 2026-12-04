@@ -1,0 +1,1965 @@
+//! 图课课时动笔前的联网参考来源检索（ac16，ADR-0021 参考锚定）：查询词
+//! 机械派生（零模型自由）→ 进程级节流/冷却（DDG 按 IP 反爬）→ 文件缓存
+//! → 搜索 + 相关性门 + 三级分级（第一版只注入 ①官方文档 ②百科）→ 百科
+//! 直查（不经搜索引擎）→ ①级命中取全文按词条截段。任何一步失败都降级为
+//! 「更少的片段」，绝不阻断课时生成（fail-open）；全程读数落
+//! `{data_dir}/observation/learning-live/<YYYY-MM-DD>/lesson-sources.jsonl`
+//! （每课一行，含注入片段全文——复审要做「依据在资料里」的归属）。
+//!
+//! 纪律（票面 Q52–Q54）：
+//! - **每课只搜一次**，查询词 = 课时标题 + 概念英文名/别名，机械拼装；
+//! - **同一查询词不再重复搜**（缓存命中 = 零网络，重写/重试/对照实验复用）；
+//! - **挑战页 ≠ 零结果**：`WebError::Challenge`（flowy-web ac16 修复）触发
+//!   10 分钟冷却，冷却期内不再发搜索；
+//! - **严格相关性门**：命中的标题或摘要出现本课时概念名/别名才算相关，
+//!   没有贴切命中就不塞资料（提示词与今天逐字节一致）；
+//! - **百科不靠搜索引擎带出来**：按概念英文名直查维基 API；
+//! - **不新建数据库表**：缓存住数据目录下的文件（本票不动迁移）。
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use flowy_web::provider::SearchProvider;
+use flowy_web::{SearchHit, SearchQuery, SearchResult, WebError};
+use nomifun_knowledge::source_url::PageFetcher;
+use url::Url;
+
+use crate::generation::{
+    GROUNDING_SUPPLEMENT_MAX_BYTES, GROUNDING_TOTAL_MAX_BYTES, GROUNDING_TRUNCATION_MARKER,
+};
+use crate::lesson_draft::{LessonExcerpt, SourceTier};
+
+/// 两次搜索的最小间隔（ac16 实测值：间隔 20 s 连发全成功；5–7 s 立刻被封）。
+pub const LESSON_SOURCE_SEARCH_MIN_INTERVAL: Duration = Duration::from_secs(20);
+
+/// 挑战页（被封）后的冷却时长（票面 Q52：≥ 10 分钟）——冷却期内不再发搜索。
+pub const LESSON_SOURCE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+
+/// 检索整步的墙钟预算（票面 Q52：≤ 30 s）——各阶段到点降级，不阻断课时生成。
+pub const LESSON_SOURCE_STEP_BUDGET: Duration = Duration::from_secs(30);
+
+/// 单页抓取超时（票面：≤ 8 s；维基 API 同一上限）。
+pub const LESSON_SOURCE_PAGE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// 单页体积上限（票面：≤ 2 MiB；超限页跳过并留痕，不取半页）。
+pub const LESSON_SOURCE_PAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// 取全文的 ① 级命中页数上限（票面 Q53：排名靠前的 1–3 页）。
+pub const LESSON_SOURCE_PAGE_MAX_HITS: usize = 3;
+
+/// 百科直查的概念数上限（teaches 概念通常 1–3 个，封顶防扇出）。
+pub const LESSON_SOURCE_WIKI_MAX_TERMS: usize = 3;
+
+/// 查询词里概念英文词的拼入上限（DDG 长查询质量下降，取前三个）。
+pub const LESSON_SOURCE_QUERY_MAX_TERMS: usize = 3;
+
+/// 文件缓存根（数据目录下；`{search,wiki,page}/<sha256 归一化键>.json`）。
+pub const LESSON_SOURCE_CACHE_DIR: &str = "learning-web-cache";
+
+/// 维基百科 API（英语维基；`action=query` 两段式：search → extracts）。
+const WIKIPEDIA_API: &str = "https://en.wikipedia.org/w/api.php";
+
+/// 维基 API 的 User-Agent（Wikimedia 政策要求描述性 UA 带联系方式）。
+const WIKIPEDIA_USER_AGENT: &str = "FlowyLearning/0.1 (+https://github.com/flowy)";
+
+/// 官方文档与标准的主机后缀清单（①级分级，ac16 票面列出的已证实形态；
+/// **文档化常量而非穷举**——没进清单的权威站点落 ③级被丢弃，读数看得见，
+/// 第二轮按读数增补）。匹配 = 主机名等于后缀或以 `.后缀` 结尾（后缀边界
+/// 对齐，`evil-mysql.com` 不撞 `mysql.com`）。
+pub const OFFICIAL_HOST_SUFFIXES: &[&str] = &[
+    // 数据库厂商
+    "postgresql.org", "mysql.com", "mariadb.com", "oracle.com", "sqlite.org",
+    "redis.io", "mongodb.com",
+    // 语言与运行时
+    "python.org", "go.dev", "rust-lang.org", "docs.rs", "nodejs.org", "gnu.org",
+    "kernel.org",
+    // Web 标准
+    "w3.org", "ietf.org", "iso.org", "ieee.org", "ecma-international.org",
+    "open-std.org",
+    // 平台与服务器厂商
+    "microsoft.com", "mozilla.org", "nginx.org", "apache.org",
+    "aws.amazon.com", "cloud.google.com",
+];
+
+/// 注入时钟（ac16：节流/冷却测试不睡真时钟）。生产 = `system_clock()`。
+pub type LessonSourceClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// 生产时钟（真实墙钟）。
+pub fn system_clock() -> LessonSourceClock {
+    Arc::new(Instant::now)
+}
+
+// ── 进程级节流/冷却状态 ─────────────────────────────────────────────────
+// DDG 反爬按 IP 计——状态进程全域，不随服务实例或课程走。测试经
+// [`reset_pacing_for_tests`] + `#[serial]` 归零（进程全局态仓库铁律）。
+
+#[derive(Default)]
+struct LessonSourcePacing {
+    /// 上次实际发出搜索的时刻（发送前写入；缓存命中不写——零网络）。
+    last_search_at: Option<Instant>,
+    /// 冷却截止时刻（挑战页后写入）；`now < cooldown_until` = 拒搜。
+    cooldown_until: Option<Instant>,
+}
+
+static LESSON_SOURCE_PACING: OnceLock<Mutex<LessonSourcePacing>> = OnceLock::new();
+
+fn pacing() -> &'static Mutex<LessonSourcePacing> {
+    LESSON_SOURCE_PACING.get_or_init(|| Mutex::new(LessonSourcePacing::default()))
+}
+
+/// 测试辅助面：进程级节流状态归零（产品代码不调用）。
+#[cfg(test)]
+pub(crate) fn reset_pacing_for_tests() {
+    *pacing().lock().expect("lesson source pacing lock poisoned") = LessonSourcePacing::default();
+}
+
+/// 节流判定（纯函数面）：冷却期内 = [`SearchGate::Cooldown`]；距上次搜索
+/// 不足最小间隔 = [`SearchGate::Wait`]（等多久由调用方对照步预算决定等还
+/// 是放弃）；否则放行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SearchGate {
+    Proceed,
+    Wait(Duration),
+    Cooldown,
+}
+
+fn pacing_decision(now: Instant, state: &LessonSourcePacing) -> SearchGate {
+    if let Some(until) = state.cooldown_until && now < until {
+        return SearchGate::Cooldown;
+    }
+    if let Some(last) = state.last_search_at {
+        let elapsed = now.saturating_duration_since(last);
+        if elapsed < LESSON_SOURCE_SEARCH_MIN_INTERVAL {
+            return SearchGate::Wait(LESSON_SOURCE_SEARCH_MIN_INTERVAL - elapsed);
+        }
+    }
+    SearchGate::Proceed
+}
+
+/// 间隔到预算的归拢（纯函数面，票面 Q52「等得下就等、等不下放弃」的判定
+/// 单元）：`Ok(None)` = 直接搜；`Ok(Some(wait))` = 等这么久（预算装得下）；
+/// `Err("cooldown")` / `Err("paced")` = 放弃理由。搜索前与等待后各判一次
+/// （等待窗口的并发推进由第二次判定兜住）。
+fn resolve_search_gate(
+    now: Instant,
+    state: &LessonSourcePacing,
+    deadline: Instant,
+) -> Result<Option<Duration>, &'static str> {
+    match pacing_decision(now, state) {
+        SearchGate::Cooldown => Err("cooldown"),
+        SearchGate::Wait(wait) => {
+            if wait > deadline.saturating_duration_since(now) {
+                Err("paced")
+            } else {
+                Ok(Some(wait))
+            }
+        }
+        SearchGate::Proceed => Ok(None),
+    }
+}
+
+// ── 查询词机械派生 ──────────────────────────────────────────────────────
+
+/// 派生结果（[`derive_lesson_source_terms`]）：搜索查询词 + 相关性门词条 +
+/// 百科直查词。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LessonSourceTerms {
+    /// 每课一次的搜索查询词（课时标题 + 概念英文别名/名；无拉丁词时退化
+    /// 为标题本身）。
+    pub search_query: String,
+    /// 相关性门词条（概念正名 + 全部别名，中英皆收——命中判定用）。
+    pub gate_terms: Vec<String>,
+    /// 百科直查词（每概念一个：英文别名优先，退化为英文正名；非拉丁概念
+    /// 不查——跳过并留痕）。
+    pub wiki_terms: Vec<String>,
+}
+
+/// 拉丁词判定：全 ASCII 且至少含一个字母/数字（纯标点不算可检索词）。
+fn is_latin_term(term: &str) -> bool {
+    let term = term.trim();
+    !term.is_empty()
+        && term.chars().all(|c| c.is_ascii())
+        && term.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// 查询词机械派生（票面设计第 1 步，确定性、零模型自由）：teaches 概念的
+/// 正名（[`teaches_tiers`]）∪ 概念面别名池（[`aliases`]，正名 → 别名）。
+/// 每概念取英文别名优先、英文正名兜底的检索词——入搜索查询（取前
+/// [`LESSON_SOURCE_QUERY_MAX_TERMS`] 个）与百科直查词；相关性门收正名 +
+/// 全部别名（中英皆收）。
+pub fn derive_lesson_source_terms(
+    lesson_title: &str,
+    teaches_tiers: &[(String, String)],
+    aliases: &[(String, Vec<String>)],
+) -> LessonSourceTerms {
+    // 正名有序并集（teaches 在前——档位面是教学主体；概念面补漏）。
+    let mut names: Vec<String> = Vec::new();
+    for (name, _) in teaches_tiers {
+        let name = name.trim();
+        if !name.is_empty() && !names.iter().any(|existing| existing == name) {
+            names.push(name.to_owned());
+        }
+    }
+    for (name, _) in aliases {
+        let name = name.trim();
+        if !name.is_empty() && !names.iter().any(|existing| existing == name) {
+            names.push(name.to_owned());
+        }
+    }
+    // 相关性门词条 = 正名 + 全部别名（大小写不敏感命中）。
+    let mut gate_terms = names.clone();
+    for (_, name_aliases) in aliases {
+        for alias in name_aliases {
+            let alias = alias.trim();
+            if !alias.is_empty() {
+                gate_terms.push(alias.to_owned());
+            }
+        }
+    }
+    // 检索词只收拉丁词（英文别名优先于英文正名——DDG 与维基都以英文形态
+    // 索引）；非拉丁概念零检索词（不搜不查，留痕可见）。
+    let mut query_terms: Vec<String> = Vec::new();
+    let mut wiki_terms: Vec<String> = Vec::new();
+    for name in &names {
+        let name_aliases = aliases
+            .iter()
+            .find(|(alias_name, _)| alias_name == name)
+            .map(|(_, aliases)| aliases);
+        let latin_alias = name_aliases
+            .map(|aliases| {
+                aliases
+                    .iter()
+                    .map(|alias| alias.trim())
+                    .find(|alias| is_latin_term(alias))
+            })
+            .unwrap_or(None);
+        let term: Option<String> = latin_alias
+            .map(str::to_owned)
+            .or_else(|| {
+                let name = name.trim();
+                is_latin_term(name).then(|| name.to_owned())
+            });
+        if let Some(term) = term {
+            if !query_terms.iter().any(|existing| existing == &term) {
+                query_terms.push(term.clone());
+            }
+            if !wiki_terms.iter().any(|existing| existing == &term) {
+                wiki_terms.push(term);
+            }
+        }
+    }
+    query_terms.truncate(LESSON_SOURCE_QUERY_MAX_TERMS);
+    wiki_terms.truncate(LESSON_SOURCE_WIKI_MAX_TERMS);
+    let mut search_query = String::new();
+    search_query.push_str(lesson_title.trim());
+    for term in &query_terms {
+        search_query.push(' ');
+        search_query.push_str(term);
+    }
+    let search_query = search_query.trim().to_owned();
+    LessonSourceTerms {
+        search_query,
+        gate_terms,
+        wiki_terms,
+    }
+}
+
+// ── 三级分级 ────────────────────────────────────────────────────────────
+
+/// 主机分级（纯函数）：官方清单（后缀边界对齐）+ `.edu`/`.gov` →
+/// [`SourceTier::Official`]；wikipedia.org → [`SourceTier::Encyclopedia`]；
+/// 其余 → [`SourceTier::General`]（只记录不注入）。
+pub fn classify_hit_tier(url: &str) -> SourceTier {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return SourceTier::General;
+    }
+    if host.ends_with(".edu") || host.ends_with(".gov") {
+        return SourceTier::Official;
+    }
+    for suffix in OFFICIAL_HOST_SUFFIXES {
+        if host == *suffix || host.ends_with(&format!(".{suffix}")) {
+            return SourceTier::Official;
+        }
+    }
+    if host == "wikipedia.org" || host.ends_with(".wikipedia.org") {
+        return SourceTier::Encyclopedia;
+    }
+    SourceTier::General
+}
+
+/// 相关性门（纯函数，票面 Q48）：命中的标题或摘要出现本课时概念名/别名
+/// （大小写不敏感的子串命中）才算相关。
+pub fn hit_is_relevant(hit: &SearchHit, gate_terms: &[String]) -> bool {
+    let title = hit.title.to_lowercase();
+    let snippet = hit.snippet.to_lowercase();
+    gate_terms.iter().any(|term| {
+        let term = term.trim().to_lowercase();
+        !term.is_empty() && (title.contains(&term) || snippet.contains(&term))
+    })
+}
+
+// ── 文件缓存 ────────────────────────────────────────────────────────────
+
+/// 归一化缓存键：首尾空白裁掉 + 空白串折叠成单空格 + 小写（同一查询词的
+/// 重写/重试/对照实验都命中同一份缓存）。
+fn normalize_cache_key(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn sha256_hex(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// 缓存信封（票面指定形状：`{key, fetched_at, payload}`）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CacheEnvelope {
+    key: String,
+    fetched_at: String,
+    payload: serde_json::Value,
+}
+
+fn cache_path(data_dir: &Path, kind: &str, key: &str) -> PathBuf {
+    data_dir
+        .join(LESSON_SOURCE_CACHE_DIR)
+        .join(kind)
+        .join(format!("{}.json", sha256_hex(key)))
+}
+
+/// 缓存读（fail-open）：命中 = 零网络；任何损坏/缺失静默视为未命中。
+fn cache_get(data_dir: &Path, kind: &str, key: &str) -> Option<serde_json::Value> {
+    let raw = std::fs::read_to_string(cache_path(data_dir, kind, key)).ok()?;
+    let envelope: CacheEnvelope = serde_json::from_str(&raw).ok()?;
+    (envelope.key == key).then_some(envelope.payload)
+}
+
+/// 缓存写（fail-open）：建目录/写盘失败静默——缓存只是复用优化。
+fn cache_put(data_dir: &Path, kind: &str, key: &str, payload: serde_json::Value) {
+    let path = cache_path(data_dir, kind, key);
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return;
+    }
+    let envelope = CacheEnvelope {
+        key: key.to_owned(),
+        fetched_at: chrono::Local::now().to_rfc3339(),
+        payload,
+    };
+    if let Ok(line) = serde_json::to_string(&envelope) {
+        let _ = std::fs::write(path, line);
+    }
+}
+
+// ── 段落截取 ────────────────────────────────────────────────────────────
+
+/// 匹配归一：小写 + `-_.` 折为空格 + 空白折叠（`first-updater-wins` 与
+/// 「first updater wins」同判；markdown 记号不碍命中）。
+fn normalize_for_match(raw: &str) -> String {
+    let folded: String = raw
+        .to_lowercase()
+        .chars()
+        .map(|c| if c == '-' || c == '_' || c == '.' { ' ' } else { c })
+        .collect();
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 按词条命中截取相关段落（票面设计第 6 步）：markdown 按空行切段，逐段
+/// 计词条命中数（种类数），按得分降序收段（并列取先出现），每段带一个
+/// 邻段（下一段优先，末段取上一段），原文顺序拼回；预算耗尽即停。零命中
+/// 时回退开头段落（片段绝不为空——`truncate_grounding_text` 同律）。
+fn cut_relevant_paragraphs(markdown: &str, terms: &[String], max_bytes: usize) -> String {
+    let paragraphs: Vec<&str> = markdown
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty())
+        .collect();
+    if paragraphs.is_empty() {
+        return String::new();
+    }
+    let normalized: Vec<String> = paragraphs.iter().map(|p| normalize_for_match(p)).collect();
+    let terms: Vec<String> = terms
+        .iter()
+        .map(|t| normalize_for_match(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut scored: Vec<(usize, usize)> = normalized
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let hits = terms.iter().filter(|term| text.contains(term.as_str())).count();
+            (index, hits)
+        })
+        .filter(|(_, hits)| *hits > 0)
+        .collect();
+    // 得分降序，并列按原文先后（确定性）。
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut kept: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut used = 0usize;
+    for &(index, _) in &scored {
+        if kept.contains(&index) || used >= max_bytes {
+            continue;
+        }
+        if used + paragraphs[index].len() > max_bytes && !kept.is_empty() {
+            break;
+        }
+        kept.insert(index);
+        used += paragraphs[index].len();
+        // 邻段：下一段优先，末段取上一段；同样过预算。
+        let neighbour = if index + 1 < paragraphs.len() {
+            Some(index + 1)
+        } else {
+            index.checked_sub(1)
+        };
+        if let Some(neighbour) = neighbour
+            && !kept.contains(&neighbour)
+            && used + paragraphs[neighbour].len() <= max_bytes
+        {
+            kept.insert(neighbour);
+            used += paragraphs[neighbour].len();
+        }
+    }
+    if kept.is_empty() {
+        // 零命中回退：开头段落装到预算。
+        let mut head = String::new();
+        for paragraph in paragraphs {
+            if head.len() + paragraph.len() > max_bytes && !head.is_empty() {
+                break;
+            }
+            if !head.is_empty() {
+                head.push_str("\n\n");
+            }
+            head.push_str(paragraph);
+            if head.len() >= max_bytes {
+                break;
+            }
+        }
+        return head;
+    }
+    kept
+        .into_iter()
+        .map(|index| paragraphs[index])
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// 参考来源片段预算（镜像 [`crate::generation::enforce_grounding_budget`]）：
+/// 单片段 = 补充片段上限、合计 = 同一把 40 KB 预算；超限在字符边界截断并
+/// 写截断标记（模型看得见「后面还有」，不是静默丢弃）。
+fn enforce_reference_budget(fragments: Vec<LessonExcerpt>) -> Vec<LessonExcerpt> {
+    let mut used = 0usize;
+    let mut kept = Vec::with_capacity(fragments.len());
+    for mut fragment in fragments {
+        let remaining = GROUNDING_TOTAL_MAX_BYTES.saturating_sub(used);
+        let cap = GROUNDING_SUPPLEMENT_MAX_BYTES.min(remaining);
+        if cap <= GROUNDING_TRUNCATION_MARKER.len() {
+            break;
+        }
+        if fragment.text.len() > cap {
+            fragment.text = format!(
+                "{}{GROUNDING_TRUNCATION_MARKER}",
+                nomifun_knowledge::source_url::truncate_to_bytes(
+                    &fragment.text,
+                    cap - GROUNDING_TRUNCATION_MARKER.len()
+                )
+            );
+        }
+        used += fragment.text.len();
+        kept.push(fragment);
+    }
+    kept
+}
+
+// ── 外部能力缝（测试注入 mock，生产注入真实实现）────────────────────────
+
+/// 百科直查缝（[`WikipediaLookup`] 的生产实现；测试注入罐头）。`Err` 的
+/// 消息只进留痕，不做控制流——fail-open。
+#[async_trait::async_trait]
+pub trait EncyclopediaLookup: Send + Sync {
+    /// `action=query&list=search&srsearch=<term>&srlimit=3` 的首位条目标题。
+    async fn search_top_title(&self, term: &str) -> Result<Option<String>, String>;
+    /// `action=query&prop=extracts&explaintext=1&titles=<title>` 的纯文本。
+    async fn extract(&self, title: &str) -> Result<String, String>;
+}
+
+/// 维基百科直查的生产实现（描述性 UA + 代理感知 + 8 s 超时——Wikimedia
+/// 政策要求 UA 带联系方式）。
+pub struct WikipediaLookup {
+    client: reqwest::Client,
+}
+
+impl WikipediaLookup {
+    pub fn new() -> Result<Self, String> {
+        let client = nomifun_net::proxy::apply_detected_proxy(reqwest::Client::builder())
+            .user_agent(WIKIPEDIA_USER_AGENT)
+            .timeout(LESSON_SOURCE_PAGE_TIMEOUT)
+            .build()
+            .map_err(|error| format!("failed to build wikipedia client: {error}"))?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait::async_trait]
+impl EncyclopediaLookup for WikipediaLookup {
+    async fn search_top_title(&self, term: &str) -> Result<Option<String>, String> {
+        let url = Url::parse_with_params(
+            WIKIPEDIA_API,
+            &[
+                ("action", "query"),
+                ("list", "search"),
+                ("srsearch", term),
+                ("srlimit", "3"),
+                ("format", "json"),
+            ],
+        )
+        .map_err(|error| format!("invalid wikipedia search url: {error}"))?;
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| format!("wikipedia search failed: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("wikipedia search HTTP {}", response.status()));
+        }
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|error| format!("wikipedia search body: {error}"))?;
+        Ok(body
+            .get("query")
+            .and_then(|query| query.get("search"))
+            .and_then(|search| search.get(0))
+            .and_then(|hit| hit.get("title"))
+            .and_then(|title| title.as_str())
+            .map(str::to_owned))
+    }
+
+    async fn extract(&self, title: &str) -> Result<String, String> {
+        let url = Url::parse_with_params(
+            WIKIPEDIA_API,
+            &[
+                ("action", "query"),
+                ("prop", "extracts"),
+                ("explaintext", "1"),
+                ("titles", title),
+                ("format", "json"),
+            ],
+        )
+        .map_err(|error| format!("invalid wikipedia extract url: {error}"))?;
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| format!("wikipedia extract failed: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("wikipedia extract HTTP {}", response.status()));
+        }
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|error| format!("wikipedia extract body: {error}"))?;
+        let pages = body
+            .get("query")
+            .and_then(|query| query.get("pages"))
+            .and_then(|pages| pages.as_object())
+            .ok_or_else(|| "wikipedia extract missing pages".to_owned())?;
+        for (_, page) in pages {
+            if let Some(extract) = page.get("extract").and_then(|extract| extract.as_str()) {
+                return Ok(extract.to_owned());
+            }
+        }
+        Err("wikipedia extract missing extract field".to_owned())
+    }
+}
+
+/// 条目的可引 URL（`https://en.wikipedia.org/wiki/<Title>`）。
+fn wikipedia_article_url(title: &str) -> String {
+    let mut url = Url::parse("https://en.wikipedia.org/wiki/").expect("wikipedia base url");
+    url.set_path(&format!("wiki/{}", title.replace(' ', "_")));
+    url.to_string()
+}
+
+/// 生产页面抓取器（复用 nomifun-knowledge 的 SSRF 护栏 HttpFetcher：连接前
+/// 逐跳解析校验 + 地址钉扎 + 手动重定向限数 + HTML→markdown）。
+pub fn production_page_fetcher() -> Arc<dyn nomifun_knowledge::source_url::PageFetcher> {
+    Arc::new(
+        nomifun_knowledge::source_url::HttpFetcher::new()
+            .timeout(LESSON_SOURCE_PAGE_TIMEOUT)
+            .max_bytes(LESSON_SOURCE_PAGE_MAX_BYTES),
+    )
+}
+
+/// 生产百科直查（service 面）：客户端构建失败 = 百科臂跳过（`None`，
+/// fail-open 只留结构化日志）。
+pub fn wikipedia_lookup() -> Option<Arc<dyn EncyclopediaLookup>> {
+    match WikipediaLookup::new() {
+        Ok(lookup) => Some(Arc::new(lookup)),
+        Err(error) => {
+            tracing::warn!(%error, "维基客户端构建失败：百科直查跳过（fail-open）");
+            None
+        }
+    }
+}
+
+/// 检索的外部能力（[`retrieve_lesson_reference_sources`] 的注入面；测试全
+/// 部离线：罐头搜索/罐头百科/罐头取页 + 注入时钟）。
+pub struct LessonSourceDeps<'a> {
+    /// 搜索提供方（`None` = 无提供方跳过，照写 no-provider 留痕）。
+    pub search: Option<&'a dyn SearchProvider>,
+    /// 百科直查（`None` = 百科臂整体跳过）。
+    pub wiki: Option<&'a dyn EncyclopediaLookup>,
+    /// 页面抓取（SSRF 护栏在实现内）。
+    pub pages: &'a dyn nomifun_knowledge::source_url::PageFetcher,
+    /// 数据目录（`None` = 缓存与留痕无处落盘，跳过）。
+    pub data_dir: Option<&'a Path>,
+    /// 注入时钟。
+    pub clock: LessonSourceClock,
+}
+
+// ── 留痕 ────────────────────────────────────────────────────────────────
+
+/// 追加一行 lesson-sources.jsonl（镜像 ai-agent `append_lesson_round_sync`）：
+/// 建目录/写盘失败静默——留痕绝不阻断课时生成。
+fn append_lesson_sources_line(data_dir: &Path, record: &serde_json::Value) {
+    use std::io::Write;
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let dir = data_dir.join("observation").join("learning-live").join(day);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("lesson-sources.jsonl"))
+    else {
+        return;
+    };
+    if let Ok(line) = serde_json::to_string(record) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// 页面缓存的载荷（`FetchedPage` 不带 Serialize——缓存形状自持，回放时不
+/// 需 truncated 位：入缓存的页必然未超限）。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedPage {
+    final_url: String,
+    title: Option<String>,
+    markdown: String,
+}
+
+// ── 检索入口 ────────────────────────────────────────────────────────────
+
+/// 检索输入（调用方从 [`crate::lesson_draft::GraphLessonContext`] 的原料取）。
+pub struct LessonSourceInput<'a> {
+    pub lesson_id: &'a str,
+    pub course_id: &'a str,
+    /// 课程标题/目标：不进查询词（票面查询词只由标题 + 概念英文词机械派生），
+    /// 只进留痕行——复审按课程语境读数。
+    pub course_title: &'a str,
+    pub course_goal: &'a str,
+    pub lesson_title: &'a str,
+    /// teaches 概念（正名, 档位）。
+    pub teaches_tiers: &'a [(String, String)],
+    /// 概念面别名池（正名 → 活跃别名）。
+    pub aliases: &'a [(String, Vec<String>)],
+}
+
+/// 组装一行业留痕（status/blocked/error 等短臂与成功臂共用同一形状——
+/// 缺席字段可比）。片段全文只在成功臂有货。
+fn journal_record(
+    input: &LessonSourceInput<'_>,
+    terms: &LessonSourceTerms,
+    status: &str,
+    extra: serde_json::Value,
+    hits: Vec<serde_json::Value>,
+    wiki: Vec<serde_json::Value>,
+    pages: Vec<serde_json::Value>,
+    fragments: &[LessonExcerpt],
+    ms: u128,
+    degraded: &[&'static str],
+) -> serde_json::Value {
+    let fragment_bytes: usize = fragments.iter().map(|fragment| fragment.text.len()).sum();
+    let fragment_log: Vec<serde_json::Value> = fragments
+        .iter()
+        .map(|fragment| {
+            serde_json::json!({
+                "role": fragment.role_label(),
+                "tier": fragment.source_tier.map(|tier| tier.label()),
+                "title": fragment.source_title,
+                "url": fragment.path,
+                "text": fragment.text,
+            })
+        })
+        .collect();
+    let mut record = serde_json::json!({
+        "ts": chrono::Local::now().to_rfc3339(),
+        "kind": "lesson_sources",
+        "lesson_id": input.lesson_id,
+        "course_id": input.course_id,
+        "course_title": input.course_title,
+        "course_goal": input.course_goal,
+        "lesson_title": input.lesson_title,
+        "query": terms.search_query,
+        "gate_terms": terms.gate_terms,
+        "wiki_terms": terms.wiki_terms,
+        "status": status,
+        "hits": hits,
+        "wiki": wiki,
+        "pages": pages,
+        "fragments": fragment_log,
+        "totals": { "ms": ms, "fragment_bytes": fragment_bytes },
+        "degraded": degraded,
+    });
+    if let Some(extra_object) = extra.as_object()
+        && !extra_object.is_empty()
+    {
+        for (key, value) in extra_object {
+            record[key.clone()] = value.clone();
+        }
+    }
+    record
+}
+
+/// 写留痕 + 同口径的紧凑 tracing 行（降级理由随行）。各短臂共用。
+fn journal_and_log(
+    data_dir: &Path,
+    input: &LessonSourceInput<'_>,
+    terms: &LessonSourceTerms,
+    status: &'static str,
+    extra: serde_json::Value,
+    hits: Vec<serde_json::Value>,
+    wiki: Vec<serde_json::Value>,
+    pages: Vec<serde_json::Value>,
+    fragments: &[LessonExcerpt],
+    ms: u128,
+    degraded: &[&'static str],
+) {
+    // 读数在移交留痕行前取好（行拿走数组的所有权）。
+    let hits_count = hits.len();
+    let wiki_found = wiki
+        .iter()
+        .filter(|row| row.get("found").and_then(|found| found.as_bool()) == Some(true))
+        .count();
+    let pages_count = pages.len();
+    let fragment_bytes: usize = fragments.iter().map(|fragment| fragment.text.len()).sum();
+    let record = journal_record(
+        input, terms, status, extra, hits, wiki, pages, fragments, ms, degraded,
+    );
+    append_lesson_sources_line(data_dir, &record);
+    tracing::info!(
+        lesson_id = input.lesson_id,
+        status,
+        query = %terms.search_query,
+        hits = hits_count,
+        wiki_found,
+        pages = pages_count,
+        fragments = fragments.len(),
+        fragment_bytes,
+        ms = ms as u64,
+        ?degraded,
+        "图课参考来源检索（ac16 参考锚定，片段只进写作输入与留痕）"
+    );
+}
+
+/// 检索主入口（fail-open 全程）：返回注入片段（`ExcerptRole::Reference`），
+/// 任何失败都更少片段而不是错误。
+pub async fn retrieve_lesson_reference_sources(
+    input: &LessonSourceInput<'_>,
+    deps: &LessonSourceDeps<'_>,
+) -> Vec<LessonExcerpt> {
+    let started = Instant::now();
+    let terms = derive_lesson_source_terms(
+        input.lesson_title,
+        input.teaches_tiers,
+        input.aliases,
+    );
+    let clock = &deps.clock;
+    let mut degraded: Vec<&'static str> = Vec::new();
+
+    let Some(data_dir) = deps.data_dir else {
+        // 无数据目录 = 缓存与留痕都无处落——跳过并 warn（无处写留痕行）。
+        tracing::warn!(
+            lesson_id = input.lesson_id,
+            "图课参考来源检索跳过：未注入数据目录（缓存与留痕不可用）"
+        );
+        return Vec::new();
+    };
+    let Some(search) = deps.search else {
+        // 无提供方 = 跳过（fail-open），照写一行「no-provider」——缺席可见。
+        journal_and_log(
+            data_dir,
+            input,
+            &terms,
+            "no-provider",
+            serde_json::Value::Null,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &[],
+            started.elapsed().as_millis(),
+            &["no-provider"],
+        );
+        return Vec::new();
+    };
+
+    // 查询词派生失败（空标题 + 零概念词）：无事可搜，照写留痕。
+    if terms.search_query.is_empty() {
+        journal_and_log(
+            data_dir,
+            input,
+            &terms,
+            "error",
+            serde_json::json!({ "error": "empty query" }),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &[],
+            started.elapsed().as_millis(),
+            &["empty_query"],
+        );
+        return Vec::new();
+    }
+
+    // 整步预算（票面 ≤ 30 s）：clock 注入，各阶段到点降级。
+    let deadline = clock() + LESSON_SOURCE_STEP_BUDGET;
+
+    // 节流（票面 Q52）：冷却期内不搜；间隔未满时等得下就等、等不下放弃。
+    // 发送前与等待后各判一次（等待窗口的并发推进由第二次判定兜住）。
+    let mut pending_wait = {
+        let state = pacing().lock().expect("lesson source pacing lock poisoned");
+        resolve_search_gate(clock(), &state, deadline)
+    };
+    if let Ok(Some(wait)) = pending_wait {
+        tokio::time::sleep(wait).await;
+        pending_wait = {
+            let state = pacing().lock().expect("lesson source pacing lock poisoned");
+            resolve_search_gate(clock(), &state, deadline)
+        };
+    }
+    if let Err(reason) = pending_wait {
+        degraded.push(reason);
+        journal_and_log(
+            data_dir,
+            input,
+            &terms,
+            reason,
+            serde_json::Value::Null,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &[],
+            started.elapsed().as_millis(),
+            &degraded,
+        );
+        return Vec::new();
+    }
+    // 占节流锚点（实际发送时刻；缓存命中不占——零网络）。
+    {
+        let mut state = pacing().lock().expect("lesson source pacing lock poisoned");
+        state.last_search_at = Some(clock());
+    }
+
+    // 搜索（缓存命中 = 零网络）。
+    let cache_key = normalize_cache_key(&terms.search_query);
+    let search_out: Result<Vec<SearchHit>, WebError> =
+        match cache_get(data_dir, "search", &cache_key) {
+            Some(payload) => serde_json::from_value::<SearchResult>(payload)
+                .map(|result| result.hits)
+                .map_err(|error| WebError::Parse(format!("cached search payload: {error}"))),
+            None => match search
+                .search(SearchQuery {
+                    query: terms.search_query.clone(),
+                    count: flowy_web::MAX_SEARCH_COUNT,
+                })
+                .await
+            {
+                Ok(result) => {
+                    cache_put(
+                        data_dir,
+                        "search",
+                        &cache_key,
+                        serde_json::to_value(&result).unwrap_or(serde_json::Value::Null),
+                    );
+                    Ok(result.hits)
+                }
+                Err(error) => Err(error),
+            },
+        };
+
+    let hits = match search_out {
+        Ok(hits) => hits,
+        // 挑战页 = 「搜索不可用」不是「零结果」：进冷却（进程级），本课
+        // 降级为无来源照常生成。
+        Err(WebError::Challenge(message)) => {
+            pacing()
+                .lock()
+                .expect("lesson source pacing lock poisoned")
+                .cooldown_until = Some(clock() + LESSON_SOURCE_COOLDOWN);
+            degraded.push("blocked");
+            journal_and_log(
+                data_dir,
+                input,
+                &terms,
+                "blocked",
+                serde_json::json!({ "blocked_reason": message }),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                started.elapsed().as_millis(),
+                &degraded,
+            );
+            return Vec::new();
+        }
+        Err(error) => {
+            degraded.push("search_error");
+            journal_and_log(
+                data_dir,
+                input,
+                &terms,
+                "error",
+                serde_json::json!({ "error": error.to_string() }),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                &[],
+                started.elapsed().as_millis(),
+                &degraded,
+            );
+            return Vec::new();
+        }
+    };
+
+    // 相关性门 + 三级分级（票面 Q48/Q54）：每一命中都留痕（保留与丢弃）。
+    let mut official_hits: Vec<&SearchHit> = Vec::new();
+    let mut hits_log: Vec<serde_json::Value> = Vec::new();
+    for hit in &hits {
+        let tier = classify_hit_tier(&hit.url);
+        let relevant = hit_is_relevant(hit, &terms.gate_terms);
+        let (kept, reason) = match (relevant, tier) {
+            (false, _) => (false, "irrelevant"),
+            // 百科不经搜索引擎带出来（Q54）——直查通道供内容，搜索位只留痕。
+            (true, SourceTier::Encyclopedia) => (false, "wiki_via_direct_lookup"),
+            // ③级一般网页第一版不注入（实测博客会背书同款错误）。
+            (true, SourceTier::General) => (false, "tier_general"),
+            (true, tier) => (true, "kept"),
+        };
+        hits_log.push(serde_json::json!({
+            "rank": hit.rank,
+            "title": hit.title,
+            "url": hit.url,
+            "tier": tier.as_str(),
+            "kept": kept,
+            "reason": reason,
+        }));
+        if kept {
+            official_hits.push(hit);
+        }
+    }
+
+    // ①级命中取全文（排名靠前的 1–3 页），按词条截段。
+    let mut official_fragments: Vec<LessonExcerpt> = Vec::new();
+    let mut pages_log: Vec<serde_json::Value> = Vec::new();
+    for hit in official_hits.iter().take(LESSON_SOURCE_PAGE_MAX_HITS) {
+        // 步预算到点：不再开新页（已取到的片段照用）。
+        if clock() >= deadline {
+            degraded.push("budget_exceeded");
+            break;
+        }
+        let url = hit.url.trim();
+        // PDF 本地抽不了：按 URL 形态预筛（403/超时等在抓取层如实留痕）。
+        let is_pdf = Url::parse(url)
+            .ok()
+            .map(|parsed| parsed.path().to_ascii_lowercase().ends_with(".pdf"))
+            .unwrap_or(false);
+        if is_pdf {
+            pages_log.push(serde_json::json!({
+                "url": url,
+                "status": "skipped",
+                "bytes": 0,
+                "ms": 0,
+                "reason": "pdf_not_extractable",
+            }));
+            continue;
+        }
+        let fetch_started = Instant::now();
+        let page = match cache_get(data_dir, "page", url) {
+            Some(payload) => serde_json::from_value::<CachedPage>(payload)
+                .map(|cached| nomifun_knowledge::source_url::FetchedPage {
+                    final_url: cached.final_url,
+                    title: cached.title,
+                    markdown: cached.markdown,
+                    truncated: false,
+                })
+                .map_err(|error| format!("cached page payload: {error}")),
+            None => match deps.pages.fetch_page(url).await {
+                Ok(page) => {
+                    cache_put(
+                        data_dir,
+                        "page",
+                        url,
+                        serde_json::to_value(&CachedPage {
+                            final_url: page.final_url.clone(),
+                            title: page.title.clone(),
+                            markdown: page.markdown.clone(),
+                        })
+                        .unwrap_or(serde_json::Value::Null),
+                    );
+                    Ok(page)
+                }
+                Err(error) => Err(error.to_string()),
+            },
+        };
+        let page = match page {
+            Ok(page) if page.truncated => {
+                // 超限页跳过不取半页（票面：超过体积上限的页跳过并留痕）。
+                pages_log.push(serde_json::json!({
+                    "url": url,
+                    "status": "skipped",
+                    "bytes": page.markdown.len(),
+                    "ms": fetch_started.elapsed().as_millis() as u64,
+                    "reason": "oversize",
+                }));
+                continue;
+            }
+            Ok(page) => {
+                pages_log.push(serde_json::json!({
+                    "url": url,
+                    "status": "ok",
+                    "bytes": page.markdown.len(),
+                    "ms": fetch_started.elapsed().as_millis() as u64,
+                }));
+                page
+            }
+            Err(error) => {
+                // 轻分类只进留痕（超时 / 4xx / 5xx / 其它），不做控制流。
+                let lower = error.to_ascii_lowercase();
+                let status = if lower.contains("timeout") || lower.contains("timed out") {
+                    "timeout"
+                } else if lower.contains("http 5") {
+                    "http_5xx"
+                } else if lower.contains("http 4") {
+                    "http_4xx"
+                } else {
+                    "error"
+                };
+                pages_log.push(serde_json::json!({
+                    "url": url,
+                    "status": status,
+                    "bytes": 0,
+                    "ms": fetch_started.elapsed().as_millis() as u64,
+                    "reason": error,
+                }));
+                continue;
+            }
+        };
+        let cut = cut_relevant_paragraphs(
+            &page.markdown,
+            &terms.gate_terms,
+            GROUNDING_SUPPLEMENT_MAX_BYTES,
+        );
+        if cut.trim().is_empty() {
+            continue;
+        }
+        let title = page.title.clone().unwrap_or_else(|| hit.title.clone());
+        official_fragments.push(LessonExcerpt::reference(
+            page.final_url.clone(),
+            SourceTier::Official,
+            title,
+            cut,
+        ));
+    }
+
+    // 百科直查（票面 Q54：不经搜索引擎，按概念英文名查；非拉丁概念跳过）。
+    let mut wiki_log: Vec<serde_json::Value> = Vec::new();
+    if let Some(wiki) = deps.wiki {
+        for term in &terms.wiki_terms {
+            // 步预算到点：不再发百科请求。
+            if clock() >= deadline {
+                degraded.push("budget_exceeded");
+                break;
+            }
+            let search_key = format!("wiki-search:{}", normalize_cache_key(term));
+            let top_title = match cache_get(data_dir, "wiki", &search_key) {
+                Some(payload) => payload.as_str().map(str::to_owned),
+                None => match wiki.search_top_title(term).await {
+                    Ok(top) => {
+                        cache_put(
+                            data_dir,
+                            "wiki",
+                            &search_key,
+                            serde_json::to_value(&top).unwrap_or(serde_json::Value::Null),
+                        );
+                        top
+                    }
+                    Err(error) => {
+                        wiki_log.push(serde_json::json!({
+                            "term": term,
+                            "found": false,
+                            "kept": false,
+                            "error": error,
+                        }));
+                        continue;
+                    }
+                },
+            };
+            let Some(title) = top_title else {
+                wiki_log.push(serde_json::json!({
+                    "term": term,
+                    "found": false,
+                    "kept": false,
+                }));
+                continue;
+            };
+            let extract_key = format!("wiki-extract:{}", normalize_cache_key(&title));
+            let extract = match cache_get(data_dir, "wiki", &extract_key) {
+                Some(payload) => payload.as_str().map(str::to_owned),
+                None => match wiki.extract(&title).await {
+                    Ok(extract) => {
+                        cache_put(
+                            data_dir,
+                            "wiki",
+                            &extract_key,
+                            serde_json::to_value(&extract).unwrap_or(serde_json::Value::Null),
+                        );
+                        Some(extract)
+                    }
+                    Err(error) => {
+                        wiki_log.push(serde_json::json!({
+                            "term": term,
+                            "found": true,
+                            "title": title,
+                            "kept": false,
+                            "error": error,
+                        }));
+                        continue;
+                    }
+                },
+            };
+            let Some(extract) = extract else {
+                continue;
+            };
+            // 条目纯文本截到单片段预算（引言段是定义的可靠地板——按字节
+            // 边界裁，不再截段评分：直查命中即正身条目）。
+            let bytes = extract.len();
+            let text = if bytes > GROUNDING_SUPPLEMENT_MAX_BYTES {
+                format!(
+                    "{}{GROUNDING_TRUNCATION_MARKER}",
+                    nomifun_knowledge::source_url::truncate_to_bytes(
+                        &extract,
+                        GROUNDING_SUPPLEMENT_MAX_BYTES - GROUNDING_TRUNCATION_MARKER.len()
+                    )
+                )
+            } else {
+                extract
+            };
+            wiki_log.push(serde_json::json!({
+                "term": term,
+                "found": true,
+                "title": title,
+                "bytes": bytes,
+                "kept": true,
+            }));
+            official_fragments.push(LessonExcerpt::reference(
+                wikipedia_article_url(&title),
+                SourceTier::Encyclopedia,
+                title,
+                text,
+            ));
+        }
+    }
+
+    // 片段预算（单片段 8 KB、合计 40 KB——与传统课同一把预算）。
+    let fragments = enforce_reference_budget(official_fragments);
+    journal_and_log(
+        data_dir,
+        input,
+        &terms,
+        "ok",
+        serde_json::Value::Null,
+        hits_log,
+        wiki_log,
+        pages_log,
+        &fragments,
+        started.elapsed().as_millis(),
+        &degraded,
+    );
+    fragments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 派生（票面设计第 1 步）：标题 + 英文别名拼查询；无拉丁词退化标题；
+    /// 非拉丁概念不进百科直查词。
+    #[test]
+    fn derive_terms_builds_query_from_title_and_latin_aliases() {
+        let terms = derive_lesson_source_terms(
+            "首更新者获胜",
+            &[("首更新者获胜".to_owned(), "进阶".to_owned())],
+            &[(
+                "首更新者获胜".to_owned(),
+                vec!["first-updater-wins".to_owned(), "首写获胜".to_owned()],
+            )],
+        );
+        assert_eq!(terms.search_query, "首更新者获胜 first-updater-wins");
+        // 相关性门收正名 + 全部别名（中文别名也进门——同一串命中才相关）。
+        assert!(terms.gate_terms.contains(&"首更新者获胜".to_owned()));
+        assert!(terms.gate_terms.contains(&"first-updater-wins".to_owned()));
+        assert!(terms.gate_terms.contains(&"首写获胜".to_owned()));
+        // 百科直查词 = 英文别名。
+        assert_eq!(terms.wiki_terms, vec!["first-updater-wins".to_owned()]);
+    }
+
+    #[test]
+    fn derive_terms_fall_back_to_title_without_latin_words() {
+        let terms = derive_lesson_source_terms(
+            "事务隔离级别",
+            &[("事务隔离级别".to_owned(), "进阶".to_owned())],
+            &[("事务隔离级别".to_owned(), vec!["读已提交".to_owned()])],
+        );
+        assert_eq!(terms.search_query, "事务隔离级别");
+        assert!(terms.wiki_terms.is_empty(), "非拉丁概念不查百科");
+    }
+
+    #[test]
+    fn derive_terms_uses_latin_name_when_no_alias() {
+        let terms = derive_lesson_source_terms(
+            "MVCC",
+            &[("multiversion concurrency control".to_owned(), "进阶".to_owned())],
+            &[],
+        );
+        assert_eq!(terms.search_query, "MVCC multiversion concurrency control");
+        assert_eq!(terms.wiki_terms, vec!["multiversion concurrency control"]);
+    }
+
+    /// 拉丁词判定：全 ASCII 且至少一个字母数字——纯标点/空白不算。
+    #[test]
+    fn latin_term_gate() {
+        assert!(is_latin_term("first-updater-wins"));
+        assert!(is_latin_term("lost update"));
+        assert!(!is_latin_term("首更新者获胜"));
+        assert!(!is_latin_term("---"));
+        assert!(!is_latin_term("  "));
+    }
+
+    /// 三级分级：官方清单后缀边界对齐（`evil-mysql.com` 不撞 `mysql.com`），
+    /// `.edu`/`.gov` 官方，wikipedia 百科，其余一般。
+    #[test]
+    fn tier_classification_by_host_suffix() {
+        for (url, want) in [
+            (
+                "https://www.postgresql.org/docs/current/transaction-iso.html",
+                SourceTier::Official,
+            ),
+            (
+                "https://dev.mysql.com/doc/refman/8.0/en/innodb-locking.html",
+                SourceTier::Official,
+            ),
+            ("https://mysql.com/", SourceTier::Official),
+            ("https://evil-mysql.com/write-skew.html", SourceTier::General),
+            ("https://notmysql.com/", SourceTier::General),
+            ("https://docs.oracle.com/cd/E19957-01/", SourceTier::Official),
+            ("https://learn.microsoft.com/en-us/sql/", SourceTier::Official),
+            (
+                "https://developer.mozilla.org/en-US/docs/Web/API",
+                SourceTier::Official,
+            ),
+            ("https://doc.rust-lang.org/book/ch15.html", SourceTier::Official),
+            ("https://docs.rs/tokio/latest/tokio/", SourceTier::Official),
+            ("https://www.sqlite.org/lockingv3.html", SourceTier::Official),
+            (
+                "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/",
+                SourceTier::Official,
+            ),
+            ("https://web.mit.edu/6.031/www/", SourceTier::Official),
+            ("https://nasa.gov/", SourceTier::Official),
+            (
+                "https://en.wikipedia.org/wiki/Snapshot_isolation",
+                SourceTier::Encyclopedia,
+            ),
+            ("https://blog.example.com/write-skew-explained", SourceTier::General),
+            (
+                "https://stackoverflow.com/questions/123/write-skew",
+                SourceTier::General,
+            ),
+        ] {
+            assert_eq!(classify_hit_tier(url), want, "{url}");
+        }
+    }
+
+    /// 相关性门：标题或摘要出现任一概念名/别名（大小写不敏感）才算相关。
+    #[test]
+    fn relevance_gate_matches_title_or_snippet_case_insensitively() {
+        let hit = |title: &str, snippet: &str| SearchHit {
+            title: title.to_owned(),
+            url: "https://example.com/x".to_owned(),
+            snippet: snippet.to_owned(),
+            published_at: None,
+            rank: 1,
+        };
+        let terms = vec!["首更新者获胜".to_owned(), "first-updater-wins".to_owned()];
+        assert!(hit_is_relevant(
+            &hit("First-Updater-Wins in Postgres", "说明"),
+            &terms
+        ));
+        assert!(hit_is_relevant(
+            &hit("并发控制杂谈", "讲到了 first-updater-wins 规则"),
+            &terms
+        ));
+        assert!(!hit_is_relevant(
+            &hit("完全无关的博客", "没有出现任何概念词"),
+            &terms
+        ));
+    }
+
+    /// 归一化命中：连字符别名与空格形态同判（`first-updater-wins` ↔
+    /// 「first updater wins」）；零命中段不收，命中段带邻段（下一段）。
+    #[test]
+    fn paragraph_cutting_matches_hyphen_and_space_forms() {
+        let markdown = "Intro paragraph about databases.\n\nIn PostgreSQL the \
+                        first updater wins: the first transaction to update a row \
+                        takes the lock.\n\nUnrelated tail.";
+        let cut = cut_relevant_paragraphs(
+            markdown,
+            &["first-updater-wins".to_owned()],
+            4 * 1024,
+        );
+        assert!(cut.contains("first transaction to update"), "{cut}");
+        // 零命中段不收；命中段的邻段（下一段）随行。
+        assert!(!cut.contains("Intro paragraph"), "零命中段不收：{cut}");
+        assert!(cut.contains("Unrelated tail"), "命中段的邻段随行：{cut}");
+    }
+
+    /// 截段（票面设计第 6 步）：按得分收段 + 邻段 + 原文顺序；预算耗尽即停。
+    #[test]
+    fn paragraph_cutting_keeps_top_scoring_with_neighbour_in_order() {
+        let markdown = [
+            "P0 完全无关的开场。",
+            "P1 first-updater-wins 的正段，讲首写获胜规则。",
+            "P2 邻段：与 P1 同页的上下文。",
+            "P3 又一个 high scoring: first-updater-wins 再次出现且更长。",
+            "P4 邻段：P3 的后续。",
+            "P5 无关结尾。",
+        ]
+        .join("\n\n");
+        let cut = cut_relevant_paragraphs(
+            &markdown,
+            &["first-updater-wins".to_owned()],
+            4 * 1024,
+        );
+        let p1 = cut.find("P1 ").expect("P1 kept");
+        let p2 = cut.find("P2 ").expect("P1 的邻段 kept");
+        let p3 = cut.find("P3 ").expect("P3 kept");
+        let p4 = cut.find("P4 ").expect("P3 的邻段 kept");
+        assert!(p1 < p2 && p2 < p3 && p3 < p4, "原文顺序保留：{cut}");
+        assert!(!cut.contains("P0"), "零命中段不收：{cut}");
+        assert!(!cut.contains("P5"), "零命中段不收：{cut}");
+    }
+
+    /// 零命中回退：开头段落装到预算——片段绝不为空。
+    #[test]
+    fn paragraph_cutting_falls_back_to_head_without_hits() {
+        let markdown = "A 段。\n\nB 段。\n\nC 段。";
+        let cut = cut_relevant_paragraphs(markdown, &["不存在的词".to_owned()], 1024);
+        assert!(cut.starts_with("A 段。"), "{cut}");
+        assert!(!cut.is_empty());
+    }
+
+    /// 预算（镜像 `enforce_grounding_budget` 的单位）：单片段 8 KB、合计
+    /// 40 KB，超限截断并带标记，预算耗尽即停不留空壳。
+    #[test]
+    fn reference_budget_caps_per_fragment_and_total() {
+        let fragment = |bytes: usize| {
+            LessonExcerpt::reference(
+                "https://example.com/doc",
+                SourceTier::Official,
+                "Doc",
+                "x".repeat(bytes),
+            )
+        };
+        let kept = enforce_reference_budget(vec![fragment(20 * 1024), fragment(8 * 1024)]);
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept[0].text.len() <= GROUNDING_SUPPLEMENT_MAX_BYTES,
+            "{}",
+            kept[0].text.len()
+        );
+        assert!(kept[0].text.ends_with(GROUNDING_TRUNCATION_MARKER));
+        // 合计 40 KB：单片段 8 KB → 第 6 片段连截断标记都装不下即停（5 收 1 丢）。
+        let kept = enforce_reference_budget(vec![
+            fragment(20 * 1024),
+            fragment(20 * 1024),
+            fragment(20 * 1024),
+            fragment(20 * 1024),
+            fragment(20 * 1024),
+            fragment(20 * 1024),
+        ]);
+        assert_eq!(kept.len(), 5, "合计预算耗尽即停");
+        let total: usize = kept.iter().map(|fragment| fragment.text.len()).sum();
+        assert!(total <= GROUNDING_TOTAL_MAX_BYTES, "{total}");
+    }
+
+    /// 缓存（票面 Q52）：同一归一化键命中同一文件；键信封形状可回读。
+    #[test]
+    fn cache_round_trip_and_normalized_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path();
+        let key = normalize_cache_key("  首更新者获胜   FIRST-UPDATER-WINS  ");
+        assert_eq!(key, "首更新者获胜 first-updater-wins");
+        assert!(cache_get(data_dir, "search", &key).is_none());
+        cache_put(data_dir, "search", &key, serde_json::json!({"hits": 1}));
+        assert_eq!(
+            cache_get(data_dir, "search", &key),
+            Some(serde_json::json!({"hits": 1}))
+        );
+        // 不同词不串缓存；键写坏 fail-open（损坏视为未命中）。
+        assert!(cache_get(data_dir, "search", "别的词").is_none());
+        let path = cache_path(data_dir, "search", &key);
+        std::fs::write(&path, "not json").expect("corrupt cache");
+        assert!(cache_get(data_dir, "search", &key).is_none());
+    }
+
+    // ── 节流与冷却（注入时钟 + 进程状态归零——串行互斥仓库铁律）──────────
+
+    /// 固定偏移注入时钟（`base + offset`；两臂各自造时钟互不串扰）。
+    fn clock_at(base: Instant, offset: Duration) -> LessonSourceClock {
+        Arc::new(move || base + offset)
+    }
+
+    fn journal_rows(data_dir: &Path) -> Vec<serde_json::Value> {
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let journal = data_dir
+            .join("observation")
+            .join("learning-live")
+            .join(day)
+            .join("lesson-sources.jsonl");
+        std::fs::read_to_string(journal)
+            .expect("journal written")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("jsonl row"))
+            .collect()
+    }
+
+    fn sample_input(lesson_id: &'static str) -> LessonSourceInput<'static> {
+        static TIERS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        static ALIASES: std::sync::OnceLock<Vec<(String, Vec<String>)>> = std::sync::OnceLock::new();
+        let tiers = TIERS.get_or_init(|| vec![("首更新者获胜".to_owned(), "进阶".to_owned())]);
+        let aliases = ALIASES.get_or_init(|| {
+            vec![(
+                "首更新者获胜".to_owned(),
+                vec!["first-updater-wins".to_owned()],
+            )]
+        });
+        LessonSourceInput {
+            lesson_id,
+            course_id: "course-1",
+            course_title: "并发控制",
+            course_goal: "理解事务隔离",
+            lesson_title: "首更新者获胜",
+            teaches_tiers: tiers,
+            aliases,
+        }
+    }
+
+    /// 节流判定纯函数面：间隔未满 = Wait（差多少给多少）；冷却期内 =
+    /// Cooldown；间隔已满 = Proceed；等不下预算 = paced 理由。
+    #[test]
+    #[serial_test::serial]
+    fn pacing_decision_matrix() {
+        reset_pacing_for_tests();
+        let now = Instant::now();
+        let state = LessonSourcePacing {
+            last_search_at: Some(now - Duration::from_secs(5)),
+            cooldown_until: None,
+        };
+        assert_eq!(
+            pacing_decision(now, &state),
+            SearchGate::Wait(Duration::from_secs(15))
+        );
+        let state = LessonSourcePacing {
+            last_search_at: Some(now - Duration::from_secs(21)),
+            cooldown_until: None,
+        };
+        assert_eq!(pacing_decision(now, &state), SearchGate::Proceed);
+        let state = LessonSourcePacing {
+            last_search_at: None,
+            cooldown_until: Some(now + Duration::from_secs(60)),
+        };
+        assert_eq!(pacing_decision(now, &state), SearchGate::Cooldown);
+        // 冷却过期后放行（冷却不是永罚）。
+        let state = LessonSourcePacing {
+            last_search_at: None,
+            cooldown_until: Some(now - Duration::from_secs(1)),
+        };
+        assert_eq!(pacing_decision(now, &state), SearchGate::Proceed);
+        // 「等得下就等、等不下放弃」的预算归拢：间隔未满 19 s（待 1 s），
+        // 步预算只剩 0.5 s → paced；剩 2 s → 等得下。
+        let state = LessonSourcePacing {
+            last_search_at: Some(now - Duration::from_secs(19)),
+            cooldown_until: None,
+        };
+        assert_eq!(
+            resolve_search_gate(now, &state, now + Duration::from_millis(500)),
+            Err("paced")
+        );
+        assert_eq!(
+            resolve_search_gate(now, &state, now + Duration::from_secs(2)),
+            Ok(Some(Duration::from_secs(1)))
+        );
+    }
+
+    struct MustNotSearch;
+    #[async_trait::async_trait]
+    impl SearchProvider for MustNotSearch {
+        fn name(&self) -> &str {
+            "must-not-be-called"
+        }
+        async fn search(&self, _: SearchQuery) -> Result<SearchResult, WebError> {
+            panic!("此臂不得发搜索");
+        }
+    }
+
+    struct BlockedSearch;
+    #[async_trait::async_trait]
+    impl SearchProvider for BlockedSearch {
+        fn name(&self) -> &str {
+            "blocked"
+        }
+        async fn search(&self, _: SearchQuery) -> Result<SearchResult, WebError> {
+            Err(WebError::Challenge(
+                "duckduckgo challenge page (HTTP 202)".into(),
+            ))
+        }
+    }
+
+    struct CountingSearch(std::sync::atomic::AtomicUsize);
+    #[async_trait::async_trait]
+    impl SearchProvider for CountingSearch {
+        fn name(&self) -> &str {
+            "counting"
+        }
+        async fn search(&self, _: SearchQuery) -> Result<SearchResult, WebError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(SearchResult {
+                provider: "counting".into(),
+                hits: vec![
+                    SearchHit {
+                        title: "Transaction Isolation (PostgreSQL Docs)".into(),
+                        url: "https://www.postgresql.org/docs/current/transaction-iso.html"
+                            .into(),
+                        snippet: "Read Committed allows first-updater-wins behaviour.".into(),
+                        published_at: None,
+                        rank: 1,
+                    },
+                    SearchHit {
+                        title: "Write Skew — 一篇博客".into(),
+                        url: "https://blog.example.com/write-skew".into(),
+                        snippet: "first-updater-wins 也叫 first writer wins".into(),
+                        published_at: None,
+                        rank: 2,
+                    },
+                    SearchHit {
+                        title: "Snapshot isolation - Wikipedia".into(),
+                        url: "https://en.wikipedia.org/wiki/Snapshot_isolation".into(),
+                        snippet: "snapshot isolation and the related first-updater-wins rule"
+                            .into(),
+                        published_at: None,
+                        rank: 3,
+                    },
+                    SearchHit {
+                        title: "PDF spec".into(),
+                        url: "https://www.postgresql.org/files/spec.pdf".into(),
+                        snippet: "first-updater-wins in pdf".into(),
+                        published_at: None,
+                        rank: 4,
+                    },
+                    SearchHit {
+                        title: "完全无关的页".into(),
+                        url: "https://www.postgresql.org/docs/current/other.html".into(),
+                        snippet: "no concept words here".into(),
+                        published_at: None,
+                        rank: 5,
+                    },
+                    SearchHit {
+                        title: "MariaDB KB: InnoDB locking".into(),
+                        url: "https://mariadb.com/kb/en/innodb-locking/".into(),
+                        snippet: "first-updater-wins also applies to MariaDB".into(),
+                        published_at: None,
+                        rank: 6,
+                    },
+                ],
+            })
+        }
+    }
+
+    /// 罐头取页（离线）：官方页给两段命中正文 + 无关段；其余 URL 按 403。
+    struct CannedPages;
+    #[async_trait::async_trait]
+    impl nomifun_knowledge::source_url::PageFetcher for CannedPages {
+        async fn fetch_page(
+            &self,
+            raw_url: &str,
+        ) -> Result<nomifun_knowledge::source_url::FetchedPage, nomifun_common::AppError> {
+            if raw_url.contains("transaction-iso") {
+                return Ok(nomifun_knowledge::source_url::FetchedPage {
+                    final_url: raw_url.to_owned(),
+                    title: Some("Transaction Isolation".into()),
+                    markdown: [
+                        "PostgreSQL 实现了 SQL 标准里的全部隔离级别。",
+                        "In PostgreSQL, first-updater-wins applies: the first \
+                         transaction to update a row wins, and concurrent writers \
+                         do not abort under REPEATABLE READ.",
+                        "Write skew is possible under snapshot isolation in \
+                         PostgreSQL; this page shows how to tell.",
+                        "Unrelated footer paragraph.",
+                    ]
+                    .join("\n\n"),
+                    truncated: false,
+                });
+            }
+            Err(nomifun_common::AppError::BadGateway(format!(
+                "fetch failed: HTTP 403 Forbidden for {raw_url}"
+            )))
+        }
+    }
+
+    /// 罐头百科（离线）：search → 正身条目，extract → 纯文本。
+    struct CannedWiki;
+    #[async_trait::async_trait]
+    impl EncyclopediaLookup for CannedWiki {
+        async fn search_top_title(&self, term: &str) -> Result<Option<String>, String> {
+            Ok((term == "first-updater-wins").then(|| "First-updater-wins".to_owned()))
+        }
+        async fn extract(&self, _title: &str) -> Result<String, String> {
+            Ok("First-updater-wins is a concurrency control rule: the first \
+                transaction to update a given data item wins; later conflicting \
+                updates are rejected."
+                .to_owned())
+        }
+    }
+
+    /// 冷却臂（端到端，注入时钟）：挑战页后写冷却锚点，冷却期内的下一课
+    /// 零搜索零百科，status=cooldown 留痕。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cooldown_after_challenge_skips_search_and_writes_journal_line() {
+        reset_pacing_for_tests();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let now = Instant::now();
+        let input = sample_input("lesson-cool");
+        let deps = LessonSourceDeps {
+            search: Some(&BlockedSearch),
+            wiki: Some(&CannedWiki),
+            pages: &CannedPages,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now, Duration::ZERO),
+        };
+        // 第一课：挑战页 → blocked + 冷却。
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        assert!(fragments.is_empty());
+        // 冷却锚点已写。
+        {
+            let state = pacing().lock().unwrap();
+            let cooldown_until = state.cooldown_until.expect("cooldown armed");
+            assert!(cooldown_until >= now + LESSON_SOURCE_COOLDOWN - Duration::from_secs(1));
+        }
+        // 第二课（间隔已满也拒搜）：cooldown 臂，零网络。
+        let deps2 = LessonSourceDeps {
+            search: Some(&MustNotSearch),
+            wiki: Some(&CannedWiki),
+            pages: &CannedPages,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now + LESSON_SOURCE_SEARCH_MIN_INTERVAL, Duration::ZERO),
+        };
+        let input2 = sample_input("lesson-cool-2");
+        let fragments = retrieve_lesson_reference_sources(&input2, &deps2).await;
+        assert!(fragments.is_empty());
+        // 两行留痕（blocked + cooldown），行形状可读。
+        let rows = journal_rows(&data_dir);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["status"], "blocked");
+        assert_eq!(rows[0]["query"], "首更新者获胜 first-updater-wins");
+        assert!(rows[0]["blocked_reason"]
+            .as_str()
+            .expect("blocked reason")
+            .contains("challenge"));
+        assert_eq!(rows[1]["status"], "cooldown");
+        assert_eq!(rows[1]["lesson_id"], "lesson-cool-2");
+        reset_pacing_for_tests();
+    }
+
+    /// 无提供方：no-provider 留痕 + 空片段（fail-open）。
+    #[tokio::test]
+    async fn no_provider_writes_journal_line_and_returns_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = sample_input("lesson-np");
+        let deps = LessonSourceDeps {
+            search: None,
+            wiki: Some(&CannedWiki),
+            pages: &CannedPages,
+            data_dir: Some(dir.path()),
+            clock: system_clock(),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        assert!(fragments.is_empty());
+        let rows = journal_rows(dir.path());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "no-provider");
+        assert_eq!(rows[0]["fragments"], serde_json::json!([]));
+    }
+
+    /// 端到端（mock 提供方 + 缓存复用 + 片段装配与预算 + 门与分级留痕）：
+    /// 第一课搜索 + 取页 + 百科；第二课全缓存命中零网络（片段逐字一致）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn end_to_end_retrieval_with_cache_replay() {
+        reset_pacing_for_tests();
+        let search = CountingSearch(std::sync::atomic::AtomicUsize::new(0));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let now = Instant::now();
+        let input = sample_input("lesson-e2e");
+        let deps = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&CannedWiki),
+            pages: &CannedPages,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now, Duration::ZERO),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        // 第一课只发一次搜索。
+        assert_eq!(
+            search
+                .0
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        // 片段形态：官方页截段（段落命中 first-updater-wins）+ 百科直查。
+        assert!(
+            fragments
+                .iter()
+                .any(|fragment| fragment.source_tier == Some(SourceTier::Official)),
+            "官方页片段在位：{:?}",
+            fragments.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        assert!(
+            fragments
+                .iter()
+                .any(|fragment| fragment.source_tier == Some(SourceTier::Encyclopedia)),
+            "百科片段在位"
+        );
+        let official = fragments
+            .iter()
+            .find(|fragment| fragment.source_tier == Some(SourceTier::Official))
+            .expect("official fragment");
+        assert_eq!(official.role, crate::lesson_draft::ExcerptRole::Reference);
+        assert_eq!(
+            official.path,
+            "https://www.postgresql.org/docs/current/transaction-iso.html"
+        );
+        assert_eq!(official.source_title.as_deref(), Some("Transaction Isolation"));
+        assert!(
+            official.text.contains("first transaction to update")
+                && !official.text.contains("Unrelated footer"),
+            "截段只留相关段落（含邻段）：{}",
+            official.text
+        );
+        // 全部片段过预算。
+        let total: usize = fragments.iter().map(|fragment| fragment.text.len()).sum();
+        assert!(total <= GROUNDING_TOTAL_MAX_BYTES, "{total}");
+        // 第二课（间隔已满）：全缓存命中——搜索计数不再增长，片段逐字一致。
+        let deps2 = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&CannedWiki),
+            pages: &CannedPages,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now + LESSON_SOURCE_SEARCH_MIN_INTERVAL, Duration::ZERO),
+        };
+        let replay = retrieve_lesson_reference_sources(&input, &deps2).await;
+        assert_eq!(
+            search
+                .0
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "缓存命中 = 零网络"
+        );
+        let first: Vec<_> = fragments
+            .iter()
+            .map(|fragment| (fragment.path.clone(), fragment.text.clone()))
+            .collect();
+        let second: Vec<_> = replay
+            .iter()
+            .map(|fragment| (fragment.path.clone(), fragment.text.clone()))
+            .collect();
+        assert_eq!(first, second, "缓存回放片段逐字一致（真机 A/B 可复放）");
+        // 留痕行：ok 状态 + 每一命中（保留与丢弃）+ 页读数 + 片段全文。
+        let rows = journal_rows(&data_dir);
+        assert_eq!(rows.len(), 2, "每课一行");
+        let first_row = &rows[0];
+        assert_eq!(first_row["status"], "ok");
+        let hits = first_row["hits"].as_array().expect("hits array");
+        assert_eq!(hits.len(), 6, "每一命中都留痕");
+        assert_eq!(hits[0]["kept"], serde_json::json!(true));
+        assert_eq!(hits[0]["tier"], "official");
+        assert_eq!(hits[1]["kept"], serde_json::json!(false));
+        assert_eq!(hits[1]["reason"], "tier_general");
+        assert_eq!(hits[2]["reason"], "wiki_via_direct_lookup");
+        // 页读数：官方页 ok + PDF 跳过 + 403 如实留痕（第三页在 3 页上限内）。
+        let pages = first_row["pages"].as_array().expect("pages array");
+        assert!(pages.iter().any(|page| page["status"] == "ok"));
+        assert!(
+            pages
+                .iter()
+                .any(|page| page["reason"] == "pdf_not_extractable")
+        );
+        assert!(pages.iter().any(|page| page["status"] == "http_4xx"));
+        // 百科读数。
+        let wiki = first_row["wiki"].as_array().expect("wiki array");
+        assert_eq!(wiki[0]["found"], serde_json::json!(true));
+        assert_eq!(wiki[0]["kept"], serde_json::json!(true));
+        // 片段全文在留痕里（复审归属面）。
+        let logged = first_row["fragments"].as_array().expect("fragments array");
+        assert_eq!(logged.len(), fragments.len());
+        for (logged, fragment) in logged.iter().zip(&fragments) {
+            assert_eq!(logged["url"], serde_json::json!(fragment.path));
+            assert_eq!(logged["text"], serde_json::json!(fragment.text));
+            assert_eq!(logged["role"], "参考来源");
+            assert!(
+                logged["tier"] == "官方文档" || logged["tier"] == "百科",
+                "{}",
+                logged["tier"]
+            );
+        }
+        reset_pacing_for_tests();
+    }
+
+    /// 间隔未满且步预算装不下等待：paced 跳过（零网络），留痕照写。
+    /// 注入跳步时钟模拟「等待窗口内节流状态被并发推进」：deadline 取自
+    /// 第一次读数（t0），判定读数已跳到 t0+25 s（预算只剩 5 s），而
+    /// 「上次搜索」在 t0+12 s（还要等 7 s）——7 s 装不进 5 s → paced，
+    /// 全程零睡眠零网络。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn pacing_skips_when_interval_not_satisfiable_within_budget() {
+        reset_pacing_for_tests();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Instant::now();
+        {
+            let mut state = pacing().lock().unwrap();
+            state.last_search_at = Some(base + Duration::from_secs(12));
+        }
+        let input = sample_input("lesson-paced");
+        // 跳步时钟：第 1 次读 t0（deadline = t0+30），第 2 次读 t0+25。
+        let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let clock: LessonSourceClock = {
+            let reads = Arc::clone(&reads);
+            Arc::new(move || {
+                let step = reads.fetch_add(25_000, std::sync::atomic::Ordering::SeqCst);
+                base + Duration::from_millis(step)
+            })
+        };
+        let deps = LessonSourceDeps {
+            search: Some(&MustNotSearch),
+            wiki: Some(&CannedWiki),
+            pages: &CannedPages,
+            data_dir: Some(dir.path()),
+            clock,
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        assert!(fragments.is_empty());
+        let rows = journal_rows(dir.path());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "paced");
+        // 两次读数（deadline + 判定）：fetch_add 返回旧值，两次读后计数 =
+        // 50 000 —— 无等待、无第三次读数（零网络零睡眠）。
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            50_000,
+            "paced 臂只读两次时钟（无等待无网络）"
+        );
+        reset_pacing_for_tests();
+    }
+
+    // ── 真机冒烟（`#[ignore]`——普通 cargo test 不触网；ac16 探针读数）────
+    // 运行：cargo test -p nomifun-learning lesson_sources_live_smoke
+    //       -- --ignored --nocapture
+    // 注意：DDG 反爬按 IP 计——本次会话至多跑一次（查询词缓存住，重跑只
+    // 是缓存回放；换查询词 = 新的一次真搜）。维基与官方文档页可少量重跑。
+
+    /// 端到端真机读数：一次 DDG 搜索（首更新者获胜 + 英文别名）+ 维基直查
+    /// + 官方文档页取全文截段。读数进 stdout 与 lesson-sources.jsonl。
+    #[tokio::test]
+    #[ignore = "真机冒烟：触网（DDG 至多一次/会话，反爬按 IP 计）"]
+    async fn lesson_sources_live_smoke() {
+        reset_pacing_for_tests();
+        let search = match flowy_web::provider::DuckDuckGoSearchProvider::try_new() {
+            Ok(provider) => provider,
+            Err(error) => {
+                eprintln!("DDG provider unavailable: {error}");
+                return;
+            }
+        };
+        let wiki = WikipediaLookup::new().expect("wikipedia client");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let deps = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&wiki),
+            pages: &*production_page_fetcher(),
+            data_dir: Some(dir.path()),
+            clock: system_clock(),
+        };
+        let input = LessonSourceInput {
+            lesson_id: "live-smoke-lesson",
+            course_id: "live-smoke-course",
+            course_title: "数据库事务进阶",
+            course_goal: "理解并发控制与隔离级别",
+            lesson_title: "首更新者获胜",
+            teaches_tiers: &[("首更新者获胜".to_owned(), "进阶".to_owned())],
+            aliases: &[(
+                "首更新者获胜".to_owned(),
+                vec!["first-updater-wins".to_owned(), "lost update".to_owned()],
+            )],
+        };
+        let started = Instant::now();
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        eprintln!("=== ac16 live smoke readings ===");
+        eprintln!("wall ms: {}", started.elapsed().as_millis());
+        for fragment in &fragments {
+            eprintln!(
+                "fragment: tier={:?} bytes={} url={} title={:?}",
+                fragment.source_tier,
+                fragment.text.len(),
+                fragment.path,
+                fragment.source_title,
+            );
+            eprintln!("  text head: {:?}…", &fragment.text.chars().take(120).collect::<String>());
+        }
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let journal = dir
+            .path()
+            .join("observation")
+            .join("learning-live")
+            .join(day)
+            .join("lesson-sources.jsonl");
+        eprintln!("journal: {}", journal.display());
+        eprintln!(
+            "{}",
+            std::fs::read_to_string(&journal).unwrap_or_else(|_| "<journal missing>".into())
+        );
+        reset_pacing_for_tests();
+    }
+}
