@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Копіювати помилку",
   "chat.inspect_call_detail": "Переглянути деталі виклику",
   "chat.inspect_in_drawer": "Перевірити",
-  "chat.inspect_error_detail": "Деталі"
+  "chat.inspect_error_detail": "Деталі",
+  "diag.llm_call": "Виклик моделі",
+  "diag.tel_model": "Модель / Постачальник",
+  "diag.tel_latency": "Тривалість / Перший токен",
+  "diag.tel_tokens": "Використання токенів",
+  "diag.tel_stop_reason": "Причина зупинки",
+  "diag.tel_status": "HTTP / Код помилки",
+  "diag.tel_request_id": "ID запиту",
+  "diag.ctx_cache_hit": "Влучання кешу {pct}% ({tokens})"
 }

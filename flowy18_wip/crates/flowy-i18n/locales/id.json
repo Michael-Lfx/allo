@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Salin galat",
   "chat.inspect_call_detail": "Lihat detail panggilan",
   "chat.inspect_in_drawer": "Periksa",
-  "chat.inspect_error_detail": "Rincian"
+  "chat.inspect_error_detail": "Rincian",
+  "diag.llm_call": "Panggilan model",
+  "diag.tel_model": "Model / Penyedia",
+  "diag.tel_latency": "Durasi / Token pertama",
+  "diag.tel_tokens": "Penggunaan token",
+  "diag.tel_stop_reason": "Alasan berhenti",
+  "diag.tel_status": "HTTP / Kode",
+  "diag.tel_request_id": "ID permintaan",
+  "diag.ctx_cache_hit": "Hit cache {pct}% ({tokens})"
 }

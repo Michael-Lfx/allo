@@ -30,7 +30,7 @@ use crate::board::charts::{
     BarDatum, EdgeTone, InteractiveBarChart, OrchestrationEdgeColumn,
 };
 use crate::board::context_report::{
-    AgentContextReport, context_pressure_color, format_tokens_compact,
+    AgentContextReport, context_pressure_color, format_tokens_with_accuracy,
 };
 use crate::board::persona_role_label_key;
 use crate::board::state::{
@@ -2571,7 +2571,7 @@ impl StudioPanel {
             let aid = rep.agent_id.clone();
             let usage_label = format!(
                 "{} ({}%)",
-                format_tokens_compact(rep.used_tokens),
+                format_tokens_with_accuracy(rep.used_tokens, rep.accuracy),
                 rep.usage_pct
             );
             let usage_color = if rep.usage_pct >= 80 {

@@ -2266,3 +2266,136 @@ fn bench_a2_streaming_feed_sync_50_turns(cx: &mut gpui::TestAppContext) {
         "A2_BENCH cached_deliverables_read: iters=200 avg_us={r_avg} p50_us={r_p50} p95_us={r_p95} max_us={r_max}"
     );
 }
+
+#[gpui::test]
+fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ports::{
+        ContextAccuracy, DiagnosticsSubView, InvocationKind, InvocationSpan,
+        InvocationStatus, InvocationTelemetry,
+    };
+    use flowy_agent::ReportedContextUsage;
+
+    let (panel, root, cx) = build_harness(cx, "v2-telemetry-diag", true);
+    let sid = panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.refresh_board_snapshot();
+        panel.drawer_open = true;
+        panel.handle_inspect(
+            crate::ports::InspectRequest::Diagnostics {
+                session_id: Some(sid.clone()),
+                sub_view: DiagnosticsSubView::Calls,
+                filter: None,
+                focus: None,
+            },
+            cx,
+        );
+        cx.notify();
+        sid
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+    draw_settled(cx);
+
+    // After initial sync settles `diagnostics_sync_stamp` and drains
+    // `AgentUpdate::Sessions`, seed provider-reported context usage plus a rich
+    // Ok LlmCall span with telemetry and expand it to verify the calm
+    // borderless telemetry detail block renders cleanly.
+    panel.update(cx, |panel, cx| {
+        if let Some(group) = panel
+            .board_snapshot
+            .sessions
+            .iter_mut()
+            .find(|g| g.session_id == sid)
+        {
+            group.router_context_stats.latest_reported_context =
+                Some(ReportedContextUsage {
+                    total_input_tokens: 64_000,
+                    output_tokens: 450,
+                    cache_read_tokens: Some(48_000),
+                    cache_write_tokens: Some(1_000),
+                });
+        }
+        panel.refresh_active_context_reports();
+        panel.cached_diagnostics = Some((
+            sid.clone(),
+            vec![InvocationSpan {
+                span_id: "t1-llm-1".to_owned(),
+                parent_span_id: None,
+                turn_index: 0,
+                turn_title: "analyze revenue".to_owned(),
+                agent_id: sid.clone(),
+                kind: InvocationKind::LlmCall,
+                name: "deepseek-v4".to_owned(),
+                status: InvocationStatus::Ok,
+                summary:
+                    "64.0K in (48.0K cached) / 450 out | TTFT 120ms | stop"
+                        .to_owned(),
+                input_payload: None,
+                output_payload: None,
+                error_message: None,
+                tool_call_id: None,
+                report_id: None,
+                telemetry: Some(InvocationTelemetry {
+                    started_at_ms: Some(1_764_840_000_000),
+                    duration_ms: Some(850),
+                    ttft_ms: Some(120),
+                    model_id: Some("deepseek-v4".to_owned()),
+                    provider: Some("flowy".to_owned()),
+                    request_id: Some("chatcmpl-123".to_owned()),
+                    http_status: Some(200),
+                    error_code: None,
+                    stop_reason: Some("stop".to_owned()),
+                    input_tokens: Some(64_000),
+                    output_tokens: Some(450),
+                    cache_read_tokens: Some(48_000),
+                    cache_write_tokens: Some(1_000),
+                }),
+            }],
+        ));
+        panel.toggle_diagnostics_span("t1-llm-1".to_owned(), cx);
+        cx.notify();
+    });
+    draw_settled(cx);
+
+    // Expanding an Ok LlmCall span mounts the calm borderless telemetry block.
+    assert!(
+        cx.debug_bounds("drawer-diag-tel-box-t1-llm-1").is_some(),
+        "Ok LlmCall span with telemetry must expand and mount telemetry detail block"
+    );
+
+    // Context Explorer switches cleanly to ProviderReported + cache hit banner.
+    panel.update(cx, |panel, cx| {
+        let clip_summary = panel
+            .active_context_clipboard_summary(&sid)
+            .expect("context summary");
+        assert!(
+            clip_summary.contains("64.0K")
+                && !clip_summary.contains("~64.0K")
+                && clip_summary.contains("measured"),
+            "ProviderReported summary must drop `~` and say measured: {clip_summary}"
+        );
+        let rep = panel
+            .cached_active_context_reports
+            .as_ref()
+            .and_then(|(_, list)| list.first())
+            .expect("cached report");
+        assert_eq!(rep.accuracy, ContextAccuracy::ProviderReported);
+        assert_eq!(rep.cache_read_tokens, Some(48_000));
+        panel.set_diagnostics_sub_view(DiagnosticsSubView::Context, cx);
+    });
+    draw_settled(cx);
+    assert!(
+        cx.debug_bounds("drawer-diag-ctx-body").is_some(),
+        "Context pane mounted"
+    );
+    assert!(
+        cx.debug_bounds("drawer-diag-ctx-cache-hit").is_some(),
+        "Cache-hit hint must render when ProviderReported cache_read_tokens > 0"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

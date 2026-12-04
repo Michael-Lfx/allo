@@ -1302,5 +1302,13 @@
   "chat.copy_error": "نسخ الخطأ",
   "chat.inspect_call_detail": "عرض تفاصيل الاستدعاء",
   "chat.inspect_in_drawer": "فحص",
-  "chat.inspect_error_detail": "التفاصيل"
+  "chat.inspect_error_detail": "التفاصيل",
+  "diag.llm_call": "استدعاء النموذج",
+  "diag.tel_model": "النموذج / المزود",
+  "diag.tel_latency": "المدة / أول رمز",
+  "diag.tel_tokens": "استهلاك الرموز",
+  "diag.tel_stop_reason": "سبب التوقف",
+  "diag.tel_status": "HTTP / رمز الحالة",
+  "diag.tel_request_id": "معرّف الطلب",
+  "diag.ctx_cache_hit": "إصابة التخزين المؤقت {pct}% ({tokens})"
 }

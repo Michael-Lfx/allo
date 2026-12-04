@@ -221,6 +221,7 @@ impl AgentHandle {
                 std::iter::once(session_id),
             );
             lock(&self.inner.state.router_inboxes).remove(session_id);
+            self.inner.state.clear_live_telemetry(session_id);
             lock(&self.inner.state.approved_tool_calls).remove(session_id);
             lock(&self.inner.state.denied_tool_turns).remove(session_id);
             lock(&self.inner.state.pending_provider_approvals)
@@ -278,6 +279,10 @@ impl AgentHandle {
                 drop(live);
             }
             lock(&self.inner.state.router_inboxes).remove(session_id);
+            self.inner.state.clear_live_telemetry_for_sessions(
+                std::iter::once(session_id)
+                    .chain(child_ids.iter().map(String::as_str)),
+            );
             {
                 let mut grants = lock(&self.inner.state.approved_tool_calls);
                 grants.remove(session_id);

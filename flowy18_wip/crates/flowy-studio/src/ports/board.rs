@@ -7,9 +7,10 @@ use chrono::{
     Datelike, Duration, FixedOffset, Local, NaiveDate, TimeZone, Timelike,
 };
 use flowy_agent::{
-    AcceptedMessage, AgentHandle, ChatLine, ReceiptState, RequiredDeliverable,
-    SessionSummary, SessionTurnUsageIndex, SubmissionOutcome, TurnStatus,
-    VerificationIssue, WorkAccessMode, WorkStatus,
+    AcceptedMessage, AgentHandle, ChatLine, ReceiptState, ReportedContextUsage,
+    RequiredDeliverable, SessionSummary, SessionTurnUsageIndex,
+    SubmissionOutcome, TurnStatus, VerificationIssue, WorkAccessMode,
+    WorkStatus,
 };
 
 use super::{
@@ -340,6 +341,9 @@ pub struct AgentContextStats {
     pub contract_item_count: usize,
     pub skill_mentions: Vec<String>,
     pub mcp_tools: Vec<String>,
+    /// Latest provider-reported prompt context usage for this agent's own
+    /// session (`None` until an LLM call reports non-zero input tokens).
+    pub latest_reported_context: Option<ReportedContextUsage>,
 }
 
 /// Extracts honest local context usage stats from one agent's chat lines.
@@ -1671,7 +1675,7 @@ impl BoardDataSource for AgentHandle {
             let child_workers = if child_works.is_empty() {
                 Vec::new()
             } else {
-                let (child_branches, child_workers) =
+                let (child_branches, mut child_workers) =
                     super::router_projection::project_router_children(
                         summary,
                         &child_works,
@@ -1691,6 +1695,10 @@ impl BoardDataSource for AgentHandle {
                                 .or_else(|| self.session_work_status(wid))
                         },
                     );
+                for worker in &mut child_workers {
+                    worker.context_stats.latest_reported_context =
+                        self.latest_reported_context_usage(&worker.session_id);
+                }
                 if !child_branches.is_empty() {
                     all_branches
                         .retain(|b| !matches!(b.phase, BranchPhase::Idle));
@@ -1711,6 +1719,8 @@ impl BoardDataSource for AgentHandle {
                 raw_preview,
                 default_space_label,
             );
+            group.router_context_stats.latest_reported_context =
+                self.latest_reported_context_usage(&summary.id);
             group.turn_usage_index = self.session_turn_usage_index(&summary.id);
             let prev_has_error = group.has_error;
             let prev_has_blocker = group.has_blocker;

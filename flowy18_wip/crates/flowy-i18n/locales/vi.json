@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Sao chép lỗi",
   "chat.inspect_call_detail": "Xem chi tiết lệnh gọi",
   "chat.inspect_in_drawer": "Kiểm tra",
-  "chat.inspect_error_detail": "Chi tiết"
+  "chat.inspect_error_detail": "Chi tiết",
+  "diag.llm_call": "Lệnh gọi mô hình",
+  "diag.tel_model": "Mô hình / Nhà cung cấp",
+  "diag.tel_latency": "Thời lượng / Token đầu tiên",
+  "diag.tel_tokens": "Lượng token đã dùng",
+  "diag.tel_stop_reason": "Lý do dừng",
+  "diag.tel_status": "HTTP / Mã trạng thái",
+  "diag.tel_request_id": "ID yêu cầu",
+  "diag.ctx_cache_hit": "Trúng bộ đệm {pct}% ({tokens})"
 }

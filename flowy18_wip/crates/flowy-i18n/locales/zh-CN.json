@@ -1302,5 +1302,13 @@
   "chat.copy_error": "复制报错",
   "chat.inspect_call_detail": "查看调用详情",
   "chat.inspect_in_drawer": "右侧查看",
-  "chat.inspect_error_detail": "查看详情"
+  "chat.inspect_error_detail": "查看详情",
+  "diag.llm_call": "模型调用",
+  "diag.tel_model": "模型 / 来源",
+  "diag.tel_latency": "耗时 / 首字",
+  "diag.tel_tokens": "Token 用量",
+  "diag.tel_stop_reason": "停止原因",
+  "diag.tel_status": "状态 / 错误码",
+  "diag.tel_request_id": "请求 ID",
+  "diag.ctx_cache_hit": "缓存命中 {pct}%（{tokens}）"
 }

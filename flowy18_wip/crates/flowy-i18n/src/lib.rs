@@ -862,4 +862,47 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn telemetry_diagnostics_copy_is_localized_across_all_locales() {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "diag.llm_call",
+            "diag.tel_model",
+            "diag.tel_latency",
+            "diag.tel_tokens",
+            "diag.tel_stop_reason",
+            "diag.tel_status",
+            "diag.tel_request_id",
+            "diag.ctx_cache_hit",
+        ];
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let raw = i18n.t(key);
+                assert!(!raw.trim().is_empty(), "{}: {key}", locale.code());
+                assert_ne!(raw, key, "{}: {key}", locale.code());
+                assert!(
+                    !raw.contains('\u{00b7}'),
+                    "{}: {key} must not contain U+00B7",
+                    locale.code()
+                );
+                if locale != Locale::En {
+                    assert_ne!(
+                        raw,
+                        i18n.messages[&Locale::En][key],
+                        "{}: {key} fell back to English",
+                        locale.code()
+                    );
+                }
+            }
+            let hit = i18n
+                .tf("diag.ctx_cache_hit", &[("pct", "73"), ("tokens", "800")]);
+            assert!(
+                hit.contains("73") && hit.contains("800") && !hit.contains('{'),
+                "{}: diag.ctx_cache_hit placeholder failure -> {hit}",
+                locale.code()
+            );
+        }
+    }
 }

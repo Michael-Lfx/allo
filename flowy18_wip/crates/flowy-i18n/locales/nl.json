@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Fout kopiëren",
   "chat.inspect_call_detail": "Aanroepdetails bekijken",
   "chat.inspect_in_drawer": "Bekijken",
-  "chat.inspect_error_detail": "Gegevens"
+  "chat.inspect_error_detail": "Gegevens",
+  "diag.llm_call": "Modelaanroep",
+  "diag.tel_model": "Model / Aanbieder",
+  "diag.tel_latency": "Duur / Eerste token",
+  "diag.tel_tokens": "Tokengebruik",
+  "diag.tel_stop_reason": "Stopreden",
+  "diag.tel_status": "HTTP / Foutcode",
+  "diag.tel_request_id": "Aanvraag-ID",
+  "diag.ctx_cache_hit": "Cachetreffer {pct}% ({tokens})"
 }

@@ -1302,5 +1302,13 @@
   "chat.copy_error": "Copia errore",
   "chat.inspect_call_detail": "Vedi dettagli chiamata",
   "chat.inspect_in_drawer": "Ispeziona",
-  "chat.inspect_error_detail": "Dettagli"
+  "chat.inspect_error_detail": "Dettagli",
+  "diag.llm_call": "Chiamata al modello",
+  "diag.tel_model": "Modello / Fornitore",
+  "diag.tel_latency": "Durata / Primo token",
+  "diag.tel_tokens": "Uso dei token",
+  "diag.tel_stop_reason": "Motivo di arresto",
+  "diag.tel_status": "HTTP / Codice",
+  "diag.tel_request_id": "ID richiesta",
+  "diag.ctx_cache_hit": "Hit cache {pct}% ({tokens})"
 }

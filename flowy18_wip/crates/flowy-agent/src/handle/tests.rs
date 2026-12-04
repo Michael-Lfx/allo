@@ -5087,4 +5087,222 @@ mod session_workspace_tests {
         drop(handle);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn session_telemetry_merges_live_tail_clears_on_settle_and_isolates_router_from_worker()
+     {
+        use flowy_agent_core::{
+            InvocationTelemetryKind, InvocationTelemetryRecord,
+            InvocationTelemetryStatus, SessionRecord, SessionRole,
+            WorkAccessMode,
+        };
+
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-telemetry-{}", next_stamp()));
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        handle.set_origin_for_new_sessions(SessionOrigin::Home);
+        let router_id = handle.create_session().expect("router session");
+        let worker_id = "worker-isolated-1".to_owned();
+
+        let make_llm_record = |turn_index: usize,
+                               input_tokens: Option<u64>,
+                               output_tokens: Option<u64>,
+                               cache_read_tokens: Option<u64>,
+                               request_id: &str| {
+            InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::LlmCall,
+                status: InvocationTelemetryStatus::Ok,
+                turn_index,
+                turn_id: Some(format!("turn-{turn_index}")),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms: 1_000 + u64::try_from(turn_index).unwrap_or(0),
+                duration_ms: Some(120),
+                ttft_ms: Some(45),
+                model_id: Some("deepseek-v4".to_owned()),
+                provider: Some("flowy".to_owned()),
+                request_id: Some(request_id.to_owned()),
+                http_status: Some(200),
+                error_code: None,
+                stop_reason: Some("stop".to_owned()),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens: None,
+            }
+        };
+
+        // Seed persisted Engine telemetry separately for Router and Child Worker.
+        let durable_router_rec =
+            make_llm_record(0, Some(12_000), Some(300), Some(8_000), "req-r0");
+        let durable_worker_rec =
+            make_llm_record(0, Some(4_500), Some(150), Some(1_000), "req-w0");
+        {
+            let engine = lock(&handle.inner.engine)
+                .clone()
+                .expect("engine initialized");
+            let mut router_rec = engine
+                .with_session(&router_id, Clone::clone)
+                .expect("router record exists");
+            router_rec.role = SessionRole::Router;
+            router_rec.append_telemetry(vec![durable_router_rec.clone()]);
+            engine
+                .insert_session(router_rec)
+                .expect("persist router telemetry");
+
+            let mut worker_rec = SessionRecord {
+                id: worker_id.clone(),
+                role: SessionRole::Worker,
+                root_session_id: Some(router_id.clone()),
+                access_mode: WorkAccessMode::ReadOnly,
+                ..SessionRecord::default()
+            };
+            worker_rec.append_telemetry(vec![durable_worker_rec]);
+            engine
+                .insert_session(worker_rec)
+                .expect("persist worker telemetry");
+        }
+
+        // Router and Worker report completely independent context usage.
+        assert_eq!(
+            handle.latest_reported_context_usage(&router_id),
+            Some(ReportedContextUsage {
+                total_input_tokens: 12_000,
+                output_tokens: 300,
+                cache_read_tokens: Some(8_000),
+                cache_write_tokens: None,
+            })
+        );
+        assert_eq!(
+            handle.latest_reported_context_usage(&worker_id),
+            Some(ReportedContextUsage {
+                total_input_tokens: 4_500,
+                output_tokens: 150,
+                cache_read_tokens: Some(1_000),
+                cache_write_tokens: None,
+            })
+        );
+
+        // Push a live in-flight record via UiObserver::telemetry -> visible immediately.
+        let observer = super::observer::UiObserver {
+            state: Arc::clone(&handle.inner.state),
+        };
+        let live_router_rec =
+            make_llm_record(1, Some(18_400), Some(420), Some(11_000), "req-r1");
+        observer.telemetry(&router_id, &live_router_rec);
+        let merged = handle.session_telemetry_records(&router_id);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0], durable_router_rec);
+        assert_eq!(merged[1], live_router_rec);
+        assert_eq!(
+            handle.latest_reported_context_usage(&router_id),
+            Some(ReportedContextUsage {
+                total_input_tokens: 18_400,
+                output_tokens: 420,
+                cache_read_tokens: Some(11_000),
+                cache_write_tokens: None,
+            })
+        );
+        // Worker remains completely untouched by Router live telemetry.
+        assert_eq!(
+            handle
+                .latest_reported_context_usage(&worker_id)
+                .map(|usage| usage.total_input_tokens),
+            Some(4_500)
+        );
+
+        // Simulate Engine saving durable record BEFORE observer settles ->
+        // overlap is momentarily visible, then settling clears live tail AND
+        // bumps `telemetry_revision` so Worker/Router UI stamps reconcile.
+        let rev_after_push = handle.telemetry_revision();
+        assert!(rev_after_push > 0);
+        {
+            let engine = lock(&handle.inner.engine)
+                .clone()
+                .expect("engine initialized");
+            let mut router_rec = engine
+                .with_session(&router_id, Clone::clone)
+                .expect("router record exists");
+            router_rec.append_telemetry(vec![live_router_rec.clone()]);
+            engine
+                .insert_session(router_rec)
+                .expect("persist settled turn");
+        }
+        let pre_settle_overlap = handle.session_telemetry_records(&router_id);
+        assert_eq!(
+            pre_settle_overlap.len(),
+            3,
+            "before observer settles, durable + live tail overlap must be observable"
+        );
+        observer.finished(&router_id, LoopOutcome::Completed);
+        let rev_after_settle = handle.telemetry_revision();
+        assert!(
+            rev_after_settle > rev_after_push,
+            "clearing a non-empty live telemetry tail on settle must bump telemetry_revision"
+        );
+        let settled = handle.session_telemetry_records(&router_id);
+        assert_eq!(settled.len(), 2, "must not duplicate settled live records");
+        assert_eq!(settled[0], durable_router_rec);
+        assert_eq!(settled[1], live_router_rec);
+
+        // Settling again when no live tail exists must NOT spuriously bump revision.
+        observer.finished(&router_id, LoopOutcome::Completed);
+        assert_eq!(handle.telemetry_revision(), rev_after_settle);
+
+        // Worker `saving_files` settlement also clears live tail and bumps revision.
+        let live_worker_rec =
+            make_llm_record(1, Some(9_200), Some(210), Some(3_000), "req-w1");
+        observer.telemetry(&worker_id, &live_worker_rec);
+        let rev_before_worker_saving = handle.telemetry_revision();
+        {
+            let engine = lock(&handle.inner.engine)
+                .clone()
+                .expect("engine initialized");
+            let mut worker_rec = engine
+                .with_session(&worker_id, Clone::clone)
+                .expect("worker record exists");
+            worker_rec.append_telemetry(vec![live_worker_rec]);
+            engine
+                .insert_session(worker_rec)
+                .expect("persist worker settled turn");
+        }
+        assert_eq!(handle.session_telemetry_records(&worker_id).len(), 3);
+        observer.saving_files(&worker_id);
+        assert!(
+            handle.telemetry_revision() > rev_before_worker_saving,
+            "worker saving_files must bump telemetry_revision when clearing live tail"
+        );
+        assert_eq!(handle.session_telemetry_records(&worker_id).len(), 2);
+        assert_eq!(
+            handle
+                .latest_reported_context_usage(&worker_id)
+                .map(|usage| usage.total_input_tokens),
+            Some(9_200)
+        );
+
+        // Zero-token LLM calls and missing sessions must never fabricate reported usage.
+        let zero_sid = handle.create_session().expect("zero session");
+        observer.telemetry(
+            &zero_sid,
+            &make_llm_record(0, None, None, None, "req-zero"),
+        );
+        assert_eq!(handle.latest_reported_context_usage(&zero_sid), None);
+        assert_eq!(
+            handle.session_telemetry_records("nonexistent-session-id"),
+            Vec::<InvocationTelemetryRecord>::new()
+        );
+        assert_eq!(
+            handle.latest_reported_context_usage("nonexistent-session-id"),
+            None
+        );
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

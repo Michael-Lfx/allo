@@ -446,6 +446,7 @@ pub type DiagnosticsSyncStamp = (
     usize,
     usize,
     std::mem::Discriminant<flowy_agent::TurnStatus>,
+    u64,
 );
 
 impl std::fmt::Debug for StudioPanel {

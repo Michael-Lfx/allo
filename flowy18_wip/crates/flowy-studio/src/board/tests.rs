@@ -145,6 +145,7 @@ fn make_worker(
             contract_item_count: 2,
             skill_mentions: vec!["flowy/xlsx-audit".into()],
             mcp_tools: vec!["mcp__sec_edgar".into()],
+            latest_reported_context: None,
         },
         ..ChildWorkDelegation::default()
     }
@@ -468,6 +469,7 @@ fn multi_agent_context_reports_compute_distinct_router_and_worker_numbers() {
         contract_item_count: 2,
         skill_mentions: vec!["flowy/deck".into()],
         mcp_tools: Vec::new(),
+        latest_reported_context: None,
     };
     group.child_workers = vec![w_small.clone(), w_heavy.clone()];
 
@@ -4345,6 +4347,7 @@ fn context_detail_modal_keeps_fixed_height_between_populated_and_empty_report(
                     "mcp__github".into(),
                     "mcp__sql".into(),
                 ],
+                latest_reported_context: None,
             };
         }
         panel.enter_board_session(sid1.clone(), cx);
@@ -4395,4 +4398,108 @@ fn context_detail_modal_keeps_fixed_height_between_populated_and_empty_report(
     drop(panel);
     drop(host);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn context_reports_upgrade_independently_to_provider_reported_and_calibrate_sum()
+ {
+    use crate::board::context_report::{
+        cache_hit_pct, format_tokens_with_accuracy,
+    };
+    use crate::ports::ContextAccuracy;
+    use flowy_agent::ReportedContextUsage;
+
+    let mut worker_reported = make_worker(
+        "w-measured",
+        WorkAccessMode::ReadWrite,
+        false,
+        false,
+        false,
+        4_000,
+    );
+    worker_reported.context_stats.latest_reported_context =
+        Some(ReportedContextUsage {
+            total_input_tokens: 64_000,
+            output_tokens: 1_200,
+            cache_read_tokens: Some(48_000),
+            cache_write_tokens: Some(2_000),
+        });
+    let worker_estimated = make_worker(
+        "w-est",
+        WorkAccessMode::ReadOnly,
+        false,
+        false,
+        false,
+        4_000,
+    );
+
+    let mut group = make_session_group("s-ctx-indep", TestGroupState::Running);
+    group.router_context_stats.latest_reported_context =
+        Some(ReportedContextUsage {
+            total_input_tokens: 128_000,
+            output_tokens: 800,
+            cache_read_tokens: Some(96_000),
+            cache_write_tokens: None,
+        });
+    group.child_workers =
+        vec![worker_reported.clone(), worker_estimated.clone()];
+    let labels = ContextReportLabels::default();
+
+    let router_rep = estimate_router_context(
+        &group,
+        2,
+        DEFAULT_CONTEXT_WINDOW_TOKENS,
+        &labels,
+    );
+    let measured_worker_rep = estimate_child_work_context(
+        &worker_reported,
+        DEFAULT_CONTEXT_WINDOW_TOKENS,
+        &labels,
+    );
+    let estimated_worker_rep = estimate_child_work_context(
+        &worker_estimated,
+        DEFAULT_CONTEXT_WINDOW_TOKENS,
+        &labels,
+    );
+
+    assert_eq!(router_rep.accuracy, ContextAccuracy::ProviderReported);
+    assert_eq!(router_rep.used_tokens, 128_000);
+    assert_eq!(router_rep.usage_pct, 50);
+    assert_eq!(router_rep.cache_read_tokens, Some(96_000));
+    assert_eq!(
+        router_rep.categories.iter().map(|c| c.tokens).sum::<u64>(),
+        128_000,
+        "calibrated Router categories must sum exactly to reported total_input_tokens"
+    );
+
+    assert_eq!(
+        measured_worker_rep.accuracy,
+        ContextAccuracy::ProviderReported
+    );
+    assert_eq!(measured_worker_rep.used_tokens, 64_000);
+    assert_eq!(measured_worker_rep.usage_pct, 25);
+    assert_eq!(measured_worker_rep.cache_read_tokens, Some(48_000));
+    assert_eq!(
+        measured_worker_rep
+            .categories
+            .iter()
+            .map(|c| c.tokens)
+            .sum::<u64>(),
+        64_000
+    );
+
+    // Sibling worker without reported telemetry stays Estimated (isolated).
+    assert_eq!(estimated_worker_rep.accuracy, ContextAccuracy::Estimated);
+    assert_eq!(estimated_worker_rep.cache_read_tokens, None);
+
+    // ProviderReported formatting omits `~`, Estimated preserves `~`.
+    assert_eq!(
+        format_tokens_with_accuracy(128_000, ContextAccuracy::ProviderReported),
+        "128.0K"
+    );
+    assert_eq!(
+        format_tokens_with_accuracy(128_000, ContextAccuracy::Estimated),
+        "~128.0K"
+    );
+    assert_eq!(cache_hit_pct(128_000, 96_000), 75);
 }

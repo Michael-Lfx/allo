@@ -8,15 +8,16 @@ use gpui::{
 };
 
 use crate::board::context_report::{
-    ContextCategoryKind, context_pressure_color, format_tokens_compact,
-    format_window_k,
+    ContextCategoryKind, cache_hit_pct, context_pressure_color,
+    format_tokens_with_accuracy, format_window_k,
 };
 use crate::board::persona_role_label_key;
 use crate::board::state::{BoardModal, ROUTER_AGENT_ID};
 use crate::board::trace_panel::TraceFilter;
 use crate::panel::{StudioPanel, StudioSurface};
 use crate::ports::{
-    AgentActionKind, AgentPersonaRole, InvocationSpan, format_diagnostics_jsonl,
+    AgentActionKind, AgentPersonaRole, ContextAccuracy, InvocationSpan,
+    format_diagnostics_jsonl,
 };
 
 impl StudioPanel {
@@ -157,14 +158,52 @@ impl StudioPanel {
             let free_tokens =
                 rep.context_window_tokens.saturating_sub(rep.used_tokens);
             let window_k = format_window_k(rep.context_window_tokens);
-            let usage_summary = self.tf(
+            let accuracy_label = match rep.accuracy {
+                ContextAccuracy::Estimated => self.t("diag.ctx_estimated"),
+                ContextAccuracy::ProviderReported => {
+                    self.t("diag.ctx_reported")
+                }
+            };
+            let accuracy_color = match rep.accuracy {
+                ContextAccuracy::Estimated => self.theme.status_attention(),
+                ContextAccuracy::ProviderReported => {
+                    self.theme.status_verified()
+                }
+            };
+            let mut usage_summary = self.tf(
                 "board.ctx_usage_summary",
                 &[
-                    ("used", &format_tokens_compact(rep.used_tokens)),
-                    ("free", &format_tokens_compact(free_tokens)),
+                    (
+                        "used",
+                        &format_tokens_with_accuracy(
+                            rep.used_tokens,
+                            rep.accuracy,
+                        ),
+                    ),
+                    (
+                        "free",
+                        &format_tokens_with_accuracy(free_tokens, rep.accuracy),
+                    ),
                     ("window", &window_k),
                 ],
             );
+            if let Some(cached) = rep.cache_read_tokens.filter(|&n| n > 0) {
+                let hit_pct = cache_hit_pct(rep.used_tokens, cached);
+                let cache_text = self.tf(
+                    "diag.ctx_cache_hit",
+                    &[
+                        ("pct", &hit_pct.to_string()),
+                        (
+                            "tokens",
+                            &format_tokens_with_accuracy(
+                                cached,
+                                ContextAccuracy::ProviderReported,
+                            ),
+                        ),
+                    ],
+                );
+                usage_summary = format!("{usage_summary} | {cache_text}");
+            }
             let pressure_col =
                 context_pressure_color(rep.usage_pct, self.theme);
             let total_used_f = (rep.used_tokens.max(1)) as f32;
@@ -206,6 +245,15 @@ impl StudioPanel {
                                         "board.ctx_isolated_window",
                                         &[("window", &window_k)],
                                     ))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(accuracy_color)
+                                    .child(crate::selectable::label(
+                                        accuracy_label,
+                                    )),
                             ),
                     )
                     .child(
@@ -295,7 +343,10 @@ impl StudioPanel {
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
-                            .child(format_tokens_compact(cat.tokens)),
+                            .child(format_tokens_with_accuracy(
+                                cat.tokens,
+                                ContextAccuracy::Estimated,
+                            )),
                     );
 
                 let mut items_box = div()
@@ -340,8 +391,9 @@ impl StudioPanel {
                                     div()
                                         .flex_none()
                                         .text_color(self.theme.ink())
-                                        .child(format_tokens_compact(
+                                        .child(format_tokens_with_accuracy(
                                             *item_tok,
+                                            ContextAccuracy::Estimated,
                                         )),
                                 ),
                         );

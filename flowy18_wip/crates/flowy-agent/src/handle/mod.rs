@@ -12,13 +12,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, AttachmentReference, BranchHeartbeat,
-    ContextReference, DeliveryCommit, Engine, EngineConfig, LoopOutcome,
-    MAX_SKILL_INVOCATIONS, ModelRoute, PendingCard, PendingRouterFollowup,
-    PromptSubmission, PromptTurn, ReceiptState, RequiredDeliverable,
-    ScopedFileEditLock, SessionOrigin, SessionRecord, SessionRole,
-    SessionTurnUsageIndex, SessionWorkspace, SkillInvocationRef,
-    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    ToolProvider, TurnObserver, TurnState, WorkAccessMode,
+    ContextReference, DeliveryCommit, Engine, EngineConfig,
+    InvocationTelemetryKind, InvocationTelemetryRecord, LoopOutcome,
+    MAX_SESSION_TELEMETRY_RECORDS, MAX_SKILL_INVOCATIONS, ModelRoute,
+    PendingCard, PendingRouterFollowup, PromptSubmission, PromptTurn,
+    ReceiptState, RequiredDeliverable, ScopedFileEditLock, SessionOrigin,
+    SessionRecord, SessionRole, SessionTurnUsageIndex, SessionWorkspace,
+    SkillInvocationRef, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, ToolProvider, TurnObserver, TurnState, WorkAccessMode,
     WorkspaceTargetCandidate, complete_text,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
@@ -258,6 +259,16 @@ pub struct SessionInvocationRecord {
     pub arguments_json: String,
     pub output: Option<String>,
     pub is_error: bool,
+}
+
+/// Latest provider-reported prompt context usage for a single session
+/// (`OTel` inclusive `total_input_tokens` plus output and cache breakdown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportedContextUsage {
+    pub total_input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
 }
 
 fn project_session_invocations(
@@ -529,6 +540,12 @@ struct UiState {
     tool_args: Mutex<HashMap<String, serde_json::Value>>,
     /// Per-call wall-clock start instants for correlated millisecond duration telemetry.
     tool_started_at: Mutex<HashMap<String, std::time::Instant>>,
+    /// Bounded live telemetry tail for in-flight turns per session (cleared on
+    /// durable commit/settlement so durable + live reads never duplicate).
+    live_telemetry: Mutex<HashMap<String, Vec<InvocationTelemetryRecord>>>,
+    /// Monotonic counter bumped whenever any telemetry record is pushed live,
+    /// allowing UI diagnostics caches to detect updates without locking.
+    telemetry_revision: AtomicU64,
     /// One-shot pre-tool approval grants pinned to exact invocation + live
     /// provider identity per session, consumed upon execution.
     approved_tool_calls: Mutex<HashMap<String, Vec<ApprovedToolGrant>>>,
@@ -656,6 +673,42 @@ impl UiState {
             session_id.to_owned(),
         ))
     }
+    /// Removes any buffered live telemetry tail for `session_id` and bumps
+    /// `telemetry_revision` whenever a non-empty tail was removed so cached UI
+    /// diagnostics views immediately reconcile against durable `Engine` state.
+    pub(super) fn clear_live_telemetry(&self, session_id: &str) -> bool {
+        let removed = lock(&self.live_telemetry)
+            .remove(session_id)
+            .is_some_and(|entries| !entries.is_empty());
+        if removed {
+            self.telemetry_revision.fetch_add(1, Ordering::Relaxed);
+        }
+        removed
+    }
+
+    /// Removes buffered live telemetry tails for multiple sessions (e.g.
+    /// Router + owned Workers on cascade delete) and bumps `telemetry_revision`
+    /// once if any non-empty tail was cleared.
+    pub(super) fn clear_live_telemetry_for_sessions<'a>(
+        &self,
+        session_ids: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let removed_any = {
+            let mut map = lock(&self.live_telemetry);
+            let mut removed = false;
+            for sid in session_ids {
+                if map.remove(sid).is_some_and(|entries| !entries.is_empty()) {
+                    removed = true;
+                }
+            }
+            removed
+        };
+        if removed_any {
+            self.telemetry_revision.fetch_add(1, Ordering::Relaxed);
+        }
+        removed_any
+    }
+
     fn new(root: PathBuf, artifact_store: Option<ArtifactStore>) -> Self {
         let store_slot = OnceLock::new();
         if let Some(store) = artifact_store {
@@ -666,6 +719,8 @@ impl UiState {
             live: Mutex::new(HashMap::new()),
             tool_args: Mutex::new(HashMap::new()),
             tool_started_at: Mutex::new(HashMap::new()),
+            live_telemetry: Mutex::new(HashMap::new()),
+            telemetry_revision: AtomicU64::new(0),
             approved_tool_calls: Mutex::new(HashMap::new()),
             pending_provider_approvals: Mutex::new(HashMap::new()),
             denied_tool_turns: Mutex::new(HashMap::new()),
@@ -1231,6 +1286,87 @@ impl AgentHandle {
             .unwrap_or_default()
     }
 
+    /// Lock-free monotonic counter incremented whenever live telemetry arrives.
+    #[must_use]
+    pub fn telemetry_revision(&self) -> u64 {
+        self.inner.state.telemetry_revision.load(Ordering::Relaxed)
+    }
+
+    /// Read-only in-memory telemetry for `session_id` combining persisted
+    /// `Engine` records with any in-flight live turn tail (zero disk I/O).
+    #[must_use]
+    pub fn session_telemetry_records(
+        &self,
+        session_id: &str,
+    ) -> Vec<InvocationTelemetryRecord> {
+        let engine = lock(&self.inner.engine).clone();
+        let mut records = engine
+            .as_ref()
+            .and_then(|engine| {
+                engine.with_session(session_id, |rec| rec.telemetry.clone())
+            })
+            .unwrap_or_default();
+        let live_tail = lock(&self.inner.state.live_telemetry)
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        if !live_tail.is_empty() {
+            records.extend(live_tail);
+            if records.len() > MAX_SESSION_TELEMETRY_RECORDS {
+                let overflow = records.len() - MAX_SESSION_TELEMETRY_RECORDS;
+                records.drain(..overflow);
+            }
+        }
+        records
+    }
+
+    /// Latest provider-reported context usage (`LlmCall` with
+    /// `input_tokens > 0`) for `session_id` alone (isolated per Router and per
+    /// Child Worker, zero disk I/O, zero `Vec` cloning).
+    #[must_use]
+    pub fn latest_reported_context_usage(
+        &self,
+        session_id: &str,
+    ) -> Option<ReportedContextUsage> {
+        let live_hit = lock(&self.inner.state.live_telemetry)
+            .get(session_id)
+            .and_then(|records| {
+                records.iter().rev().find_map(reported_context_from_record)
+            });
+        if live_hit.is_some() {
+            return live_hit;
+        }
+        let engine = lock(&self.inner.engine).clone()?;
+        engine
+            .with_session(session_id, |rec| {
+                rec.telemetry
+                    .iter()
+                    .rev()
+                    .find_map(reported_context_from_record)
+            })
+            .flatten()
+    }
+}
+
+fn reported_context_from_record(
+    rec: &InvocationTelemetryRecord,
+) -> Option<ReportedContextUsage> {
+    if rec.kind != InvocationTelemetryKind::LlmCall {
+        return None;
+    }
+    let total_input_tokens = rec.input_tokens.filter(|&n| n > 0)?;
+    Some(ReportedContextUsage {
+        total_input_tokens,
+        output_tokens: rec.output_tokens.unwrap_or(0),
+        cache_read_tokens: rec
+            .cache_read_tokens
+            .filter(|&n| n > 0)
+            .map(|n| n.min(total_input_tokens)),
+        cache_write_tokens: rec.cache_write_tokens.filter(|&n| n > 0),
+    })
+}
+
+impl AgentHandle {
     /// Returns the most recent persisted [`StopHandoffManifest`] recorded for
     /// `session_id` after cancellation cleanup settled, if any.
     #[must_use]
