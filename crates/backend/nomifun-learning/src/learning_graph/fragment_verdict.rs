@@ -946,6 +946,9 @@ mod tests {
     // ── 点名清单派生 ─────────────────────────────────────────────────────
 
     #[test]
+    // env 全局态：ac6-2 起 derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT，
+    // 必须与设置该 env 的 serial 测试互斥（仓库铁律：#[serial] + 守卫）。
+    #[serial_test::serial]
     fn derivation_exposes_uncovered_runs_and_applies_ignores() {
         // 已知面给了「三角形/由/三/条/的」等；「线段/内角」无着落 → 点名。
         let batch = batch_with(&["由三条线段围成的图形，内角和是 180 度。"]);
@@ -972,6 +975,8 @@ mod tests {
     }
 
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn derivation_covers_mints_and_aliases_and_dedups() {
         let mut batch = batch_with(&["线段首尾相接的封闭图形。"]);
         batch.new_aliases.push(ConceptNewAlias {
@@ -1004,6 +1009,8 @@ mod tests {
     /// **跨源同词保留多行**（范围外核「按词判任一边界在场行」的数据基础）；
     /// 课程豁免对全源生效。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn derivation_collects_four_sources_with_source_tags() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief(
@@ -1051,6 +1058,8 @@ mod tests {
     /// 跨源同词保留多行：「方程」同现于 intent 与 scope 时清单两行都在——
     /// 范围外核按词判任一边界来源在场（跨源多行合法）的数据基础。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn same_term_across_sources_keeps_multiple_rows() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief("列出数量关系式", "为后续方程建模备料", "不做展开与化简，不引入方程")],
@@ -1104,6 +1113,8 @@ mod tests {
     /// 切词残渣；definition 源保持宁滥勿缺不动（单字照收）。课程豁免
     /// （apply_ignores）位置不动，另有既有测试钉。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn single_char_fragments_filtered_from_declaration_sources_only() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief("途", "萃", "教")],
@@ -1182,6 +1193,10 @@ mod tests {
     /// derive+合并渲染后的行数 = unique terms 数（声明面单字剔除后）——
     /// 「单字过滤（raw 层收缩）+ 同词合并（渲染层收缩）」两刀叠加的钉。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    // 真机病历：并行调度下与 on 臂回放测试叠跑曾被 env 残留翻成压缩臂（换算
+    // 被粘连表掩码 → 5 行 ≠ 6 行）——序列化后两臂互斥。
+    #[serial_test::serial]
     fn derived_list_merged_row_count_equals_unique_terms() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief("波动率蜡算", "蜡算、熵", "蜡算、")],
