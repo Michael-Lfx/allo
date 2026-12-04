@@ -1,0 +1,635 @@
+//! Band 1 of Global Progress Board: 4 causal KPI cards, credits KPI,
+//! and local sparkline series construction.
+
+use gpui::{AnyElement, FontWeight, div, prelude::*, px};
+
+use crate::board::charts::{InteractiveSparkline, SparkPoint};
+use crate::board::session_view::AgentVisualState;
+use crate::board::state::BoardGranularity;
+use crate::credits::{BillingMode, CreditsViewState, RemoteLoadState, grouped};
+use crate::panel::StudioPanel;
+use crate::ports::SessionBoardGroup;
+
+impl StudioPanel {
+    // -----------------------------------------------------------------------
+    // Band 1: 4 Causal Icon-Free KPI Cards with Interactive X/Y Sparklines
+    // -----------------------------------------------------------------------
+
+    pub(super) fn render_global_kpi_band(
+        &self,
+        sessions: &[&SessionBoardGroup],
+        wide: bool,
+    ) -> AnyElement {
+        let gran = self.board_state.granularity;
+        let period_tag = match gran {
+            BoardGranularity::Day => self.t("board.period_tag_day"),
+            BoardGranularity::Week => self.t("board.period_tag_week"),
+            BoardGranularity::Month => self.t("board.period_tag_month"),
+        };
+
+        let running_tasks = sessions.iter().filter(|s| s.is_running).count();
+        let error_tasks = sessions.iter().filter(|s| s.has_error).count();
+        let decision_tasks = sessions
+            .iter()
+            .filter(|s| s.has_blocker && !s.has_error)
+            .count();
+
+        let total_works: usize =
+            sessions.iter().map(|s| s.child_workers.len()).sum();
+        let mut running_works = 0_usize;
+        let mut blocked_works = 0_usize;
+        let mut done_works = 0_usize;
+        for worker in sessions.iter().flat_map(|s| s.child_workers.iter()) {
+            match AgentVisualState::from_worker(worker) {
+                AgentVisualState::Running => running_works += 1,
+                AgentVisualState::Error | AgentVisualState::Decision => {
+                    blocked_works += 1;
+                }
+                AgentVisualState::Done => done_works += 1,
+                AgentVisualState::Idle => {}
+            }
+        }
+        let work_done_rate = (done_works * 100)
+            .checked_div(total_works)
+            .unwrap_or(0)
+            .min(100);
+
+        let verified_deliverables =
+            self.board_snapshot.kpi.formal_deliverable_count;
+        let pending_deliverables = self.board_snapshot.kpi.approval_count;
+        let total_deliverables = verified_deliverables + pending_deliverables;
+        let pass_rate = (verified_deliverables * 100)
+            .checked_div(total_deliverables)
+            .unwrap_or(0)
+            .min(100);
+
+        let (pts_tasks, pts_works, pts_deliv, local_period_tasks) =
+            self.build_local_kpi_spark_series(gran);
+
+        let kpi_tasks = self.render_kpi_card(
+            self.t("board.kpi_tasks_title"),
+            period_tag.clone(),
+            sessions.len().to_string(),
+            self.t("board.kpi_tasks_sub"),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(11.))
+                .child(div().text_color(self.theme.viz_blue_ink()).child(
+                    self.tf(
+                        "board.kpi_running_n",
+                        &[("count", &running_tasks.to_string())],
+                    ),
+                ))
+                .child(div().text_color(self.theme.muted()).child("|"))
+                .child(
+                    div()
+                        .text_color(if decision_tasks > 0 {
+                            self.theme.status_attention()
+                        } else {
+                            self.theme.muted()
+                        })
+                        .child(crate::selectable::label(self.tf(
+                            "board.kpi_decision_n",
+                            &[("count", &decision_tasks.to_string())],
+                        ))),
+                )
+                .child(div().text_color(self.theme.muted()).child("|"))
+                .child(
+                    div()
+                        .text_color(if error_tasks > 0 {
+                            self.theme.danger()
+                        } else {
+                            self.theme.muted()
+                        })
+                        .child(crate::selectable::label(self.tf(
+                            "board.kpi_error_n",
+                            &[("count", &error_tasks.to_string())],
+                        ))),
+                )
+                .into_any_element(),
+            Some(
+                InteractiveSparkline::new(
+                    "board-kpi-spark-tasks",
+                    pts_tasks,
+                    self.theme.viz_blue(),
+                    self.theme,
+                )
+                .into_any_element(),
+            ),
+        );
+
+        let kpi_works = self.render_kpi_card(
+            self.t("board.kpi_works_title"),
+            period_tag.clone(),
+            total_works.to_string(),
+            if total_works > 0 {
+                self.tf(
+                    "board.kpi_done_rate",
+                    &[("pct", &work_done_rate.to_string())],
+                )
+            } else {
+                self.t("board.kpi_no_delegations")
+            },
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(11.))
+                .child(div().text_color(self.theme.status_verified()).child(
+                    self.tf(
+                        "board.kpi_done_n",
+                        &[("count", &done_works.to_string())],
+                    ),
+                ))
+                .child(div().text_color(self.theme.muted()).child("|"))
+                .child(div().text_color(self.theme.viz_teal_ink()).child(
+                    self.tf(
+                        "board.kpi_running_n",
+                        &[("count", &running_works.to_string())],
+                    ),
+                ))
+                .child(div().text_color(self.theme.muted()).child("|"))
+                .child(
+                    div()
+                        .text_color(if blocked_works > 0 {
+                            self.theme.status_attention()
+                        } else {
+                            self.theme.muted()
+                        })
+                        .child(crate::selectable::label(self.tf(
+                            "board.kpi_pending_n",
+                            &[("count", &blocked_works.to_string())],
+                        ))),
+                )
+                .into_any_element(),
+            Some(
+                InteractiveSparkline::new(
+                    "board-kpi-spark-works",
+                    pts_works,
+                    self.theme.viz_teal(),
+                    self.theme,
+                )
+                .into_any_element(),
+            ),
+        );
+
+        let kpi_deliv = self.render_kpi_card(
+            self.t("board.kpi_deliverables_title"),
+            period_tag.clone(),
+            total_deliverables.to_string(),
+            if total_deliverables > 0 {
+                self.tf(
+                    "board.kpi_pass_rate",
+                    &[("pct", &pass_rate.to_string())],
+                )
+            } else {
+                self.t("board.kpi_no_deliverables")
+            },
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(11.))
+                .text_color(self.theme.muted())
+                .child(crate::selectable::label(self.tf(
+                    "board.kpi_verified_n",
+                    &[("count", &verified_deliverables.to_string())],
+                )))
+                .child("|")
+                .child(crate::selectable::label(self.tf(
+                    "board.kpi_awaiting_n",
+                    &[("count", &pending_deliverables.to_string())],
+                )))
+                .into_any_element(),
+            Some(
+                InteractiveSparkline::new(
+                    "board-kpi-spark-deliv",
+                    pts_deliv,
+                    self.theme.viz_green(),
+                    self.theme,
+                )
+                .into_any_element(),
+            ),
+        );
+
+        let kpi_credits =
+            self.render_credits_kpi_card(gran, period_tag, local_period_tasks);
+
+        if wide {
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .gap(self.theme.space(12.))
+                .child(div().flex_1().min_w_0().child(kpi_tasks))
+                .child(div().flex_1().min_w_0().child(kpi_works))
+                .child(div().flex_1().min_w_0().child(kpi_deliv))
+                .child(div().flex_1().min_w_0().child(kpi_credits))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(self.theme.space(10.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(self.theme.space(10.))
+                        .child(div().flex_1().min_w_0().child(kpi_tasks))
+                        .child(div().flex_1().min_w_0().child(kpi_works)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(self.theme.space(10.))
+                        .child(div().flex_1().min_w_0().child(kpi_deliv))
+                        .child(div().flex_1().min_w_0().child(kpi_credits)),
+                )
+                .into_any_element()
+        }
+    }
+
+    fn render_kpi_card(
+        &self,
+        title: String,
+        period_tag: String,
+        value: String,
+        sub_value: String,
+        meta: AnyElement,
+        sparkline: Option<AnyElement>,
+    ) -> AnyElement {
+        div()
+            .w_full()
+            .h_full()
+            .px(self.theme.space(14.))
+            .pt(self.theme.space(12.))
+            .pb(self.theme.space(10.))
+            .rounded(self.theme.radius_card())
+            .border_1()
+            .border_color(self.theme.hairline())
+            .bg(self.theme.card())
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(self.theme.muted())
+                            .child(crate::selectable::label(title)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .text_color(self.theme.muted())
+                            .child(period_tag),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(21.))
+                            .line_height(px(26.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(self.theme.ink())
+                            .child(crate::selectable::label(value)),
+                    )
+                    .when(!sub_value.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(self.theme.muted())
+                                .child(sub_value),
+                        )
+                    }),
+            )
+            .child(div().min_h(px(16.)).child(meta))
+            .when_some(sparkline, |col, chart| {
+                col.child(div().pt(px(4.)).child(chart))
+            })
+            .into_any_element()
+    }
+
+    fn render_credits_kpi_card(
+        &self,
+        gran: BoardGranularity,
+        period_tag: String,
+        local_period_tasks: usize,
+    ) -> AnyElement {
+        match &self.board_credits.billing_mode {
+            BillingMode::FlowyCloudJwt => {
+                let title = match gran {
+                    BoardGranularity::Day => {
+                        self.t("board.kpi_credits_day_title")
+                    }
+                    BoardGranularity::Week => {
+                        self.t("board.kpi_credits_week_title")
+                    }
+                    BoardGranularity::Month => {
+                        self.t("board.kpi_credits_month_title")
+                    }
+                };
+                let balance_sub = match &self.board_credits.balance {
+                    CreditsViewState::Ready { total, .. } => self.tf(
+                        "board.kpi_balance_remaining",
+                        &[("count", &grouped(*total))],
+                    ),
+                    CreditsViewState::Loading => self.t("credits.loading"),
+                    CreditsViewState::Error => self.t("credits.error"),
+                    CreditsViewState::Unavailable => {
+                        self.t("credits.unavailable")
+                    }
+                };
+                let series_state = self
+                    .board_credits
+                    .consumption_for(gran.to_consumption_dim());
+                let (value_text, meta_text, spark_points) = match series_state {
+                    RemoteLoadState::Ready(series) => {
+                        let pts: Vec<SparkPoint> = series
+                            .points
+                            .iter()
+                            .map(|pt| {
+                                let v = pt.consumed.max(0) as u64;
+                                SparkPoint {
+                                    x_label: pt.bucket.clone(),
+                                    y_label: self.tf(
+                                        "board.tip_credits_consumed",
+                                        &[("count", &grouped(v))],
+                                    ),
+                                    value: v as f32,
+                                }
+                            })
+                            .collect();
+                        (
+                            grouped(series.total.max(0) as u64),
+                            self.t("board.kpi_hover_spark_hint"),
+                            pts,
+                        )
+                    }
+                    RemoteLoadState::Loading | RemoteLoadState::Idle => (
+                        self.t("credits.loading"),
+                        self.t("board.kpi_hover_spark_hint"),
+                        Vec::new(),
+                    ),
+                    RemoteLoadState::Error => (
+                        self.t("credits.error"),
+                        self.t("board.billing_load_failed"),
+                        Vec::new(),
+                    ),
+                    RemoteLoadState::Unavailable => (
+                        self.t("credits.unavailable"),
+                        self.t("board.billing_load_failed"),
+                        Vec::new(),
+                    ),
+                };
+                self.render_kpi_card(
+                    title,
+                    period_tag,
+                    value_text,
+                    balance_sub,
+                    div()
+                        .text_size(px(11.))
+                        .text_color(self.theme.muted())
+                        .child(crate::selectable::label(meta_text))
+                        .into_any_element(),
+                    Some(
+                        InteractiveSparkline::new(
+                            "board-kpi-spark-credits",
+                            spark_points,
+                            self.theme.viz_blue(),
+                            self.theme,
+                        )
+                        .into_any_element(),
+                    ),
+                )
+            }
+            BillingMode::FlowyApiKey => {
+                let bal_text = self.board_credits.balance.label(&self.i18n);
+                self.render_kpi_card(
+                    self.t("board.kpi_balance_only_title"),
+                    self.t("board.billing_badge_balance_only"),
+                    bal_text,
+                    String::new(),
+                    div()
+                        .text_size(px(11.))
+                        .text_color(self.theme.muted())
+                        .child(crate::selectable::label(
+                            self.t("board.kpi_flowy_key_desc"),
+                        ))
+                        .into_any_element(),
+                    None,
+                )
+            }
+            BillingMode::CustomThirdPartyKey { provider } => {
+                let provider_label = if provider.trim().is_empty() {
+                    self.t("board.billing_byok_generic")
+                } else {
+                    provider.clone()
+                };
+                self.render_kpi_card(
+                    self.t("board.kpi_billing_mode_title"),
+                    self.t("board.billing_no_credits_source"),
+                    self.tf(
+                        "board.billing_byok_short",
+                        &[("provider", &provider_label)],
+                    ),
+                    String::new(),
+                    div()
+                        .text_size(px(11.))
+                        .text_color(self.theme.muted())
+                        .child(crate::selectable::label(self.tf(
+                            "board.kpi_byok_desc",
+                            &[("count", &local_period_tasks.to_string())],
+                        )))
+                        .into_any_element(),
+                    None,
+                )
+            }
+            BillingMode::SignedOut => self.render_kpi_card(
+                self.t("board.kpi_cloud_credits_title"),
+                self.t("board.billing_signed_out"),
+                self.t("board.billing_signed_out_title"),
+                String::new(),
+                div()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(crate::selectable::label(
+                        self.t("board.kpi_signed_out_desc"),
+                    ))
+                    .into_any_element(),
+                None,
+            ),
+        }
+    }
+
+    fn build_local_kpi_spark_series(
+        &self,
+        gran: BoardGranularity,
+    ) -> (Vec<SparkPoint>, Vec<SparkPoint>, Vec<SparkPoint>, usize) {
+        match gran {
+            BoardGranularity::Day => {
+                let hist = &self.board_snapshot.daily_history;
+                let start = hist.len().saturating_sub(14);
+                let slice = &hist[start..];
+                let sum_tasks: usize =
+                    slice.iter().rev().take(7).map(|d| d.tasks).sum();
+                let tasks = slice
+                    .iter()
+                    .map(|d| SparkPoint {
+                        x_label: format!(
+                            "{:04}-{:02}-{:02}",
+                            d.year, d.month, d.day
+                        ),
+                        y_label: self.tf(
+                            "board.tip_active_tasks",
+                            &[("count", &d.tasks.to_string())],
+                        ),
+                        value: d.tasks as f32,
+                    })
+                    .collect();
+                let works = slice
+                    .iter()
+                    .map(|d| SparkPoint {
+                        x_label: format!(
+                            "{:04}-{:02}-{:02}",
+                            d.year, d.month, d.day
+                        ),
+                        y_label: self.tf(
+                            "board.tip_dispatched_works",
+                            &[("count", &d.dispatched_works.to_string())],
+                        ),
+                        value: d.dispatched_works as f32,
+                    })
+                    .collect();
+                let deliv = slice
+                    .iter()
+                    .map(|d| SparkPoint {
+                        x_label: format!(
+                            "{:04}-{:02}-{:02}",
+                            d.year, d.month, d.day
+                        ),
+                        y_label: self.tf(
+                            "board.tip_deliverables",
+                            &[("count", &d.deliverables.to_string())],
+                        ),
+                        value: d.deliverables as f32,
+                    })
+                    .collect();
+                (tasks, works, deliv, sum_tasks)
+            }
+            BoardGranularity::Week => {
+                let slice = &self.board_snapshot.weekly_12w;
+                let sum_tasks: usize =
+                    slice.iter().rev().take(4).map(|w| w.tasks).sum();
+                let tasks = slice
+                    .iter()
+                    .map(|w| SparkPoint {
+                        x_label: format!("{} ({})", w.label, w.range),
+                        y_label: self.tf(
+                            "board.tip_active_tasks",
+                            &[("count", &w.tasks.to_string())],
+                        ),
+                        value: w.tasks as f32,
+                    })
+                    .collect();
+                let works = slice
+                    .iter()
+                    .map(|w| SparkPoint {
+                        x_label: format!("{} ({})", w.label, w.range),
+                        y_label: self.tf(
+                            "board.tip_dispatched_works",
+                            &[("count", &w.dispatched_works.to_string())],
+                        ),
+                        value: w.dispatched_works as f32,
+                    })
+                    .collect();
+                let deliv = slice
+                    .iter()
+                    .map(|w| SparkPoint {
+                        x_label: format!("{} ({})", w.label, w.range),
+                        y_label: self.tf(
+                            "board.tip_deliverables",
+                            &[("count", &w.deliverables.to_string())],
+                        ),
+                        value: w.deliverables as f32,
+                    })
+                    .collect();
+                (tasks, works, deliv, sum_tasks)
+            }
+            BoardGranularity::Month => {
+                let slice = &self.board_snapshot.monthly_12m;
+                let sum_tasks: usize = slice.iter().map(|m| m.tasks).sum();
+                let tasks = slice
+                    .iter()
+                    .map(|m| SparkPoint {
+                        x_label: m.label.clone(),
+                        y_label: self.tf(
+                            "board.tip_active_tasks",
+                            &[("count", &m.tasks.to_string())],
+                        ),
+                        value: m.tasks as f32,
+                    })
+                    .collect();
+                let works = slice
+                    .iter()
+                    .map(|m| SparkPoint {
+                        x_label: m.label.clone(),
+                        y_label: self.tf(
+                            "board.tip_dispatched_works",
+                            &[("count", &m.dispatched_works.to_string())],
+                        ),
+                        value: m.dispatched_works as f32,
+                    })
+                    .collect();
+                let deliv = slice
+                    .iter()
+                    .map(|m| SparkPoint {
+                        x_label: m.label.clone(),
+                        y_label: self.tf(
+                            "board.tip_deliverables",
+                            &[("count", &m.deliverables.to_string())],
+                        ),
+                        value: m.deliverables as f32,
+                    })
+                    .collect();
+                (tasks, works, deliv, sum_tasks)
+            }
+        }
+    }
+}
