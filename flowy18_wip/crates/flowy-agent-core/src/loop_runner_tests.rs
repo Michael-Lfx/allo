@@ -725,6 +725,329 @@ async fn long_tool_run_gets_one_steering_message_before_the_cap() {
     }));
 }
 
+/// Streams a tool call for `noop_tool` unless the request carries no tools, in
+/// which case it replies with a plain-text final answer. Records, per request,
+/// the tool names offered and whether the final steering text was visible.
+type RequestLog = Arc<std::sync::Mutex<Vec<(Vec<String>, bool)>>>;
+
+fn tool_unless_stripped_stream(
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    log: RequestLog,
+) -> rpi_agent::StreamFn {
+    rpi_agent::stream_fn(move |model, context, _| {
+        let idx = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let names: Vec<String> =
+            context.tools.iter().map(|tool| tool.name.clone()).collect();
+        let saw_final = context.messages.iter().any(|message| {
+            matches!(message, rpi_ai::types::Message::User(user)
+                if matches!(&user.content, rpi_ai::types::UserContent::Text(text)
+                    if text == super::TOOL_TURN_FINAL_TEXT))
+        });
+        let stripped = names.is_empty();
+        log.lock().unwrap().push((names, saw_final));
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        if stripped {
+            msg.content = vec![Content::text("grounded final answer")];
+            msg.stop_reason = StopReason::Stop;
+        } else {
+            msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+                kind: rpi_ai::types::ToolCallType,
+                id: format!("final-call-{idx}"),
+                name: "noop_tool".into(),
+                arguments: serde_json::json!({}),
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            })];
+            msg.stop_reason = StopReason::ToolUse;
+        }
+        let reason = if stripped {
+            DoneReason::Stop
+        } else {
+            DoneReason::ToolUse
+        };
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Start {
+                    partial: Arc::new(msg.clone()),
+                })
+                .await;
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    })
+}
+
+#[tokio::test]
+async fn final_turn_strips_tools_and_converts_cap_into_grounded_answer() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let log: RequestLog = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stream =
+        tool_unless_stripped_stream(Arc::clone(&calls), Arc::clone(&log));
+    let tool = make_test_tool(crate::tools::ToolDefinition::new(
+        "noop_tool",
+        "always succeeds",
+        serde_json::json!({"type": "object"}),
+        |_args, _ctx| {
+            Box::pin(async {
+                crate::types::ToolExecutionResult::success_text(
+                    "ok",
+                    serde_json::json!({"ok": true}),
+                )
+            })
+        },
+    ));
+    let (emitter, _events) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            session_id: None,
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "investigate everything".into(),
+            route: route(),
+            tools: vec![tool],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::from([
+                "noop_tool".to_owned()
+            ]),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.outcome, LoopOutcome::Completed, "{:?}", result.error);
+    assert!(result.error.is_none());
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::MAX_TOOL_TURNS_PER_SUBMISSION
+    );
+    let log = log.lock().unwrap().clone();
+    for (idx, (names, saw_final)) in log.iter().enumerate() {
+        if idx + 1 < super::MAX_TOOL_TURNS_PER_SUBMISSION {
+            assert_eq!(names, &vec!["noop_tool".to_owned()], "turn {idx}");
+            assert!(!saw_final, "turn {idx} must not see the final notice");
+        } else {
+            assert!(names.is_empty(), "last turn must have no tools");
+            assert!(saw_final, "last turn must carry the final notice");
+        }
+    }
+    let last = result
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::Assistant)
+        .expect("assistant message");
+    assert_eq!(last.text(), "grounded final answer");
+    assert!(!result.messages.iter().any(|message| {
+        message.role == Role::User
+            && message.text() == super::TOOL_TURN_FINAL_TEXT
+    }));
+}
+
+#[tokio::test]
+async fn final_turn_keeps_mutating_tools_available() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let last_tools = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let last_tools_ref = Arc::clone(&last_tools);
+    let stream = rpi_agent::stream_fn(move |model, context, _| {
+        let idx = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *last_tools_ref.lock().unwrap() =
+            context.tools.iter().map(|tool| tool.name.clone()).collect();
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+            kind: rpi_ai::types::ToolCallType,
+            id: format!("mixed-{idx}"),
+            name: "scan".into(),
+            arguments: serde_json::json!({}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        msg.stop_reason = StopReason::ToolUse;
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let make = |name: &'static str| {
+        make_test_tool(crate::tools::ToolDefinition::new(
+            name,
+            "test tool",
+            serde_json::json!({"type": "object"}),
+            |_args, _ctx| {
+                Box::pin(async {
+                    crate::types::ToolExecutionResult::success_text(
+                        "ok",
+                        serde_json::json!({"ok": true}),
+                    )
+                })
+            },
+        ))
+    };
+    let (emitter, _events) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            session_id: None,
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "mixed".into(),
+            route: route(),
+            tools: vec![make("scan"), make("write_step")],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::from([
+                "scan".to_owned()
+            ]),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+    // `scan` vanishes from the last request, `write_step` stays callable.
+    assert_eq!(*last_tools.lock().unwrap(), vec!["write_step".to_owned()]);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::MAX_TOOL_TURNS_PER_SUBMISSION
+    );
+    // The model ignored the notice and kept calling a stripped tool: the cap
+    // contract is unchanged.
+    assert_eq!(result.outcome, LoopOutcome::Failed);
+}
+
+#[tokio::test]
+async fn unknown_tool_error_lists_available_tools() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let captured = Arc::new(std::sync::Mutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+    let stream = rpi_agent::stream_fn(move |model, context, _| {
+        let idx = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if idx == 1 {
+            *captured_ref.lock().unwrap() = Some(context.messages.clone());
+        }
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        if idx == 0 {
+            msg.content = vec![Content::ToolCall(rpi_ai::types::ToolCall {
+                kind: rpi_ai::types::ToolCallType,
+                id: "unknown-call".into(),
+                name: "noop".into(),
+                arguments: serde_json::json!({}),
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            })];
+            msg.stop_reason = StopReason::ToolUse;
+        } else {
+            msg.content = vec![Content::text("done")];
+            msg.stop_reason = StopReason::Stop;
+        }
+        let reason = if idx == 0 {
+            DoneReason::ToolUse
+        } else {
+            DoneReason::Stop
+        };
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let tool = make_test_tool(crate::tools::ToolDefinition::new(
+        "noop_tool",
+        "always succeeds",
+        serde_json::json!({"type": "object"}),
+        |_args, _ctx| {
+            Box::pin(async {
+                crate::types::ToolExecutionResult::success_text(
+                    "ok",
+                    serde_json::json!({"ok": true}),
+                )
+            })
+        },
+    ));
+    let (emitter, _events) = CollectorEmitter::new();
+    let result = run_turn(
+        TurnRequest {
+            session_id: None,
+            system: String::new(),
+            history: Vec::new(),
+            prompt: "use a tool".into(),
+            route: route(),
+            tools: vec![tool],
+            deferred_tools: Vec::new(),
+            activated_tools: None,
+            read_only_tools: std::collections::HashSet::new(),
+            signal: CancelToken::new(),
+            pre_tool_hook: None,
+        },
+        stream,
+        Arc::new(emitter),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.outcome, LoopOutcome::Completed);
+    let context = captured.lock().unwrap().clone().expect("second request");
+    let hint = context
+        .iter()
+        .find_map(|message| match message {
+            rpi_ai::types::Message::ToolResult(result) => {
+                result.content.iter().find_map(|content| match content {
+                    Content::Text(text) => Some(text.text.clone()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .expect("tool result for unknown tool");
+    assert!(hint.contains("`noop` does not exist"), "{hint}");
+    assert!(hint.contains("Did you mean `noop_tool`?"), "{hint}");
+    assert!(hint.contains("Available tools: noop_tool."), "{hint}");
+}
+
 #[tokio::test]
 async fn complete_structured_extracts_tool_call_arguments_in_one_request() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));

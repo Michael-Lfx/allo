@@ -30,6 +30,12 @@ pub const MAX_TOOL_TURNS_PER_SUBMISSION: usize = 24;
 const TOOL_TURN_STEERING_AT: usize = 20;
 const TOOL_TURN_STEERING_TEXT: &str = "Turn 20 reached. Stop broad discovery. Use the evidence already collected. Reserve the remaining turns for synthesis and, if applicable, file writing, verification, and publishing. Only make one narrowly targeted check if a specific blocker remains.";
 
+/// The last assistant turn the cap allows. A tool call on that turn can never
+/// complete the submission, so the host removes tools from it and asks for a
+/// grounded final answer instead of failing the whole run.
+const TOOL_TURN_FINAL_AT: usize = MAX_TOOL_TURNS_PER_SUBMISSION - 1;
+const TOOL_TURN_FINAL_TEXT: &str = "Final turn: read, search, and other discovery tools are no longer available. Reply now with your final answer using only the evidence already collected. State what you verified, and list anything you did not get to check or could not complete. Do not start new investigation.";
+
 /// Maximum Unicode scalar chars retained per tool result before host context
 /// compaction trims the tail.
 const MAX_TOOL_RESULT_CHARS: usize = 32_000;
@@ -259,11 +265,12 @@ pub async fn run_turn(
     }
     let history = repair_tool_call_history(history);
     let initial_tools = request.tools;
-    let prepare_next_turn = build_prepare_next_turn(
+    let prepare_next_turn = Some(build_prepare_next_turn(
         &initial_tools,
         request.deferred_tools,
         request.activated_tools,
-    );
+        request.read_only_tools.clone(),
+    ));
     let context = AgentContext {
         system_prompt: request.system,
         messages: history,
@@ -389,6 +396,10 @@ pub async fn run_turn(
     let steering_sent = Arc::new(AtomicBool::new(false));
     let steering_pending_for_stop = Arc::clone(&steering_pending);
     let steering_sent_for_stop = Arc::clone(&steering_sent);
+    let final_pending = Arc::new(AtomicBool::new(false));
+    let final_sent = Arc::new(AtomicBool::new(false));
+    let final_pending_for_stop = Arc::clone(&final_pending);
+    let final_sent_for_stop = Arc::clone(&final_sent);
     let tripped_breaker: Arc<Mutex<Option<SameErrorTrip>>> =
         Arc::new(Mutex::new(None));
     let breaker_slot = Arc::clone(&tripped_breaker);
@@ -429,6 +440,14 @@ pub async fn run_turn(
                 && !steering_sent_for_stop.load(Ordering::SeqCst)
             {
                 steering_pending_for_stop.store(true, Ordering::SeqCst);
+            }
+            if (TOOL_TURN_FINAL_AT..MAX_TOOL_TURNS_PER_SUBMISSION)
+                .contains(&assistant_turns)
+                && last_needs_tool
+                && !awaiting_approval
+                && !final_sent_for_stop.load(Ordering::SeqCst)
+            {
+                final_pending_for_stop.store(true, Ordering::SeqCst);
             }
             let same_error_trip = (!awaiting_approval)
                 .then(|| {
@@ -487,17 +506,27 @@ pub async fn run_turn(
         Arc::new(move || {
             let pending = Arc::clone(&steering_pending);
             let sent = Arc::clone(&steering_sent);
+            let final_pending = Arc::clone(&final_pending);
+            let final_sent = Arc::clone(&final_sent);
             Box::pin(async move {
+                let mut messages = Vec::new();
                 if pending.swap(false, Ordering::SeqCst)
                     && !sent.swap(true, Ordering::SeqCst)
                 {
-                    vec![AgentMessage::User(UserMessage::new(
+                    messages.push(AgentMessage::User(UserMessage::new(
                         UserContent::Text(TOOL_TURN_STEERING_TEXT.into()),
                         now_ms(),
-                    ))]
-                } else {
-                    Vec::new()
+                    )));
                 }
+                if final_pending.swap(false, Ordering::SeqCst)
+                    && !final_sent.swap(true, Ordering::SeqCst)
+                {
+                    messages.push(AgentMessage::User(UserMessage::new(
+                        UserContent::Text(TOOL_TURN_FINAL_TEXT.into()),
+                        now_ms(),
+                    )));
+                }
+                messages
             })
         });
     let signal = request.signal.inner();
@@ -514,7 +543,7 @@ pub async fn run_turn(
         get_follow_up_messages: None,
         pending_message_count: None,
         before_tool_call,
-        after_tool_call: None,
+        after_tool_call: Some(unknown_tool_hint_hook()),
         tool_execution: rpi_agent::ToolExecutionMode::Sequential,
         thinking_level: rpi_ai::types::ThinkingLevel::Off,
         api_key: None,
@@ -596,7 +625,113 @@ pub async fn run_turn(
     })
 }
 
+/// Whether the turn that just finished leaves exactly the last permitted
+/// assistant turn still to run with a tool call pending.
+fn precedes_final_tool_turn(
+    message: &AssistantMessage,
+    new_messages: &[AgentMessage],
+) -> bool {
+    let assistant_turns = new_messages
+        .iter()
+        .filter(|msg| matches!(msg, AgentMessage::Assistant(_)))
+        .count();
+    message.stop_reason == StopReason::ToolUse
+        && (TOOL_TURN_FINAL_AT..MAX_TOOL_TURNS_PER_SUBMISSION)
+            .contains(&assistant_turns)
+}
+
+/// Compose deferred-tool activation with the final-turn strip of read-only
+/// (discovery) tools. Mutating tools stay available so an approval-gated write
+/// already in flight can still suspend for the user instead of being lost.
 fn build_prepare_next_turn(
+    initial_tools: &[Arc<dyn AgentTool>],
+    deferred_tools: Vec<Arc<dyn AgentTool>>,
+    activated: Option<ActivatedToolSet>,
+    read_only_tools: HashSet<String>,
+) -> rpi_agent::hooks::PrepareNextTurn {
+    let deferred =
+        build_deferred_tools_hook(initial_tools, deferred_tools, activated);
+    let read_only_tools = Arc::new(read_only_tools);
+    Arc::new(move |ctx| {
+        let final_turn = !read_only_tools.is_empty()
+            && precedes_final_tool_turn(ctx.message, ctx.new_messages);
+        let base_context = final_turn.then(|| ctx.context.clone());
+        let read_only_tools = Arc::clone(&read_only_tools);
+        let deferred_update = deferred.as_ref().map(|hook| hook(ctx));
+        Box::pin(async move {
+            let mut update = match deferred_update {
+                Some(pending) => pending.await,
+                None => None,
+            };
+            if let Some(base) = base_context {
+                let mut next = update
+                    .as_mut()
+                    .and_then(|u| u.context.take())
+                    .unwrap_or(base);
+                next.tools.retain(|tool| {
+                    !read_only_tools.contains(&tool.schema().name)
+                });
+                update.get_or_insert_with(Default::default).context =
+                    Some(next);
+            }
+            update
+        })
+    })
+}
+
+/// Rewrites the bare "Tool X not found" error so the model learns which tools
+/// actually exist instead of retrying the same invented name.
+fn unknown_tool_hint_hook() -> rpi_agent::hooks::AfterToolCall {
+    Arc::new(|ctx, _signal| {
+        let rewritten = ctx
+            .is_error
+            .then(|| unknown_tool_hint(&ctx))
+            .flatten()
+            .map(|text| rpi_agent::AfterToolCallResult {
+                content: Some(vec![rpi_agent::TextContentOrImage::text(text)]),
+                ..Default::default()
+            });
+        Box::pin(async move { rewritten })
+    })
+}
+
+fn unknown_tool_hint(
+    ctx: &rpi_agent::AfterToolCallContext<'_>,
+) -> Option<String> {
+    let requested = &ctx.tool_call.name;
+    let original = format!("Tool {requested} not found");
+    let is_not_found = ctx.result.content.iter().any(|block| {
+        matches!(block, rpi_agent::TextContentOrImage::Text(text)
+            if text.text == original)
+    });
+    if !is_not_found {
+        return None;
+    }
+    let names: Vec<String> = ctx
+        .context
+        .tools
+        .iter()
+        .map(|tool| tool.schema().name.clone())
+        .collect();
+    if names.is_empty() {
+        return Some(format!(
+            "Tool `{requested}` is not available: no tools can be called now. Reply with your final answer."
+        ));
+    }
+    let suggestion = names
+        .iter()
+        .find(|name| {
+            name.starts_with(requested.as_str())
+                || requested.starts_with(name.as_str())
+        })
+        .map_or_else(String::new, |name| format!(" Did you mean `{name}`?"));
+    Some(format!(
+        "Tool `{requested}` does not exist.{suggestion} Available tools: {}.",
+        names.join(", ")
+    ))
+}
+
+fn build_deferred_tools_hook(
     initial_tools: &[Arc<dyn AgentTool>],
     deferred_tools: Vec<Arc<dyn AgentTool>>,
     activated: Option<ActivatedToolSet>,
@@ -1423,7 +1558,9 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
             AgentMessage::User(user) => {
                 let text = user_text(&user.content);
                 // Steering is provider-facing control input, not a user turn.
-                if text == TOOL_TURN_STEERING_TEXT {
+                if text == TOOL_TURN_STEERING_TEXT
+                    || text == TOOL_TURN_FINAL_TEXT
+                {
                     continue;
                 }
                 out.push(Message {
