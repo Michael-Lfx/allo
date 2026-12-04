@@ -55,3 +55,36 @@
 ## 总判
 
 **本波达到可开 PR 进 main 的状态。** P0/P1 为零；五个发现全部是 P3（一条测试内 debug 残留、一处共享头注的自指表述、三个「票面声明的保证缺回归钉」类测试缺口、一处 409 与落行的顺序语义），都不阻塞合并，可随本 PR 顺手收掉或立小票跟进。轴 1 逐票核对未发现任何「定案说 A、代码做 B」的偏离；所有「缺省 off / off 臂逐字节」的机械保证都有真实全等断言（非 `contains`）背书；三份关键回放（ac6-2 评审清单、ac13 排期夹具、ac9 粘滞计数）全部是真实归档/真实服务路径。未验证项已在范围与方法中如实列明（未跑测试套件、红测试历史与真机目验依赖票面记录）。
+
+---
+
+## 补审：608d8c634 / 0a3bc334d（2026-12-04，评审 diff 之后落地的两个未审提交）
+
+**范围与方法**：本报告 diff 范围（`333f14367..29a20f3de`）之后落在 `feat/learn1202` 的两个代码提交——`608d8c634`（ac7 Q34 适用域声明条款开关 `NOMI_LEARNING_APPLICABILITY_CLAUSE`）与 `0a3bc334d`（ac14(2) 旧称别名措辞开关 `NOMI_LEARNING_ALIAS_WORDING`）——按主报告同款双轴补审：轴 1 对照票面定案（`tickets/ac7-complex-content-accuracy-and-edge-cases.md`「Q34 裁决」、`tickets/ac14-output-hygiene.md`「标签源已查」处置段）；轴 2 缺陷排查，重点为 off 臂全等钉的钉法（全等 vs `contains`）、写 env 测试的 `#[serial]` + save/restore 卫生、`ConceptTier::try_from_zh` 对 `teaches_tiers` 实存中文档位标签的正确性、`render_text_with_alias_wording` 的双生产装配点覆盖、on 臂模型可见面零「旧称」。与主报告不同：本节在专工作树实跑了相关定向测试与前端门（typecheck / check:i18n / 聚焦 render 测试）。
+
+### 发现表（补审）
+
+| ID | 严重度 | 票 | 位置 | 问题 |
+| --- | --- | --- | --- | --- |
+| CR-06 | P3 | ac14(2) | `crates/backend/nomifun-learning/src/lesson_draft.rs`（`concept_faces_alias_wording_off_arm_is_baseline_and_on_arm_drops_the_label`） | off 臂「逐字节基线」的机械保证只有别名行级 `contains` 钉，无整段全等断言——开关文档声明的保证面虽恰好只有别名行（该行已整行逐字 `contains`），但段级漂移（骨架行措辞、行序）在本钉上不可见，比 ac5-2 / ac13 的「off 臂全等」钉法降了一档。**已顺手收口**（同工作树 `test(learning)` 提交）：补 fixture 整段全等断言，钉法与 ac5-2 对齐。 |
+
+**无新增 P0 / P1 / P2。** 补审排查记录（供复核，不构成发现）：
+
+- **`try_from_zh` 正确性（ac7）**：`teaches_tiers` 全仓唯一生产构建点在 `service/lesson.rs:1374-1383`（`graph_node_topology` 内）——档位标签产自 `try_from_str → tier_zh`（恰为 知道/会用/能教）或 `unwrap_or("?")`；`try_from_zh` 是 `tier_zh` 的逐字逆映射，「?」/任意串落 `None` 宽容降级。`ConceptTier` derive `Ord` 且声明序 Know<Apply<Teach 与 `difficulty_value` 1/2/3 同序，`.max()` 取最深档合法。`teaches_difficulty`（filter_map→max→difficulty_value）与装配面 `injected_activity_difficulty`（lesson.rs:2232 同款 filter_map→max→difficulty_value，直读 DB tier 原文）同源同律（`try_from_zh ∘ tier_zh = id`），难度门槛 ≥ 3 判定与题面难度注入不会分叉。
+- **off 臂钉法（ac7）**：静态级三臂 `assert_eq!(lesson_generate_system(...), GENERATE_LESSON_AGENT_SYSTEM.as_str())`（缺省 off / on+低难度 / on+无图）与纯函数级四组合 `on == off + 恰一行`（verify_batch × basis_register 全矩阵，批量句与 R11 换臂不吞并追加）都是全等断言；落点钉 R20 行尾锚（块内唯一）+ 条款行字节紧随锚后 + 落在【活动契约】之前；条款文本无 `R`、无内部标记词有负断言（ac14(1) 口径）。合规。
+- **双生产装配点（ac14(2)）**：`render_text()` 全仓仅两处生产调用——ai-agent `lesson_user_text`（lesson_content_loop.rs:1904）与单节重写 `service::lesson.rs:1870`——都经进程读数包装取臂，开关对两点同生效，无旁路渲染点（「旧称：」格式化仅存在于 `lesson_draft.rs` 一处）。
+- **on 臂零「旧称」（ac14(2)）**：负断言打在整个模型可见 `lesson_user_text` 输出上（非仅概念面段）；lesson_draft 纯函数臂对 faces 段断言；「旧称」子串全仓生产源仅别名行一处。
+- **env 卫生**：两提交全部写 env 测试（switches.rs 4 个 + ai-agent 取臂 / ac12 独立性 / 别名 on 臂 3 个）带 `#[serial]` + `switch_env_guard`；ac14(2) 起 `render_text` 读进程 env，两个既有读面测试（lesson_draft:3561、lesson_content_loop:3140）已补 `#[serial]`；无未串行化的测试断言别名行内容——并行竞态面为零。
+- **与定案的措辞偏差（不构成发现）**：ac14(2) 票面处置写「别名渲染为『现用名 X，别处也叫 a / b』」，实现为「现用名 X（别处也叫 a / b）」——逗号改括注形态，裁决的语义要素（「旧称」标签退场、明令不抄清单、首现可括注「亦称」一次、开关缺省 off 随 Q34 同批探针）齐备，视为方向级定案的合规落地。另：`ac14-output-hygiene.md` 的施工收口段仍记「(2) 施工中」，本提交即该施工，票面收口记录待补（docs 面，不计发现）。
+- **ac7 的 A/B 待跑**如实记录在开关文档与票面（缺省 off 待「前提省略 69% 下降、其余维度不恶化、轮数不升」四维读数达标才翻缺省），与主报告方法限制口径一致。
+
+### 逐票合规结论（补审）
+
+- **ac7 Q34 适用域声明条款（`608d8c634`）——合规。**
+  开关 `NOMI_LEARNING_APPLICABILITY_CLAUSE` 缺省 off（纯函数取值面 + env 读数双测试，取值语义与 LESSON_HISTORY_COMPACT 同款缺省关）；装配 = 写作成色块末尾（R20 行后）恰一行，条款不带 R 系编号与内部标记词（ac14(1) 卫生口径有断言）；难度门槛 ≥ 3 铸值单源 `GraphLessonContext::teaches_difficulty`，与题面难度注入同源同律；低难度 / 档位不可识别（「?」）/ 空 teaches / 无图全不过门槛（负对照齐）；四组合臂（verify_batch × basis_register × applicability）差分互不吞并且组合 static 与纯函数臂全等；修复面不换臂（与 ac6-1 同款设计）；ac12 自旋提示开关与系统提示词零交集有独立性专测；Q34 裁决 (a) 层「提示词可防」的处置如实落地，(b)(c) 层归 ac8 未越界施工。
+- **ac14(2) 旧称别名措辞（`0a3bc334d`）——合规（CR-06 已顺手收口）。**
+  开关 `NOMI_LEARNING_ALIAS_WORDING` 缺省 off（纯函数面 + env 读数双测试）；on 臂「旧称：」标签整段退场——别名行改「现用名 X（别处也叫 a / b）」+ 指令改「正文只用现用名……首次出现时可以括注『亦称 X』一次，不要把别名清单抄进正文」，模型可见全段零「旧称」有全上下文负断言；off 臂别名行逐字基线（CR-06 补段级全等后与 ac5-2 同钉法）；无别名概念面两臂全等（开关只碰别名行）；双生产装配点同臂；既有 p02 D 方向化钉测试改串行不丢断言。缺省翻转留待与 Q34 条款同批探针（真机 A/B），与票面定案一致。
+
+### 补审总判
+
+**两个未审提交均达票面定案，无阻塞项。** 新发现 1 条（CR-06，P3，测试钉法降档），已随补审顺手收口；缺省值翻转纪律（两开关均缺省 off、A/B 达标才翻）与主报告对「缺省 off / off 臂逐字节」的机械保证要求全部满足；写 env 测试卫生全部合规。
