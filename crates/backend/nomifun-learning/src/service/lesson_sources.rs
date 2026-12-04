@@ -13,7 +13,9 @@
 //!   10 分钟冷却，冷却期内不再发搜索；
 //! - **严格相关性门**：命中的标题或摘要出现本课时概念名/别名才算相关，
 //!   没有贴切命中就不塞资料（提示词与今天逐字节一致）；
-//! - **百科不靠搜索引擎带出来**：按概念英文名直查维基 API；
+//! - **百科不靠搜索引擎带出来**：按概念英文名直查维基 API；检索词过概念
+//!   名健全性门、搜索结果过相关性门（Q48 同尺，真机《Windows 10》案——
+//!   松散搜索的首位 ≠ 相关，无贴切命中不注入）；
 //! - **不新建数据库表**：缓存住数据目录下的文件（本票不动迁移）。
 
 use std::path::{Path, PathBuf};
@@ -294,14 +296,76 @@ pub fn classify_hit_tier(url: &str) -> SourceTier {
 }
 
 /// 相关性门（纯函数，票面 Q48）：命中的标题或摘要出现本课时概念名/别名
-/// （大小写不敏感的子串命中）才算相关。
+/// 才算相关。两侧先做分隔符归一化（[`normalize_for_match`]：小写 + `-_.`
+/// 折空格 + 空白折叠）再判包含——`write-skew` 与「write skew」同判；CJK
+/// 词归一化后不变，子串语义照旧。
 pub fn hit_is_relevant(hit: &SearchHit, gate_terms: &[String]) -> bool {
-    let title = hit.title.to_lowercase();
-    let snippet = hit.snippet.to_lowercase();
+    let title = normalize_for_match(&hit.title);
+    let snippet = normalize_for_match(&hit.snippet);
     gate_terms.iter().any(|term| {
-        let term = term.trim().to_lowercase();
+        let term = normalize_for_match(term);
         !term.is_empty() && (title.contains(&term) || snippet.contains(&term))
     })
+}
+
+/// 维基检索词健全性门（ac16 加固，真机读数：`first-updater-wins` 一类的
+/// 松散词会让维基松散搜索带回完全无关的正身条目）：像概念名的词才进直查
+/// ——按分隔符（连字符/空格）切分后 ≥ 2 个词元、每词元 ≥ 2 字符、全词只
+/// 含字母/数字/连字符/空格。不过门跳过直查（留痕 reason =
+/// `term_not_concept_like`）。
+fn wikipedia_term_is_concept_like(term: &str) -> bool {
+    if !term
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ' ')
+    {
+        return false;
+    }
+    let tokens: Vec<&str> = term
+        .split(['-', ' '])
+        .filter(|token| !token.is_empty())
+        .collect();
+    tokens.len() >= 2 && tokens.iter().all(|token| token.chars().count() >= 2)
+}
+
+/// 剥 HTML 标签（维基 `list=search` 的 snippet 带 `<span class=
+/// "searchmatch">` 高亮标记——词元可能被标签切开，门前先剥）。
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for c in raw.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 百科相关性门（纯函数，票面 Q48 同一把尺适用于百科直查——真机读数
+/// 《Windows 10》案：松散搜索的首位不等于相关）：标题或摘要（剥标签后）
+/// 含检索词（分隔符归一化包含）才算相关。标题命中优先、摘要命中其后，
+/// 各自取排名最前的第一个；返回 (命中, 命中面) 供留痕（`matched_via`）。
+fn pick_relevant_wikipedia_entry<'a>(
+    hits: &'a [EncyclopediaSearchHit],
+    term: &str,
+) -> Option<(&'a EncyclopediaSearchHit, &'static str)> {
+    let term = normalize_for_match(term);
+    if term.is_empty() {
+        return None;
+    }
+    for hit in hits {
+        if normalize_for_match(&hit.title).contains(&term) {
+            return Some((hit, "title"));
+        }
+    }
+    for hit in hits {
+        if normalize_for_match(&strip_html_tags(&hit.snippet)).contains(&term) {
+            return Some((hit, "snippet"));
+        }
+    }
+    None
 }
 
 // ── 文件缓存 ────────────────────────────────────────────────────────────
@@ -480,12 +544,21 @@ fn enforce_reference_budget(fragments: Vec<LessonExcerpt>) -> Vec<LessonExcerpt>
 
 // ── 外部能力缝（测试注入 mock，生产注入真实实现）────────────────────────
 
+/// 一条维基搜索结果（`list=search` 的 title + snippet 原文；snippet 可能
+/// 带 `<span class="searchmatch">` 高亮标记——相关性门前先剥标签）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EncyclopediaSearchHit {
+    pub title: String,
+    pub snippet: String,
+}
+
 /// 百科直查缝（[`WikipediaLookup`] 的生产实现；测试注入罐头）。`Err` 的
 /// 消息只进留痕，不做控制流——fail-open。
 #[async_trait::async_trait]
 pub trait EncyclopediaLookup: Send + Sync {
-    /// `action=query&list=search&srsearch=<term>&srlimit=3` 的首位条目标题。
-    async fn search_top_title(&self, term: &str) -> Result<Option<String>, String>;
+    /// `action=query&list=search&srsearch=<term>&srlimit=3` 的全部命中
+    /// （按排名序；相关性门在检索步侧统一判，缝只如实带回）。
+    async fn search(&self, term: &str) -> Result<Vec<EncyclopediaSearchHit>, String>;
     /// `action=query&prop=extracts&explaintext=1&titles=<title>` 的纯文本。
     async fn extract(&self, title: &str) -> Result<String, String>;
 }
@@ -509,7 +582,7 @@ impl WikipediaLookup {
 
 #[async_trait::async_trait]
 impl EncyclopediaLookup for WikipediaLookup {
-    async fn search_top_title(&self, term: &str) -> Result<Option<String>, String> {
+    async fn search(&self, term: &str) -> Result<Vec<EncyclopediaSearchHit>, String> {
         let url = Url::parse_with_params(
             WIKIPEDIA_API,
             &[
@@ -534,13 +607,24 @@ impl EncyclopediaLookup for WikipediaLookup {
             .json()
             .await
             .map_err(|error| format!("wikipedia search body: {error}"))?;
-        Ok(body
+        let hits = body
             .get("query")
             .and_then(|query| query.get("search"))
-            .and_then(|search| search.get(0))
-            .and_then(|hit| hit.get("title"))
-            .and_then(|title| title.as_str())
-            .map(str::to_owned))
+            .and_then(|search| search.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(hits
+            .iter()
+            .filter_map(|hit| {
+                let title = hit.get("title")?.as_str()?.to_owned();
+                let snippet = hit
+                    .get("snippet")
+                    .and_then(|snippet| snippet.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                Some(EncyclopediaSearchHit { title, snippet })
+            })
+            .collect())
     }
 
     async fn extract(&self, title: &str) -> Result<String, String> {
@@ -1081,7 +1165,9 @@ pub async fn retrieve_lesson_reference_sources(
         ));
     }
 
-    // 百科直查（票面 Q54：不经搜索引擎，按概念英文名查；非拉丁概念跳过）。
+    // 百科直查（票面 Q54：不经搜索引擎，按概念英文名查；非拉丁概念跳过。
+    // 加固面：检索词过概念名健全性门；搜索结果过相关性门（Q48 同尺，
+    // 真机《Windows 10》案——首位 ≠ 相关，无贴切命中不注入）。
     let mut wiki_log: Vec<serde_json::Value> = Vec::new();
     if let Some(wiki) = deps.wiki {
         for term in &terms.wiki_terms {
@@ -1090,38 +1176,54 @@ pub async fn retrieve_lesson_reference_sources(
                 degraded.push("budget_exceeded");
                 break;
             }
-            let search_key = format!("wiki-search:{}", normalize_cache_key(term));
-            let top_title = match cache_get(data_dir, "wiki", &search_key) {
-                Some(payload) => payload.as_str().map(str::to_owned),
-                None => match wiki.search_top_title(term).await {
-                    Ok(top) => {
-                        cache_put(
-                            data_dir,
-                            "wiki",
-                            &search_key,
-                            serde_json::to_value(&top).unwrap_or(serde_json::Value::Null),
-                        );
-                        top
-                    }
-                    Err(error) => {
-                        wiki_log.push(serde_json::json!({
-                            "term": term,
-                            "found": false,
-                            "kept": false,
-                            "error": error,
-                        }));
-                        continue;
-                    }
-                },
-            };
-            let Some(title) = top_title else {
+            // 检索词健全性门：不像概念名的词（单词元 / 词元过短 / 含字母
+            // 数字连字符空格之外的字符）不进直查。
+            if !wikipedia_term_is_concept_like(term) {
                 wiki_log.push(serde_json::json!({
                     "term": term,
                     "found": false,
                     "kept": false,
+                    "reason": "term_not_concept_like",
+                }));
+                continue;
+            }
+            let search_key = format!("wiki-search:{}", normalize_cache_key(term));
+            let search_hits: Vec<EncyclopediaSearchHit> =
+                match cache_get(data_dir, "wiki", &search_key) {
+                    // 缓存损坏 fail-open 为空命中（不回网）——门判无关。
+                    Some(payload) => serde_json::from_value(payload).unwrap_or_default(),
+                    None => match wiki.search(term).await {
+                        Ok(hits) => {
+                            cache_put(
+                                data_dir,
+                                "wiki",
+                                &search_key,
+                                serde_json::to_value(&hits).unwrap_or(serde_json::Value::Null),
+                            );
+                            hits
+                        }
+                        Err(error) => {
+                            wiki_log.push(serde_json::json!({
+                                "term": term,
+                                "found": false,
+                                "kept": false,
+                                "error": error,
+                            }));
+                            continue;
+                        }
+                    },
+                };
+            let Some((entry, matched_via)) = pick_relevant_wikipedia_entry(&search_hits, term)
+            else {
+                wiki_log.push(serde_json::json!({
+                    "term": term,
+                    "found": false,
+                    "kept": false,
+                    "reason": "no_relevant_entry",
                 }));
                 continue;
             };
+            let title = entry.title.clone();
             let extract_key = format!("wiki-extract:{}", normalize_cache_key(&title));
             let extract = match cache_get(data_dir, "wiki", &extract_key) {
                 Some(payload) => payload.as_str().map(str::to_owned),
@@ -1168,6 +1270,7 @@ pub async fn retrieve_lesson_reference_sources(
                 "term": term,
                 "found": true,
                 "title": title,
+                "matched_via": matched_via,
                 "bytes": bytes,
                 "kept": true,
             }));
@@ -1323,6 +1426,175 @@ mod tests {
             &hit("完全无关的博客", "没有出现任何概念词"),
             &terms
         ));
+    }
+
+    /// 相关性门的分隔符归一化（ac16 加固）：检索词与命中两侧把 `-`/`_`/
+    /// 空白折成等价——`write-skew` 命中「write skew」正文、带下划线形态
+    /// 同判；CJK 词归一化后不变，子串语义照旧；完全无关照旧拒绝。
+    #[test]
+    fn relevance_gate_accepts_separator_variants_and_still_rejects_unrelated() {
+        let hit = |title: &str, snippet: &str| SearchHit {
+            title: title.to_owned(),
+            url: "https://example.com/x".to_owned(),
+            snippet: snippet.to_owned(),
+            published_at: None,
+            rank: 1,
+        };
+        let hyphen = vec!["write-skew".to_owned()];
+        assert!(hit_is_relevant(
+            &hit("隔离级别漫谈", "write skew occurs under snapshot isolation"),
+            &hyphen
+        ));
+        assert!(hit_is_relevant(
+            &hit("Write-Skew Explained", ""),
+            &hyphen
+        ));
+        let underscore = vec!["write_skew".to_owned()];
+        assert!(hit_is_relevant(
+            &hit("", "the write skew anomaly"),
+            &underscore
+        ));
+        let cjk = vec!["首更新者获胜".to_owned()];
+        assert!(hit_is_relevant(&hit("首更新者获胜规则图解", ""), &cjk));
+        assert!(!hit_is_relevant(
+            &hit("writeskew 拼成一个词不算", "无关摘要"),
+            &hyphen
+        ));
+    }
+
+    /// 维基检索词健全性门（ac16 加固）：≥2 个词元、每词元 ≥2 字符、只含
+    /// 字母/数字/连字符/空格——不过门的词不进直查。
+    #[test]
+    fn wikipedia_term_sanity_gate() {
+        for good in ["first-updater-wins", "write skew", "lost update", "multiversion concurrency control"] {
+            assert!(wikipedia_term_is_concept_like(good), "{good:?} 应过门");
+        }
+        for bad in [
+            "mvcc",          // 单词元
+            "a-b-c",         // 词元过短
+            "C++ concepts",  // 字母数字连字符空格之外的字符
+            "first updater wins!", // 同上
+            "首更新者获胜",  // 非拉丁（派生层不会给，健全性层兜底）
+            "",              // 空词
+        ] {
+            assert!(!wikipedia_term_is_concept_like(bad), "{bad:?} 应被拦");
+        }
+    }
+
+    /// 百科相关性门（ac16 加固，真机《Windows 10》案的门的单元）：标题命中
+    /// 优先；标题全不中时摘要命中兜底（snippet 的高亮标记剥掉后再判，
+    /// 词元被标签切开也算）；全不中 = None（不注入）。
+    #[test]
+    fn wikipedia_relevance_gate_prefers_title_then_snippet() {
+        let hit = |title: &str, snippet: &str| EncyclopediaSearchHit {
+            title: title.to_owned(),
+            snippet: snippet.to_owned(),
+        };
+        let term = "first-updater-wins";
+        // (b) 连字符检索词 ↔ 空格形态标题：命中面 = title。
+        let title_match = [hit("First updater wins", "a concurrency control rule")];
+        let (entry, via) =
+            pick_relevant_wikipedia_entry(&title_match, term).expect("空格形态标题应命中");
+        assert_eq!(via, "title");
+        assert_eq!(entry.title, "First updater wins");
+        // (c) 标题全不中、摘要命中（高亮标记 + 分隔符变体）→ 命中面 = snippet。
+        let snippet_match = [
+            hit("Windows 10", "a major release of Windows NT"),
+            hit(
+                "Concurrency control",
+                "first<span class=\"searchmatch\"> updater wins</span> is one such rule",
+            ),
+        ];
+        let (entry, via) =
+            pick_relevant_wikipedia_entry(&snippet_match, term).expect("摘要命中应兜底");
+        assert_eq!(via, "snippet");
+        assert_eq!(entry.title, "Concurrency control");
+        // 无贴切命中 → None（真机《Windows 10》案的拒绝面）。
+        let unrelated = [
+            hit("Windows 10", "a major release of the Windows NT operating system"),
+            hit("Update (SQL)", "an SQL statement that changes records"),
+        ];
+        assert!(pick_relevant_wikipedia_entry(&unrelated, term).is_none());
+        // 空检索词不判（防退化包含一切）。
+        let anything = [hit("anything", "")];
+        assert!(pick_relevant_wikipedia_entry(&anything, "  ").is_none());
+    }
+
+    /// 百科门端到端（ac16 加固 (a)+(2) 完整臂）：真搜索 + 两个概念——
+    /// `first-updater-wins` 过健全性门但搜索结果全无关（真机《Windows 10》
+    /// 案）→ 留痕 `no_relevant_entry`；`a-b` 过不了健全性门 → 直查零触达、
+    /// 留痕 `term_not_concept_like`。零百科片段、条目正文零触达，官方页
+    /// 片段照常在位（拒绝面只作用于百科臂）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn wiki_gate_and_term_sanity_skip_in_full_arm() {
+        reset_pacing_for_tests();
+        let search = CountingSearch(std::sync::atomic::AtomicUsize::new(0));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = Instant::now();
+        static TIERS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        static ALIASES: std::sync::OnceLock<Vec<(String, Vec<String>)>> = std::sync::OnceLock::new();
+        let tiers = TIERS.get_or_init(|| {
+            vec![
+                ("首更新者获胜".to_owned(), "进阶".to_owned()),
+                ("并发异常".to_owned(), "进阶".to_owned()),
+            ]
+        });
+        let aliases = ALIASES.get_or_init(|| {
+            vec![
+                (
+                    "首更新者获胜".to_owned(),
+                    vec!["first-updater-wins".to_owned()],
+                ),
+                ("并发异常".to_owned(), vec!["a-b".to_owned()]),
+            ]
+        });
+        let input = LessonSourceInput {
+            lesson_id: "lesson-wiki-gate",
+            course_id: "course-1",
+            course_title: "并发控制",
+            course_goal: "理解事务隔离",
+            lesson_title: "首更新者获胜",
+            teaches_tiers: tiers,
+            aliases,
+        };
+        let deps = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&IrrelevantWiki),
+            pages: &CannedPages,
+            data_dir: Some(dir.path()),
+            clock: clock_at(now, Duration::ZERO),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        // 官方页片段照常在位（门的拒绝面只作用于百科臂）。
+        assert!(
+            fragments
+                .iter()
+                .any(|fragment| fragment.source_tier == Some(SourceTier::Official))
+        );
+        assert!(
+            fragments
+                .iter()
+                .all(|fragment| fragment.source_tier != Some(SourceTier::Encyclopedia)),
+            "无关百科结果不得注入：{:?}",
+            fragments.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        // wiki 留痕两行：词序 = 派生序；理由逐词对号；正文零触达（取正文
+        // 即 panic——IrrelevantWiki::extract）。
+        let rows = journal_rows(dir.path());
+        let wiki = rows[0]["wiki"].as_array().expect("wiki array");
+        assert_eq!(
+            rows[0]["wiki_terms"],
+            serde_json::json!(["first-updater-wins", "a-b"])
+        );
+        assert_eq!(wiki.len(), 2);
+        assert_eq!(wiki[0]["term"], "first-updater-wins");
+        assert_eq!(wiki[0]["found"], serde_json::json!(false));
+        assert_eq!(wiki[0]["kept"], serde_json::json!(false));
+        assert_eq!(wiki[0]["reason"], "no_relevant_entry");
+        assert_eq!(wiki[1]["term"], "a-b");
+        assert_eq!(wiki[1]["reason"], "term_not_concept_like");
+        reset_pacing_for_tests();
     }
 
     /// 归一化命中：连字符别名与空格形态同判（`first-updater-wins` ↔
@@ -1636,18 +1908,52 @@ mod tests {
         }
     }
 
-    /// 罐头百科（离线）：search → 正身条目，extract → 纯文本。
+    /// 罐头百科（离线）：search → 正身条目（标题即空格形态——分隔符归一化
+    /// 门的回归面），extract → 纯文本。
     struct CannedWiki;
     #[async_trait::async_trait]
     impl EncyclopediaLookup for CannedWiki {
-        async fn search_top_title(&self, term: &str) -> Result<Option<String>, String> {
-            Ok((term == "first-updater-wins").then(|| "First-updater-wins".to_owned()))
+        async fn search(&self, term: &str) -> Result<Vec<EncyclopediaSearchHit>, String> {
+            Ok((term == "first-updater-wins")
+                .then(|| {
+                    vec![EncyclopediaSearchHit {
+                        title: "First updater wins".into(),
+                        snippet: "a concurrency control rule".into(),
+                    }]
+                })
+                .unwrap_or_default())
         }
         async fn extract(&self, _title: &str) -> Result<String, String> {
             Ok("First-updater-wins is a concurrency control rule: the first \
                 transaction to update a given data item wins; later conflicting \
                 updates are rejected."
                 .to_owned())
+        }
+    }
+
+    /// 罐头百科（离线，无关结果面）：搜索结果全部不含检索词——真机
+    /// 《Windows 10》案的复现面（门必须拒注入）。
+    struct IrrelevantWiki;
+    #[async_trait::async_trait]
+    impl EncyclopediaLookup for IrrelevantWiki {
+        async fn search(&self, _term: &str) -> Result<Vec<EncyclopediaSearchHit>, String> {
+            Ok(vec![
+                EncyclopediaSearchHit {
+                    title: "Windows 10".into(),
+                    snippet: "a major release of the Windows NT operating system".into(),
+                },
+                EncyclopediaSearchHit {
+                    title: "Update (SQL)".into(),
+                    snippet: "an SQL statement that changes records".into(),
+                },
+                EncyclopediaSearchHit {
+                    title: "Updater".into(),
+                    snippet: "a software tool that applies updates".into(),
+                },
+            ])
+        }
+        async fn extract(&self, _title: &str) -> Result<String, String> {
+            panic!("无贴切命中时不得取条目正文");
         }
     }
 
@@ -1827,10 +2133,11 @@ mod tests {
                 .any(|page| page["reason"] == "pdf_not_extractable")
         );
         assert!(pages.iter().any(|page| page["status"] == "http_4xx"));
-        // 百科读数。
+        // 百科读数（连字符词 ↔ 空格标题 = title 命中面——归一化门的回归面）。
         let wiki = first_row["wiki"].as_array().expect("wiki array");
         assert_eq!(wiki[0]["found"], serde_json::json!(true));
         assert_eq!(wiki[0]["kept"], serde_json::json!(true));
+        assert_eq!(wiki[0]["matched_via"], "title");
         // 片段全文在留痕里（复审归属面）。
         let logged = first_row["fragments"].as_array().expect("fragments array");
         assert_eq!(logged.len(), fragments.len());
