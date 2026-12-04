@@ -1,11 +1,15 @@
 # Map: 进阶复杂课程实测发现与待验证问题（ac1–ac8）
 
 <!-- wayfinder:map -->
-<!-- 状态：**施工与真机验证全部完成，等用户两件事——翻缺省逐张裁决、并回 main（一次 PR）**（2026-12-04 午后）。
+<!-- 状态：**2026-12-04 晚用户新方向——复杂内容的核心是接资料、尤其是联网搜索：两轮 grill
+     （Q47–Q57）定案，新研究票 ac16「图课课时接联网参考来源（参考锚定）」探针在施工
+     （[ADR-0021](../../adr/0021-graph-lesson-reference-sources-web-search-reference-anchoring.md)）；
+     ac7 样本集 2 改线关票、ac8 改依赖 ac16。其余施工与真机验证已完成，等用户两件事——
+     翻缺省逐张裁决、并回 main（一次 PR）。**
      A 组 ac1 / ac2 / ac3 / ac9 / ac13 / ac12 / ac14 关闭；ac4 / ac5 / ac6 研究票拆出的施工票里
      ac10 / ac5-1 关闭，ac5-2 / ac6-1 / ac6-2 施工并回且两轮真机 A/B 达标（缺省未翻，建议表见
      「下一步入口」）；ac7 两批样本 + 第二遍模型复核 + Q34 两域配对复审完成（适用域条款缺省
-     保持 off）；ac11 / ac15 留下一波。整体 code-review 0 P0/P1/P2；广谱闸在代码尖端全绿。
+     保持 off）后关票；ac11 / ac15 留下一波。整体 code-review 0 P0/P1/P2；广谱闸在代码尖端全绿。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
      （测试课程：`01a23988-5fd5-7dc0-a306-f544e4d4f464`《空气动力学-跨声速
      激波-边界层干扰（SWBLI）机理分析与流动控制》，模型 `AIPC-deepseek-v4.1-flash`，
@@ -65,8 +69,9 @@
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 两批 + 第二遍模型复核完成；Q34 适用域条款两域配对读数相反——**缺省保持 off**，后续候选在票面；样本集 2 后置） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
-| `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac7` | open | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
+| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | closed（样本集 1 两批 + 第二遍模型复核 + Q34 两域配对完成，适用域条款缺省保持 off；2026-12-04 晚样本集 2 改线 `ac16` 后关票） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
+| `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac16` | open（2026-12-04 晚改依赖 `ac16`；层 2 锚定对象改指 `ac16` 的资料通道） | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
+| `ac16` | 图课课时接联网参考来源（参考锚定）——探针（2026-12-04 晚新方向，Q47–Q57） | research | — | open（探针施工中：开关缺省 off → 冻结二进制 → off / on 两臂 → 模型复审） | [tickets/ac16-graph-lesson-web-source-grounding.md](tickets/ac16-graph-lesson-web-source-grounding.md) |
 
 ---
 
@@ -86,6 +91,9 @@
 
 第三批（依赖 ac7 样本沉淀）：
   ac8（复杂出题内行盲审 + 外部验证器 / 找茬纠错题型 / 学习者质疑闭环）
+
+第四批（2026-12-04 晚新方向）：
+  ac16（图课课时联网参考来源 + 参考锚定探针；ac7 样本集 2 改线至此，ac8 改依赖它）
 ```
 
 ## 四、Decisions so far
@@ -143,6 +151,11 @@
   - Q34 门槛勘误后重建 r5：MVCC 配对（前提省略 69% → 42%、边缘自洽 43% → 82%、跳步微升、新出失真域声明 3 处）与编程语言课配对（60% → 53%、97% → 79%、失真域声明 4 处）读数相反——**适用域条款缺省保持 off**（[`ac7`](tickets/ac7-complex-content-accuracy-and-edge-cases.md) 票留后续候选）；别名措辞与内部标记门两联一致有效，[`ac14`](tickets/ac14-output-hygiene.md) 关票，(3)(4) 写入 `ac8`。
   - 内部标记门假阳性检查：四个公式密集课时零误报。
   - 广谱闸在代码尖端全绿；P3 评审修复并回。**九个开关的缺省一个未翻**（票面：建议单列、翻前逐张报用户）。
+- **2026-12-04 晚新方向两轮 grill 定案（Q47–Q57，用户「按推荐」；详见 [`ac16`](tickets/ac16-graph-lesson-web-source-grounding.md) 票面与 [ADR-0021](../../adr/0021-graph-lesson-reference-sources-web-search-reference-anchoring.md)）**：
+  - **方向**：用户裁决「复杂内容的核心应该是更好地支持使用资料，尤其是使用网络搜索」。对码盘点：出问题的课全是图课课时，代码写死零资料（`service/lesson.rs:1218`）、建课校验明拒绑库（`models.rs:219`）、写作循环十个工具无一能查资料；Q34 没修好的恰是查得到的事实（引擎差异 / 版本语义 / 语言语义）。
+  - **第一轮（Q47–Q51）**：先接联网搜索、自带资料后置（图课不绑库的校验不动）；全部图课课时都检索 + 严格相关性门（无贴切命中即与今天逐字节一致）；动笔前预检索、不给模型搜索工具；**参考锚定**（资料覆盖处以资料为准，窄声明须有资料支撑、没资料不写死，其余照常）；来源可见性分两步（探针只留痕，通过后做「本节参考」与零命中的节级标记）。
+  - **第二轮（Q52–Q57）**：搜索纪律（每课一次、查询词机械拼、本地缓存、挑战页算不可用并冷却、30 s / 40 KB 封顶、不耗模型额度）；取全文按查询词截段；来源严格三级、第一版只注入官方文档与百科（百科直查）；资料缺席三级处理；五条达标线（已知查证类错误改对 ≥ 一半且可归属、不新增硬错、对冲每课平均 ≤ 5 处、轮数耗时 ≤ 1.2 倍、浅课时逐字节不变）；票面改线（新票 `ac16`、`ac7` 样本集 2 取消并关票、`ac8` 改依赖 `ac16`、雾区悬案按第三条路结案、词表三词条、ADR-0021）。
+  - **搜索实测（决定第二轮推荐的事实）**：DuckDuckGo 顺序连发即触人机验证（间隔 5–7 s 被封、20 s 连发 4 次安全、解封约 5–8 分钟），且 `DuckDuckGoSearchProvider` 把 HTTP 202 当成功解析成零结果；结果以博客为主并带与课时同款的过度概括；维基 API 可直查；postgresql.org 全文可取，dev.mysql.com 403、docs.oracle.com 超时、mariadb.com 可取；PDF 本地不抽。脚本与存档 `%LOCALAPPDATA%/Temp/ac-live-probe/ac16-search-probe/`。
 
 ### 下一步入口（新会话接手用）
 
@@ -180,8 +193,12 @@
   十轮不调用收尾，打满 20 轮预算后靠三轮收尾段发布（两轮真机同一课复现两次）；② 课时语域
   开关不翻已存节点正文（语域在生长时定）；③ 适用域条款的「声明域抽查」闸与「声明须带例子」
   形态（`ac7` 票）；④ 约束类核算 / 图文一致（已写入 `ac8`）。
-- **下一波**：`ac11`（排除词漏提取，需独立前后对照）、`ac8`（复杂出题线，依赖 `ac7` 的
-  样本集 2 与内行复核）、`ac15`（计划视觉降级，归 `ac8` 线探针）。
+- **当前在做（2026-12-04 晚）**：[`ac16`](tickets/ac16-graph-lesson-web-source-grounding.md) 探针——
+  子代理实现（开关 `NOMI_LEARNING_LESSON_WEB_SOURCES` 缺省 off）→ 并回 → 冻结 r6 →
+  off / on 两臂（Q34 同十节 + 两个浅课时，严格串行）→ 模型复审（五条达标线 + 逐课归属表）→
+  Resolution。真机注意：一课只搜一次、搜索结果进快照目录缓存以便回放；被封即冷却 ≥ 10 分钟。
+- **下一波**：`ac11`（排除词漏提取，需独立前后对照）、`ac8`（复杂出题线，改依赖 `ac16` 探针
+  结论）、`ac15`（计划视觉降级，归 `ac8` 线探针）。
 - **接手须知**：
   - 实机复现用隔离快照，勿动活库 `Nomi-dev`：`VACUUM INTO` 出 DB + 复制 `encryption_key` / `config.yaml` / `storage-generation` + 改写三份工作根绑定（`.nomifun-work-root-binding.json` / `.nomifun-work-root-owner.json` / `dataset-v3.json`），启动须带 `--data-dir` 与 `--work-dir` 同指向快照目录。
   - 真机二进制用 `NOMI_CHANNEL=dev cargo build --release -p nomifun-app --bin nomicore`（渠道是编译期的；debug 二进制有栈溢水线）。课时生成没有 smoke 子命令，走 `POST /api/learning/lessons/{id}/generate?wait=true`（对 `content_generated` 幂等，先复位标志）。
@@ -192,12 +209,14 @@
 
 ## 五、Not yet specified（雾区）
 
-- 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？探针已证明基础声明能抬地板（路线 2 胜出），路线 1（结构块级声明）与路线 3（产品分流）本波不做。
+- 进阶/熟手用户的产品边界定位：学习图是否要原生支持「专家直入免证区」，还是把带一手论文/教材的深水专题明确引导至 `traditional` v2 知识库模式？探针已证明基础声明能抬地板（路线 2 胜出），路线 1（结构块级声明）与路线 3（产品分流）本波不做。**2026-12-04 晚部分结案（Q47 / Q57）**：深水专题走第三条路——图课自己联网找参考来源（[`ac16`](tickets/ac16-graph-lesson-web-source-grounding.md)，[ADR-0021](../../adr/0021-graph-lesson-reference-sources-web-search-reference-anchoring.md)）；「专家直入免证区」与产品分流仍不做。
+- 联网参考来源的开放问题（`ac16` 探针读数后议）：学习者自带资料要不要进图课；社区权威来源（cppreference / MDN / Stack Overflow）注不注入；论文 PDF 抽取；带密钥搜索服务；来源的界面呈现与零命中节级标记。
+- DuckDuckGo 反爬是运行约束：起名门的并行扇出在本波日志里成功过（一批 10 次），但图课课时「每课一次搜索」上线后搜索量上升，是否换提供方等 `ac16` 读数。
 - `expert` 档在有基础声明时塌缩到 1 块是否可接受——等 `ac6-1` / `ac5-2` 的结构臂 A/B 数据。
 - 「一键标为已会」建议入口（`ac5` Q27 不做）。
 - 存量课在界面上补录基础声明的入口（`ac10` 只做接口补传，不做补录界面）。
 - 《边界层》课时为迁就「不教厚度的定量定义」自造「u 恰好回升到外部值 6.0」判据——闸门过宽与教学失真的因果链，作为 `ac7` 的输入。
-- `ac7` 样本集 2（KB 权威资料锚定对照）与「成立前提与失效边界」写作条款（Q34）——等样本集 1 结果。
+- `ac7` 样本集 2（KB 权威资料锚定对照）与「成立前提与失效边界」写作条款（Q34）——等样本集 1 结果。**2026-12-04 晚**：Q34 已探针（缺省不翻）；样本集 2 取消，「纯生成 vs 资料锚定」对照改由 `ac16` 的 off / on 两臂承担。
 - **Q34 条款门槛的尺子**：节点行 `difficulty` 是教练生长批的深度水位执法面（首批缺省 2，带批次先后成分），不是纯主题深度——首批深水节点多落在 2 档、够不到「≥ 3」的门槛（SWBLI 样本 2/2/2/2/3 只覆盖一节）。更合适的触发面（声明在场？teaches 档位 ∪ 行难度？）等 Q34 探针读数与档位语义（`ac5-2`）再议。
 - 适用域声明条款的形态：泛泛条款两域读数相反、且逼出「格式正确内容错误的声明」——「声明域抽查」机械闸（点名的引擎 / 级别 / 语言须各配成立例与失效例）与「声明须带例子背书」是两个候选，立票前先探针（`ac7` 票）。
 - 修复环收尾不决断：《压强系数》审计已清后仍逐轮润色十轮不调用收尾、打满 20 轮预算后靠三轮收尾段发布（两轮真机同一课复现两次）——候选小票，未立项。
