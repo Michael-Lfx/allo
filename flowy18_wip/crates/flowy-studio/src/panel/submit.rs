@@ -37,7 +37,7 @@ impl StudioPanel {
         self.submission = None;
         let _ = self
             .composer
-            .update(cx, |composer, _| composer.rollback_submit_transaction());
+            .update(cx, |composer, _| composer.discard_submit_transaction());
         self.refresh_working(cx);
     }
 
@@ -519,8 +519,18 @@ impl StudioPanel {
                     {
                         panel.submission = None;
                         panel.composer.update(cx, |composer, cx| {
-                            composer
-                                .commit_submit_transaction(draft_matches, cx);
+                            composer.sync_draft_context(
+                                crate::composer::ComposerSurfaceMode::ActiveChat,
+                                Some(&session_id),
+                            );
+                            composer.commit_submit_transaction(
+                                if draft_matches {
+                                    crate::composer::SubmitCommitDisposition::ClearActiveSession
+                                } else {
+                                    crate::composer::SubmitCommitDisposition::PreserveFollowUp
+                                },
+                                cx,
+                            );
                         });
                         if draft_matches {
                             panel.set_prompt_text("", cx);
@@ -545,10 +555,17 @@ impl StudioPanel {
                     }
                     Ok(session_id) => {
                         // User switched context mid-send: keep the new context's
-                        // draft untouched while refreshing sessions/board.
+                        // draft, tray, and completion state untouched while
+                        // clearing the submitted origin draft on disk.
                         panel.submission = None;
                         panel.composer.update(cx, |composer, cx| {
-                            composer.commit_submit_transaction(true, cx);
+                            composer.commit_submit_transaction(
+                                crate::composer::SubmitCommitDisposition::ClearBackgroundSession {
+                                    submitted_session_id: &session_id,
+                                    active_session_id: active.as_deref(),
+                                },
+                                cx,
+                            );
                         });
                         if submitted_quote.is_some()
                             && panel.draft_quotes.get(&session_id)
@@ -560,10 +577,7 @@ impl StudioPanel {
                         panel.refresh_mention_threads();
                         cx.emit(StudioEvent::SessionsChanged);
                     }
-                    Err(key)
-                        if active == expected_active
-                            || expected_active.is_none() =>
-                    {
+                    Err(key) if active == expected_active => {
                         let _ = panel.composer.update(cx, |composer, _| {
                             composer.rollback_submit_transaction()
                         });
@@ -574,7 +588,7 @@ impl StudioPanel {
                     }
                     _ => {
                         let _ = panel.composer.update(cx, |composer, _| {
-                            composer.rollback_submit_transaction()
+                            composer.discard_submit_transaction()
                         });
                         panel.submission = None;
                     }

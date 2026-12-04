@@ -27,6 +27,7 @@ use crate::composer::persistence::draft_store::DRAFT_SAVE_DEBOUNCE_MS;
 use crate::composer::persistence::submission_compiler::serialize_selection_for_clipboard;
 use crate::composer::state::{
     ComposerEvent, ComposerSurfaceMode, PendingSubmitTransaction,
+    SubmitCommitDisposition,
 };
 use crate::composer::view::ComposerView;
 use crate::context_chips::ContextChipAction;
@@ -201,10 +202,10 @@ impl ComposerView {
 
     pub(crate) fn commit_submit_transaction(
         &mut self,
-        clear_draft: bool,
+        disposition: SubmitCommitDisposition<'_>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.host.commit_submit_transaction(clear_draft);
+        self.host.commit_submit_transaction(disposition);
         cx.notify();
     }
 
@@ -215,7 +216,9 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) {
         self.begin_submit_transaction(override_content, active_quote, cx);
-        self.host.commit_submit_transaction(true);
+        self.host.commit_submit_transaction(
+            SubmitCommitDisposition::ClearActiveSession,
+        );
         cx.notify();
     }
 
@@ -223,6 +226,12 @@ impl ComposerView {
         &mut self,
     ) -> Option<PendingSubmitTransaction> {
         self.host.rollback_submit_transaction()
+    }
+
+    pub(crate) const fn discard_submit_transaction(
+        &mut self,
+    ) -> Option<PendingSubmitTransaction> {
+        self.host.discard_submit_transaction()
     }
 
     pub(crate) fn restore_chat_draft(

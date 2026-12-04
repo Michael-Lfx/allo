@@ -333,6 +333,36 @@ impl ComposerDraftStore {
         self.entries.remove(key);
     }
 
+    pub(in crate::composer) fn take(
+        &mut self,
+        key: &str,
+    ) -> Option<ComposerDraftSnapshot> {
+        self.entries.remove(key)
+    }
+
+    /// Removes already-submitted attachments from a persisted in-flight
+    /// follow-up draft so promoted staged paths cannot poison a later restore.
+    pub(in crate::composer) fn prune_attachments(
+        &mut self,
+        key: &str,
+        removed_keys: &[String],
+    ) -> bool {
+        let Some(snapshot) = self.entries.get_mut(key) else {
+            return false;
+        };
+        let before = snapshot.attachments.len();
+        snapshot.attachments.retain(|rec| {
+            let k =
+                crate::ports::canonical_path_key(&rec.path.to_string_lossy());
+            !removed_keys.iter().any(|r| r == &k)
+        });
+        let changed = snapshot.attachments.len() != before;
+        if changed && snapshot.is_empty() {
+            self.entries.remove(key);
+        }
+        changed
+    }
+
     /// Chat sessions auto-restore their persisted draft when opened.
     #[must_use]
     pub fn chat_draft_for(
