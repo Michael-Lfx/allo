@@ -547,6 +547,7 @@ mod tests {
             intent: None,
             scope: Some("教四则运算；不引入方程".into()),
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let view = service.create_lesson_draft(ctx).unwrap();
         let body = "这是一个足够长的正文段落，用于通过课时级文档契约的长度下限要求。".repeat(12);
@@ -629,6 +630,7 @@ mod tests {
             intent: None,
             scope: Some("教栈上临时量与堆上长存数据的分界；不教指针/引用语法，不教回收细节，留待后续".into()),
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let view = service.create_lesson_draft(ctx).unwrap();
         let body = "这是一个足够长的正文段落，用于通过课时级文档契约的长度下限要求。".repeat(12);

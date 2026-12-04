@@ -348,23 +348,11 @@ pub struct GraphLessonContext {
     /// 唯一事实源。空串 = 未声明（行省略，R11 恒基线）；**无兜底**：地形
     /// 回执 `learner_basis_assumed` 是假定起点（呈现面），永不回灌作声明。
     pub learner_basis: String,
-}
-
-impl GraphLessonContext {
-    /// 节点难度铸值（ac7 Q34 适用域门槛的输入面）：teaches 档位取最深档
-    /// 映射 1-3（[`crate::learning_graph::ConceptTier::difficulty_value`]）
-    /// ——与装配面题面难度注入 `injected_activity_difficulty` 同源同律
-    /// （同一 `learning_lesson_concepts` teaches 行；`max` 档位即「最深
-    /// teaches 概念决定难度」，any 档「能教」 ⟺ max = Teach ⟺ 难度 3）。
-    /// 空 teaches / 档位标签不可识别（旧档「?」）= None——消费方（ai-agent
-    /// 适用域取臂）按无难度处理，条款不装配。
-    pub fn teaches_difficulty(&self) -> Option<u8> {
-        self.teaches_tiers
-            .iter()
-            .filter_map(|(_, tier)| crate::learning_graph::ConceptTier::try_from_zh(tier.trim()))
-            .max()
-            .map(crate::learning_graph::ConceptTier::difficulty_value)
-    }
+    /// 节点行难度档位（`learning_lessons.difficulty`，1-5：2 入门缺省、
+    /// 3 进阶、4-5 形式化/证明类）。ac7 Q34 适用域门槛的输入面——结构对
+    /// 节点深度的标注，与 teaches 档位（掌握深度角）是两把不同的尺子。
+    /// `None` = 取值不可表示（列异常）；传统课时无图上下文。
+    pub node_difficulty: Option<u8>,
 }
 
 /// 概念面读侧投影（二轮 g2 / j07）：首现判定（祖先闭包不动点，零新存储）
@@ -2441,6 +2429,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let mut draft = LessonDraft::new(ctx);
         // 正文同时出现引用名与正名（混用）+ 首现名在场 + R9 自称。
@@ -2501,6 +2490,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let mut draft = LessonDraft::new(ctx);
         let body = "这是一个用于测试的完整段落，覆盖课时要求的知识点并且足够长。".repeat(10);
@@ -2561,6 +2551,7 @@ mod tests {
                 intent: None,
                 scope: scope.map(str::to_owned),
                 learner_basis: String::new(),
+                node_difficulty: None,
             });
             ctx
         };
@@ -2824,6 +2815,7 @@ mod tests {
                 intent: None,
                 scope: scope.map(str::to_owned),
                 learner_basis: String::new(),
+                node_difficulty: None,
             });
             ctx
         };
@@ -3569,45 +3561,6 @@ mod tests {
         assert!(!text.contains("又叫"), "{text}");
     }
 
-    /// 节点难度铸值（ac7 Q34 适用域门槛的输入面）：teaches 档位取最深档
-    /// 映射 1-3（[`crate::learning_graph::ConceptTier::difficulty_value`]——
-    /// 与装配面题面难度注入 `injected_activity_difficulty` 同源同律：同一
-    /// `learning_lesson_concepts` teaches 行，中文档位回铸）。混档取最深；
-    /// 空 teaches / 档位标签不可识别 = None（无难度——适用域条款不装配）。
-    #[test]
-    fn graph_context_teaches_difficulty_casts_deepest_tier() {
-        let difficulty = |tiers: &[(&str, &str)]| {
-            GraphLessonContext {
-                goal: "g".into(),
-                degree_statement: String::new(),
-                prerequisite_path: String::new(),
-                upcoming_nodes: String::new(),
-                concept_faces: None,
-                est_minutes: None,
-                known_names: None,
-                teaches_tiers: tiers
-                    .iter()
-                    .map(|(name, tier)| ((*name).to_owned(), (*tier).to_owned()))
-                    .collect(),
-                precedents: Vec::new(),
-                intent: None,
-                scope: None,
-                learner_basis: String::new(),
-            }
-            .teaches_difficulty()
-        };
-        assert_eq!(difficulty(&[("MVCC", "能教")]), Some(3), "能教 = 难度 3");
-        assert_eq!(
-            difficulty(&[("快照", "知道"), ("写偏斜", "能教")]),
-            Some(3),
-            "混档取最深"
-        );
-        assert_eq!(difficulty(&[("快照", "会用")]), Some(2), "会用 = 难度 2");
-        assert_eq!(difficulty(&[("快照", "知道")]), Some(1), "知道 = 难度 1");
-        assert_eq!(difficulty(&[]), None, "空 teaches = 无难度");
-        assert_eq!(difficulty(&[("快照", "?")]), None, "档位不可识别 = None（宽容降级）");
-    }
-
     /// ac14 item 2 别名行措辞（`NOMI_LEARNING_ALIAS_WORDING`，纯函数双臂
     /// 面——env 不进单测）：off 臂 = 基线行逐字（「旧称：」标签 +「必要时
     /// 括注一次」指令——真机 ac7 样本里模型把标签格式照抄进正文的病灶
@@ -3729,6 +3682,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         assert_eq!(LessonDraft::new(ctx).estimated_minutes, 20, "节点 est 铸值");
 
@@ -3750,6 +3704,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         assert_eq!(LessonDraft::new(ctx).estimated_minutes, 10, "越界 est 回默认");
     }
@@ -4011,6 +3966,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
 
         // on 臂 + 超锚：warning 在案（severity warning、kind 点名、message

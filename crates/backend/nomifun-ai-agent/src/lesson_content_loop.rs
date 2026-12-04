@@ -102,9 +102,10 @@ const R11_BASIS_AUDIENCE_CLAUSE_CN: &str = "受众语域（R11）：课程面向
 /// 在写作成色块末尾——R20 行之后恰一行；off 臂零出现——块逐字节回基线）。
 /// 票面裁决（第二遍模型复核「Q34 裁决」）：泛泛「成立前提」条款防不住算术
 /// 崩坏，提示词可防的是前提省略（复核估 69%）——每条规则写明引擎 / 隔离
-/// 级别 / 事务状态前提与失效边界。只在节点难度 ≥ 3 装配（teaches 最深档
-/// 「能教」，铸值单源 [`nomifun_learning::GraphLessonContext::teaches_difficulty`]
-/// ——与题面难度注入同源同律）。条款刻意不带 R 系编号标记、不含内部标记
+/// 级别 / 事务状态前提与失效边界。只在节点行难度 ≥ 3 装配（行难度列
+/// `learning_lessons.difficulty`，读数单源
+/// [`nomifun_learning::GraphLessonContext::node_difficulty`]——与 teaches
+/// 档位（掌握深度角）是两把不同的尺子）。条款刻意不带 R 系编号标记、不含内部标记
 /// 词（ac14(1) 泄露门词表口径——条款文本本身保持干净）。
 const APPLICABILITY_CLAUSE_CN: &str = "适用域声明：本节每条规则、判定与例子都写明它在什么条件下成立——哪个实现 / 协议 / 模型、哪个级别或状态、什么时序前提——并用一句话点出条件不满足时它会怎样失效；不同实现或级别行为不同时分别说明，不把某一实现的行为写成通用规则。";
 
@@ -133,7 +134,8 @@ fn tier_priority_clause(enabled: bool) -> &'static str {
 /// `basis_register`（ac6-1）= 课程行基础声明在场 ∩ `NOMI_LEARNING_BASIS_
 /// REGISTER` on——on 臂仅 R11 条款换基础语域版（[`R11_BASIS_AUDIENCE_
 /// CLAUSE_CN`]），其余条款逐字节不动；off/未声明臂 R11 逐字保留基线。
-/// `applicability_clause`（ac7 Q34）= 节点难度 ≥ 3 ∩ `NOMI_LEARNING_
+/// `applicability_clause`（ac7 Q34）= 节点行难度 ≥ 3（行难度列
+/// `learning_lessons.difficulty`）∩ `NOMI_LEARNING_
 /// APPLICABILITY_CLAUSE` on——on 臂在块末尾（R20 行之后）恰追加一行
 /// 适用域声明条款（[`APPLICABILITY_CLAUSE_CN`]），其余字节不动；off/
 /// 低难度臂整行零出现（差分钉测试保证）。
@@ -298,16 +300,17 @@ static GENERATE_LESSON_AGENT_SYSTEM_APPLICABILITY: LazyLock<String> =
 static GENERATE_LESSON_AGENT_SYSTEM_BASIS_APPLICABILITY: LazyLock<String> =
     LazyLock::new(|| generate_lesson_agent_system(true, true));
 
+/// ac7 适用域门槛值：节点行难度档位 ≥ 3（进阶及以上）。
+const APPLICABILITY_BAR_NODE_DIFFICULTY: u8 = 3;
+
 /// ac7 适用域门槛（纯函数——开关读数不在此处，见
-/// [`lesson_generate_system`]）：节点难度 ≥ 3（teaches 最深档「能教」，
-/// 铸值单源 [`nomifun_learning::GraphLessonContext::teaches_difficulty`]
-/// ——与题面难度注入同源同律）。无图 / 空 teaches / 档位不可识别 =
-/// 不过门槛。
+/// [`lesson_generate_system`]）：节点行难度档位（`learning_lessons.difficulty`，
+/// 1-5）≥ 3。无图 / 取值不可表示 = 不过门槛。
 fn node_meets_applicability_bar(graph: Option<&nomifun_learning::GraphLessonContext>) -> bool {
     graph.is_some_and(|graph| {
         graph
-            .teaches_difficulty()
-            .is_some_and(|difficulty| difficulty >= 3)
+            .node_difficulty
+            .is_some_and(|difficulty| difficulty >= APPLICABILITY_BAR_NODE_DIFFICULTY)
     })
 }
 
@@ -3008,11 +3011,13 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: learner_basis.to_owned(),
+            node_difficulty: None,
         }
     }
 
-    // ac7 测试夹具：带 teaches 档位的图节点上下文（其余字段同
-    // [`graph_context_with_basis`]——适用域门槛差分钉只看 teaches_tiers）。
+    // 测试夹具：带 teaches 档位的图节点上下文（其余字段同
+    // [`graph_context_with_basis`]——档位行渲染差分钉只看 teaches_tiers；
+    // 适用域门槛读节点行难度 `node_difficulty`，与 teaches 档位两把尺子）。
     fn graph_context_with_tiers(tiers: &[(&str, &str)]) -> GraphLessonContext {
         let mut graph = graph_context_with_basis("");
         graph.teaches_tiers = tiers
@@ -3041,6 +3046,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("学习图节点"));
@@ -3080,6 +3086,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("从零讲起"));
@@ -3106,6 +3113,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("学习目标：理解衍生品的基础计量工具\n"), "{text}");
@@ -3132,6 +3140,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("学习图节点（"), "{text}");
@@ -3166,6 +3175,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("概念面"));
@@ -3214,6 +3224,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
 
         let _on = nomifun_learning::switch_env_guard(
@@ -3269,6 +3280,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         assert!(text.contains("时长预算：20 分钟"), "{text}");
@@ -3301,6 +3313,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let text = lesson_user_text(&context);
         // Known Names 行：名单 + 边界措辞（冒烟判据①机械 grep 面）。
@@ -3332,6 +3345,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let bare_text = lesson_user_text(&bare);
         assert!(!bare_text.contains("课程已知概念"), "{bare_text}");
@@ -3366,6 +3380,7 @@ mod tests {
                 intent: intent.map(str::to_owned),
                 scope: scope.map(str::to_owned),
                 learner_basis: String::new(),
+                node_difficulty: None,
             });
             context
         };
@@ -3622,9 +3637,10 @@ mod tests {
     // 裁决见 docs/tracker/learning-advanced-course-probe/tickets/
     // ac7-complex-content-accuracy-and-edge-cases.md「Q34 裁决」：泛泛「成立
     // 前提」条款防不住算术崩坏，提示词可防的是前提省略（复核估 69%）——
-    // 写作成色块末尾追加一行适用域声明，只在节点难度 ≥ 3（teaches 最深档
-    // 「能教」）装配；缺省 off，off / 低难度臂逐字节基线（差分钉）。修复面
-    // 不换臂（ac6-1 同款：审计报告驱动的修复提示词不带语域/难度条款）。
+    // 写作成色块末尾追加一行适用域声明，只在节点行难度 ≥ 3（行难度列
+    // `learning_lessons.difficulty`，与 teaches 档位两把尺子）装配；缺省
+    // off，off / 低难度臂逐字节基线（差分钉）。修复面不换臂（ac6-1 同款：
+    // 审计报告驱动的修复提示词不带语域/难度条款）。
 
     /// R20 写作面行尾锚（ac7 适用域条款的拼接点——写作成色块内唯一出现，
     /// 锚漂移即追加落空，锚钉测试会红）。
@@ -3685,32 +3701,52 @@ mod tests {
         assert!(!APPLICABILITY_CLAUSE_CN.contains("分项落点"), "条款不带内部标记词");
     }
 
-    /// ac7 难度门槛（纯函数面）：条款只在节点难度 ≥ 3（teaches 最深档
-    /// 「能教」——铸值单源 [`GraphLessonContext::teaches_difficulty`]，与
-    /// 题面难度注入 `injected_activity_difficulty` 同源同律）装配。低难度
-    /// /档位不可识别/空 teaches/无图节点不过门槛。
+    /// ac7 难度门槛（纯函数面）：条款只在节点行难度档位 ≥ 3（行难度列
+    /// `learning_lessons.difficulty`，1-5——读数单源
+    /// [`GraphLessonContext::node_difficulty`]）装配。低档位 / 取值不可
+    /// 表示（None）/ 无图节点不过门槛。
     #[test]
     fn applicability_clause_bar_is_node_difficulty_at_least_three() {
-        let deep = graph_context_with_tiers(&[("MVCC", "能教")]);
-        let mixed = graph_context_with_tiers(&[("快照", "知道"), ("写偏斜", "能教")]);
+        let graph_at = |difficulty: Option<u8>| {
+            let mut graph = graph_context_with_basis("");
+            graph.node_difficulty = difficulty;
+            graph
+        };
         assert!(
-            node_meets_applicability_bar(Some(&deep)),
-            "能教档（难度 3）过门槛"
+            node_meets_applicability_bar(Some(&graph_at(Some(3)))),
+            "行难度 3（进阶）过门槛"
         );
-        assert!(node_meets_applicability_bar(Some(&mixed)), "混档取最深——能教过门槛");
-        for tiers in [
-            &[("快照", "会用")] as &[(&str, &str)],
-            &[("快照", "知道")],
-            &[("快照", "?")],
-            &[],
-        ] {
-            let shallow = graph_context_with_tiers(tiers);
+        assert!(
+            node_meets_applicability_bar(Some(&graph_at(Some(4)))),
+            "行难度 4（形式化）过门槛"
+        );
+        for difficulty in [Some(1u8), Some(2), None] {
             assert!(
-                !node_meets_applicability_bar(Some(&shallow)),
-                "{tiers:?} 不过门槛（难度 < 3 或不可识别）"
+                !node_meets_applicability_bar(Some(&graph_at(difficulty))),
+                "{difficulty:?} 不过门槛（难度 < 3 或不可表示）"
             );
         }
         assert!(!node_meets_applicability_bar(None), "无图上下文不过门槛");
+    }
+
+    /// 回归钉（ac7 Q34 第二遍复核）：适用域门槛读节点行难度列，不读
+    /// teaches 档位——两把不同的尺子。真实失配形态（MVCC 课程：行难度
+    /// 3-4、teaches 全「会用」零「能教」）必须过门槛；反例（「能教」档
+    /// + 行难度 2 的入门行）不过——teaches 档位不再参与门槛铸值。
+    #[test]
+    fn applicability_clause_bar_reads_row_difficulty_not_teaches_tier() {
+        let mut mvcc_shape = graph_context_with_tiers(&[("MVCC", "会用"), ("快照", "会用")]);
+        mvcc_shape.node_difficulty = Some(3);
+        assert!(
+            node_meets_applicability_bar(Some(&mvcc_shape)),
+            "行难度 3 + teaches 全「会用」（真实失配形态）过门槛"
+        );
+        let mut teach_tier_entry = graph_context_with_tiers(&[("快照", "能教")]);
+        teach_tier_entry.node_difficulty = Some(2);
+        assert!(
+            !node_meets_applicability_bar(Some(&teach_tier_entry)),
+            "「能教」档 + 行难度 2 不过门槛（teaches 档位不参与门槛）"
+        );
     }
 
     /// ac7 取臂缝（env 是进程全局态：`#[serial]` + 守卫恢复）：缺省 off
@@ -3721,8 +3757,10 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn lesson_generate_system_selects_applicability_arm_only_for_high_difficulty_and_switch_on() {
-        let deep = graph_context_with_tiers(&[("MVCC", "能教")]);
-        let shallow = graph_context_with_tiers(&[("快照", "会用")]);
+        let mut deep = graph_context_with_basis("");
+        deep.node_difficulty = Some(3);
+        let mut shallow = graph_context_with_basis("");
+        shallow.node_difficulty = Some(2);
         let _off = nomifun_learning::switch_env_guard(
             nomifun_learning::APPLICABILITY_CLAUSE_SWITCH_ENV,
             None,
@@ -3812,7 +3850,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn applicability_clause_is_independent_of_the_verify_spin_hint_switch() {
-        let deep = graph_context_with_tiers(&[("MVCC", "能教")]);
+        let mut deep = graph_context_with_basis("");
+        deep.node_difficulty = Some(3);
         let _on = nomifun_learning::switch_env_guard(
             nomifun_learning::APPLICABILITY_CLAUSE_SWITCH_ENV,
             Some("on"),
@@ -4380,6 +4419,7 @@ mod tests {
             intent: None,
             scope: None,
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         context
     }
@@ -4646,6 +4686,7 @@ mod tests {
             intent: Some("建立边界层贴壁黏性直观".into()),
             scope: Some("只教层流边界层概念；不展开湍流转捩".into()),
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         let draft_slot = Arc::new(Mutex::new(None));
         let published_slot = Arc::new(Mutex::new(None));
@@ -7773,6 +7814,7 @@ mod tests {
             intent: Some("建立边界层贴壁黏性直观".into()),
             scope: Some("只教无滑移条件与贴壁薄层；不教湍流转捩".into()),
             learner_basis: String::new(),
+            node_difficulty: None,
         });
         context
     }

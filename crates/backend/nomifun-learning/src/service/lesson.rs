@@ -1154,7 +1154,7 @@ impl LearningService {
     ) -> Result<(LessonView, Option<LessonRunStats>), AppError> {
         let lesson = sqlx::query(
             "SELECT l.title, l.purpose, l.intent, l.scope, l.position, l.estimated_minutes, \
-                    m.title AS module_title \
+                    l.difficulty, m.title AS module_title \
              FROM learning_lessons l JOIN learning_modules m ON m.module_id = l.module_id \
              WHERE l.lesson_id = ?",
         )
@@ -1172,6 +1172,11 @@ impl LearningService {
         let lesson_position: i64 = lesson.try_get("position").map_err(internal)?;
         // 结构阶段给的节点尺寸锚（k03）：列 NOT NULL DEFAULT 10，恒有值。
         let estimated_minutes: i64 = lesson.try_get("estimated_minutes").map_err(internal)?;
+        // 节点行难度档位（ac7 Q34 适用域门槛的输入面）：`learning_lessons.
+        // difficulty` 行列 ONLY（NOT NULL，1-5）——与 teaches 档位（掌握
+        // 深度角）是两把不同的尺子；越界取值不可表示 = None（门槛不过）。
+        let node_difficulty: Option<u8> =
+            u8::try_from(lesson.try_get::<i64, _>("difficulty").map_err(internal)?).ok();
         let module_title: String = lesson.try_get("module_title").map_err(internal)?;
 
         let course = sqlx::query(
@@ -1239,6 +1244,9 @@ impl LearningService {
                         .try_get::<Option<String>, _>("learner_basis")
                         .map_err(internal)?,
                 ),
+                // 节点行难度（ac7 Q34）：适用域门槛的输入面（行列 ONLY，
+                // 见上）。
+                node_difficulty,
             }),
             // 学习图节点的目标在 graph.goal；本字段只承载传统课程目标。
             goal: None,

@@ -712,10 +712,11 @@ pub fn internal_marker_gate_enabled() -> bool {
 /// **缺省 off**——模型可见面（写作成色块追加一行），按探针先行纪律缺省
 /// 关、显式开。取值语义（与 [`LESSON_HISTORY_COMPACT_SWITCH_ENV`] 同款
 /// 缺省关）：未设 / off / 0 / false = 关（写作成色块逐字节基线——适用域
-/// 条款零出现）；其它取值（on/1/true/…）= 开（且仅当节点难度 ≥ 3 时，
+/// 条款零出现）；其它取值（on/1/true/…）= 开（且仅当节点行难度 ≥ 3 时，
 /// 写作成色块末尾追加一行适用域声明条款——难度门槛见 ai-agent 面
-/// `lesson_generate_system` 的取臂，铸值单源
-/// `GraphLessonContext::teaches_difficulty`）。缺省值待真机 A/B（同五
+/// `lesson_generate_system` 的取臂，读数单源为节点行难度列
+/// `learning_lessons.difficulty`（输入字段
+/// `GraphLessonContext::node_difficulty`））。缺省值待真机 A/B（同五
 /// MVCC 节点重生成：前提省略 69% 下降、其余维度不恶化、轮数不升）达标
 /// 才翻 on。
 pub const APPLICABILITY_CLAUSE_SWITCH_ENV: &str = "NOMI_LEARNING_APPLICABILITY_CLAUSE";
