@@ -908,7 +908,9 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   包声明优先，**没有声明时** Node 会从 `agents/*.md` 推断而 Rust 直接不给（实测 Rust 的
   `store/resources.personas` 在该 fixture 下为空，Node 有 1 条）。
 
-  仍未实现：`github` / `git` 市场源、多段上传。定位上这不是 S6 的一刀，而是**替代路线**：
+  再往后补齐了源类型与导入面：`github`（`owner/repo` / URL / `/tree/<ref>` / `#ref` → codeload zip，校验后解包并自动下钻 `<repo>-<ref>/` 包装层）与 `git`（系统 git `clone --depth 1`，`resolved_revision` 取 **commit sha**，与 Rust 同口径）；`import/list` / `import/get` / `import/assets` / `import/asset` 与 `market/entry-import`（只导入不安装）。第五套 smoke `sources-smoke`（15 条断言，含本地 git 仓库真实克隆）通过。
+
+  仍未实现：多段上传（HTTP 分片写资产）。定位上这不是 S6 的一刀，而是**替代路线**：
   若迁移完成，SDK 不再携带原生二进制，Rust 宿主只保留给桌面端与尚未迁移的方法。DB 不需对齐
   （SDK 用临时 dataDir、关闭即删），但**目录布局必须对齐**，因为调用方自己的 agent 直接读快照文件。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
   `notify` / `webhook` 七个曾经的"公共层拉回方"已全部不再把 `requirement` 拉回图，但
