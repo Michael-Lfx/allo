@@ -5,7 +5,7 @@ on-disk layout, **no native binary**.
 
 | | Rust host (`flowy-agent-store.exe`) | Node host (this package) |
 | --- | --- | --- |
-| Ship size | 149,075,968 B（142.2 MiB） | **65 KB**（1,015 行源码，0 依赖） |
+| Ship size | 149,075,968 B（142.2 MiB） | **141 KB**（1,942 行源码，0 依赖） |
 | Start-up | spawn 进程 + WS 握手 | 同进程 `createHost()`，或 `flowy-agent-store-node` CLI |
 | Platform | 每个 OS/arch 一个 exe | 一份 JS |
 
@@ -29,14 +29,37 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `skill/list` / `skill/files` / `skill/file` | 目录清单、逐文件 sha256、base64 读面（含路径逃逸拒绝） |
 | `agent/list` / `team/list` | 已安装实体投影 |
 | `connector/list` / `mcp/tools` / `connector/call` | MCP stdio 客户端：`initialize` → `tools/list` → `tools/call` |
+| `market/add` / `list` / `get` / `refresh` / `remove` | `directory`（CodeBuddy 五种布局 + 裸 pack 目录）、`index`、`url`、`zip` 源 |
+| `store/list` / `categories` / `install-entry` | 跨市场投影、复合 id `<marketplace>/<entry>`、从条目安装并返回 `resources` |
+| `agent/export` / `team/export` | `pack_format 4` 专家包：persona 原文、skills/assets 按引用、provenance 可当缓存键（两次导出一致） |
 | `run/*` · `conversation/*` | 显式 `unsupported_operation`（store-core 口径） |
+
+### 市场源与 digest 校验
+
+| 源 | 行为 |
+| --- | --- |
+| `directory` | 按 Rust `probe_directory` 的顺序探测：`connectors.json` → `.codebuddy-skill/marketplace.json` → `.codebuddy-plugin/marketplace.json` → 根 `plugin.json` → `cli.json` → `plugins/<id>/` 集合；**额外支持**裸 pack 目录 |
+| `index` / `url` | JSON 索引，条目可带 `digest`；逐个条目做树摘要比对，不匹配的条目标 `blocked_reason: digest_mismatch` 而不是静默消失 |
+| `zip` | 解包前校验整包 `sha256`（`market/add` 可带 `digest`），解包后按同一套 probe 扫描；条目路径逃逸直接报错 |
 
 ## 未实现（有意为之）
 
-- 市场面（`market/*` / `store/list` / zip 与 index 源、digest 校验）——Rust 侧 2,536 行，需要单独立项
-- 专家包导出（`expert/export`，`expert_export: false`）
 - OAuth、审批、artifacts、`run_notifications`
 - `upload` / `import/asset` 的多段上传
+- `github` / `git` 源（Rust 侧走 git 克隆；Node 版先只做文件系统与 HTTP）
+
+## 与 Rust 宿主的差异
+
+`node test/parity.mjs` 起两个宿主跑同一套脚本并逐字段 diff。当前结论：
+
+| 面 | 差异 |
+| --- | --- |
+| `capabilities` | Node 的 `models` / `oauth` 为 `false`（未实现），其余 18 项一致 |
+| `market/add` | Node 额外返回 `description` / `version` / `resolved_revision` / `last_checked_at`（Rust 的 add 只回摘要） |
+| `store/install-entry` | Node 额外返回 `name` / `skipped`（协议 `InstallResult` 声明的字段，Rust 侧当前未填） |
+| `store/resources` | **字段集完全一致** |
+| `agent/list` / `team/list` / `skill/list` / `connector/list` / `run/get` | **一致**（列表返回裸数组，与 Rust 相同） |
+| persona 识别 | 包声明（`plugin.json` 的 `agents` / `expert-pack.json` 的 `personas`）优先；**没有声明时** Node 会从 `agents/*.md` 推断，Rust 直接不给 —— 这是 Node 的扩展，也是唯一一处语义差异 |
 
 ## 数据布局
 
@@ -73,13 +96,16 @@ const client = new AppServerClient({ url: host.url });
 ## 测试
 
 ```bash
-node test/smoke.mjs       # import → install → resources → skill/*（含硬链接与路径逃逸断言）
-node test/mcp-smoke.mjs   # 真实 stdio MCP server：connector/list → mcp/tools → connector/call
+node test/smoke.mjs        # import → install → resources → skill/*（含硬链接与路径逃逸断言）
+node test/mcp-smoke.mjs    # 真实 stdio MCP server：connector/list → mcp/tools → connector/call
+node test/market-smoke.mjs # 目录市场 + zip 市场（digest 校验/拒绝）、store 投影、导出确定性、级联删除
+node test/parity.mjs       # Rust 宿主 vs Node 宿主：同一脚本，逐字段 diff
 ```
 
 ## 迁移路线（先读后写）
 
 1. **读面**（已完成）：Node 直接读 Rust 产出的 dataDir，验证布局兼容
-2. **写面**：`install` / `uninstall` 搬到 Node（已完成），随后是 `import` 的 zip/asset 路径
-3. **市场面**：最后搬，因为它需要 digest/解包语义与 Rust 完全一致
-4. 三步都通后，SDK 默认走 Node 宿主；Rust 二进制只留给桌面端和尚未迁移的方法
+2. **写面**（已完成）：`import` / `install` / `uninstall` / `market/remove` 级联
+3. **市场面**（已完成）：`directory` / `index` / `url` / `zip` + digest 校验 + `store/install-entry`
+4. **导出**（已完成）：`agent/export` / `team/export`，`pack_format 4`
+5. 剩余：`github`/`git` 源、多段上传；这些落地后 SDK 默认走 Node 宿主，Rust 二进制只留给桌面端

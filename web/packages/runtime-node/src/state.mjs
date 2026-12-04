@@ -82,7 +82,7 @@ export class Store {
    * snapshot (0 extra bytes), agents/teams are recorded as paths only and no
    * Preset is created.
    */
-  async install(snapshotId) {
+  async install(snapshotId, meta = {}) {
     const snapshot = this.state.snapshots[snapshotId];
     if (!snapshot) return null;
     const root = this.snapshotRoot(snapshotId);
@@ -118,15 +118,24 @@ export class Store {
       skills,
       personas: components.personas,
       connectors: components.connectors,
+      // Provenance for the market cascade (`market/remove`) and for install
+      // state on `store/list`. Absent for a plain directory import.
+      marketplace_id: meta.marketplaceId ?? null,
+      entry_name: meta.entryName ?? null,
     };
     await this.save();
 
     return {
       snapshot_id: snapshotId,
+      // `entry_name` / `marketplace_id` echo the request when the install came
+      // from a market entry, exactly like the Rust host does.
+      entry_name: meta.entryName ?? null,
+      marketplace_id: meta.marketplaceId ?? null,
       name: snapshot.name,
       version: snapshot.version,
       installed_count: components.skills.length + components.personas.length,
       skipped: [],
+      reused: [],
       warnings: [],
       errors: outcomes.filter((o) => !o.ok).map((o) => o.message ?? o.code ?? "failed"),
       outcomes,
@@ -189,16 +198,23 @@ export async function detectComponents(root) {
     }
   }
 
-  for (const dirName of ["agents", "experts"]) {
-    const dir = path.join(root, dirName);
-    if (!existsSync(dir)) continue;
-    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-      personas.push({
-        id: `wb-${dirName}-${entry.name.replace(/\.md$/, "")}`,
-        name: entry.name.replace(/\.md$/, ""),
-        path: path.posix.join(dirName, entry.name),
-      });
+  // Declared personas win: the Rust importer only materialises what the package
+  // declares, so inferring ahead of a declaration would disagree with it on the
+  // same pack. Inference is the extension for packs that declare nothing.
+  const declared = await declaredPersonas(root);
+  if (declared.length > 0) personas.push(...declared);
+  else {
+    for (const dirName of ["agents", "experts"]) {
+      const dir = path.join(root, dirName);
+      if (!existsSync(dir)) continue;
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        personas.push({
+          id: `wb-${dirName}-${entry.name.replace(/\.md$/, "")}`,
+          name: entry.name.replace(/\.md$/, ""),
+          path: path.posix.join(dirName, entry.name),
+        });
+      }
     }
   }
 
@@ -216,6 +232,34 @@ export async function detectComponents(root) {
   }
 
   return { skills, personas, connectors };
+}
+
+/**
+ * Personas the package itself declares.
+ *
+ * `plugin.json` is the CodeBuddy layout (`agents: [{ id, name, path }]`);
+ * `expert-pack.json` is the expert-pack layout (`personas` / `agents`). Both are
+ * read because one snapshot can carry either.
+ */
+async function declaredPersonas(root) {
+  const personas = [];
+  for (const manifestPath of [path.join(root, ".codebuddy-plugin", "plugin.json"), path.join(root, "expert-pack.json")]) {
+    if (!existsSync(manifestPath)) continue;
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    for (const row of manifest.personas ?? manifest.agents ?? []) {
+      if (typeof row === "string") {
+        personas.push({ id: `wb-agents-${row.replace(/\.md$/, "")}`, name: row.replace(/\.md$/, ""), path: `agents/${row}` });
+        continue;
+      }
+      const file = row.path ?? row.file ?? `agents/${row.id ?? row.name}.md`;
+      personas.push({
+        id: row.component_id ?? row.id ?? `wb-agents-${(row.name ?? row.id).replace(/\s+/g, "-")}`,
+        name: row.name ?? row.id,
+        path: path.posix.normalize(file),
+      });
+    }
+  }
+  return personas;
 }
 
 async function listAssets(root) {

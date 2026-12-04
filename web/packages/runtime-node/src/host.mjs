@@ -11,6 +11,8 @@ import { existsSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
+import { exportPack, exportTeamPack } from "./export.mjs";
+import { Markets } from "./market.mjs";
 import { McpPool } from "./mcp.mjs";
 import { Store } from "./state.mjs";
 import { attachWebSocket } from "./ws-server.mjs";
@@ -32,8 +34,8 @@ const CAPABILITIES = {
   imports: true,
   resources: true,
   snapshot_assets: true,
-  expert_export: false,
-  marketplaces: false,
+  expert_export: true,
+  marketplaces: true,
   store: true,
   oauth: false,
   approvals: false,
@@ -66,8 +68,9 @@ const unsupported = (what) =>
 export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpServers = {} } = {}) {
   const store = await new Store(dataDir ?? path.join(process.cwd(), ".agent-store")).load();
   const mcp = new McpPool(mcpServers);
+  const markets = new Markets(store);
 
-  const methods = buildMethods(store, mcp);
+  const methods = buildMethods(store, mcp, markets);
   const server = http.createServer((req, res) => serveHttp(store, req, res));
   const connections = new Set();
 
@@ -125,7 +128,7 @@ export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpSer
   };
 }
 
-function buildMethods(store, mcp) {
+function buildMethods(store, mcp, markets) {
   const methods = new Map();
 
   methods.set("initialize", () => ({
@@ -195,6 +198,106 @@ function buildMethods(store, mcp) {
     return { ...result, components: [], warnings: [], errors: [] };
   });
 
+  // ---- marketplaces ---------------------------------------------------------
+
+  const marketGuard = async (fn) => {
+    try {
+      return await fn();
+    } catch (error) {
+      throw new RpcError("invalid_params", error?.message ?? String(error));
+    }
+  };
+
+  methods.set("market/list", () => markets.list());
+
+  methods.set("market/add", (params) =>
+    marketGuard(async () => {
+      if (!params?.source) throw new RpcError("invalid_params", "source is required");
+      return markets.add({
+        name: params.name,
+        source_kind: params.source_kind ?? "directory",
+        source: params.source,
+        digest: params.digest,
+      });
+    }),
+  );
+
+  methods.set("market/get", ({ marketplace_id: marketplaceId }) => {
+    const detail = markets.get(marketplaceId);
+    if (!detail) throw new RpcError("not_found", `marketplace ${marketplaceId} not found`);
+    return detail;
+  });
+
+  methods.set("market/refresh", (params) =>
+    marketGuard(async () => {
+      const id = params?.marketplace_id;
+      if (id) return markets.refresh(id);
+      // No id: refresh every enabled market, first failure wins (same refusal
+      // rule as the Rust face — a broken market never silently disappears).
+      const results = [];
+      for (const record of Object.keys(markets.state)) {
+        results.push(await markets.refresh(record));
+      }
+      return results;
+    }),
+  );
+
+  methods.set("market/remove", (params) =>
+    marketGuard(async () => {
+      if (!params?.marketplace_id) throw new RpcError("invalid_params", "marketplace_id is required");
+      return markets.remove(params.marketplace_id);
+    }),
+  );
+
+  // ---- store ---------------------------------------------------------------
+
+  methods.set("store/list", () => ({ items: markets.storeItems() }));
+
+  methods.set("store/categories", () => {
+    const seen = new Map();
+    for (const item of markets.storeItems()) {
+      if (!item.category_id) continue;
+      seen.set(item.category_id, { id: item.category_id, name: { zh: item.category_id, en: item.category_id } });
+    }
+    return { items: [...seen.values()], fetched_at: Date.now() };
+  });
+
+  methods.set("store/install-entry", (params) =>
+    marketGuard(async () => {
+      const marketplaceId = params?.marketplace_id;
+      const entryName = params?.entry_id ?? params?.entry_name;
+      if (!marketplaceId || !entryName) {
+        throw new RpcError("invalid_params", "marketplace_id and entry_id are required");
+      }
+      const entryDir = await markets.resolveEntryDir(marketplaceId, entryName);
+      if (!entryDir) throw new RpcError("not_found", `entry ${entryName} not found in ${marketplaceId}`);
+
+      const imported = await store.importDirectory(entryDir);
+      const result = await store.install(imported.snapshot_id, { marketplaceId, entryName });
+      if (!result) throw new RpcError("internal_error", "install failed");
+      result.resources = await store.manifest(imported.snapshot_id);
+      return result;
+    }),
+  );
+
+  // ---- expert pack export --------------------------------------------------
+
+  methods.set("agent/export", async ({ agent_id: agentId, snapshot_id: snapshotId }) => {
+    const target = snapshotId ?? inferSnapshot(store, agentId);
+    if (!target) throw new RpcError("not_found", `agent ${agentId ?? ""} is not installed`);
+    const pack = await exportPack(store, { snapshotId: target, agentId });
+    if (!pack) throw new RpcError("not_found", `agent ${agentId ?? ""} not found in ${target}`);
+    return pack;
+  });
+
+  methods.set("team/export", async ({ snapshot_id: snapshotId }) => {
+    const target = snapshotId ?? Object.keys(store.state.installs).find((id) => (store.state.installs[id].personas ?? []).length > 1);
+    if (!target) throw new RpcError("not_found", "no installed team to export");
+    const pack = await exportTeamPack(store, { snapshotId: target });
+    if (!pack) throw new RpcError("not_found", `team in ${target} not found`);
+    return pack;
+  });
+
   // ---- read faces -----------------------------------------------------------
 
   methods.set("skill/list", async () => {
@@ -203,7 +306,7 @@ function buildMethods(store, mcp) {
       const dir = path.join(store.dataDir, installed.path);
       skills.push(await summarizeSkill(store, dir, installed));
     }
-    return { items: skills };
+    return skills;
   });
 
   methods.set("skill/files", async ({ skill_id: skillId }) => {
@@ -252,7 +355,7 @@ function buildMethods(store, mcp) {
         });
       }
     }
-    return { items };
+    return items;
   });
 
   methods.set("team/list", async () => {
@@ -260,7 +363,7 @@ function buildMethods(store, mcp) {
     for (const install of Object.values(store.state.installs)) {
       for (const team of install.teams ?? []) teams.push(team);
     }
-    return { items: teams };
+    return teams;
   });
 
   methods.set("connector/list", async () => {
@@ -276,7 +379,7 @@ function buildMethods(store, mcp) {
         status: "unknown",
       });
     }
-    return { items };
+    return items;
   });
 
   methods.set("connector/call", async ({ connector_id: connectorId, tool, arguments: args }) => {
@@ -314,6 +417,15 @@ function buildMethods(store, mcp) {
   }
 
   return methods;
+}
+
+/** Which installed snapshot owns this agent id (packs are one-persona in the SDK case). */
+function inferSnapshot(store, agentId) {
+  if (!agentId) return Object.keys(store.state.installs)[0] ?? null;
+  for (const [snapshotId, install] of Object.entries(store.state.installs)) {
+    if ((install.personas ?? []).some((persona) => persona.id === agentId)) return snapshotId;
+  }
+  return null;
 }
 
 async function serveHttp(store, req, res) {

@@ -60,7 +60,8 @@ await rpc(socket, "initialize", { protocol_version: "fp-22", client: { name: "mc
 await rpc(socket, "initialized", {});
 
 const connectors = await rpc(socket, "connector/list", {});
-check("connector/list exposes the server", connectors.result?.items?.some((c) => c.id === "fake"), JSON.stringify(connectors.error));
+const connectorList = Array.isArray(connectors.result) ? connectors.result : connectors.result?.items ?? [];
+check("connector/list exposes the server", connectorList.some((c) => c.id === "fake"), JSON.stringify(connectors.error));
 
 const tools = await rpc(socket, "mcp/tools", { connector_id: "fake" });
 check("mcp/tools lists echo", tools.result?.tools?.some((t) => t.name === "echo"), JSON.stringify(tools.error));

@@ -81,7 +81,7 @@ check("resources.personas has lead", manifest?.personas?.some((p) => p.name === 
 check("resources.content_digest", typeof manifest?.content_digest === "string" && manifest.content_digest.startsWith("sha256:"));
 
 const skills = await rpc(socket, "skill/list", {});
-const hello = skills.result?.items?.find((s) => s.name === "hello");
+const hello = (Array.isArray(skills.result) ? skills.result : skills.result?.items)?.find((s) => s.name === "hello");
 check("skill/list lists hello", Boolean(hello));
 check("skill/list carries description", hello?.description === "say hello");
 
@@ -95,7 +95,7 @@ const escape = await rpc(socket, "skill/file", { skill_id: hello?.id, path: "../
 check("skill/file rejects path escape", escape.error?.code === "invalid_params", JSON.stringify(escape.error));
 
 const agents = await rpc(socket, "agent/list", {});
-check("agent/list lists the persona", agents.result?.items?.some((a) => a.id?.includes("lead")));
+check("agent/list lists the persona", (Array.isArray(agents.result) ? agents.result : agents.result?.items)?.some((a) => a.id?.includes("lead")));
 
 const runGet = await rpc(socket, "run/get", { run_id: "x" });
 check("run/get unsupported_operation", runGet.error?.code === "unsupported_operation", JSON.stringify(runGet.error));
