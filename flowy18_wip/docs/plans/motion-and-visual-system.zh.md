@@ -5,7 +5,7 @@
 规范分两层，各管一处，不互相复制：
 
 1. 设计系统与 GPUI 规范唯一真源：[`flowy18_wip/DESIGN.md`](../../DESIGN.md)（配合 [`flowy18_wip/PRODUCT.md`](../../PRODUCT.md)，供 `impeccable` 通过 `IMPECCABLE_CONTEXT_DIR=flowy18_wip` 独立读取，已彻底脱钩仓库根 Tauri/React `DESIGN.md`）。
-2. 动效代码唯一来源：[`crates/flowy-ui/src/motion.rs`](../../crates/flowy-ui/src/motion.rs)（[`crates/flowy-studio/src/motion.rs`](../../crates/flowy-studio/src/motion.rs) 仅保留 `pub use flowy_ui::motion::*;` 重导出门面）。
+2. 动效代码唯一来源：[`crates/flowy-ui/src/tokens/motion.rs`](../../crates/flowy-ui/src/tokens/motion.rs)（[`crates/flowy-studio/src/motion.rs`](../../crates/flowy-studio/src/motion.rs) 仅保留 `pub use flowy_ui::motion::*;` 重导出门面）。
 
 改动动效时改第 2 处，理由写回本文；第 1 处只在规范本身变化时同步。
 

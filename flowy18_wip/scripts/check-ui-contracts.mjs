@@ -36,7 +36,7 @@ const authoredColors = new Map([
 const inlineMotionDurationAllowlist = new Map();
 
 // Shrink-only allowlist of legacy raw text_input(...) / text_area(...) calls
-// outside flowy-ui/src/controls.rs. Only the invisible OTP overlay in login_view.rs
+// outside flowy-ui/src/components/form_controls.rs. Only the invisible OTP overlay in login_view.rs
 // remains; all other call sites must stay at 0.
 const rawTextEditorAllowlist = new Map([
   ["flowy-app/src/app/auth/login_view.rs", 1],
@@ -44,9 +44,9 @@ const rawTextEditorAllowlist = new Map([
 
 // Shrink-only allowlist of legacy non-test window.viewport_size() calls across
 // UI crates. Prefer flex layout or PrepaintBounds; only popover_with_direction
-// in flowy-ui/src/overlays.rs remains (1 entry).
+// in flowy-ui/src/components/overlays.rs remains (1 entry).
 const viewportSizeAllowlist = new Map([
-  ["flowy-ui/src/overlays.rs", 1],
+  ["flowy-ui/src/components/overlays.rs", 1],
 ]);
 
 function functions(code) {
@@ -116,7 +116,7 @@ function inspect(path, source, prepared) {
       }
     }
 
-    if (path !== "flowy-ui/src/controls.rs") {
+    if (path !== "flowy-ui/src/components/form_controls.rs") {
       const rawEditorMatches = [];
       for (const match of code.matchAll(/\btext_(?:input|area)\s*\(/g)) {
         const before = code.slice(Math.max(0, match.index - 8), match.index);
@@ -136,7 +136,7 @@ function inspect(path, source, prepared) {
         const name = match[0].replace(/\s*\($/, "");
         add(
           match.index,
-          `direct ${name}() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}`,
+          `direct ${name}() outside flowy-ui/src/components/form_controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}`,
         );
       }
     }
@@ -153,7 +153,7 @@ function inspect(path, source, prepared) {
       }
     }
 
-    if (path !== "flowy-ui/src/typeface.rs") {
+    if (path !== "flowy-ui/src/tokens/typeface.rs") {
       for (const match of code.matchAll(/\bFont::default\s*\(\s*\)/g)) {
         add(
           match.index,
@@ -174,7 +174,7 @@ function inspect(path, source, prepared) {
         if (/(?:r#*)?"/.test(arg)) {
           add(
             match.index,
-            "hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}",
+            "hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}",
           );
         }
       }
@@ -556,7 +556,7 @@ function parseIconUseTree(tree, underIcons, moduleAliases, symbolBindings) {
 function collectIconReferences(productionSources) {
   const referenced = new Set();
   for (const entry of productionSources) {
-    if (entry.relPath === "flowy-ui/src/icons.rs") continue;
+    if (entry.relPath === "flowy-ui/src/icons/mod.rs") continue;
     const production = entry.prepared?.production ?? stripTestCode(entry.source);
     const code = entry.prepared ? (entry.prepared.code ??= codeOnly(production)) : codeOnly(production);
     const moduleAliases = new Set(["icons"]);
@@ -597,7 +597,7 @@ function collectIconReferences(productionSources) {
 }
 
 /**
- * Inspect `flowy-ui/src/icons.rs` macro declarations (`lucide_icons!` and
+ * Inspect `flowy-ui/src/icons/mod.rs` macro declarations (`lucide_icons!` and
  * `file_type_icons!`), disk SVG symmetry (`assets/icons` and `assets/file-types`),
  * and non-test production references across workspace crates.
  */
@@ -616,27 +616,27 @@ function inspectIcons({ iconsSource, lucideSvgs, fileTypeSvgs, productionSources
   for (const { macroName, assetDir, diskSvgs } of groups) {
     const { found, entries } = parseIconMacro(production, code, macroName);
     if (!found) {
-      issues.push(`flowy-ui/src/icons.rs: missing ${macroName}! macro invocation`);
+      issues.push(`flowy-ui/src/icons/mod.rs: missing ${macroName}! macro invocation`);
       continue;
     }
     const diskSet = new Set(diskSvgs);
     const declaredFiles = new Set();
     for (const { name, file } of entries) {
       if (seenNames.has(name)) {
-        issues.push(`flowy-ui/src/icons.rs: duplicate icon declaration ${name}`);
+        issues.push(`flowy-ui/src/icons/mod.rs: duplicate icon declaration ${name}`);
       }
       seenNames.add(name);
       declaredFiles.add(file);
       if (!diskSet.has(file)) {
-        issues.push(`flowy-ui/src/icons.rs: ${macroName}! entry ${name} references missing SVG ${assetDir}/${file}`);
+        issues.push(`flowy-ui/src/icons/mod.rs: ${macroName}! entry ${name} references missing SVG ${assetDir}/${file}`);
       }
       if (!referenced.has(name)) {
-        issues.push(`flowy-ui/src/icons.rs: ${macroName}! icon ${name} (${file}) has 0 production references`);
+        issues.push(`flowy-ui/src/icons/mod.rs: ${macroName}! icon ${name} (${file}) has 0 production references`);
       }
     }
     for (const file of [...diskSet].sort()) {
       if (!declaredFiles.has(file)) {
-        issues.push(`flowy-ui/${assetDir}/${file}: orphan SVG is not declared in ${macroName}! (flowy-ui/src/icons.rs)`);
+        issues.push(`flowy-ui/${assetDir}/${file}: orphan SVG is not declared in ${macroName}! (flowy-ui/src/icons/mod.rs)`);
       }
     }
   }
@@ -648,8 +648,8 @@ function svgFilesIn(directory) {
 }
 
 function iconIssues(workspaceSources) {
-  const iconsEntry = workspaceSources.find(entry => entry.relPath === "flowy-ui/src/icons.rs");
-  const iconsSource = iconsEntry?.source ?? readFileSync(join(root, "crates", "flowy-ui", "src", "icons.rs"), "utf8");
+  const iconsEntry = workspaceSources.find(entry => entry.relPath === "flowy-ui/src/icons/mod.rs");
+  const iconsSource = iconsEntry?.source ?? readFileSync(join(root, "crates", "flowy-ui", "src", "icons", "mod.rs"), "utf8");
   const lucideSvgs = svgFilesIn(join(root, "crates", "flowy-ui", "assets", "icons"));
   const fileTypeSvgs = svgFilesIn(join(root, "crates", "flowy-ui", "assets", "file-types"));
   return inspectIcons({
@@ -681,8 +681,8 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/mod.rs", `fn skill_hero() { div().bg(rgb(tint)).on_click(callback); }`), ["flowy-app/src/app/skills/mod.rs:1: operation controls must use flowy_ui primitives (raw div id=dynamic/absent)"], "artwork color exceptions do not exempt raw operation controls"));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn a() { theme::canvas(); }`).length, 1));
   check(() => assert.equal(inspect("flowy-studio/src/panel.rs", `fn a() { State { credits: 2500 } }`).length, 1));
-  check(() => assert.equal(inspect("flowy-ui/src/theme.rs", `static DARK: AtomicBool = AtomicBool::new(false);`).length, 3));
-  check(() => assert.equal(inspect("flowy-ui/src/theme.rs", `struct ThemeState { dark: bool }`).length, 0));
+  check(() => assert.equal(inspect("flowy-ui/src/tokens/theme.rs", `static DARK: AtomicBool = AtomicBool::new(false);`).length, 3));
+  check(() => assert.equal(inspect("flowy-ui/src/tokens/theme.rs", `struct ThemeState { dark: bool }`).length, 0));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn theme_menu() { div().absolute().top(px(188.)); }`).length, 1));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn decoration() { div().absolute().top(px(8.)); }`).length, 0));
   check(() => assert.deepEqual(compareLocale("en.json", { save: "Save" }, { save: "保存" }), []));
@@ -721,13 +721,13 @@ function selfTest() {
   check(() => assert.equal(testOnlyTree.has("demo/src/platform_helper.rs") || testOnlyTree.has("demo/src/prod.rs"), false));
 
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn item() { interactive(\"id\", \"l\", &t).role(Role::MenuItemRadio); }"), ["flowy-app/src/example.rs:1: Role::MenuItemRadio strips Windows UIA InvokePattern; keep clickable controls as Button"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/controls.rs", "fn item() { button().aria_expanded(true); }"), ["flowy-ui/src/controls.rs:1: .aria_expanded strips Windows UIA InvokePattern in gpui-pre 0.3.14; convey state visually"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls.rs", "fn item() { button().aria_expanded(true); }"), ["flowy-ui/src/components/form_controls.rs:1: .aria_expanded strips Windows UIA InvokePattern in gpui-pre 0.3.14; convey state visually"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-studio/src/panel/body.rs", "use super::*;"), ["flowy-studio/src/panel/body.rs:1: avoid wildcard glob imports (super::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/handle/mod.rs", "use gpui::{div, *};"), ["flowy-agent/src/handle/mod.rs:1: avoid wildcard glob imports (gpui::{div, *}) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-app/src/lib.rs", "pub(crate) use crate::brand::*;"), ["flowy-app/src/lib.rs:1: avoid wildcard glob imports (crate::brand::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-studio/src/automation_page.rs", "use gpui::prelude::*;"), []));
   check(() => assert.deepEqual(inspectWildcards("flowy-app/src/app/mod.rs", "use gpui::{Context, div, prelude::*, px};"), []));
-  check(() => assert.deepEqual(inspectWildcards("flowy-ui/src/lib.rs", "pub use context::*;"), []));
+  check(() => assert.deepEqual(inspectWildcards("flowy-ui/src/lib.rs", "pub use tokens::context::*;"), []));
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests;\nuse super::*;"), ["flowy-agent/src/foo.rs:3: avoid wildcard glob imports (super::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests {\n    use super::*;\n}"), []));
 
@@ -736,7 +736,7 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_secs_f32(0.15)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_secs_f64(0.2)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::new(0, 150_000_000)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/icons.rs", "fn spin() { TimedTransformation::rotation(std::time::Duration::from_millis(900), t); }"), ["flowy-ui/src/icons.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/icons/mod.rs", "fn spin() { TimedTransformation::rotation(std::time::Duration::from_millis(900), t); }"), ["flowy-ui/src/icons/mod.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(crate::motion::FAST); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/shell/dock.rs", "fn anim() { Animation::new(std::time::Duration::from_millis(1600)); }"), ["flowy-app/src/app/shell/dock.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "#[cfg(test)]\nfn test_anim() { Animation::new(Duration::new(0, 90)); }"), []));
@@ -746,12 +746,12 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area(\"a\", &s, &t); }"), ["flowy-studio/src/example.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area_with_padding(\"a\", &s, &t, ui::editor_paddings()); }"), []));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, a, _, _| a.render_default_pill(ctx)); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/controls.rs", "fn field() { text_input(\"a\", &s, &t); Input::new(&s); Textarea::new(&a); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls.rs", "fn field() { text_input(\"a\", &s, &t); Input::new(&s); Textarea::new(&a); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { text_input(\"otp\", &s, &t); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/auth/login_view.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/chrome.rs", "fn search() { text_input(\"q\", &s, &t); }"), ["flowy-ui/src/chrome.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { gpui_kit::base::input::Input::new(&s); }"), ["flowy-app/src/app/auth/login_view.rs:1: direct Input::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/segmented_tabs.rs", "fn search() { text_input(\"q\", &s, &t); }"), ["flowy-ui/src/components/segmented_tabs.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { gpui_kit::base::input::Input::new(&s); }"), ["flowy-app/src/app/auth/login_view.rs:1: direct Input::new() outside flowy-ui/src/components/form_controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/components/form_controls.rs is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| div().role(Role::Button)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| div().role(Button)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| Button::new(\"id\", \"lbl\", &t)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
@@ -764,7 +764,7 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn dialog() {} fn m(s: &S) { s.dialog(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim()); }"), ["flowy-app/src/example.rs:1: direct .scrim() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim_over_blur()); }"), ["flowy-studio/src/example.rs:1: direct .scrim_over_blur() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/overlays.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
 
   // .border_l_2() forbidden outside flowy-studio/src/markdown.rs
   check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "fn q() { div().border_l_2(); }"), ["flowy-studio/src/feed/bubbles.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-studio/src/markdown.rs)"]));
@@ -772,22 +772,22 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn blockquote() { div().border_l_2(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "#[cfg(test)]\nfn test_q() { div().border_l_2(); }"), []));
 
-  // Non-test window.viewport_size() shrink-only allowlist (flowy-ui/src/overlays.rs: 1)
-  check(() => assert.deepEqual(inspect("flowy-ui/src/overlays.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/overlays.rs", "fn p(w: &Window) { let _ = w.viewport_size(); let _ = w.viewport_size(); }"), ["flowy-ui/src/overlays.rs:1: non-test .viewport_size() exceeds baseline (2 > 1); use flex layout or PrepaintBounds"]));
+  // Non-test window.viewport_size() shrink-only allowlist (flowy-ui/src/components/overlays.rs: 1)
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays.rs", "fn p(w: &Window) { let _ = w.viewport_size(); let _ = w.viewport_size(); }"), ["flowy-ui/src/components/overlays.rs:1: non-test .viewport_size() exceeds baseline (2 > 1); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/mine.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-app/src/app/skills/mine.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/typeface.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-ui/src/typeface.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/tokens/typeface.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-ui/src/tokens/typeface.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/settings/mod.rs", "#[cfg(test)]\nfn t(w: &Window) { let _ = w.viewport_size(); }"), []));
 
   // Cross-platform font rules (Font::default() and hardcoded font family literals)
   check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = Font::default(); }"), ["flowy-studio/src/markdown.rs:1: use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(\"Menlo\"); }"), ["flowy-app/src/app/auth/login_view.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/library/preview_view.rs", "fn p() { let _ = gpui::font(\"monospace\"); }"), ["flowy-studio/src/library/preview_view.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(\"Menlo\"); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(if cfg!(target_os = \"windows\") { \"Consolas\" } else { \"monospace\" }); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(/* macOS */ \"Menlo\"); }"), ["flowy-app/src/app/auth/login_view.rs:1: hardcoded font family literal outside flowy-ui/src/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(\"Menlo\"); }"), ["flowy-app/src/app/auth/login_view.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/library/preview_view.rs", "fn p() { let _ = gpui::font(\"monospace\"); }"), ["flowy-studio/src/library/preview_view.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(\"Menlo\"); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(if cfg!(target_os = \"windows\") { \"Consolas\" } else { \"monospace\" }); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(/* macOS */ \"Menlo\"); }"), ["flowy-app/src/app/auth/login_view.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(theme::mono_font().family).font(theme::ui_font_for_locale(\"zh-CN\")); } fn font(_: &str) {}"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/typeface.rs", "fn p() { let _ = gpui::font(\"Segoe UI\"); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/tokens/typeface.rs", "fn p() { let _ = gpui::font(\"Segoe UI\"); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "#[cfg(test)]\nfn t() { div().font_family(\"Menlo\"); let _ = Font::default(); }"), []));
 
   // Locale placeholder parity and production .t() / .tf() call contracts
@@ -843,7 +843,7 @@ function selfTest() {
       lucideSvgs: ["bell.svg", "check.svg"],
       fileTypeSvgs: ["PDF.svg"],
       productionSources: [
-        { relPath: "flowy-ui/src/icons.rs", source: sampleIconsRs },
+        { relPath: "flowy-ui/src/icons/mod.rs", source: sampleIconsRs },
         { relPath: "flowy-app/src/a.rs", source: "fn a() { theme::icons::check(); icons::bell(); flowy_ui::icons::pdf_file(); }" },
       ],
     }),
@@ -859,7 +859,7 @@ function selfTest() {
         { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::bell(); icons::pdf_file(); }" },
       ],
     }),
-    ["flowy-ui/assets/icons/orphan.svg: orphan SVG is not declared in lucide_icons! (flowy-ui/src/icons.rs)"],
+    ["flowy-ui/assets/icons/orphan.svg: orphan SVG is not declared in lucide_icons! (flowy-ui/src/icons/mod.rs)"],
     "orphan Lucide SVG fails",
   ));
   check(() => assert.deepEqual(
@@ -871,7 +871,7 @@ function selfTest() {
         { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::bell(); icons::pdf_file(); }" },
       ],
     }),
-    ["flowy-ui/src/icons.rs: lucide_icons! entry bell references missing SVG assets/icons/bell.svg"],
+    ["flowy-ui/src/icons/mod.rs: lucide_icons! entry bell references missing SVG assets/icons/bell.svg"],
     "missing Lucide SVG fails",
   ));
   check(() => assert.deepEqual(
@@ -880,12 +880,12 @@ function selfTest() {
       lucideSvgs: ["bell.svg", "check.svg"],
       fileTypeSvgs: ["PDF.svg"],
       productionSources: [
-        { relPath: "flowy-ui/src/icons.rs", source: sampleIconsRs },
+        { relPath: "flowy-ui/src/icons/mod.rs", source: sampleIconsRs },
         { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::pdf_file(); }" },
       ],
     }),
-    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
-    "zero-caller icon fails even when icons.rs itself is in productionSources",
+    ["flowy-ui/src/icons/mod.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    "zero-caller icon fails even when icons/mod.rs itself is in productionSources",
   ));
   check(() => assert.deepEqual(
     inspectIcons({
@@ -899,7 +899,7 @@ function selfTest() {
         },
       ],
     }),
-    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    ["flowy-ui/src/icons/mod.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
     "test-only caller and unused use import cannot satisfy production usage",
   ));
   check(() => assert.deepEqual(
@@ -914,7 +914,7 @@ function selfTest() {
         },
       ],
     }),
-    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    ["flowy-ui/src/icons/mod.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
     "comment and string mentions cannot satisfy production usage",
   ));
   check(() => assert.deepEqual(
@@ -944,7 +944,7 @@ function selfTest() {
         },
       ],
     }),
-    ["flowy-ui/src/icons.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
+    ["flowy-ui/src/icons/mod.rs: lucide_icons! icon bell (bell.svg) has 0 production references"],
     "method calls, other module paths, declarations, and param names do not falsely satisfy imported icon usage",
   ));
   check(() => assert.deepEqual(
@@ -957,9 +957,9 @@ function selfTest() {
       ],
     }),
     [
-      "flowy-ui/src/icons.rs: file_type_icons! entry pdf_file references missing SVG assets/file-types/PDF.svg",
-      "flowy-ui/src/icons.rs: file_type_icons! icon pdf_file (PDF.svg) has 0 production references",
-      "flowy-ui/assets/file-types/EXTRA.svg: orphan SVG is not declared in file_type_icons! (flowy-ui/src/icons.rs)",
+      "flowy-ui/src/icons/mod.rs: file_type_icons! entry pdf_file references missing SVG assets/file-types/PDF.svg",
+      "flowy-ui/src/icons/mod.rs: file_type_icons! icon pdf_file (PDF.svg) has 0 production references",
+      "flowy-ui/assets/file-types/EXTRA.svg: orphan SVG is not declared in file_type_icons! (flowy-ui/src/icons/mod.rs)",
     ],
     "file_type_icons! missing SVG, zero-caller, and orphan SVG all fail",
   ));
@@ -972,7 +972,7 @@ function selfTest() {
         { relPath: "flowy-app/src/a.rs", source: "fn a() { icons::check(); icons::pdf_file(); }" },
       ],
     }),
-    ["flowy-ui/assets/icons/bell.svg: orphan SVG is not declared in lucide_icons! (flowy-ui/src/icons.rs)"],
+    ["flowy-ui/assets/icons/bell.svg: orphan SVG is not declared in lucide_icons! (flowy-ui/src/icons/mod.rs)"],
     "commented-out macro entry does not hide an orphan SVG",
   ));
 

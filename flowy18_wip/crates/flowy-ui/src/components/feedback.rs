@@ -13,10 +13,10 @@ pub fn loading_status(
     theme: &ResolvedTheme,
 ) -> Stateful<Div> {
     let spinner = Spinner::new()
-        .icon(
-            Icon::default()
-                .data(include_bytes!("../assets/icons/loader-circle.svg")),
-        )
+        .icon(Icon::default().data(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/icons/loader-circle.svg"
+        ))))
         .with_size(Size::Small)
         .color(theme.muted().into())
         .ease(linear);

@@ -98,9 +98,9 @@ panel.set_prompt_text(..)  // 写（入队）
 
 | 缺失能力 | ce 的写法 | 本仓库的替代 |
 | --- | --- | --- |
-| 元素 prepaint 钩子 | `.on_prepaint(..)` | 自定义 `Element` wrapper（见 `overlays.rs` 的 `PrepaintBounds`） |
+| 元素 prepaint 钩子 | `.on_prepaint(..)` | 自定义 `Element` wrapper（见 `components/overlays.rs` 的 `PrepaintBounds`） |
 | ARIA 属性 | `.aria_live` `.aria_disabled` `.aria_modal` `.aria_hidden` | 无替代，生产代码中已删 |
-| ARIA 展开/选中/菜单单选态 | `.aria_expanded(...)`、`.aria_toggled(...)`、`.aria_selected(...)`、`Role::MenuItemRadio`、`Role::RadioButton` | **需点击触发的控件禁止添加**：`accesskit_consumer 0.38` 的 `is_invocable()` 要求 `!supports_toggle() && !supports_expand_collapse() && is_selected().is_none()`，而 `gpui-pre 0.3.14` 仅处理 `Click`/`Focus`/`Blur`，加上这些属性会剥夺 Windows UIA `InvokePattern` 导致点击失效。按钮、触发器、菜单项、导航项统一保持 `theme::interactive`（默认 `Role::Button`）并用主题样式传达选中态；`check-ui-contracts.mjs` 已硬拦截 `Role::MenuItemRadio` 与 `.aria_expanded(...)`，标准 `Switch`/`Tab`/`RadioGroup` 仅见 `flowy-ui/src/controls.rs` |
+| ARIA 展开/选中/菜单单选态 | `.aria_expanded(...)`、`.aria_toggled(...)`、`.aria_selected(...)`、`Role::MenuItemRadio`、`Role::RadioButton` | **需点击触发的控件禁止添加**：`accesskit_consumer 0.38` 的 `is_invocable()` 要求 `!supports_toggle() && !supports_expand_collapse() && is_selected().is_none()`，而 `gpui-pre 0.3.14` 仅处理 `Click`/`Focus`/`Blur`，加上这些属性会剥夺 Windows UIA `InvokePattern` 导致点击失效。按钮、触发器、菜单项、导航项统一保持 `theme::interactive`（默认 `Role::Button`）并用主题样式传达选中态；`check-ui-contracts.mjs` 已硬拦截 `Role::MenuItemRadio` 与 `.aria_expanded(...)`，标准 `Switch`/`Tab`/`RadioGroup` 仅见 `flowy-ui/src/components/form_controls.rs` |
 | 颜色 trait | `gpui::ColorExt`（`blend` / `fade_out`） | `Hsla::from` + 手动 alpha |
 | 颜色函数 | `gpui::rgb_to_hsla(x)` | `gpui::Hsla::from(x)` |
 | Enter action | `gpui::Enter` | `gpui_kit::base::input::Enter { secondary, shift }` |
@@ -110,7 +110,7 @@ panel.set_prompt_text(..)  // 写（入队）
 | RTL 根方向 | `.rtl()` / `.ltr()` | 只有全局 `LayoutDirection` |
 | 输入框构造上下文 | `"EditableText"` | `"Input"` |
 | 修饰键 | `KeyBinding::new("secondary-...", ...)` | `KeyBinding::new` / `Keystroke::parse` 传 `os: None` 不认 `secondary-`（会 panic）；跨端快捷键须改用 `KeyBinding::load`（经 `Keystroke::parse_with_os(source, cx.platform_info().os)` 在 macOS 解析为 `Cmd`、Windows/Linux 解析为 `Ctrl`，见 `flowy-app/src/app/bootstrap.rs`） |
-| 可视细滚动条与 UIA `ScrollPattern` | 原生滚动条 + 默认 UIA `Scroll` | **使用 [`flowy-ui/src/scroll.rs`](../crates/flowy-ui/src/scroll.rs) 的 `scroll_area` / `scroll_list_host`**（基于显式着色的 `gpui_kit::base::Scrollbar` + `ScrollA11yHost`），并由 [`patches/accesskit_windows`](../patches/accesskit_windows/FLOWY_PATCH.md) 通过 `[patch.crates-io]` 注入 Windows UIA `IScrollProvider`；`gpui-pre 0.3.14` 本身无补丁 |
+| 可视细滚动条与 UIA `ScrollPattern` | 原生滚动条 + 默认 UIA `Scroll` | **使用 [`flowy-ui/src/components/scroll.rs`](../crates/flowy-ui/src/components/scroll.rs) 的 `scroll_area` / `scroll_list_host`**（基于显式着色的 `gpui_kit::base::Scrollbar` + `ScrollA11yHost`），并由 [`patches/accesskit_windows`](../patches/accesskit_windows/FLOWY_PATCH.md) 通过 `[patch.crates-io]` 注入 Windows UIA `IScrollProvider`；`gpui-pre 0.3.14` 本身无补丁 |
 
 系统托盘**不在缺口里**：`gpui-tray 0.3.0` 用 `gpui-kit` feature 桥接类型图，其真包就是
 `gpui-pre`，图标 / 菜单类型一致，托盘已恢复。三个平台各有宿主：Windows 通知区域、
@@ -180,7 +180,7 @@ window.focus_next(cx);   // 兜底
 
 
 1. **`w_full()` 在 `justify_center` 的行里会塌成内容宽**。改用 `flex_1().min_w_0()`。
-2. **`scrollbar_width(px(0.))` 会让滚动彻底失效**，不是隐藏滚动条。新界面与重构视口统一使用 [`flowy-ui/src/scroll.rs`](../crates/flowy-ui/src/scroll.rs) 的 `scroll_area`（支持 `.horizontal()` / `.both_axes()` / `.max_h_viewport()` / `.scrollbar_inset()`）或 `scroll_list_host`（`gpui::list` 宿主），提供仅溢出显示的 4px→6px 主题细胶囊滑块、正常流 `scrollbar_inset` 包装与 Windows UIA `ScrollView` + 合成 `ScrollBar` 暴露；无障碍标签统一使用带「滚动区 / scroll area」区分的 `a11y.scroll_*` 键避免 `AMBIGUOUS_TARGET`，`accesskit_windows` 升级至原生支持 `IScrollProvider` 后即可移除本地 `[patch.crates-io]` 补丁（退出判据见 [`FLOWY_PATCH.md`](../patches/accesskit_windows/FLOWY_PATCH.md)）。
+2. **`scrollbar_width(px(0.))` 会让滚动彻底失效**，不是隐藏滚动条。新界面与重构视口统一使用 [`flowy-ui/src/components/scroll.rs`](../crates/flowy-ui/src/components/scroll.rs) 的 `scroll_area`（支持 `.horizontal()` / `.both_axes()` / `.max_h_viewport()` / `.scrollbar_inset()`）或 `scroll_list_host`（`gpui::list` 宿主），提供仅溢出显示的 4px→6px 主题细胶囊滑块、正常流 `scrollbar_inset` 包装与 Windows UIA `ScrollView` + 合成 `ScrollBar` 暴露；无障碍标签统一使用带「滚动区 / scroll area」区分的 `a11y.scroll_*` 键避免 `AMBIGUOUS_TARGET`，`accesskit_windows` 升级至原生支持 `IScrollProvider` 后即可移除本地 `[patch.crates-io]` 补丁（退出判据见 [`FLOWY_PATCH.md`](../patches/accesskit_windows/FLOWY_PATCH.md)）。
 3. **`viewport_size()` 缩窗后不更新**，不要拿它算响应式断点。
 4. **`absolute().left().bottom()` 定位不可靠**。提示文字这类叠层要用
    flex 容器 + padding，不要用绝对定位。
@@ -273,9 +273,9 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    - 正确做法是按系统/主题的 `MotionPolicy` 驱动（`Full` 启用平滑变换，`Reduced` 降级为 0 位移直达态）。
 2. **`Icon` 零重排 GPU 变换（`with_transformation` / `with_timed_transformation`）**：
    - `gpui-pre 0.3.14` 原生支持在 `svg()` 上挂 `Transformation::rotate(radians)` 与 `with_animation(..., Animation::new(dur).repeat(), ...)`，完全走 GPU 变换而不触发布局抖动。
-   - 仓库已通过 `flowy-ui/src/icons.rs` 封装透出，用于 `+ → ×`（45° 旋转）与 `loader_circle` / `refresh_cw` 持续旋转。
+   - 仓库已通过 `flowy-ui/src/icons/mod.rs` 封装透出，用于 `+ → ×`（45° 旋转）与 `loader_circle` / `refresh_cw` 持续旋转。
 3. **叶级 `with_spring` 与 `#[gpui::test]` 多帧断言**：
-   - 浮层（Popover / Modal）与右侧抽屉的弹簧入场过渡仅挂在**叶级内容节点**（`flowy-ui/src/{motion,overlays}.rs`），绝不包裹外层布局壳，避免破坏 `flex_1().min_w_0()` 收缩或圆角裁切。
+   - 浮层（Popover / Modal）与右侧抽屉的弹簧入场过渡仅挂在**叶级内容节点**（`flowy-ui/src/{tokens/motion,components/overlays}.rs`），绝不包裹外层布局壳，避免破坏 `flex_1().min_w_0()` 收缩或圆角裁切。
    - 在 `#[gpui::test]` 中验证动效与布局边界时，必须显式调用 `window.draw(cx).clear(cx)` 并推进测试时钟后，再断言 `debug_bounds()` 或状态变化；跳过绘制调用会让 `debug_bounds()` 断言失真。
 
 ## 字体与跨端字重边界（2026-12-03 实测增补）

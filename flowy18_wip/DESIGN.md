@@ -145,7 +145,7 @@ Flowy 1.8 is a native local-first desktop workspace where users alternate betwee
 
 ## Colors
 
-All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are read from the window-scoped theme snapshot passed into each render. Calling `rgb()` / `rgba()` directly in `flowy-app` or `flowy-studio` (outside the explicitly named `authoredColors` artwork allowlist in [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)) or calling legacy global `theme::*()` helpers is forbidden.
+All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs) and are read from the window-scoped theme snapshot passed into each render. Calling `rgb()` / `rgba()` directly in `flowy-app` or `flowy-studio` (outside the explicitly named `authoredColors` artwork allowlist in [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)) or calling legacy global `theme::*()` helpers is forbidden.
 
 ### Monochrome Restraint and Outline-First Discipline
 
@@ -185,14 +185,14 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/theme.rs) and are re
 | `danger()` / `_bg()` | `#9f2d2d` (`11%`) | `#f67e7e` (`18%`) | Outlined destructive button (`8%/10%` hover fill), error border, alert copy (`>= 4.5:1`) |
 | `notification_badge_bg()` / `_fg()` | `#c83737` / `#fafaf8` | `#cc3d3d` / `#fafaf8` | Unread counter badge on compact icon triggers (`>= 4.5:1`, warm ivory foreground) |
 | `scrim()` | `#0a0a09` at `0.30` | `#0a0a09` at `0.68` | Solid modal overlay backdrop fallback when no live blurred snapshot is active (never `rgb(0)`) |
-| `scrim_over_blur()` | `#0a0a09` at `0.20` | `#0a0a09` at `0.46` | Lighter modal veil composited over a live [`backdrop_blur`](crates/flowy-ui/src/backdrop_blur.rs) snapshot |
+| `scrim_over_blur()` | `#0a0a09` at `0.20` | `#0a0a09` at `0.46` | Lighter modal veil composited over a live [`backdrop_blur`](crates/flowy-ui/src/window/backdrop_blur.rs) snapshot |
 
 - **File-Type Identity Marks**: `file_kind_sheet` (`#15803d` / `#34d399`), `file_kind_slides` (`#b45309` / `#fbbf24`), `file_kind_doc` (`#2563eb` / `#60a5fa`), `file_kind_pdf` (`#b91c1c` / `#f87171`), `file_kind_markdown` (`#0e7490` / `#22d3ee`), `file_kind_code` (`#6d28d9` / `#a78bfa`), `file_kind_other` (`muted()`), plus Library badge fills `library_image` (`#ffab0f`), `library_document` (`#2563eb`), `library_website` (`#0e7490`), `library_app` (`#333333` / `#656561`), and `library_on_file` (`#fafaf8`, `>= 4.5:1` on `library_document` and `library_website`). These identify file kinds only and never signify interactive state.
 - **Accessibility Contrast Floor**: All body text, captions, and button foreground pairs must satisfy `>= 4.5:1` contrast; focus rings and control outlines must satisfy `>= 3.0:1`. Status must always pair color with text, icon, or badge shape.
 
 ### Data Visualization & Botanical Chart Palette
 
-Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, orchestration graphs, Gantt timelines, and multi-agent context breakdowns) extend Flowy 1.8's warm-ink monochrome restraint with a Linger-inspired botanical/mineral palette (`500` fills paired with darkened `700` text in Light; desaturated warm-graphite equivalents in Dark). All chart colors MUST resolve through [`ResolvedTheme`](crates/flowy-ui/src/theme.rs), never hardcoded `rgb()` literals in `flowy-studio` or `flowy-app`.
+Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, orchestration graphs, Gantt timelines, and multi-agent context breakdowns) extend Flowy 1.8's warm-ink monochrome restraint with a Linger-inspired botanical/mineral palette (`500` fills paired with darkened `700` text in Light; desaturated warm-graphite equivalents in Dark). All chart colors MUST resolve through [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), never hardcoded `rgb()` literals in `flowy-studio` or `flowy-app`.
 
 | Token Role | Light (`500` fill / `700` ink) | Dark (Botanical Dark) | Semantic Visualization Usage |
 | --- | --- | --- | --- |
@@ -217,9 +217,9 @@ Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, o
 
 ### Font Stack and Rendering Constraints
 
-- **Pure OS-Native Sans & Mono Stacks** ([`typeface.rs`](crates/flowy-ui/src/typeface.rs)): Zero bundled external webfonts. `init_system_fonts(cx)` probes `cx.text_system().all_font_names()` once at startup so every platform resolves a real multi-weight installed family without falling into GPUI's weight-400 fallback stack:
+- **Pure OS-Native Sans & Mono Stacks** ([`typeface.rs`](crates/flowy-ui/src/tokens/typeface.rs)): Zero bundled external webfonts. `init_system_fonts(cx)` probes `cx.text_system().all_font_names()` once at startup so every platform resolves a real multi-weight installed family without falling into GPUI's weight-400 fallback stack:
   - **UI Sans (`ui_font()` / `ui_font_for_locale(code)`)**: macOS `.SystemUIFont` (`SF Pro`), Windows `Segoe UI`, Linux probed installed sans (`Inter` → `IBM Plex Sans` → `Noto Sans` → `Ubuntu` → `Cantarell` → `Adwaita Sans` → `DejaVu Sans` → `Liberation Sans`).
-  - **Monospace (`mono_font()`)**: macOS `SF Mono` → `Menlo` → `Monaco`, Windows `Cascadia Mono` → `Consolas`, Linux `JetBrains Mono` → `Noto Sans Mono` → `Ubuntu Mono` → `Liberation Mono` → `DejaVu Sans Mono`. Never hardcode `"Menlo"`, `"Consolas"`, `"Segoe UI"`, CSS generics like `"monospace"`, or `Font::default()` outside `flowy-ui/src/typeface.rs`.
+  - **Monospace (`mono_font()`)**: macOS `SF Mono` → `Menlo` → `Monaco`, Windows `Cascadia Mono` → `Consolas`, Linux `JetBrains Mono` → `Noto Sans Mono` → `Ubuntu Mono` → `Liberation Mono` → `DejaVu Sans Mono`. Never hardcode `"Menlo"`, `"Consolas"`, `"Segoe UI"`, CSS generics like `"monospace"`, or `Font::default()` outside `flowy-ui/src/tokens/typeface.rs`.
   - **Locale-Scoped CJK Fallback**: Only the 5 CJK locales (`zh-CN`, `zh-TW`, `zh-HK`, `ja`, `ko`) prepend their script-specific native OS family (`PingFang SC/TC/HK` / `Hiragino Sans` / `Apple SD Gothic Neo` on macOS; `Microsoft YaHei UI` / `Microsoft JhengHei UI` / `Yu Gothic UI` / `Malgun Gothic` on Windows; `Noto Sans CJK SC/TC/HK/JP/KR` on Linux). All other 18 locales keep `fallbacks: None` so the OS cascade handles scripts and emoji without cross-script Han hijacking.
   - **Root Attachment & `.font()` Weight Rule**: Attach `ui_font_for_locale(locale.code())` at the window root (`FlowyApp::render`) and on explicit `TextRun` builders (`markdown`, `quick_search`, `conversation_actions`). Because GPUI's `.font(Font)` resets `font_weight` to `NORMAL`, always place `.font_weight(...)` *after* `.font(ui_font())`, and never call `.font(ui_font())` on a child node whose parent owns `.font_weight(...)`.
 - **No `letter_spacing`**: `gpui-pre =0.3.14` does not implement `.letter_spacing(...)`. Hierarchy relies solely on size, line-height, weight, and ink contrast.
@@ -273,7 +273,7 @@ Business code in `flowy-app` and `flowy-studio` must use named tokens on `Resolv
 
 ### 3-Tier Stroke Tokens and Divider Builders
 
-All borders and separators converge to three semantic tokens in [`crates/flowy-ui/src/theme.rs`](crates/flowy-ui/src/theme.rs) plus two shared divider helpers, retiring scattered `line()`, `chrome_line()`, and `quiet_field_border()` ad-hoc splits:
+All borders and separators converge to three semantic tokens in [`crates/flowy-ui/src/tokens/theme.rs`](crates/flowy-ui/src/tokens/theme.rs) plus two shared divider helpers, retiring scattered `line()`, `chrome_line()`, and `quiet_field_border()` ad-hoc splits:
 
 | Token / Helper | Visual Strength | Sole Applicable Surfaces |
 | --- | --- | --- |
@@ -284,16 +284,16 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 
 ### Modal Scrim and Backdrop Blur (`backdrop_blur.rs`)
 
-- **Single-Point Mount & Active Presentation**: `gpui-pre =0.3.14` stays completely unpatched (no native element-level `backdrop-filter`). Instead, internal `pub(crate)` module [`crates/flowy-ui/src/backdrop_blur.rs`](crates/flowy-ui/src/backdrop_blur.rs) provides a self-contained capture, blur, and cache component mounted at one single site inside `animate_modal_layer` ([`crates/flowy-ui/src/overlays.rs`](crates/flowy-ui/src/overlays.rs)):
+- **Single-Point Mount & Active Presentation**: `gpui-pre =0.3.14` stays completely unpatched (no native element-level `backdrop-filter`). Instead, internal `pub(crate)` module [`crates/flowy-ui/src/window/backdrop_blur.rs`](crates/flowy-ui/src/window/backdrop_blur.rs) provides a self-contained capture, blur, and cache component mounted at one single site inside `animate_modal_layer` ([`crates/flowy-ui/src/components/overlays.rs`](crates/flowy-ui/src/components/overlays.rs)):
   - **Windows Zero-Copy ROI Live Capture**: Guards window visibility (`IsWindowVisible && !IsIconic`) and integer overflow bounds before creating a top-down 32bpp BGRA DIB, captures via `PrintWindow(PW_RENDERFULLCONTENT)` followed by `GdiFlush()`, validates a `4×4` interior grid directly on the DIB client ROI (fail-closed rejection of black/blank frames), downsamples in-place (`u64` accumulation) to half logical resolution (DPI-scaled, min `16px`, opaque alpha), runs a row-major 3-pass separable clamped box blur (radius `2`, `sigma ≈ 2.45` half-res px ≈ `4.9px` logical Gaussian blur preserving recognizable frosted icon/row silhouettes with zero dark border halos), and renders `gpui::img(snapshot)` behind `theme.scrim_over_blur()` (`#0a0a09` at `0.46` Dark / `0.20` Light) fading in with `FAST` (`150ms`).
   - **Zero Popup Ghost, Stacked Modals & Deterministic VRAM Cleanup**: Direct modal opens (`None -> Some` with no active popup) capture synchronously with `0` frame delay; hostile popup-to-modal transitions (e.g. Avatar Menu → Settings) clear open menus, hold Frame N+1 transparent while blocking late popups, and guard Frame N+2 capture with a monotonic generation token + fail-closed `DwmFlush()` check before revealing the modal + ghost-free blur. Secondary stacked modals (`ModalShell::stacked(true)`, such as `SkillUnlock` / `SkillDocs` over `Skill`) skip rendering an opaque snapshot and paint translucent `theme.scrim()` over the lower dialog; inline drawers (`OverlayHost::set_modal_with_options(..., capture_backdrop = false, ...)`, such as `board-inspector-drawer`) skip capture cleanly. Switching modals retains matching snapshots; closing, live window resizing, or live theme toggling immediately releases the GPU atlas texture via `cx.drop_image(img, Some(window))` without replaying scrim animations.
 - **Honest Cross-Platform Graceful Degradation**: Non-Windows platforms (`#[cfg(not(target_os = "windows"))]`), headless `TestWindow` runs, hidden/minimized windows, failed `DwmFlush()`/`GdiFlush()`, rejected blank frames, and post-resize or post-theme-flip modals cleanly return `None` and fall back to solid `theme.scrim()` (`#0a0a09` at `0.68` Dark / `0.30` Light) paired with `.border_1().border_color(theme.modal_border())` and layered warm `#0a0a09` elevation shadows (`modal_shadow` / `popover_shadow`). Do not re-introduce dead `scrim_blur()` tokens or comments claiming native GPUI CSS blur.
 
-### Motion Rules (`flowy-ui/src/motion.rs`)
+### Motion Rules (`flowy-ui/src/tokens/motion.rs`)
 
-[`crates/flowy-ui/src/motion.rs`](crates/flowy-ui/src/motion.rs) is the single code owner for all durations, easing curves, spring configs, and motion wrappers ([`crates/flowy-studio/src/motion.rs`](crates/flowy-studio/src/motion.rs) only re-exports `flowy_ui::motion::*`).
+[`crates/flowy-ui/src/tokens/motion.rs`](crates/flowy-ui/src/tokens/motion.rs) is the single code owner for all durations, easing curves, spring configs, and motion wrappers ([`crates/flowy-studio/src/motion.rs`](crates/flowy-studio/src/motion.rs) only re-exports `flowy_ui::motion::*`).
 
-- **Zero Inline `Duration::from_millis`**: Writing `Duration::from_millis(...)` inline inside UI crates (`flowy-ui`, `flowy-app`, `flowy-studio`) is forbidden and blocked by static contract checks. Move every UI timing constant (including popover fade and toast auto-dismiss timeouts) into `flowy-ui/src/motion.rs`.
+- **Zero Inline `Duration::from_millis`**: Writing `Duration::from_millis(...)` inline inside UI crates (`flowy-ui`, `flowy-app`, `flowy-studio`) is forbidden and blocked by static contract checks. Move every UI timing constant (including popover fade and toast auto-dismiss timeouts) into `flowy-ui/src/tokens/motion.rs`.
 - **Duration Ladder (Carbon-Aligned)**:
 
 | Token | Duration | Role |
@@ -318,7 +318,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
     - `spring_sheet()` (`320.0, 30.0, 1.0`, light underdamping ~0.84) for modal sheets and side drawers.
     - `spring_crit()` (`400.0, 40.0, 1.0`, strict critical damping ratio `1.0`, exact zero overshoot) for geometric bounds, `SegmentedControl` sliding indicators, category progress bars, sliders, and bidirectional `collapsible_reveal` height interpolation.
   - **Removed overshoot**: `damped_pop` (`1.08` overshoot) has been removed from `motion.rs` and replaced by monotonic `out_quint()` / `entrance()` and `spring_crit()`.
-- **GPUI 120fps Native Motion Primitives (`flowy-ui/src/motion.rs` and `chrome.rs`)**:
+- **GPUI 120fps Native Motion Primitives (`flowy-ui/src/tokens/motion.rs` and `components/segmented_tabs.rs`)**:
   - **Persistent-ID `with_spring` interruptible physics**: Bind animations to stable `ElementId`s so mid-flight reversals (collapse while expanding, tab re-selection, chevron flip reversal) preserve instantaneous position and velocity instead of snapping back to start.
   - **Bidirectional `collapsible_reveal`**: Driven by `spring_crit()` with `(measured: Entity<f32>, estimated_height: f32)` so even the very first open (`measured == 0.0`) glides smoothly from `0` without jumping; inner content sits inside `flex_shrink_0` + `measure_height` so intermediate clipping never squashes natural height; settled collapsed state (`!expanded && phase <= 0.005`, or immediately when `!expanded` under `MotionPolicy::Reduced`) unmounts children completely for zero Focus/UIA leaks, while settled open state (`expanded && phase >= 0.995`) releases `.h(...)` and `.overflow_hidden()`.
   - **Sliding-pill `SegmentedControl`**: Uses `PrepaintBounds` on both track and option buttons to store track-relative `(tab.origin.x - track.origin.x, tab.size.width)` inside `window.use_keyed_state` (immune to page scroll and window resize), snaps on frame 0 before initial bounds exist so the pill never flies in from `x = 0`, and animates `(rel_x, width)` via `spring_crit()` and GPU `paint_quad` underneath `interactive()` buttons.
@@ -343,7 +343,7 @@ Business code in `flowy-app` and `flowy-studio` must compose UI exclusively from
 
 ### Modal Shells (`ModalShell` and `SplitModalShell`)
 
-All modals must use [`ModalShell` / `SplitModalShell`](crates/flowy-ui/src/overlays.rs); hand-assembling `modal_layer` + `dialog` in application crates is forbidden. Business open state remains in `ActiveDialog`; `OverlayHost` is the sole owner of focus capture, Escape / outside-click `CloseReason`, and focus restoration (supporting explicit targets via `set_modal_with_restore` / `set_modal_restore_focus` so host views never race with `restore_after_paint`).
+All modals must use [`ModalShell` / `SplitModalShell`](crates/flowy-ui/src/components/overlays.rs); hand-assembling `modal_layer` + `dialog` in application crates is forbidden. Business open state remains in `ActiveDialog`; `OverlayHost` is the sole owner of focus capture, Escape / outside-click `CloseReason`, and focus restoration (supporting explicit targets via `set_modal_with_restore` / `set_modal_restore_focus` so host views never race with `restore_after_paint`).
 
 - **Centering & Safe Inset**: Outer layer uses `.size_full().flex().items_center().justify_center().p(px(24.))`, guaranteeing strict horizontal + vertical centering and `24px` viewport clearance at any window size.
 - **Responsive Sizing Presets**: Size panels with `.w_full().max_w(px(...)).max_h_full()`, never from `window.viewport_size()`:
@@ -359,7 +359,7 @@ All modals must use [`ModalShell` / `SplitModalShell`](crates/flowy-ui/src/overl
 
 ### Buttons (`Button` and `IconButton`)
 
-Built in [`crates/flowy-ui/src/button.rs`](crates/flowy-ui/src/button.rs):
+Built in [`crates/flowy-ui/src/components/button.rs`](crates/flowy-ui/src/components/button.rs):
 
 - **Geometry**: `radius_control()` (`8px`), height locked to `theme.control_height(size)` (`Small = 28px`, `Medium = 32px`, `Large = 36px`), horizontal padding via `theme.control_padding(size)` (`Small = 10px`, `Medium = 12px`, `Large = 16px` at `Compact`, scaling `+2px` / `+4px` with `Density`), tiered typography via `theme.control_text_size(size)` + `theme.control_line_height_for(size)` (`Small = helper_size() 12px / 18px`, `Medium`/`Large = body_size() 14px / 20px`) + `FontWeight::MEDIUM`, leading/trailing icon `gap(px(6.))`, single-line centered non-wrapping label. Compact toolbar/card peers (such as scope dropdown triggers and segmented controls) MUST align to `control_height(ControlSize::Small)` and `helper_size()` (`12px`), and compact card headers pairing a variable-length badge with a summary line MUST use a fixed two-row layout with single-line badge truncation rather than `flex_wrap` height jumps.
 - **Variants (`ControlVariant`)**:
@@ -371,17 +371,17 @@ Built in [`crates/flowy-ui/src/button.rs`](crates/flowy-ui/src/button.rs):
 
 ### Segmented Controls (`SegmentedControl`)
 
-Defined in [`crates/flowy-ui/src/chrome.rs`](crates/flowy-ui/src/chrome.rs) and exported from `flowy_ui`:
+Defined in [`crates/flowy-ui/src/components/segmented_tabs.rs`](crates/flowy-ui/src/components/segmented_tabs.rs) and exported from `flowy_ui`:
 
 - **Geometry & Tokens**: Locked to `theme.control_height(ControlSize::Small)` (`28px`), `radius_control()` (`8px`) outer track (`theme.soft()` + `1px hairline()`, `p(2px)` + `gap(2px)`), `helper_size()` (`12px`) / `control_line_height_for(Small)` (`18px`) option typography, and elevated `px(6.)`-radius sliding active pill (`theme.card()` + `hairline()` in Light; elevated warm graphite + `control_border()` in Dark) rendered via GPU `paint_quad` underneath `interactive()` (`Role::Button`) options.
 - **Physics & Accessibility**: Tracks option bounds relative to the track via `PrepaintBounds` + `window.use_keyed_state`, snaps before frame-0 bounds exist, glides via `spring_crit()` under `MotionPolicy::Full` and snaps immediately under `MotionPolicy::Reduced`, and avoids `Role::MenuItemRadio` or `.aria_expanded(...)` to preserve Windows UIA `InvokePattern`.
 
 ### Unified Top Bar & Platform-Adaptive Window Chrome (`TopBar`, `TopBarTabStrip`, `WindowCaptionBar`)
 
-Built in [`crates/flowy-ui/src/top_bar.rs`](crates/flowy-ui/src/top_bar.rs), [`crates/flowy-ui/src/window_caption_bar.rs`](crates/flowy-ui/src/window_caption_bar.rs), and [`crates/flowy-ui/src/native_titlebar.rs`](crates/flowy-ui/src/native_titlebar.rs):
+Built in [`crates/flowy-ui/src/window/top_bar.rs`](crates/flowy-ui/src/window/top_bar.rs), [`crates/flowy-ui/src/window/caption_bar.rs`](crates/flowy-ui/src/window/caption_bar.rs), and [`crates/flowy-ui/src/window/native_titlebar.rs`](crates/flowy-ui/src/window/native_titlebar.rs):
 
 - **3-OS Adaptive Window Chrome (`should_render_custom_caption_bar` + `WindowOptions`)**:
-  - **Windows**: Opens with `appears_transparent: true`, syncs Win11 DWM border/dark frame via `sync_native_titlebar_appearance`, and paints a `36px` (`WINDOW_CAPTION_HEIGHT = 36.0`) warm-ink [`WindowCaptionBar`](crates/flowy-ui/src/window_caption_bar.rs) across both `Screen::Login` and `Screen::Main`: no brand mark or text menu bar; on `Screen::Main` the leading slot hosts the 4 `28px` shell nav controls (`shell_nav_caption_controls`: toggle dock, search, back, forward), the middle is a full-width `WindowControlArea::Drag` spacer, and the right holds `.occlude()` `42×35px` `Min`/`Max`/`Close` buttons preserving Win11 Snap Layouts flyout and close-to-tray behavior (`Screen::Login` omits leading controls). Because shell nav lives permanently in the top caption bar, the left dock omits `dock-top-bar` and collapsed pane top bars do not duplicate nav controls.
+  - **Windows**: Opens with `appears_transparent: true`, syncs Win11 DWM border/dark frame via `sync_native_titlebar_appearance`, and paints a `36px` (`WINDOW_CAPTION_HEIGHT = 36.0`) warm-ink [`WindowCaptionBar`](crates/flowy-ui/src/window/caption_bar.rs) across both `Screen::Login` and `Screen::Main`: no brand mark or text menu bar; on `Screen::Main` the leading slot hosts the 4 `28px` shell nav controls (`shell_nav_caption_controls`: toggle dock, search, back, forward), the middle is a full-width `WindowControlArea::Drag` spacer, and the right holds `.occlude()` `42×35px` `Min`/`Max`/`Close` buttons preserving Win11 Snap Layouts flyout and close-to-tray behavior (`Screen::Login` omits leading controls). Because shell nav lives permanently in the top caption bar, the left dock omits `dock-top-bar` and collapsed pane top bars do not duplicate nav controls.
   - **Linux**: Requests `WindowDecorations::Client` and checks `window.window_decorations()` via `should_render_custom_caption_bar`; Wayland/X11 CSD renders the `36px` `WindowCaptionBar` (with `shell_nav_caption_controls`, `window.start_window_move()`, and `window.show_window_menu(pos)`) and omits `dock-top-bar`, while SSD tiling compositors (`Decorations::Server`) skip the custom bar and fall back to `dock-top-bar` + collapsed-dock pane nav so controls are never lost.
   - **macOS**: Keeps a single-row `44px` chrome without a separate caption bar (`appears_transparent: true`, `traffic_light_position: (14, 16)`), mounts a transparent `44px` `login-drag-strip` on `Screen::Login`, enables `.draggable(true)` on workspace/drawer top bars (`WindowControlArea::Drag` on empty spacers + double-click zoom, interactive slots `.occlude()`d), and reserves `MACOS_TRAFFIC_LIGHT_INSET = 76.0` on `dock-top-bar` and collapsed-dock main top bars so `[toggle][search]` and `[←][→]` fit cleanly even at `DOCK_MIN_WIDTH = 200px`.
 - **Fixed `44px` Workspace `TopBar` (`TOP_BAR_HEIGHT = 44.0`) & Dock Symmetry**: `TopBar` locks `h(px(TOP_BAR_HEIGHT))` and `flex_shrink_0()` across `TopBarSurface::{Canvas, Dock, Card}` with `leading`, `center`, `trailing`, `leading_inset`, and `draggable`, plus optional bottom `1px` `h_divider(theme)`. When `dock-top-bar` is active (macOS and Linux SSD), expanded `dock-top-bar` anchors `[toggle][search]` flush left (`leading`) and `[←][→]` flush right (`trailing`) with no middle vertical divider, while collapsed-dock main `TopBar` keeps its compact `4`-button nav strip with a trailing `1px` `v_divider`. Only `top_bar_title` uses `body_size()` + `FontWeight::MEDIUM`; all non-title top-bar chrome (`TopBarTab` active & inactive labels, `top_bar_badge`, status/credits pills, and secondary action chips) uses uniform `caption` (`12px` / `caption.line_height`) + `FontWeight::NORMAL`.
@@ -393,7 +393,7 @@ Built in [`crates/flowy-ui/src/top_bar.rs`](crates/flowy-ui/src/top_bar.rs), [`c
 
 ### Text Inputs (`TextField`, `TextAreaField`, `SearchField`)
 
-Defined in [`crates/flowy-ui/src/controls.rs`](crates/flowy-ui/src/controls.rs) and [`crates/flowy-ui/src/chrome.rs`](crates/flowy-ui/src/chrome.rs). Direct raw `text_input()` calls outside `flowy-ui` are forbidden by static gate (except registered allowlist exceptions such as transparent 6-cell OTP input overlays); shared multiline surfaces use `TextAreaField` or `text_area_with_padding()`.
+Defined in [`crates/flowy-ui/src/components/form_controls.rs`](crates/flowy-ui/src/components/form_controls.rs). Direct raw `text_input()` calls outside `flowy-ui` are forbidden by static gate (except registered allowlist exceptions such as transparent 6-cell OTP input overlays); shared multiline surfaces use `TextAreaField` or `text_area_with_padding()`.
 
 | Property | `TextField` / `SearchField` (Single-Line) | `TextAreaField` (Multi-Line / Composer / Automation) |
 | --- | --- | --- |
@@ -405,7 +405,7 @@ Defined in [`crates/flowy-ui/src/controls.rs`](crates/flowy-ui/src/controls.rs) 
 
 ### Select Control (`SelectField`)
 
-Defined in [`crates/flowy-ui/src/controls.rs`](crates/flowy-ui/src/controls.rs) with pixel-isomorphic geometry to `TextField`:
+Defined in [`crates/flowy-ui/src/components/form_controls.rs`](crates/flowy-ui/src/components/form_controls.rs) with pixel-isomorphic geometry to `TextField`:
 
 - Surface `card()` (hover `soft()`), height `32px` (`Medium`) or `36px` (`Large`), `radius_control()` (`8px`), `1px control_border()` (`_hover()` on hover/expanded, `focus_ring()` on keyboard focus), horizontal padding `px(12.)`, explicit `theme.body_size()` vertically centered + trailing `14px` chevron (`chevron_down`), wrapped in `A11yElement::disabled(...)`.
 - Inside right-aligned setting control slots, default width is **`px(220.)`** so vertical control edges stay aligned down the page.
@@ -422,14 +422,14 @@ Defined in [`crates/flowy-ui/src/controls.rs`](crates/flowy-ui/src/controls.rs) 
 
 ### Scroll Areas, Page Columns, and Icons
 
-- **Scrollable Viewports**: Wrap every scrollable container in `flowy_ui::scroll_area` or `flowy_ui::scroll_list_host` ([`crates/flowy-ui/src/scroll.rs`](crates/flowy-ui/src/scroll.rs)) with localized `a11y.scroll_*` labels (distinguished as `"滚动区"` / `"scroll area"`). Raw `.overflow_*_scroll()` or `.scrollbar_width(...)` outside `scroll.rs` is forbidden by [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs).
+- **Scrollable Viewports**: Wrap every scrollable container in `flowy_ui::scroll_area` or `flowy_ui::scroll_list_host` ([`crates/flowy-ui/src/components/scroll.rs`](crates/flowy-ui/src/components/scroll.rs)) with localized `a11y.scroll_*` labels (distinguished as `"滚动区"` / `"scroll area"`). Raw `.overflow_*_scroll()` or `.scrollbar_width(...)` outside `components/scroll.rs` is forbidden by [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs).
 - **Unified Overlay Hover Scrollbar Contract**:
   - **Default visibility (`ScrollbarMode::Hover`, viewport-level)**: Content that fits within the viewport never paints a scrollbar. When content overflows, the `4px` pill thumb stays hidden at rest, reveals on pointer hover over the viewport or on wheel/programmatic scroll, smoothly expands (`4px -> 6px`) when hovering or dragging the thumb, and smoothly fades out over `motion::FAST` (`150ms`) after pointer leave and scroll idle.
   - **Motion registration**: Application startup and appearance updates call `flowy_ui::install_scrollbar_motion(cx, policy)` to project `motion::FAST` into `gpui_kit::base::Theme::scrollbar` under `MotionPolicy::Full` and `Duration::ZERO` under `MotionPolicy::Reduced`.
   - **Corner clearance & explicit overrides**: Rounded containers (modals, popovers, cards) must pass `.scrollbar_inset(r)` so the thumb track stays clear of curved corners. Special persistent panes may opt into `.scrollbar_mode(ScrollbarMode::Always)` explicitly.
   - **Accessibility decoupling**: `ScrollA11yHost` computes AccessKit / Windows UIA `ScrollView` + `ScrollBar` (`IScrollProvider`) metrics solely from layout overflow (`max > 0.5px`) and keeps `.scrollbar_width(px(6.))` intact; outer viewport hover listeners never attach `.track_focus()` or alter `Role` / `aria_*`, guaranteeing zero UIA regression when the visual thumb is faded out.
 - **Page Columns & Drawers**: Main stage uses `flex_1().min_w_0()` alongside fixed rails/drawers (`dock` `248px`, deliverables drawer `320-360px`); inner page content uses `w_full().max_w(PAGE_MAX_WIDTH).min_w_0()` inside horizontal `PAGE_INSET` (`24px`).
-- **Icons**: Vendored local Lucide SVGs in [`crates/flowy-ui/src/icons.rs`](crates/flowy-ui/src/icons.rs) on a `12 / 14 / 16 / 20px` grid. Continuous spin and angle transitions use GPU `with_transformation` / `with_timed_transformation` with zero layout jitter.
+- **Icons**: Vendored local Lucide SVGs in [`crates/flowy-ui/src/icons/mod.rs`](crates/flowy-ui/src/icons/mod.rs) on a `12 / 14 / 16 / 20px` grid. Continuous spin and angle transitions use GPU `with_transformation` / `with_timed_transformation` with zero layout jitter.
 
 ### GPUI layout traps
 
@@ -447,7 +447,7 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
    - `InputState::new(window, cx)` and `TextareaState::new(window, cx)` require `&mut Window` (no `Default`).
    - `set_value` emits **no** `InputEvent`; compute the final value, enqueue the UI write for frame-top drain, and submit the final value directly. Never queue updates onto a field the user is actively typing in because frame-top drain unconditionally replaces text and resets selection.
    - `gpui-base` binds `"Input"` directly on the focused editor, which sits deeper in the keymap tree than any ancestor `.key_context("...")`. Override keys (e.g. multiline `Tab` indent) on `Some("Input")` registered after defaults, or handle bubbled actions (`Enter`) via `on_action`.
-10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live in `flowy-ui/src/controls.rs` and `TopBarTabStrip` lives in `flowy-ui/src/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
+10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live in `flowy-ui/src/components/form_controls.rs` and `TopBarTabStrip` lives in `flowy-ui/src/window/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
 11. **Custom interactive GPUI plots & composited status pills**: Snap pointer coordinates to a discrete item index inside `MouseMoveEvent` using a local `Cell<Option<usize>>` and call `cx.notify()` only when the discrete index changes; always clear hover on `MouseExitEvent`, respect `hitbox.is_hovered(window)` so popovers/scrims are not pierced, filter click triggers to `MouseButton::Left`, and guard all chart geometry against non-finite (`NaN`/`Inf`) inputs and non-positive steps. Give stretched custom columns (such as topology edge layers) `.items_stretch()` on their parent row (never `.items_center()`, which collapses Taffy height to `0px`) and assert non-zero layout bounds in headless `#[gpui::test]`; assert WCAG AA (`>= 4.5:1`) composited luminance for translucent status pills over both `card()` and `canvas()` in Light and Dark themes.
 
 ## Do's and Don'ts
