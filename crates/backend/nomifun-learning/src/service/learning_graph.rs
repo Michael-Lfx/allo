@@ -726,8 +726,8 @@ impl LearningService {
         let row_basis: Option<String> = course.try_get("learner_basis").map_err(internal)?;
         let row_proficiency: Option<String> =
             course.try_get("proficiency_statement").map_err(internal)?;
-        // 补传声明先校验落行（可选声明的归一同建课口径：trim、空即 None、
-        // 超 500 字 400）。Some(raw) 里 trim 后为空 = 显式清除（NULL）。
+        // 补传声明先校验（可选声明的归一同建课口径：trim、空即 None、
+        // 超 500 字 400）——校验拒绝行值零改动（有测试钉）。
         let next_basis = match learner_basis {
             None => row_basis.clone(),
             Some(raw) => optional_statement(Some(raw), "learner basis")?,
@@ -736,6 +736,23 @@ impl LearningService {
             None => row_proficiency.clone(),
             Some(raw) => optional_statement(Some(raw), "proficiency statement")?,
         };
+        let envelope: Option<serde_json::Value> = snapshot
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(internal)?;
+        // g3 冲突同步暴露：两把锁（slot + registry 预登记）在请求生命周期内
+        // 拿齐，冲突 = 409 回路由——不再 spawn 后 WARN、HTTP 恒 200
+        // `kicked=true`（2026-11-09 病历：1ms 200 + 后台 WARN + UI 零反馈）。
+        // CR-05（评审顺序语义）：准入提到补传落行**之前**——生成在途时补传
+        // 被 409 拒绝，课程行保持旧值（被拒的请求不得改状态，与 >400 校验
+        // 拒绝「行值零改动」同语义；红绿样
+        // regenerate_conflict_with_redeclaration_leaves_course_row_untouched）。
+        // 准入前只做只读准备（校验 + 快照解析），准入到 spawn 之间只剩补传
+        // UPDATE 一个可失败点：失败即提前返回，slot guard RAII 自释放、登记
+        // 凭证被弃即回收登记（sf8 弃窗兜底）——与首生长路径（准入后直入
+        // spawn）同款形状，不漏半持锁、不漏在途登记。
+        let (slot, registration) = self.admit_structure_generation(user_id, course_id)?;
         if next_basis.as_deref() != row_basis.as_deref()
             || next_proficiency.as_deref() != row_proficiency.as_deref()
         {
@@ -752,11 +769,6 @@ impl LearningService {
             .await
             .map_err(internal)?;
         }
-        let envelope: Option<serde_json::Value> = snapshot
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(internal)?;
         // 程度声明读侧兜底（只读）：列空时回读快照回执——回执里的模型扩写
         // 是课程事实，存量背填落空 / 写回失败的行靠它保住程度面。
         let proficiency = next_proficiency
@@ -766,10 +778,6 @@ impl LearningService {
             proficiency_statement: proficiency,
             learner_basis: next_basis,
         };
-        // g3 冲突同步暴露：两把锁（slot + registry 预登记）在请求生命周期内
-        // 拿齐，冲突 = 409 回路由——不再 spawn 后 WARN、HTTP 恒 200
-        // `kicked=true`（2026-11-09 病历：1ms 200 + 后台 WARN + UI 零反馈）。
-        let (slot, registration) = self.admit_structure_generation(user_id, course_id)?;
         let service = self.clone();
         let owner = user_id.clone();
         let course = course_id.clone();

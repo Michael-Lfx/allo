@@ -174,6 +174,64 @@ const mountDialog = async (
   });
 };
 
+/** 可见性开关宿主（CR-04 回归钉 b）：弹窗 visible 可翻转而组件实例不卸载
+ * ——关闭/重开走同一挂载（真实 App 的常驻挂载形状），useEffect 复位臂才
+ * 有观察窗口。开关经闭包句柄驱动（不用 DOM 按钮：挂载容器在 afterEach 重置
+ * body 后脱离文档，Modal 内容靠 Arco portal 直挂 body 才可见——控制件不能
+ * 走同一条查询路径）。 */
+let visibilityControls: { close: () => void; reopen: () => void } | null = null;
+
+function DialogVisibilityHarness() {
+  const [visible, setVisible] = useState(true);
+  const [graphBasis, setGraphBasis] = useState('');
+  visibilityControls = {
+    close: () => setVisible(false),
+    reopen: () => setVisible(true),
+  };
+  return (
+    <CreateCourseDialog
+      visible={visible}
+      busy={false}
+      knowledgeLoading={false}
+      knowledgeBases={[]}
+      selectedKnowledgeBaseIds={[]}
+      generationDomain=''
+      modelChoice={{ provider_id: 'provider-a' as never, model: 'model-a' }}
+      creationTab='graph'
+      creationDescription='想系统学会可压缩流动'
+      creationGoal=''
+      graphBasis={graphBasis}
+      generation={null}
+      creationPhase='form'
+      onClose={() => setVisible(false)}
+      onOk={noop}
+      onSelectedBaseChange={noop}
+      onDomainChange={noop}
+      onModelChange={noop}
+      onTabChange={noop}
+      onDescriptionChange={noop}
+      onGraphBasisChange={setGraphBasis}
+      onConfirmGraphCreation={noop}
+      onGoalChange={noop}
+      onRetry={noop}
+      onCancel={noop}
+      onStartLearning={noop}
+    />
+  );
+}
+
+const mountVisibilityDialog = async (locale: 'zh-CN' | 'en-US') => {
+  const instance = await initTestI18n(locale);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <I18nextProvider i18n={instance}>
+        <DialogVisibilityHarness />
+      </I18nextProvider>
+    );
+  });
+};
+
 const setNativeInputValue = (input: HTMLInputElement, value: string) => {
   const propsKey = Object.keys(input).find((key) => key.startsWith('__reactProps'));
   expect(propsKey).toBeDefined();
@@ -183,6 +241,20 @@ const setNativeInputValue = (input: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value')?.set;
   setter?.call(input, value);
   props?.onChange?.({ target: input, currentTarget: input });
+};
+
+// 轮询等待（Arco Modal 关闭/重开的 portal 重挂载走 rAF/定时器动画，act 单次
+// 冲刷不保证内容回场——全文件串跑时尤为明显）。谓词满足即返回，超时抛错。
+const waitFor = async (predicate: () => boolean, timeoutMs = 2000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error('waitFor timed out');
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    });
+  }
 };
 
 afterEach(async () => {
@@ -316,5 +388,79 @@ describe('CreateCourseDialog 学习图基础声明文字链（ac10 Q35=a + Q36�
     ) as HTMLInputElement | null;
     expect(basisInput).not.toBeNull();
     expect(basisInput?.getAttribute('aria-label')).toBe(EN_LINK);
+  });
+
+  // ── CR-04 回归钉：票面声明的两条 UI 不变量 ──────────────────────────────
+
+  test('再点收起再展开：已输入文字原样保留，绝不丢弃（handleToggleBasis 只在空白时清空）', async () => {
+    await mountDialog('zh-CN');
+
+    const linkBtn = Array.from(win.document.body.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === ZH_LINK
+    ) as HTMLButtonElement;
+    expect(linkBtn).toBeDefined();
+
+    // 展开 → 输入非空白文本。
+    await act(async () => {
+      linkBtn.click();
+    });
+    const basisInput = win.document.body.querySelector(
+      `input[placeholder="${ZH_PLACEHOLDER}"]`
+    ) as HTMLInputElement;
+    expect(basisInput).not.toBeNull();
+    await act(async () => {
+      setNativeInputValue(basisInput, '工科本科，学过流体力学');
+    });
+
+    // 再点收起：输入框退场。
+    await act(async () => {
+      linkBtn.click();
+    });
+    expect(linkBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(
+      win.document.body.querySelector(`input[placeholder="${ZH_PLACEHOLDER}"]`)
+    ).toBeNull();
+
+    // 再展开：已输入文字仍在（收起臂不得清掉非空白值）。
+    await act(async () => {
+      linkBtn.click();
+    });
+    expect(linkBtn.getAttribute('aria-expanded')).toBe('true');
+    const reexpandedInput = win.document.body.querySelector(
+      `input[placeholder="${ZH_PLACEHOLDER}"]`
+    ) as HTMLInputElement | null;
+    expect(reexpandedInput).not.toBeNull();
+    expect(reexpandedInput?.value).toBe('工科本科，学过流体力学');
+  });
+
+  test('值为空时关闭再重开弹窗：输入框复位为收起态（useEffect 复位臂）', async () => {
+    await mountVisibilityDialog('zh-CN');
+
+    const findLink = () =>
+      Array.from(win.document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === ZH_LINK
+      ) as HTMLButtonElement | undefined;
+
+    // 展开（值保持为空）。
+    await act(async () => {
+      findLink()!.click();
+    });
+    expect(findLink()?.getAttribute('aria-expanded')).toBe('true');
+
+    // 关闭弹窗（组件实例不卸载，闭包句柄驱动 visible）→ 复位臂把收起态落回。
+    await act(async () => {
+      visibilityControls!.close();
+    });
+    await act(async () => {
+      visibilityControls!.reopen();
+    });
+    // portal 重挂载是异步动画：等文字链按钮回场再断言。
+    await waitFor(() => findLink()?.getAttribute('aria-expanded') !== undefined);
+
+    // 重开：输入框不在场，文字链回到收起态。
+    expect(findLink()?.getAttribute('aria-expanded')).toBe('false');
+    expect(
+      win.document.body.querySelector(`input[placeholder="${ZH_PLACEHOLDER}"]`)
+    ).toBeNull();
   });
 });

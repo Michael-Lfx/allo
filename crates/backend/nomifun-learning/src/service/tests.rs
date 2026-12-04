@@ -23621,6 +23621,43 @@ async fn regenerate_redeclaration_updates_keeps_and_clears_course_row() {
     );
 }
 
+/// CR-05（ac10 顺序语义）：生成在途（slot 被占）时补传声明的 regenerate 同步
+/// 409，且课程行必须保持旧值——被拒的请求不得改状态，与 >400 校验拒绝
+/// 「行值零改动」同语义（补传落行必须在冲突准入之后）。
+#[tokio::test]
+async fn regenerate_conflict_with_redeclaration_leaves_course_row_untouched() {
+    let (service, _knowledge, owner) = job_test_service().await;
+    let course = seed_declared_graph_course(
+        &service,
+        Some("旧的零基础行值"),
+        Some("旧的程度行值"),
+        None,
+    )
+    .await;
+    // 占住 `learning-structure-{course}` slot：等价于一次在跑的结构生成。
+    let slot_key = format!("learning-structure-{}", course.as_str());
+    let _slot = service.acquire_generation_slot(&owner, slot_key).unwrap();
+    let error = service
+        .regenerate_structure(&owner, &course, None, Some("在途冲突时补传的新声明"), None)
+        .await
+        .expect_err("regenerate must surface the slot conflict synchronously");
+    assert!(
+        matches!(error, AppError::Conflict(_)),
+        "expected a conflict, got {error}"
+    );
+    let (basis, proficiency) = course_row_declarations(&service, &course).await;
+    assert_eq!(
+        basis.as_deref(),
+        Some("旧的零基础行值"),
+        "a 409-rejected regenerate must not persist the re-declared basis"
+    );
+    assert_eq!(
+        proficiency.as_deref(),
+        Some("旧的程度行值"),
+        "a 409-rejected regenerate must not touch the proficiency column"
+    );
+}
+
 /// 程度声明写回（ADR-0020）：列空时首次成功的结构生成把产物里的模型扩写
 /// 写进课程行（COALESCE——已有值零改写）；learner_basis 永不从产物写。
 #[tokio::test]

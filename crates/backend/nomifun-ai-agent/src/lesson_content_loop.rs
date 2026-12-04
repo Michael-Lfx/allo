@@ -7691,6 +7691,66 @@ mod tests {
         }
     }
 
+    /// (e) 工具错误轮不清零（CR-03 回归钉）：verify-only 连击中混一轮
+    /// verify_math 报错（claims 格式错——38 连击真实形态）——该轮仍是
+    /// verify-only（判据只看 tool_names / patch 报告 / revision），连击延续，
+    /// 第 6 个 verify-only 轮照常提示。红面：若错误轮清零，提示会推迟到
+    /// 第 7 个 verify-only 轮（R8）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn verify_spin_hint_error_round_does_not_reset_the_streak() {
+        let _env = learning_switch_env_guard(nomifun_learning::VERIFY_SPIN_HINT_SWITCH_ENV, "on");
+        let _batch = verify_batch_env_guard("on");
+        let (service, _dir) = test_service().await;
+        let mut script = vec![vec![
+            tool_use("ls_start", serde_json::json!({})),
+            done(StopReason::ToolUse),
+        ]];
+        // R2：连击 1（正常 pass）。
+        script.extend(verify_only_round_script(1));
+        // R3：claims 格式错（`claims` 非数组 → handler Err）——连击应延续。
+        script.push(vec![
+            tool_use("verify_math", serde_json::json!({ "claims": "不是数组" })),
+            done(StopReason::ToolUse),
+        ]);
+        // R4..R8：连击 3..7 → 第 6 个 verify-only 轮 = R7 提示。
+        script.extend(verify_only_round_script(5));
+        script.push(vec![LlmEvent::TextDelta("完成".into()), done(StopReason::EndTurn)]);
+        let (provider, _ctx, lines) = run_spin_script(service, script).await;
+
+        // R3 确实是错误轮：模型收到的结果 is_error 且带 claims 格式错文案；
+        // 轮次行 tool_errors 非空——且连击读数 = 2（延续，不是清零）。
+        let mut saw_error_result = false;
+        for messages in provider.seen_messages.lock().unwrap().iter() {
+            for block in messages.iter().flat_map(|message| message.content.iter()) {
+                if let ContentBlock::ToolResult { content, is_error, .. } = block {
+                    if content.contains("claims 必须是 claim 数组") {
+                        assert!(*is_error, "claims 格式错必须以错误结果回给模型: {content}");
+                        saw_error_result = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_error_result, "R3 的 claims 格式错未出现在任何工具结果里");
+        let error_row = generate_round_row(&lines, 3);
+        let tool_errors = error_row["tool_errors"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !tool_errors.is_empty(),
+            "R3 must be a tool-error round (claims format error): {error_row}"
+        );
+        assert_eq!(
+            error_row["verify_streak"], 2,
+            "错误轮不清零：R3 连击延续到 2（38 连击混一次格式错的钉）"
+        );
+
+        // 提示轮 = {R7}（连击第 6 轮）：counts 相邻差恰在 i = 7。
+        let counts = hint_result_counts(&provider);
+        assert_eq!(counts[6], 0, "R6 为止零提示（连击 5）");
+        assert_eq!(counts[7], 1, "R7（连击 6，含一次错误轮 R3）带提示");
+        assert_eq!(counts[8], 1, "R8 无新提示");
+        assert_eq!(generate_round_row(&lines, 7)["verify_streak"], 6);
+    }
+
 
     // ── ac9 Q22：粘滞 danger finding 的生成环早移交（循环层消费 patch 报告）──
 

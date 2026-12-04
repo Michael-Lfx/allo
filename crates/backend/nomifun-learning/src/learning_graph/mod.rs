@@ -4340,7 +4340,6 @@ mod tests {
         }
 
         let on_bl = provenance_candidates_block(&bl_batch);
-        println!("AC6_CANDS_BL:{on_bl}\nAC6_CANDS_A2:{on_a2}\nAC6_CANDS_A3:{on_a3}");
         for want in ["微弱压强扰动", "介质压缩性", "惯性", "理想气体", "比热比"] {
             assert!(on_bl.contains(want), "on 臂 baseline 候选词应含「{want}」：{on_bl}");
         }
