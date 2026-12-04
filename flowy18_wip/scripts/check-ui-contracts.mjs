@@ -47,10 +47,10 @@ const rawTextEditorAllowlist = new Map([
 ]);
 
 // Shrink-only allowlist of legacy non-test window.viewport_size() calls across
-// UI crates. Prefer flex layout or PrepaintBounds; only popover_with_direction
-// in flowy-ui/src/components/overlays.rs remains (1 entry).
+// UI crates. Prefer flex layout or PrepaintBounds; only popover_with_placement
+// in flowy-ui/src/components/overlays/popover.rs remains (1 entry).
 const viewportSizeAllowlist = new Map([
-  ["flowy-ui/src/components/overlays.rs", 1],
+  ["flowy-ui/src/components/overlays/popover.rs", 1],
 ]);
 
 function functions(code) {
@@ -768,7 +768,7 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn dialog() {} fn m(s: &S) { s.dialog(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim()); }"), ["flowy-app/src/example.rs:1: direct .scrim() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim_over_blur()); }"), ["flowy-studio/src/example.rs:1: direct .scrim_over_blur() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/modal_shell.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
 
   // .border_l_2() forbidden outside flowy-studio/src/markdown.rs
   check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "fn q() { div().border_l_2(); }"), ["flowy-studio/src/feed/bubbles.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-studio/src/markdown.rs)"]));
@@ -776,9 +776,9 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn blockquote() { div().border_l_2(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "#[cfg(test)]\nfn test_q() { div().border_l_2(); }"), []));
 
-  // Non-test window.viewport_size() shrink-only allowlist (flowy-ui/src/components/overlays.rs: 1)
-  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays.rs", "fn p(w: &Window) { let _ = w.viewport_size(); let _ = w.viewport_size(); }"), ["flowy-ui/src/components/overlays.rs:1: non-test .viewport_size() exceeds baseline (2 > 1); use flex layout or PrepaintBounds"]));
+  // Non-test window.viewport_size() shrink-only allowlist (flowy-ui/src/components/overlays/popover.rs: 1)
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/popover.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/popover.rs", "fn p(w: &Window) { let _ = w.viewport_size(); let _ = w.viewport_size(); }"), ["flowy-ui/src/components/overlays/popover.rs:1: non-test .viewport_size() exceeds baseline (2 > 1); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/mine.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-app/src/app/skills/mine.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-ui/src/tokens/typeface.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-ui/src/tokens/typeface.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/settings/mod.rs", "#[cfg(test)]\nfn t(w: &Window) { let _ = w.viewport_size(); }"), []));
