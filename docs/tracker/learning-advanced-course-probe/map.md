@@ -1,9 +1,11 @@
 # Map: 进阶复杂课程实测发现与待验证问题（ac1–ac8）
 
 <!-- wayfinder:map -->
-<!-- 状态：**A 组已收口（ac1/ac2/ac3/ac9 关闭）；ac4/ac5/ac6
-     研究票关闭并拆出施工票 ac10/ac5-1/ac5-2/ac6-1/ac6-2；ac7 样本集 1 已生成待内行复核；
-     ac10 输入口因 d5 简化动机重开 grill（Q35）**（2026-12-03 晚）。
+<!-- 状态：**施工与真机验证全部完成，等用户两件事——翻缺省逐张裁决、并回 main（一次 PR）**（2026-12-04 午后）。
+     A 组 ac1 / ac2 / ac3 / ac9 / ac13 / ac12 / ac14 关闭；ac4 / ac5 / ac6 研究票拆出的施工票里
+     ac10 / ac5-1 关闭，ac5-2 / ac6-1 / ac6-2 施工并回且两轮真机 A/B 达标（缺省未翻，建议表见
+     「下一步入口」）；ac7 两批样本 + 第二遍模型复核 + Q34 两域配对复审完成（适用域条款缺省
+     保持 off）；ac11 / ac15 留下一波。整体 code-review 0 P0/P1/P2；广谱闸在代码尖端全绿。
      本波源自 2026-12-03 针对学习模块「进阶/复杂场景」的讨论与真机实测
      （测试课程：`01a23988-5fd5-7dc0-a306-f544e4d4f464`《空气动力学-跨声速
      激波-边界层干扰（SWBLI）机理分析与流动控制》，模型 `AIPC-deepseek-v4.1-flash`，
@@ -63,7 +65,7 @@
 
 | ID | 票名 | 类型 | 依赖 | 状态 | 文件 |
 | --- | --- | --- | --- | --- | --- |
-| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 两批 + 第二遍模型复核完成；Q34 适用域条款开关缺省 off，门槛勘误 `511fa4631`，探针待跑） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
+| `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | open（样本集 1 两批 + 第二遍模型复核完成；Q34 适用域条款两域配对读数相反——**缺省保持 off**，后续候选在票面；样本集 2 后置） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
 | `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac7` | open | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
 
 ---
@@ -136,35 +138,57 @@
   - [`ac13`](tickets/ac13-schedule-redline-domain-words.md) **r4 真机复验达标**：同目标结构首试即过（83.8s / 2 调用，`gd.no_schedule` 0 拒绝）；首批生长选点由通用概念罗列变为朝目标走的机理原语，「隔离级别设置」一节对声明起点偏低（Q43 待 `ac6-1` 开关臂读数一并裁）。
   - [`ac14`](tickets/ac14-output-hygiene.md) (2) 别名改措辞已落地（`0a3bc334d`，并回 `195eedc7f`；CR-06 off 臂整段全等钉）。
   - [`ac7`](tickets/ac7-complex-content-accuracy-and-edge-cases.md) **Q34 门槛勘误**（修于 `511fa4631`）：施工把「`difficulty ≥ 3`」接到了 teaches 档位（= 只限能教档），只读普查 MVCC 课程 0 / 15 命中、全快照 2 / 55——催生条款的五节样本一节都够不到；改读节点行 `difficulty` 列（MVCC 9 / 15，五节全中），回归钉「行难度而非 teaches 档位」。行难度是深度水位执法面、带批次先后成分——记入雾区。
+- **2026-12-04 午后两轮开关批与 Q34 两域配对（主干代码尖端 `511fa4631`；建议表见「下一步入口」）**：
+  - 两轮开关批（[第一轮](assets/ac-switch-ab-batch-2026-12-04.md) 154 次调用 / [第二轮](assets/ac-switch-ab-round2-2026-12-04.md) 74 次调用，冻结 after-r4）：[`ac6-1`](tickets/ac6-1-basis-conditional-register.md) / [`ac6-2`](tickets/ac6-2-review-mechanical-layer.md) / [`ac5-2`](tickets/ac5-2-goal-decomposition-floor-wording.md) 两轮达标（`ac5-2` 另补研究生输入结构对：入门档从重教已会的激波关系抬到地板以上）；[`ac12`](tickets/ac12-verify-math-prewrite-spin.md) 五个数值样本连击最长 3、提示句未触发，缺省 off 关票。
+  - Q34 门槛勘误后重建 r5：MVCC 配对（前提省略 69% → 42%、边缘自洽 43% → 82%、跳步微升、新出失真域声明 3 处）与编程语言课配对（60% → 53%、97% → 79%、失真域声明 4 处）读数相反——**适用域条款缺省保持 off**（[`ac7`](tickets/ac7-complex-content-accuracy-and-edge-cases.md) 票留后续候选）；别名措辞与内部标记门两联一致有效，[`ac14`](tickets/ac14-output-hygiene.md) 关票，(3)(4) 写入 `ac8`。
+  - 内部标记门假阳性检查：四个公式密集课时零误报。
+  - 广谱闸在代码尖端全绿；P3 评审修复并回。**九个开关的缺省一个未翻**（票面：建议单列、翻前逐张报用户）。
 
 ### 下一步入口（新会话接手用）
 
-- **分支与车道**：波主干 `feat/learn1202`（已推送至 `origin/feat/learn1202`）。2026-12-03
-  晚起用双车道：**主树冻结为 before 臂源码**（只做文档、构建与合并），Rust 与前端
-  改动走开发工作树分支 `feat/learn1202-ac`（共享主仓缓存），完成后并回主干并立即
-  清理工作树。
-- **施工中**：`ac9` 第二段已并回（`bc3271250`）；`ac5-1`（工作树 `allo-ac10`，分支
-  `feat/learn1202-ac5`）与 `ac6-2`（工作树 `allo-ac-dev`，分支 `feat/learn1202-ac6`）
-  子代理施工中；`ac7` 样本集 1 已完成（[报告](assets/ac7-sample-set1-swbli-2026-12-03.md)：
-  五课全发布、106 轮零 scope 命中，但 11 处可实证错误全部通过审计——「闸门全绿、
-  语义全错」，待内行复核）。
-- **待用户**：grill 第四轮 Q35–Q37（`ac10` 建课输入口在 d5 简化动机下的去留、文案、
-  是否先探针快捷项）、Q38 = Q32（内行评审课程领域）。
-- **真机臂**（专职串行，冻结二进制 + 隔离快照，产物在 `%LOCALAPPDATA%/Temp/ac-live-probe/`）：
-  before 二进制 `bin/nomicore-before.exe`（含捕获钩子）、主体修复后 `bin/nomicore-after-d1d4.exe`。
-  剩余：ac9 第二段并回后重建二进制 → 7 轮验收（边界层 3 + 雷诺数 2 + 《递归调用》2）
-  + ac10 真机核验（带基础声明建课 → 课程行落库；重生成保留声明）。
-- **排队施工票**（零 LLM，可并行派子代理）：`ac5-1`（前端参考项）、`ac6-2`
-  （机械层，第一步是从真实归档导出回放夹具——`ac4-probe/` 临时归档在 `ac6-2`
-  关票前不得清理）。**探针先行票**：`ac6-1` / `ac5-2`（提示词改动，开关缺省 off，
-  A/B 用冻结二进制）。
-- **依赖链**：`ac11` 依赖 `ac9`；`ac8` 依赖 `ac7` 样本集 1 + 用户复核。
+- **分支与车道**：波主干 `feat/learn1202`（已推送；代码尖端 `511fa4631`，文档尖端见 git log）。
+  **主树 `work/allo` 被外部切到 `main`，不要动它**——集成工作树是 `work/allo-learn1202`
+  （`git worktree add ../allo-learn1202 feat/learn1202`，已 `bun install`）。广谱闸在代码尖端
+  全绿（`cargo check --workspace` / `bun run check` 均 EXIT 0）。并回 main 前 `origin/main`
+  已前进 164 个提交、与本波 88 个提交零文件重叠，rebase 应无文本冲突，并后须复验。
+- **冻结二进制**（`%LOCALAPPDATA%/Temp/ac-live-probe/bin/`）：`nomicore-after-r4.exe` =
+  `195eedc7f`（两轮开关批用它）；`nomicore-after-r5.exe` = `511fa4631`（Q34 探针与假阳性检查
+  用它）。完整性用 `scripts/fingerprint-r4.mjs` 核验。探针临时目录共 12G，并回 main 后可清。
+- **等用户两件事**：① 下表逐张裁决翻缺省（票面：建议单列、翻前逐张报用户；翻 = 两张
+  `switches.rs` 缺省值 + 对应「缺省 off」单测的小提交，ac6-1 与 ac6-2 须同批）；② 并回 main
+  （一次 PR，等通知）。
+
+#### 翻缺省建议表（2026-12-04，两轮开关批 + Q34 两域配对）
+
+| 开关 | 票 | 证据 | 建议 | 置信 |
+| --- | --- | --- | --- | --- |
+| `NOMI_LEARNING_BASIS_REGISTER` | `ac6-1` | 两门独立课（研究生 / 工科本科）purpose 切口 日常 5/5 → 领域 5/5；教练 system 跨课程跨轮字节稳定；两门零基础课字节级不回归；组合臂干净 pass | **翻 on** | 高 |
+| `NOMI_LEARNING_SCOPE_SELF_CONSISTENT` | `ac6-1` | on 臂五批排除全为真侧面；off 臂两批里一批把兄弟概念写进排除；零基础课独立织入 ×2 无回归 | **翻 on**（与上一行同批） | 中 |
+| `NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT` | `ac6-2` | 同一份教练稿（缓存回放逐字节证明）：降级放行 → 有效打回 → 点修 → 干净 pass；on 臂四批零降级 | **翻 on**（须与 ac6-1 同批：「无降级放行」要两族同开） | 中高 |
+| `NOMI_LEARNING_REVIEW_CANDIDATE_NOUNS` | `ac6-2` | 候选词由整句切片变原子名词；挂号表逐字死因减而不灭；只在 `REVIEW_CONTEXT_V2` on 时生效（V2 现缺省 on） | **翻 on**（与上一行同批） | 中 |
+| `NOMI_LEARNING_STRUCTURE_FLOOR_WORDING` | `ac5-2` | 七跑零拒绝零告警无回归；terrain 相与门数组逐字节不随开关移动；研究生输入上入门档从「重教已会的激波关系」抬到地板以上（2/2） | **翻 on** | 中 |
+| `NOMI_LEARNING_ALIAS_WORDING` | `ac14(2)` | 「旧称」伪影两联 3 + 6 → 0；「亦称」括注自然 | **翻 on**，配套两改（「别处也叫」进门词表、每概念仅首现括注一次） | 高 |
+| `NOMI_LEARNING_INTERNAL_MARKER_GATE` | `ac14(1)` | 机械门零模型可见；九课真机零假阳性（含四个公式密集课）；拦截面只有单测钉，真机上没被真阳性检验过 | **翻 on** | 中高（无副作用）/ 低（拦截有效性） |
+| `NOMI_LEARNING_APPLICABILITY_CLAUSE` | `ac7` Q34 | 两域配对读数相反：MVCC 前提省略 69% → 42%、边缘自洽 43% → 82%；编程语言课 60% → 53%、97% → 79%；两联都新出「格式正确内容错误的适用域声明」（3 / 4 处） | **保持 off**（后续候选见 `ac7` 票） | — |
+| `NOMI_LEARNING_VERIFY_SPIN_HINT` | `ac12` | 五个数值样本连击最长 3，提示句一次未触发 | **保持 off**（票已关，复测条件在票面） | — |
+
+- **读数索引**：开关两轮批 [第一轮](assets/ac-switch-ab-batch-2026-12-04.md) /
+  [第二轮](assets/ac-switch-ab-round2-2026-12-04.md)；Q34 两域配对
+  [MVCC](assets/ac7-q34-applicability-probe-2026-12-04.md) /
+  [编程语言机制](assets/ac7-q34-pair2-programming-review-2026-12-04.md)；[整体 code-review](assets/code-review-2026-12-04.md)。
+- **留下不立票的候选**（记录在案）：① 修复环收尾不决断——《压强系数》审计已清后仍逐轮润色
+  十轮不调用收尾，打满 20 轮预算后靠三轮收尾段发布（两轮真机同一课复现两次）；② 课时语域
+  开关不翻已存节点正文（语域在生长时定）；③ 适用域条款的「声明域抽查」闸与「声明须带例子」
+  形态（`ac7` 票）；④ 约束类核算 / 图文一致（已写入 `ac8`）。
+- **下一波**：`ac11`（排除词漏提取，需独立前后对照）、`ac8`（复杂出题线，依赖 `ac7` 的
+  样本集 2 与内行复核）、`ac15`（计划视觉降级，归 `ac8` 线探针）。
 - **接手须知**：
   - 实机复现用隔离快照，勿动活库 `Nomi-dev`：`VACUUM INTO` 出 DB + 复制 `encryption_key` / `config.yaml` / `storage-generation` + 改写三份工作根绑定（`.nomifun-work-root-binding.json` / `.nomifun-work-root-owner.json` / `dataset-v3.json`），启动须带 `--data-dir` 与 `--work-dir` 同指向快照目录。
-  - 真机二进制用 `NOMI_CHANNEL=dev cargo build --release -p nomifun-app --bin nomicore`（渠道是编译期的；dev 渠道下调用档案才默认开；debug 二进制有栈溢水线）。课时生成没有 smoke 子命令，走 `POST /api/learning/lessons/{id}/generate?wait=true`。
-  - 课时生成的逐轮真相在 `<data-dir>/observation/learning-live/<date>/lesson-rounds.jsonl`（`ac3` Step 1 新增，常开）；坏 JSON 现场在 `diagnostics/failed-provider-sse/*.json` 的 `malformed_args_excerpt`。
-  - 网关对相同 prompt 有确定性缓存：单发调用类 A/B 两臂输入至少一字之差。
-  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中：《边界层》`01a23994-5284-7a10-9a33-ce71829b8fa2` 与《雷诺数》`01a23994-5288-7323-8872-6682d76539fd` 是 `ac9` 的现成复现对象；编程课《递归调用》`01a1e3b1-082e-74f0-bc91-611341b88946` 是另一门课的第三形态。`ac4` 探针 A3 课 `01a23b83-d5c6-7273-95bf-b963589e0c02` 在 `ac4-probe/growth-A3/snap`（`ac6-1` / `ac7` 的样本源）。
+  - 真机二进制用 `NOMI_CHANNEL=dev cargo build --release -p nomifun-app --bin nomicore`（渠道是编译期的；debug 二进制有栈溢水线）。课时生成没有 smoke 子命令，走 `POST /api/learning/lessons/{id}/generate?wait=true`（对 `content_generated` 幂等，先复位标志）。
+  - 课时生成的逐轮真相在 `<data-dir>/observation/learning-live/<date>/lesson-rounds.jsonl`（`ac3` Step 1 新增，常开）；坏 JSON 现场在 `diagnostics/failed-provider-sse/*.json` 的 `malformed_args_excerpt`。**课时面的 prompt 全文在现行二进制不落盘**（两个 ArchivingCompleter 都只包生长 completer）。
+  - 网关对相同 prompt 有确定性缓存：生长面 / 结构面的单发调用类 A/B 两臂输入至少一字之差；同一份教练稿可借缓存重放做干净对照。
+  - 迁移 073 之前的快照里课程行 `learner_basis` 为 NULL——语域开关读课程行（无回执兜底），不播种就退化成字节级缓存回放。
+  - 测试课程 `01a23988-5fd5-7dc0-a306-f544e4d4f464`（SWBLI）仍在活库中：《边界层》`01a23994-5284-7a10-9a33-ce71829b8fa2` 与《雷诺数》`01a23994-5288-7323-8872-6682d76539fd` 是 `ac9` 的现成复现对象；编程课《递归调用》`01a1e3b1-082e-74f0-bc91-611341b88946` 是另一门课的第三形态。`ac4` 探针 A3 课 `01a23b83-d5c6-7273-95bf-b963589e0c02` 在 `ac4-probe/growth-A3/snap`。
 
 ## 五、Not yet specified（雾区）
 
@@ -175,5 +199,8 @@
 - 《边界层》课时为迁就「不教厚度的定量定义」自造「u 恰好回升到外部值 6.0」判据——闸门过宽与教学失真的因果链，作为 `ac7` 的输入。
 - `ac7` 样本集 2（KB 权威资料锚定对照）与「成立前提与失效边界」写作条款（Q34）——等样本集 1 结果。
 - **Q34 条款门槛的尺子**：节点行 `difficulty` 是教练生长批的深度水位执法面（首批缺省 2，带批次先后成分），不是纯主题深度——首批深水节点多落在 2 档、够不到「≥ 3」的门槛（SWBLI 样本 2/2/2/2/3 只覆盖一节）。更合适的触发面（声明在场？teaches 档位 ∪ 行难度？）等 Q34 探针读数与档位语义（`ac5-2`）再议。
+- 适用域声明条款的形态：泛泛条款两域读数相反、且逼出「格式正确内容错误的声明」——「声明域抽查」机械闸（点名的引擎 / 级别 / 语言须各配成立例与失效例）与「声明须带例子背书」是两个候选，立票前先探针（`ac7` 票）。
+- 修复环收尾不决断：《压强系数》审计已清后仍逐轮润色十轮不调用收尾、打满 20 轮预算后靠三轮收尾段发布（两轮真机同一课复现两次）——候选小票，未立项。
+- 课时语域开关对已存节点正文无效：语域在生长时随 `purpose` 定下（`ac6-1` 课时语域臂实证）；既有课语域翻新需配合生长侧或 `purpose` 重写。
 - 评审线 B（声明基线放行）：声明在场时评审更准（样本 = 1、负例未测），不立项，留观察。
 - ~~建课输入口加水平预设快捷项~~：2026-12-03 晚已探针否决（见 Q37），除非将来有「按领域定制预设词」的新证据，不再重开。

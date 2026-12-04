@@ -716,9 +716,12 @@ pub fn internal_marker_gate_enabled() -> bool {
 /// 写作成色块末尾追加一行适用域声明条款——难度门槛见 ai-agent 面
 /// `lesson_generate_system` 的取臂，读数单源为节点行难度列
 /// `learning_lessons.difficulty`（输入字段
-/// `GraphLessonContext::node_difficulty`））。缺省值待真机 A/B（同五
-/// MVCC 节点重生成：前提省略 69% 下降、其余维度不恶化、轮数不升）达标
-/// 才翻 on。
+/// `GraphLessonContext::node_difficulty`））。真机 A/B 已跑（2026-12-04，
+/// 两域配对）：MVCC 同五节前提省略 69% → 42%、边缘自洽 43% → 82%，编程
+/// 语言课五节则 60% → 53%、97% → 79%，两联都新出「格式正确、内容错误的
+/// 适用域声明」——读数相反、收益不稳定，**缺省保持 off**；后续候选（声明
+/// 域抽查闸 / 声明须带例子背书）见
+/// `docs/tracker/learning-advanced-course-probe/tickets/ac7-complex-content-accuracy-and-edge-cases.md`。
 pub const APPLICABILITY_CLAUSE_SWITCH_ENV: &str = "NOMI_LEARNING_APPLICABILITY_CLAUSE";
 
 /// 适用域声明条款开关判定（**缺省关**——取值注入面，纯函数，测试不触
