@@ -2561,3 +2561,306 @@ fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
 
     let _ = std::fs::remove_dir_all(&store_root);
 }
+
+#[gpui::test]
+fn slice5_composer_tray_renders_image_thumbnail_emits_lightbox_and_has_zero_nested_buttons(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    cx.update(gpui_kit::base::init);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let store_root = std::env::temp_dir()
+        .join(format!("flowy-tray-thumb-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&store_root).expect("create temp store");
+
+    let png_path = store_root.join("preview_shot.png");
+    let img = image::RgbaImage::from_pixel(
+        400,
+        200,
+        image::Rgba([44, 130, 210, 255]),
+    );
+    img.save_with_format(&png_path, image::ImageFormat::Png)
+        .expect("write png fixture");
+
+    let (panel, vcx) = cx.add_window_view({
+        let store_root = store_root.clone();
+        move |window, cx| {
+            let ui =
+                theme::UiContext::new(theme::ThemeOptions::default(), true, cx);
+            let config = crate::StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: flowy_agent::Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root,
+                llm: flowy_agent::LlmConfig::default(),
+                drawer_width: 340.0,
+            };
+            crate::StudioPanel::new(config, ui, window, cx)
+        }
+    });
+
+    let preview_events: Rc<RefCell<Vec<String>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let _sub = vcx.update(|_, cx| {
+        let sink = Rc::clone(&preview_events);
+        cx.subscribe(&panel, move |_, event: &crate::StudioEvent, _| {
+            if let crate::StudioEvent::PreviewLocalFile(path) = event {
+                sink.borrow_mut().push(path.clone());
+            }
+        })
+    });
+
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        panel.update(cx, |p, cx| {
+            p.composer.update(cx, |composer, cx| {
+                composer.insert_local_files(vec![png_path.clone()], window, cx);
+            });
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+    // Advance frames so `auto_height_reveal` converges to opacity 1.0 and
+    // settled tray bounds before sampling a11y + hit targets.
+    for _ in 0..25 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        let pending = vcx.update(gpui::Window::simulate_next_frame);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        if pending == 0 {
+            break;
+        }
+    }
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+
+    // Shared thumbnail cache settled Ready for the tray image.
+    vcx.update(|_, cx| {
+        let thumbs = panel.read(cx).thumbnails.clone();
+        let state = thumbs
+            .update(cx, |cache, cx| cache.request_thumbnail(&png_path, cx));
+        assert!(
+            state.is_ready(),
+            "tray image thumbnail must settle Ready in shared cache"
+        );
+    });
+
+    let card_bounds = vcx
+        .debug_bounds("composer-att-card-0")
+        .expect("composer-att-card-0 bounds");
+    let thumb_bounds = vcx
+        .debug_bounds("composer-att-thumb-0")
+        .expect("composer-att-thumb-0 bounds");
+    let preview_bounds = vcx
+        .debug_bounds("composer-att-preview-0")
+        .expect("composer-att-preview-0 bounds");
+    let remove_bounds = vcx
+        .debug_bounds("composer-att-remove-0")
+        .expect("composer-att-remove-0 bounds");
+
+    assert!(
+        f32::from(thumb_bounds.size.width) >= 34.0
+            && f32::from(thumb_bounds.size.height) >= 34.0,
+        "thumbnail tile must render visible dimensions: {thumb_bounds:?}"
+    );
+    assert!(
+        preview_bounds.right() <= remove_bounds.left(),
+        "preview and remove hit targets must be disjoint siblings (preview={preview_bounds:?}, remove={remove_bounds:?})"
+    );
+
+    // Strictly 2 Role::Button nodes for this tray image card (preview + remove),
+    // proving ZERO nested Role::Button inside the thumbnail tile.
+    let (card_buttons, label_buttons, all_summary) =
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let all = window.find_all_by_role(Role::Button);
+            let summary: Vec<_> = all
+                .iter()
+                .map(|el| {
+                    (el.visible(), el.label().map(str::to_owned), el.bounds())
+                })
+                .collect();
+            let in_card: Vec<_> = all
+                .iter()
+                .filter(|el| {
+                    el.visible() && card_bounds.contains(&el.bounds().center())
+                })
+                .map(|el| (el.label().map(str::to_owned), el.bounds()))
+                .collect();
+            let by_label: Vec<_> = all
+                .iter()
+                .filter(|el| {
+                    el.visible()
+                        && el
+                            .label()
+                            .is_some_and(|l| l.contains("preview_shot.png"))
+                })
+                .map(|el| (el.label().map(str::to_owned), el.bounds()))
+                .collect();
+            (in_card, by_label, summary)
+        });
+    assert_eq!(
+        label_buttons.len(),
+        2,
+        "tray image card must expose strictly 2 Role::Button nodes by label (preview + remove), got {label_buttons:?} (card={card_bounds:?}, all={all_summary:?})"
+    );
+    assert_eq!(
+        card_buttons.len(),
+        2,
+        "tray image card must contain strictly 2 sibling Role::Button targets (preview + remove), got {card_buttons:?} (label_buttons={label_buttons:?}, card={card_bounds:?})"
+    );
+
+    // Click preview target -> emits StudioEvent::PreviewLocalFile for lightbox.
+    vcx.simulate_click(preview_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(
+        preview_events.borrow().len(),
+        1,
+        "clicking tray image preview must emit StudioEvent::PreviewLocalFile"
+    );
+    assert_eq!(
+        crate::ports::canonical_path_key(&preview_events.borrow()[0]),
+        crate::ports::canonical_path_key(&png_path.to_string_lossy()),
+        "PreviewLocalFile path must match the attached image"
+    );
+
+    // Click sibling remove button -> removes attachment without re-emitting preview.
+    vcx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            panel
+                .read(cx)
+                .composer
+                .read(cx)
+                .host()
+                .attachment_tray()
+                .is_empty(),
+            "clicking sibling remove button must clear the tray item"
+        );
+    });
+    assert_eq!(
+        preview_events.borrow().len(),
+        1,
+        "clicking remove button must NOT trigger lightbox preview"
+    );
+
+    let _ = std::fs::remove_dir_all(&store_root);
+}
+
+#[gpui::test]
+fn slice5_composer_tray_valid_svg_renders_neutrally_and_emits_lightbox_preview(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    cx.update(gpui_kit::base::init);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let store_root = std::env::temp_dir()
+        .join(format!("flowy-tray-svg-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&store_root).expect("create temp store");
+
+    let svg_path = store_root.join("diagram.svg");
+    std::fs::write(
+        &svg_path,
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32"/></svg>"#,
+    )
+    .expect("write svg fixture");
+
+    let (panel, vcx) = cx.add_window_view({
+        let store_root = store_root.clone();
+        move |window, cx| {
+            let ui = theme::UiContext::new(
+                theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            let config = crate::StudioConfig {
+                product: "Flowy",
+                i18n: I18n::embedded("Flowy"),
+                model: Model::Lite,
+                plan: flowy_agent::Plan::Free,
+                model_info_version: String::new(),
+                model_info_open: false,
+                store_root,
+                llm: flowy_agent::LlmConfig::default(),
+                drawer_width: 340.0,
+            };
+            crate::StudioPanel::new(config, ui, window, cx)
+        }
+    });
+
+    let preview_events: Rc<RefCell<Vec<String>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let _sub = vcx.update(|_, cx| {
+        let sink = Rc::clone(&preview_events);
+        cx.subscribe(&panel, move |_, event: &crate::StudioEvent, _| {
+            if let crate::StudioEvent::PreviewLocalFile(path) = event {
+                sink.borrow_mut().push(path.clone());
+            }
+        })
+    });
+
+    vcx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        panel.update(cx, |p, cx| {
+            p.composer.update(cx, |composer, cx| {
+                composer.insert_local_files(vec![svg_path.clone()], window, cx);
+            });
+        });
+        window.draw(cx).clear(cx);
+    });
+    for _ in 0..25 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        let pending = vcx.update(gpui::Window::simulate_next_frame);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        if pending == 0 {
+            break;
+        }
+    }
+
+    vcx.update(|_, cx| {
+        assert!(
+            !panel.read(cx).composer.read(cx).has_invalid_attachments(),
+            "valid SVG attachment must not be marked invalid"
+        );
+    });
+
+    let preview_bounds = vcx
+        .debug_bounds("composer-att-preview-0")
+        .expect("valid SVG must keep clickable preview target active");
+    let remove_bounds = vcx
+        .debug_bounds("composer-att-remove-0")
+        .expect("valid SVG must keep sibling remove target");
+    assert!(
+        preview_bounds.right() <= remove_bounds.left(),
+        "SVG preview and remove buttons must stay disjoint siblings"
+    );
+
+    vcx.simulate_click(preview_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(
+        preview_events.borrow().len(),
+        1,
+        "clicking valid SVG tray card must emit StudioEvent::PreviewLocalFile"
+    );
+    assert_eq!(
+        crate::ports::canonical_path_key(&preview_events.borrow()[0]),
+        crate::ports::canonical_path_key(&svg_path.to_string_lossy()),
+    );
+
+    let _ = std::fs::remove_dir_all(&store_root);
+}

@@ -195,6 +195,7 @@ pub struct StudioPanel {
     pub prompt: Entity<gpui_kit::base::input::TextareaState>,
     pub(crate) feed: Entity<ChatFeed>,
     pub(crate) composer: Entity<ChatComposer>,
+    pub(crate) thumbnails: Entity<crate::media::ImageThumbnailCache>,
     /// Messages the host took responsibility for but has not run yet.
     ///
     /// Backed by the acceptance journal, not by this field: it is re-read from
@@ -695,15 +696,18 @@ impl StudioPanel {
                     }
                 }
             });
+        let thumbnails = cx.new(|_| crate::media::ImageThumbnailCache::new());
         let composer = cx.new(|cx| {
-            ChatComposer::new(
+            let mut view = ChatComposer::new(
                 ui.clone(),
                 prompt.clone(),
                 i18n.clone(),
                 model,
                 Some(&store_root),
                 cx,
-            )
+            );
+            view.share_thumbnail_cache(thumbnails.clone(), cx);
+            view
         });
         let composer_sub =
             cx.subscribe(&composer, |panel, _, event: &ComposerEvent, cx| {
@@ -777,6 +781,11 @@ impl StudioPanel {
                     ComposerEvent::TokenActivated(action) => {
                         panel.handle_composer_token_action(action, cx);
                     }
+                    ComposerEvent::PreviewLocalFile(path) => {
+                        cx.emit(StudioEvent::PreviewLocalFile(
+                            path.to_string_lossy().into_owned(),
+                        ));
+                    }
                 }
             });
         let home_recovery_available =
@@ -799,6 +808,7 @@ impl StudioPanel {
             theme,
             feed,
             composer,
+            thumbnails,
             pending_receipts,
             visible_receipts,
             dismissed_receipt_ids,
@@ -1584,6 +1594,9 @@ impl Render for StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
+        self.thumbnails.update(cx, |cache, cx| {
+            cache.drain_evicted_images(window, cx);
+        });
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
         let active_sid = self.agent.active_session_id();

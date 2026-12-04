@@ -69,6 +69,9 @@ pub enum ComposerEvent {
     NewTask,
     /// Inline token clicked inside `RichTextarea`.
     TokenActivated(ContextChipAction),
+    /// User clicked an image attachment thumbnail in the tray to open the modal
+    /// local-file lightbox.
+    PreviewLocalFile(PathBuf),
 }
 
 /// Pushed read-only snapshot from `StudioPanel` so `ComposerView` stays

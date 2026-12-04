@@ -30,6 +30,7 @@ use crate::composer::input::paste_drop::SnippetPreviewState;
 use crate::composer::state::{
     ComposerEvent, ComposerHost, ComposerSurfaceMode, ComposerViewState,
 };
+use crate::media::ImageThumbnailCache;
 
 /// Enter pressed while the composer owns focus.
 #[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
@@ -42,6 +43,7 @@ pub struct ComposerView {
     pub(super) ui: theme::UiContext,
     pub(super) theme: theme::ResolvedTheme,
     pub(super) prompt: Entity<TextareaState>,
+    pub(super) thumbnails: Entity<ImageThumbnailCache>,
     pub(super) i18n: I18n,
     pub(super) host: ComposerHost,
     pub(super) state: ComposerViewState,
@@ -59,6 +61,7 @@ pub struct ComposerView {
     pub(super) draft_save_task: Option<Task<()>>,
     pub(super) mention_search_task: Option<Task<()>>,
     _theme_sub: Subscription,
+    _thumbnails_sub: Subscription,
     _prompt_sub: Subscription,
 }
 
@@ -107,11 +110,14 @@ impl ComposerView {
                 cx.notify();
             },
         );
+        let thumbnails = cx.new(|_| ImageThumbnailCache::new());
+        let thumbnails_sub = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         let initial_state = ComposerViewState::initial(model);
         Self {
             ui,
             theme,
             prompt,
+            thumbnails,
             i18n,
             host: ComposerHost::new(store_root),
             state: initial_state,
@@ -129,8 +135,21 @@ impl ComposerView {
             draft_save_task: None,
             mention_search_task: None,
             _theme_sub: theme_sub,
+            _thumbnails_sub: thumbnails_sub,
             _prompt_sub: prompt_sub,
         }
+    }
+
+    /// Binds a shared [`ImageThumbnailCache`] owned by `StudioPanel` so the
+    /// composer tray and chat feed reuse decoded GPU thumbnails.
+    pub(crate) fn share_thumbnail_cache(
+        &mut self,
+        cache: Entity<ImageThumbnailCache>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self._thumbnails_sub = cx.observe(&cache, |_, _, cx| cx.notify());
+        self.thumbnails = cache;
+        cx.notify();
     }
 
     #[cfg(test)]

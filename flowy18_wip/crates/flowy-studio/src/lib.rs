@@ -17,6 +17,7 @@ mod history;
 mod home;
 pub mod library;
 mod markdown;
+mod media;
 mod menus;
 mod motion;
 mod panel;
