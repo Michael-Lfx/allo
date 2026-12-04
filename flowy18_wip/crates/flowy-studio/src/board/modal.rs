@@ -4,8 +4,7 @@
 
 use flowy_ui as theme;
 use gpui::{
-    AnyElement, App, ClipboardItem, Entity, FontWeight, IntoElement, div,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Entity, FontWeight, div, prelude::*, px,
 };
 
 use crate::board::context_report::{
@@ -24,42 +23,49 @@ use crate::ports::{
 const TRACE_MODAL_MAX_ITEMS: usize = 200;
 
 impl StudioPanel {
-    /// Renders the active Progress Board modal (`AgentTrace` or `ContextDetail`)
-    /// at the window root via `flowy_ui::ModalShell`, or `None` when closed.
+    /// Renders the active window-root modal (`AgentTrace` on `Board` or `Chat`;
+    /// `ContextDetail` on `Board` only) via `flowy_ui::ModalShell`, or `None` when closed.
     #[must_use]
     pub fn board_modal_layer(
         &self,
         studio: &Entity<Self>,
         cx: &App,
     ) -> Option<AnyElement> {
-        if self.surface != StudioSurface::Board {
-            return None;
-        }
         match self.board_state.active_modal.as_ref()? {
             BoardModal::AgentTrace {
                 agent_id,
                 session_id,
                 agent_title,
                 role,
-            } => Some(self.render_agent_trace_modal(
-                agent_id,
-                session_id,
-                agent_title,
-                *role,
-                studio,
-                cx,
-            )),
+            } if matches!(
+                self.surface,
+                StudioSurface::Board | StudioSurface::Chat
+            ) =>
+            {
+                Some(self.render_agent_trace_modal(
+                    agent_id,
+                    session_id,
+                    agent_title,
+                    *role,
+                    studio,
+                    cx,
+                ))
+            }
             BoardModal::ContextDetail {
                 agent_id,
                 session_id,
                 focus_category,
-            } => Some(self.render_context_detail_modal(
-                agent_id,
-                session_id,
-                *focus_category,
-                studio,
-                cx,
-            )),
+            } if self.surface == StudioSurface::Board => {
+                Some(self.render_context_detail_modal(
+                    agent_id,
+                    session_id,
+                    *focus_category,
+                    studio,
+                    cx,
+                ))
+            }
+            BoardModal::AgentTrace { .. }
+            | BoardModal::ContextDetail { .. } => None,
         }
     }
 
@@ -403,7 +409,7 @@ impl StudioPanel {
 
         theme::ModalShell::new("board-context-detail-modal", modal_title)
             .size(theme::ModalSize::Medium)
-            .body_max_height(px(540.))
+            .height(px(560.))
             .scrollable(true)
             .scroll_a11y_label(self.t("a11y.scroll_board_context_detail"))
             .debug_selector("board-context-detail-modal")
@@ -449,9 +455,20 @@ impl StudioPanel {
             })
             .collect();
 
-        let live_action = self.active_board_session_group().map_or(
-            AgentActionKind::Idle,
-            |group| {
+        let live_action = self
+            .board_snapshot
+            .sessions
+            .iter()
+            .find(|group| {
+                group.session_id == session_id
+                    || (agent_id != ROUTER_AGENT_ID
+                        && group
+                            .child_workers
+                            .iter()
+                            .any(|w| w.session_id == agent_id))
+            })
+            .or_else(|| self.active_board_session_group())
+            .map_or(AgentActionKind::Idle, |group| {
                 if agent_id == ROUTER_AGENT_ID {
                     group.router_activity.action
                 } else {
@@ -463,8 +480,7 @@ impl StudioPanel {
                             w.live_activity.action
                         })
                 }
-            },
-        );
+            });
 
         let title_display = if agent_title.trim().is_empty() {
             self.t("board.router_agent_label")
@@ -520,22 +536,40 @@ impl StudioPanel {
                     ),
             );
 
-        let all_pill = self.render_modal_trace_filter_pill(
-            TraceFilter::All,
-            self.tf(
-                "board.trace_filter_all_count",
-                &[("count", &all_count.to_string())],
-            ),
-            studio,
+        let mut filter_tabs = theme::SegmentedControl::new(
+            "board-modal-trace-filter-seg",
+            &self.theme,
         );
-        let warn_pill = self.render_modal_trace_filter_pill(
-            TraceFilter::WarnAndError,
-            self.tf(
-                "board.trace_filter_warn_count",
-                &[("count", &warn_count.to_string())],
+        for (opt_id, filter, label) in [
+            (
+                "board-modal-trace-filter-all",
+                TraceFilter::All,
+                self.tf(
+                    "board.trace_filter_all_count",
+                    &[("count", &all_count.to_string())],
+                ),
             ),
-            studio,
-        );
+            (
+                "board-modal-trace-filter-warn",
+                TraceFilter::WarnAndError,
+                self.tf(
+                    "board.trace_filter_warn_count",
+                    &[("count", &warn_count.to_string())],
+                ),
+            ),
+        ] {
+            let weak = studio.downgrade();
+            filter_tabs = filter_tabs.option(
+                theme::SegmentedOption::new(opt_id, label)
+                    .selected(self.trace_filter == filter)
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |panel, cx| {
+                            panel.trace_filter = filter;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
 
         let copy_sid = session_id.to_owned();
         let weak_copy = studio.downgrade();
@@ -570,20 +604,14 @@ impl StudioPanel {
             .items_center()
             .justify_between()
             .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(all_pill)
-                    .child(warn_pill),
-            )
+            .child(filter_tabs)
             .child(copy_btn);
 
         let mut list = div().w_full().flex().flex_col().gap(px(6.));
         if filtered.is_empty() {
             list = list.child(
                 div()
+                    .debug_selector(|| "board-agent-trace-empty".to_owned())
                     .w_full()
                     .p(self.theme.space(16.))
                     .rounded(self.theme.radius_card())
@@ -660,61 +688,5 @@ impl StudioPanel {
             })
             .body(body)
             .render(&self.theme, &self.ui, cx)
-    }
-
-    fn render_modal_trace_filter_pill(
-        &self,
-        filter: TraceFilter,
-        label: String,
-        studio: &Entity<Self>,
-    ) -> AnyElement {
-        let selected = self.trace_filter == filter;
-        let weak = studio.downgrade();
-        let hover_bg = self.theme.soft();
-        let hover_border = self.theme.control_border_hover();
-        let base = theme::interactive(
-            match filter {
-                TraceFilter::All => "board-modal-trace-filter-all",
-                TraceFilter::WarnAndError => "board-modal-trace-filter-warn",
-            },
-            label.clone(),
-            &self.theme,
-        )
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(self.theme.radius_pill())
-        .border_1()
-        .border_color(if selected {
-            self.theme.ink()
-        } else {
-            self.theme.control_border()
-        })
-        .bg(if selected {
-            self.theme.ink()
-        } else {
-            self.theme.card()
-        })
-        .text_size(px(11.5))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(if selected {
-            self.theme.on_ink()
-        } else {
-            self.theme.ink()
-        })
-        .when(!selected, move |pill| {
-            pill.hover(move |s| s.bg(hover_bg).border_color(hover_border))
-        })
-        .child(label)
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, |panel, cx| {
-                panel.trace_filter = filter;
-                cx.notify();
-            });
-        });
-        base.into_any_element()
     }
 }

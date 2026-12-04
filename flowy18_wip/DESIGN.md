@@ -356,6 +356,7 @@ All modals must use [`ModalShell` / `SplitModalShell`](crates/flowy-ui/src/compo
   - `ScrollBody`: built-in `scroll_area` + `.scrollbar_inset(r)` + `px(px(24.))`, `flex_1().min_h_0()`.
   - `Footer`: `.rounded_b(r)`, top `h_divider(theme)`, alternative action(s) on left, single `Primary` action on right.
 - **`SplitModalShell` (Settings & Multi-Tab Modals)**: Adds a fixed `LeftRail` (`w(px(224.))`, `.rounded_l(r)`, right `v_divider(theme)`, built-in top `SearchField` + grouped navigation items using `radius_control()` `8px`). Switching tabs keeps outer shell dimensions completely locked.
+- **Fixed-Height Zero-Jitter Law (Tab & Filter Modals)**: Modals hosting tabs or live filters (e.g., `AgentTrace`, `ContextDetail`, `SplitModalShell`) MUST lock a fixed viewport-clamped height via `ModalShell::height(px(...))` + internal `ScrollBody`, guaranteeing `0px` outer frame height jitter when switching tabs, live filters, or empty/populated states.
 
 ### Buttons (`Button` and `IconButton`)
 

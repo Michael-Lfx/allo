@@ -37,6 +37,7 @@ use super::state::{
     ROUTER_AGENT_ID, TaskFilter, TopologyViewMode, is_wide_board_layout,
     matches_task_filter,
 };
+use super::trace_panel::TraceFilter;
 use crate::credits::{
     AutoCheckinState, BillingMode, CheckinDayEntry, ConsumptionDim,
     ConsumptionPoint, ConsumptionSeries, CreditsViewState, LedgerEntry,
@@ -1221,14 +1222,36 @@ fn router_direct_turn_and_unassigned_queue_drawers_expose_wired_actions(
 
 struct BoardModalHost {
     panel: Entity<StudioPanel>,
+    sync_overlays: bool,
 }
 
 impl Render for BoardModalHost {
     fn render(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut gpui::Context<'_, Self>,
     ) -> impl IntoElement {
+        if self.sync_overlays {
+            let (ui, modal_scope) = {
+                let panel = self.panel.read(cx);
+                (
+                    panel.ui.clone(),
+                    panel
+                        .active_board_modal_scope()
+                        .map(gpui::SharedString::from),
+                )
+            };
+            ui.overlays.update(cx, |host, cx| {
+                host.begin_frame(window);
+                host.set_modal_with_options(
+                    modal_scope,
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+            });
+        }
         let modal = self.panel.read(cx).board_modal_layer(&self.panel, cx);
         div()
             .size_full()
@@ -1248,6 +1271,7 @@ fn create_board_modal_root(tag: &str) -> std::path::PathBuf {
 
 fn build_board_modal_host(
     root: &std::path::Path,
+    sync_overlays: bool,
     window: &mut Window,
     cx: &mut gpui::Context<'_, BoardModalHost>,
 ) -> BoardModalHost {
@@ -1272,7 +1296,10 @@ fn build_board_modal_host(
         )
     });
     cx.observe(&panel, |_, _, cx| cx.notify()).detach();
-    BoardModalHost { panel }
+    BoardModalHost {
+        panel,
+        sync_overlays,
+    }
 }
 
 fn open_board_modal_host<'a>(
@@ -1287,17 +1314,18 @@ fn open_board_modal_host<'a>(
     let root = create_board_modal_root(tag);
     let root_build = root.clone();
     let (host, vcx) = cx.add_window_view(move |window, cx| {
-        build_board_modal_host(&root_build, window, cx)
+        build_board_modal_host(&root_build, false, window, cx)
     });
     let panel = host.read_with(vcx, |h, _| h.panel.clone());
     (host, panel, root, vcx)
 }
 
-fn open_sized_board_modal_host(
+fn open_sized_board_modal_host_with_overlays(
     cx: &TestAppContext,
     tag: &str,
     width: gpui::Pixels,
     height: gpui::Pixels,
+    sync_overlays: bool,
 ) -> (
     Entity<BoardModalHost>,
     Entity<StudioPanel>,
@@ -1320,7 +1348,12 @@ fn open_sized_board_modal_host(
                 },
                 move |window, cx| {
                     let view = cx.new(|cx| {
-                        build_board_modal_host(&root_build, window, cx)
+                        build_board_modal_host(
+                            &root_build,
+                            sync_overlays,
+                            window,
+                            cx,
+                        )
                     });
                     *slot = Some(view.clone());
                     view
@@ -1336,6 +1369,20 @@ fn open_sized_board_modal_host(
     );
     let panel = host.read_with(&vcx, |h, _| h.panel.clone());
     (host, panel, root, vcx)
+}
+
+fn open_sized_board_modal_host(
+    cx: &TestAppContext,
+    tag: &str,
+    width: gpui::Pixels,
+    height: gpui::Pixels,
+) -> (
+    Entity<BoardModalHost>,
+    Entity<StudioPanel>,
+    std::path::PathBuf,
+    VisualTestContext,
+) {
+    open_sized_board_modal_host_with_overlays(cx, tag, width, height, false)
 }
 
 fn open_tall_board_modal_host(
@@ -3763,6 +3810,381 @@ fn open_board_reentry_from_chat_resets_transition_epoch_and_schedules_zero_frame
     assert_eq!(after_reentry.1, 0);
     assert!((after_reentry.2 - 1.0).abs() < 1e-4);
     assert_eq!(vcx.update(Window::simulate_next_frame), 0);
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn advance_chat_modal_frames(vcx: &mut VisualTestContext) {
+    for step in 0..24 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(48));
+        vcx.run_until_parked();
+        let pending = vcx.update(|window, cx| {
+            let pending = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            pending
+        });
+        if step >= 4 && pending == 0 {
+            break;
+        }
+    }
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cleanly(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_sized_board_modal_host_with_overlays(
+            cx,
+            "chat-agent-trace-modal",
+            gpui::px(1200.),
+            gpui::px(1600.),
+            true,
+        );
+    drain_board_startup(&vcx);
+
+    let queue = flowy_agent::AcceptanceQueue::new(root.join("trace-q"));
+    let (sid1, sid2, all_lbl, warn_lbl) =
+        panel.update(&mut vcx, |panel, cx| {
+            let mut i18n = I18n::embedded("Flowy");
+            i18n.set_locale(Locale::En);
+            panel.sync_i18n(i18n, cx);
+            let sid1 = panel.agent.create_session().expect("create sid1");
+            let sid2 = panel.agent.create_session().expect("create sid2");
+            // Give sid2 a real completed turn so `open_session(&sid2)` stays on
+            // `StudioSurface::Chat` (testing same-surface session switch).
+            panel.agent.select_session(&sid2).expect("select sid2");
+            panel.agent.send("second session msg").expect("send sid2");
+            for _ in 0..50 {
+                if !panel.agent.turn_status().is_busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let mut receipts = Vec::new();
+            for idx in 0..12_u64 {
+                let mut msg = queue
+                    .accept(
+                        Some(&sid1),
+                        &format!("step-{idx} token=sk-secret-123456"),
+                        10 + idx,
+                    )
+                    .expect("accept receipt");
+                msg.target_session_id = Some(sid1.clone());
+                receipts.push((msg, ReceiptState::Running));
+            }
+            panel.visible_receipts = receipts;
+            panel.agent.select_session(&sid1).expect("select sid1");
+            // Keep an old Board session scope around to ensure Chat live-refresh
+            // does not falsely evict a Chat-opened AgentTrace modal.
+            panel.board_state.scope = BoardScope::Session(sid2.clone());
+            panel.surface = StudioSurface::Chat;
+            panel.refresh_board_snapshot();
+            cx.notify();
+            (
+                sid1,
+                sid2,
+                panel.tf("board.trace_filter_all_count", &[("count", "12")]),
+                panel.tf("board.trace_filter_warn_count", &[("count", "0")]),
+            )
+        });
+    advance_chat_modal_frames(&mut vcx);
+
+    // Hostile check: empty session_id must not open a modal, and ContextDetail
+    // must remain restricted to StudioSurface::Board.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal("   ".into(), cx);
+        assert!(panel.board_state.active_modal.is_none());
+
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        assert!(panel.active_board_modal_scope().is_none());
+        assert!(panel.board_modal_layer(&cx.entity(), cx).is_none());
+        panel.refresh_board_snapshot();
+        assert!(panel.board_state.active_modal.is_none());
+    });
+
+    // Open AgentTrace modal while on StudioSurface::Chat.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal(sid1.clone(), cx);
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert_eq!(panel.active_board_modal_scope(), Some("board-agent-trace"));
+        let cached = panel
+            .cached_trace
+            .as_ref()
+            .expect("cached_trace must be populated");
+        assert_eq!(cached.0, sid1);
+        assert_eq!(cached.1.len(), 12);
+    });
+    advance_chat_modal_frames(&mut vcx);
+
+    panel.read_with(&vcx, |panel, cx| {
+        let host = panel.ui.overlays.read(cx);
+        assert!(host.modal_active());
+        assert_eq!(host.active_scope().as_deref(), Some("board-agent-trace"));
+    });
+    let bounds_all = vcx
+        .debug_bounds("board-agent-trace-modal")
+        .expect("AgentTrace modal must render at window root from Chat");
+    let h_all = f32::from(bounds_all.size.height);
+    assert!(
+        (h_all - 620.0).abs() < 0.01,
+        "AgentTrace modal outer height must lock to 620px, got {h_all}"
+    );
+    assert!(
+        vcx.debug_bounds("board-agent-trace-empty").is_none(),
+        "All filter with 12 rows must not mount empty card"
+    );
+
+    // Switch SegmentedControl filter All (12 overflowing rows) -> WarnAndError (0 rows / empty card).
+    let warn_tab_bounds = vcx.update(|window, _| {
+        let warn_tab = window.find_by_label(&warn_lbl);
+        assert!(warn_tab.visible(), "warn filter option must be visible");
+        warn_tab.bounds()
+    });
+    vcx.simulate_click(warn_tab_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds_warn_mid = vcx
+        .debug_bounds("board-agent-trace-modal")
+        .expect("AgentTrace modal mid-switch");
+    assert!(
+        (f32::from(bounds_warn_mid.size.height) - h_all).abs() < 0.01,
+        "AgentTrace height jittered mid-filter switch: {h_all} -> {}",
+        f32::from(bounds_warn_mid.size.height)
+    );
+    advance_chat_modal_frames(&mut vcx);
+    let bounds_warn = vcx
+        .debug_bounds("board-agent-trace-modal")
+        .expect("AgentTrace modal after warn filter");
+    let h_warn = f32::from(bounds_warn.size.height);
+    assert!(
+        (h_warn - h_all).abs() < 0.01,
+        "AgentTrace outer height must not jump when switching All -> WarnAndError: {h_all} vs {h_warn}"
+    );
+    panel.read_with(&vcx, |panel, _| {
+        assert_eq!(panel.trace_filter, TraceFilter::WarnAndError);
+    });
+    assert!(
+        vcx.debug_bounds("board-agent-trace-empty").is_some(),
+        "empty trace card must mount for 0 warns"
+    );
+
+    // Switch back WarnAndError -> All and verify 0px height delta.
+    let all_tab_bounds = vcx.update(|window, _| {
+        let all_tab = window.find_by_label(&all_lbl);
+        assert!(all_tab.visible(), "all filter option must be visible");
+        all_tab.bounds()
+    });
+    vcx.simulate_click(all_tab_bounds.center(), gpui::Modifiers::none());
+    advance_chat_modal_frames(&mut vcx);
+    let bounds_back = vcx
+        .debug_bounds("board-agent-trace-modal")
+        .expect("AgentTrace modal after All filter");
+    assert!(
+        (f32::from(bounds_back.size.height) - h_all).abs() < 0.01,
+        "AgentTrace outer height drifted returning to All: {h_all} vs {}",
+        f32::from(bounds_back.size.height)
+    );
+    panel.read_with(&vcx, |panel, _| {
+        assert_eq!(panel.trace_filter, TraceFilter::All);
+    });
+    assert!(
+        vcx.debug_bounds("board-agent-trace-empty").is_none(),
+        "returning to All must unmount empty trace card"
+    );
+
+    // Live refresh on Chat preserves valid modal for active sid1, but evicts stale sid2 modal.
+    panel.update(&mut vcx, |panel, _| {
+        panel.refresh_board_snapshot();
+        assert!(panel.board_state.active_modal.is_some());
+    });
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal(sid2.clone(), cx);
+        panel.refresh_board_snapshot();
+        assert!(
+            panel.board_state.active_modal.is_none(),
+            "stale Chat AgentTrace targeting another session must close on refresh"
+        );
+    });
+
+    // Close Path 1: Escape via OverlayHost.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal(sid1.clone(), cx);
+    });
+    advance_chat_modal_frames(&mut vcx);
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.read_with(&vcx, |panel, cx| {
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.cached_trace.is_none());
+        assert!(!panel.ui.overlays.read(cx).modal_active());
+    });
+    assert!(vcx.debug_bounds("board-agent-trace-modal").is_none());
+
+    // Close Path 2: outside backdrop click via OverlayHost.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal(sid1.clone(), cx);
+    });
+    advance_chat_modal_frames(&mut vcx);
+    vcx.simulate_click(
+        gpui::point(gpui::px(8.), gpui::px(8.)),
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.read_with(&vcx, |panel, _| {
+        assert!(panel.board_state.active_modal.is_none());
+    });
+    assert!(vcx.debug_bounds("board-agent-trace-modal").is_none());
+
+    // Close Path 3: dismiss_overlay.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal(sid1.clone(), cx);
+        assert!(panel.dismiss_overlay("board-agent-trace", cx));
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.cached_trace.is_none());
+    });
+
+    // Close Path 4: switching sessions within Chat (`open_session(&sid2)`) closes AgentTrace.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session_trace_modal(sid1.clone(), cx);
+        panel.open_session(&sid2, cx);
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert!(
+            panel.board_state.active_modal.is_none(),
+            "open_session must close Chat-opened AgentTrace modal"
+        );
+        assert!(panel.cached_trace.is_none());
+    });
+
+    // Close Path 5 & 6: switching away to Home or Automation closes modal.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session(&sid1, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_trace_modal(sid1.clone(), cx);
+        panel.set_surface(StudioSurface::Home, cx);
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.cached_trace.is_none());
+
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_trace_modal(sid1.clone(), cx);
+        panel.set_surface(StudioSurface::Automation, cx);
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.cached_trace.is_none());
+    });
+
+    // Close Path 7: prepare_for_sign_out clears Chat-opened AgentTrace + cached_trace.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        panel.open_session_trace_modal(sid1, cx);
+        panel.prepare_for_sign_out(LlmConfig::default(), cx);
+        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.cached_trace.is_none());
+    });
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn context_detail_modal_keeps_fixed_height_between_populated_and_empty_report(
+    cx: &TestAppContext,
+) {
+    let (host, panel, root, mut vcx) =
+        open_tall_board_modal_host(cx, "context-detail-fixed-height");
+    drain_board_startup(&vcx);
+
+    let sid1 = panel.update(&mut vcx, |panel, cx| {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        panel.sync_i18n(i18n, cx);
+        let sid1 = panel.agent.create_session().expect("create sid1");
+        panel.refresh_board_snapshot();
+        panel.surface = StudioSurface::Board;
+        panel.board_state.board_width_px = 1180.0;
+        if let Some(group) = panel
+            .board_snapshot
+            .sessions
+            .iter_mut()
+            .find(|g| g.session_id == sid1)
+        {
+            group.router_context_stats = AgentContextStats {
+                message_count: 14,
+                user_chars: 12_000,
+                assistant_chars: 28_000,
+                tool_chars: 9_500,
+                tool_call_count: 8,
+                snapshot_chars: 4_200,
+                verification_count: 3,
+                contract_item_count: 4,
+                skill_mentions: vec![
+                    "flowy/xlsx-audit".into(),
+                    "flowy/deck-polish".into(),
+                    "flowy/doc-lint".into(),
+                ],
+                mcp_tools: vec![
+                    "mcp__sec_edgar".into(),
+                    "mcp__github".into(),
+                    "mcp__sql".into(),
+                ],
+            };
+        }
+        panel.enter_board_session(sid1.clone(), cx);
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1.clone(),
+            ContextCategoryKind::SkillsMcp,
+            cx,
+        );
+        cx.notify();
+        sid1
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    let populated_bounds = vcx
+        .debug_bounds("board-context-detail-modal")
+        .expect("populated ContextDetail modal bounds");
+    let populated_h = f32::from(populated_bounds.size.height);
+    assert!(
+        (populated_h - 560.0).abs() < 0.01,
+        "ContextDetail modal must lock fixed 560px height when populated, got {populated_h}"
+    );
+
+    // Switch to an empty report (no matching session group) -> outer height must stay 560px.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.board_snapshot.sessions.clear();
+        panel.open_board_context_detail(
+            ROUTER_AGENT_ID.into(),
+            sid1,
+            ContextCategoryKind::SystemPrompt,
+            cx,
+        );
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settle_board_frames(&mut vcx, 60));
+
+    let empty_bounds = vcx
+        .debug_bounds("board-context-detail-modal")
+        .expect("empty ContextDetail modal bounds");
+    let empty_h = f32::from(empty_bounds.size.height);
+    assert!(
+        (populated_h - empty_h).abs() < 0.01,
+        "ContextDetail modal outer height jumped between populated ({populated_h}) and empty ({empty_h})"
+    );
 
     drop(panel);
     drop(host);

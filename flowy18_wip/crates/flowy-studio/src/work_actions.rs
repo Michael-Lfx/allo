@@ -202,6 +202,7 @@ impl StudioPanel {
         };
         self.invalidate_submission(cx);
         self.revision_target = None;
+        self.board_state.close_modal();
         self.reset_drawer();
         self.apply_draft_workspace(None);
         if self.surface == StudioSurface::Chat {
@@ -216,10 +217,10 @@ impl StudioPanel {
     }
 
     /// Resolves whichever session (or synthetic unassigned bucket) is currently
-    /// displaying the Trace tab across the Progress Board modal/drawer or Chat Right Drawer.
+    /// displaying the Trace tab across the Progress Board/Chat modal or Chat Right Drawer.
     #[must_use]
     pub(crate) fn active_trace_session_id(&self) -> Option<String> {
-        if self.surface == StudioSurface::Board
+        if matches!(self.surface, StudioSurface::Board | StudioSurface::Chat)
             && let Some(crate::board::state::BoardModal::AgentTrace {
                 session_id,
                 ..
@@ -264,17 +265,83 @@ impl StudioPanel {
         self.popover.scope()
     }
 
-    /// Overlay scope identifier of the active window-root Progress Board modal, if any.
+    /// Overlay scope identifier of the active window-root Board/Chat modal, if any.
     #[must_use]
     pub fn active_board_modal_scope(&self) -> Option<&'static str> {
-        (self.surface == StudioSurface::Board)
-            .then(|| {
-                self.board_state
-                    .active_modal
-                    .as_ref()
-                    .map(crate::board::state::BoardModal::scope)
-            })
-            .flatten()
+        let modal = self.board_state.active_modal.as_ref()?;
+        let allowed = match modal {
+            crate::board::state::BoardModal::AgentTrace { .. } => {
+                matches!(
+                    self.surface,
+                    StudioSurface::Board | StudioSurface::Chat
+                )
+            }
+            crate::board::state::BoardModal::ContextDetail { .. } => {
+                self.surface == StudioSurface::Board
+            }
+        };
+        allowed.then(|| modal.scope())
+    }
+
+    /// Opens the window-root `BoardModal::AgentTrace` modal for `session_id`
+    /// from Chat (right drawer) or Board surfaces and primes `cached_trace`.
+    #[cfg_attr(not(test), allow(dead_code))] // Wired by Chat Right Drawer in Wave 2.
+    pub(crate) fn open_session_trace_modal(
+        &mut self,
+        session_id: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !matches!(self.surface, StudioSurface::Board | StudioSurface::Chat)
+            || session_id.trim().is_empty()
+        {
+            return;
+        }
+        if let Some(worker) = self
+            .board_snapshot
+            .sessions
+            .iter()
+            .flat_map(|group| group.child_workers.iter())
+            .find(|worker| worker.session_id == session_id)
+        {
+            self.open_board_agent_trace(
+                worker.session_id.clone(),
+                session_id,
+                worker.title.clone(),
+                worker.live_activity.role,
+                cx,
+            );
+            return;
+        }
+        if self.agent.session_role(&session_id)
+            == flowy_agent::SessionRole::Worker
+        {
+            let root_id = self.agent.root_session_id(&session_id);
+            let title = self
+                .agent
+                .child_works(&root_id)
+                .into_iter()
+                .find(|work| work.work_id == session_id)
+                .map_or_else(
+                    || self.t("chat.bg_task_fallback"),
+                    |work| work.title,
+                );
+            self.open_board_agent_trace(
+                session_id.clone(),
+                session_id,
+                title,
+                crate::ports::AgentPersonaRole::Helper,
+                cx,
+            );
+            return;
+        }
+        let agent_title = self.t("board.lead_assistant_name");
+        self.open_board_agent_trace(
+            crate::board::state::ROUTER_AGENT_ID.to_owned(),
+            session_id,
+            agent_title,
+            crate::ports::AgentPersonaRole::Lead,
+            cx,
+        );
     }
 
     /// Opens the Progress Board Agent Execution Trace modal and primes `cached_trace`.
@@ -1003,6 +1070,7 @@ impl StudioPanel {
         );
         self.all_attentions_map =
             self.board_snapshot.session_attentions.clone();
+        let mut board_scope_vanished = false;
         if let Some(selected_sid) = self.board_state.selected_session_id() {
             match self
                 .board_snapshot
@@ -1010,7 +1078,14 @@ impl StudioPanel {
                 .iter()
                 .find(|group| group.session_id == selected_sid)
             {
-                None => self.board_state.enter_global(),
+                None => {
+                    let saved_modal = (self.surface == StudioSurface::Chat)
+                        .then(|| self.board_state.active_modal.take())
+                        .flatten();
+                    self.board_state.enter_global();
+                    self.board_state.active_modal = saved_modal;
+                    board_scope_vanished = true;
+                }
                 Some(group) => {
                     let selected_agent =
                         self.board_state.selected_agent_id.as_str();
@@ -1024,16 +1099,24 @@ impl StudioPanel {
                             crate::board::state::ROUTER_AGENT_ID.to_owned(),
                         );
                     }
-                    let modal_stale = match self
-                        .board_state
-                        .active_modal
-                        .as_ref()
-                    {
-                        Some(crate::board::state::BoardModal::AgentTrace {
+                }
+            }
+        }
+        let modal_stale = match (
+            self.surface,
+            self.board_state.active_modal.as_ref(),
+        ) {
+            (_, None) => false,
+            (StudioSurface::Board, Some(modal)) => {
+                if board_scope_vanished {
+                    true
+                } else if let Some(group) = self.active_board_session_group() {
+                    match modal {
+                        crate::board::state::BoardModal::AgentTrace {
                             agent_id,
                             session_id,
                             ..
-                        }) => {
+                        } => {
                             if agent_id == crate::board::state::ROUTER_AGENT_ID
                             {
                                 session_id != &group.session_id
@@ -1044,13 +1127,11 @@ impl StudioPanel {
                                     .any(|w| w.session_id == *agent_id)
                             }
                         }
-                        Some(
-                            crate::board::state::BoardModal::ContextDetail {
-                                agent_id,
-                                session_id,
-                                ..
-                            },
-                        ) => {
+                        crate::board::state::BoardModal::ContextDetail {
+                            agent_id,
+                            session_id,
+                            ..
+                        } => {
                             session_id != &group.session_id
                                 || (agent_id
                                     != crate::board::state::ROUTER_AGENT_ID
@@ -1059,13 +1140,53 @@ impl StudioPanel {
                                         .iter()
                                         .any(|w| w.session_id == *agent_id))
                         }
-                        None => false,
-                    };
-                    if modal_stale {
-                        self.board_state.close_modal();
                     }
+                } else {
+                    false
                 }
             }
+            (
+                StudioSurface::Chat,
+                Some(crate::board::state::BoardModal::AgentTrace {
+                    agent_id,
+                    session_id,
+                    ..
+                }),
+            ) => match self.agent.active_session_id() {
+                None => true,
+                Some(active_sid) => {
+                    let group_opt = self
+                        .board_snapshot
+                        .sessions
+                        .iter()
+                        .find(|group| group.session_id == active_sid);
+                    match group_opt {
+                        None => true,
+                        Some(group) if group.archived => true,
+                        Some(group) => {
+                            if agent_id == crate::board::state::ROUTER_AGENT_ID
+                            {
+                                session_id != &group.session_id
+                            } else {
+                                !group.child_workers.iter().any(|w| {
+                                    w.session_id == *agent_id
+                                        && w.session_id == *session_id
+                                })
+                            }
+                        }
+                    }
+                }
+            },
+            (
+                StudioSurface::Chat,
+                Some(crate::board::state::BoardModal::ContextDetail { .. }),
+            )
+            | (StudioSurface::Home | StudioSurface::Automation, Some(_)) => {
+                true
+            }
+        };
+        if modal_stale {
+            self.board_state.close_modal();
         }
         self.refresh_popover_snapshot();
         self.refresh_trace_cache();
