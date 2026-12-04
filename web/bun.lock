@@ -38,32 +38,39 @@
     },
     "packages/client": {
       "name": "@flowy-agent-store/client",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.15",
       "dependencies": {
-        "@flowy-agent-store/protocol": "0.1.0-beta.3",
+        "@flowy-agent-store/protocol": "0.1.0-beta.15",
       },
     },
     "packages/protocol": {
       "name": "@flowy-agent-store/protocol",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.15",
     },
     "packages/runtime": {
       "name": "@flowy-agent-store/runtime-win32-x64",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.15",
+    },
+    "packages/runtime-node": {
+      "name": "@flowy-agent-store/runtime-node",
+      "version": "0.1.0",
+      "bin": {
+        "flowy-agent-store-node": "src/cli.mjs",
+      },
     },
     "packages/sdk": {
       "name": "@flowy-agent-store/sdk",
-      "version": "0.1.0-beta.3",
+      "version": "0.1.0-beta.15",
       "dependencies": {
-        "@flowy-agent-store/client": "0.1.0-beta.3",
-        "@flowy-agent-store/protocol": "0.1.0-beta.3",
+        "@flowy-agent-store/client": "0.1.0-beta.15",
+        "@flowy-agent-store/protocol": "0.1.0-beta.15",
       },
       "optionalDependencies": {
-        "@flowy-agent-store/runtime-darwin-arm64": "0.1.0-beta.3",
-        "@flowy-agent-store/runtime-darwin-x64": "0.1.0-beta.3",
-        "@flowy-agent-store/runtime-linux-arm64": "0.1.0-beta.3",
-        "@flowy-agent-store/runtime-linux-x64": "0.1.0-beta.3",
-        "@flowy-agent-store/runtime-win32-x64": "0.1.0-beta.3",
+        "@flowy-agent-store/runtime-darwin-arm64": "0.1.0-beta.15",
+        "@flowy-agent-store/runtime-darwin-x64": "0.1.0-beta.15",
+        "@flowy-agent-store/runtime-linux-arm64": "0.1.0-beta.15",
+        "@flowy-agent-store/runtime-linux-x64": "0.1.0-beta.15",
+        "@flowy-agent-store/runtime-win32-x64": "0.1.0-beta.15",
       },
     },
   },
@@ -73,6 +80,8 @@
     "@flowy-agent-store/client": ["@flowy-agent-store/client@workspace:packages/client"],
 
     "@flowy-agent-store/protocol": ["@flowy-agent-store/protocol@workspace:packages/protocol"],
+
+    "@flowy-agent-store/runtime-node": ["@flowy-agent-store/runtime-node@workspace:packages/runtime-node"],
 
     "@flowy-agent-store/runtime-win32-x64": ["@flowy-agent-store/runtime-win32-x64@workspace:packages/runtime"],
 
