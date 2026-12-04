@@ -282,7 +282,7 @@ impl CancelToken {
 }
 
 /// One typed content block in a stored or model-facing message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ContentBlock {
     Text {
@@ -290,6 +290,22 @@ pub enum ContentBlock {
     },
     Reasoning {
         text: String,
+    },
+    /// Durable reference to an authorized local raster image attached to a user
+    /// turn. Raw bytes and base64 encodings are NEVER persisted here; they are
+    /// loaded lazily at outbound model dispatch time.
+    Image {
+        path: PathBuf,
+        mime_type: String,
+        display_name: String,
+        #[serde(default)]
+        byte_len: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
     },
     ToolCall {
         id: CallId,
@@ -344,7 +360,7 @@ pub enum MessageSource {
 }
 
 /// One immutable stored message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
     pub role: Role,
@@ -392,6 +408,9 @@ pub struct PromptTurn {
     pub attribution: Option<SubmissionAttribution>,
     pub turn_id: Option<String>,
     pub submission: Option<PromptSubmission>,
+    /// Authorized raster image metadata blocks (`ContentBlock::Image`) to
+    /// persist on the durable user message and lazily prepare for vision turns.
+    pub images: Vec<ContentBlock>,
 }
 
 impl PromptTurn {
@@ -405,6 +424,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            images: Vec::new(),
         }
     }
 
@@ -421,6 +441,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            images: Vec::new(),
         }
     }
 
@@ -437,6 +458,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            images: Vec::new(),
         }
     }
 
@@ -455,6 +477,7 @@ impl PromptTurn {
             attribution: None,
             turn_id: None,
             submission: None,
+            images: Vec::new(),
         }
     }
 
@@ -483,6 +506,15 @@ impl PromptTurn {
         if !submission.is_empty() {
             self.submission = Some(submission);
         }
+        self
+    }
+
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<ContentBlock>) -> Self {
+        self.images = images
+            .into_iter()
+            .filter(|block| matches!(block, ContentBlock::Image { .. }))
+            .collect();
         self
     }
 }
@@ -516,7 +548,7 @@ pub struct ToolCallArgs {
 }
 
 /// The model-facing outcome of one tool call.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ToolExecutionResult {
     Success {

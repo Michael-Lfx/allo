@@ -14,8 +14,10 @@ use rpi_agent::{AgentEmitter, AgentEvent, StreamFn};
 use rpi_ai::types::AssistantMessageEvent;
 
 use crate::loop_runner::{
-    LoopOutcome, ModelRoute, PreToolHook, TurnRequest, run_turn,
+    LoopOutcome, ModelRoute, PreToolHook, TurnRequest, VisionDowngradeHook,
+    run_turn,
 };
+use crate::multimodal::VisionDowngradeReason;
 use crate::run_fence::{PublishToken, RunFence, RunTicket};
 use crate::session::{
     DeliveryCommit, DeliveryCommitter, DeliveryDependency, DispatchRecord,
@@ -81,6 +83,14 @@ pub trait TurnObserver: Send + Sync {
     /// persisted its [`PendingCard::ToolApproval`], released `RunFence`, and
     /// transitioned to `WaitingForUser`.
     fn waiting_for_user(&self, _session: &str, _card: &PendingCard) {}
+    /// A turn carrying images fell back to Phase 1 text path references rather
+    /// than native multimodal image blocks.
+    fn vision_downgraded(
+        &self,
+        _session: &str,
+        _reason: VisionDowngradeReason,
+    ) {
+    }
 }
 
 /// Everything needed to run a turn in this engine.
@@ -171,6 +181,7 @@ struct Inner {
 struct PreparedTurn {
     ticket: RunTicket,
     history: Vec<Message>,
+    prompt_images: Vec<ContentBlock>,
     config: EngineConfig,
     submission_id: Option<String>,
     turn_id: String,
@@ -2504,13 +2515,22 @@ impl Engine {
                         .insert(sub_id.to_owned(), attr);
                 }
             }
+            let prompt_images: Vec<ContentBlock> = prompt
+                .images
+                .iter()
+                .filter(|block| matches!(block, ContentBlock::Image { .. }))
+                .cloned()
+                .collect();
+            let mut content = Vec::with_capacity(1 + prompt_images.len());
+            content.push(crate::types::ContentBlock::text(&prompt.model));
+            content.extend(prompt_images.iter().cloned());
             record.messages.push(Message {
                 id: submission.map_or_else(
                     || format!("u-{now}"),
                     |id| format!("submission-{id:032x}"),
                 ),
                 role: Role::User,
-                content: vec![crate::types::ContentBlock::text(&prompt.model)],
+                content,
                 source: prompt.source.clone(),
                 display_text: prompt.display.clone(),
                 dispatch_receipt_id: prompt.dispatch_receipt_id.clone(),
@@ -2544,6 +2564,7 @@ impl Engine {
             let prepared = PreparedTurn {
                 ticket,
                 history,
+                prompt_images,
                 config,
                 submission_id,
                 turn_id,
@@ -2569,6 +2590,7 @@ impl Engine {
         let PreparedTurn {
             ticket,
             history,
+            prompt_images,
             mut config,
             submission_id,
             turn_id,
@@ -2615,11 +2637,22 @@ impl Engine {
             base_url = %config.route.base_url,
             "→ run_turn"
         );
+        let downgrade_observer = Arc::clone(&self.observer);
+        let downgrade_publisher = ticket.publisher();
+        let downgrade_session = session_id.to_owned();
+        let on_vision_downgrade: VisionDowngradeHook =
+            Arc::new(move |reason| {
+                downgrade_publisher.publish(|| {
+                    downgrade_observer
+                        .vision_downgraded(&downgrade_session, reason);
+                });
+            });
         let request = TurnRequest {
             session_id: Some(session_id.to_owned()),
             system: prepared_tools.system,
             history,
             prompt: prompt.to_owned(),
+            prompt_images,
             route: config.route,
             tools: prepared_tools.eager_tools,
             deferred_tools: prepared_tools.deferred_tools,
@@ -2627,6 +2660,7 @@ impl Engine {
             read_only_tools: prepared_tools.read_only_tools,
             signal: ticket.signal().clone(),
             pre_tool_hook: config.pre_tool_hook,
+            on_vision_downgrade: Some(on_vision_downgrade),
         };
         let stream_tracker = Arc::new(Mutex::new(TurnStreamTracker::default()));
         let emitter = Arc::new(EngineEmitter {
@@ -2701,10 +2735,20 @@ impl Engine {
                         );
                     }
                     let mut new_messages = result.messages;
-                    // The loop echoes the prompt back; the engine already
-                    // stored it, so drop the duplicate.
+                    // The loop echoes the prompt back (possibly with appended
+                    // vision placeholder lines); the engine already stored the
+                    // canonical user turn, so drop the duplicate.
                     if new_messages.first().is_some_and(|message| {
-                        message.role == Role::User && message.text() == prompt
+                        if message.role != Role::User {
+                            return false;
+                        }
+                        let echoed = message.text();
+                        echoed == prompt
+                            || echoed.strip_prefix(prompt).is_some_and(|tail| {
+                                tail.starts_with("\n[")
+                                    || (prompt.is_empty()
+                                        && tail.starts_with('['))
+                            })
                     }) {
                         new_messages.remove(0);
                     }

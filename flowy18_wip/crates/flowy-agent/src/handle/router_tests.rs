@@ -741,6 +741,7 @@ struct RecordedRequest {
     tool_names: Vec<String>,
     system_prompt: String,
     last_user: String,
+    last_user_image_urls: Vec<String>,
     last_tool_result: Option<String>,
 }
 
@@ -847,13 +848,46 @@ impl RouterMockServer {
                                         .map(str::to_owned)
                                 })
                                 .unwrap_or_default();
-                            let last_user = messages
+                            let (last_user, last_user_image_urls) = messages
                                 .iter()
                                 .rev()
                                 .find_map(|m| {
-                                    let text = (m["role"].as_str() == Some("user"))
-                                        .then(|| m["content"].as_str())
-                                        .flatten()?;
+                                    if m["role"].as_str() != Some("user") {
+                                        return None;
+                                    }
+                                    let (text, image_urls) =
+                                        if let Some(s) = m["content"].as_str() {
+                                            (s.to_owned(), Vec::new())
+                                        } else {
+                                            let arr =
+                                                m["content"].as_array()?;
+                                            let mut texts = Vec::new();
+                                            let mut urls = Vec::new();
+                                            for part in arr {
+                                                match part["type"].as_str() {
+                                                    Some("text") => {
+                                                        if let Some(t) =
+                                                            part["text"].as_str()
+                                                        {
+                                                            texts.push(t);
+                                                        }
+                                                    }
+                                                    Some("image_url") => {
+                                                        if let Some(u) =
+                                                            part["image_url"]
+                                                                ["url"]
+                                                                .as_str()
+                                                        {
+                                                            urls.push(
+                                                                u.to_owned(),
+                                                            );
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            (texts.join("\n"), urls)
+                                        };
                                     // Core steering is provider-facing control input; keep
                                     // router-test routing keyed to the original user turn.
                                     if text.starts_with(
@@ -862,7 +896,7 @@ impl RouterMockServer {
                                     {
                                         return None;
                                     }
-                                    Some(text.to_owned())
+                                    Some((text, image_urls))
                                 })
                                 .unwrap_or_default();
                             let last_tool_result = messages
@@ -874,6 +908,7 @@ impl RouterMockServer {
                                 tool_names,
                                 system_prompt,
                                 last_user,
+                                last_user_image_urls,
                                 last_tool_result,
                             };
                             rec_w.lock().unwrap().push(info.clone());
@@ -20168,4 +20203,158 @@ fn failed_submit_and_new_session_rollback_preserve_composer_staged_drafts() {
             && adir.join("rollback.png").is_file()
             && adir.join("paste-rb.txt").is_file()
     );
+}
+
+const VALID_1X1_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDAT\x08\xd7c\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82";
+
+fn vision_root(tag: &str, name: &str) -> (PathBuf, PathBuf) {
+    let r = crate::local_path::resolve_safe_local_dir(&temp_dir(tag)).unwrap();
+    let stg = r.join(crate::session_attachments::COMPOSER_STAGED_DIR);
+    std::fs::create_dir_all(&stg).unwrap();
+    let p = stg.join(name);
+    std::fs::write(&p, VALID_1X1_PNG).unwrap();
+    (r, p)
+}
+
+#[test]
+fn router_to_worker_vision_propagation_isolation_and_http_400_fallback() {
+    let (root, draft) = vision_root("router-worker-vision", "chart.png");
+    let att_dir =
+        root.join(crate::session_attachments::SESSION_ATTACHMENTS_DIR);
+    let vdir = att_dir.join("victim-session");
+    std::fs::create_dir_all(&vdir).unwrap();
+    let vpng = vdir.join("secret.png");
+    std::fs::write(&vpng, VALID_1X1_PNG).unwrap();
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let ah = Arc::clone(&attempts);
+    let srv = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _| {
+            if req.last_user.contains("probe 400") {
+                return if ah.fetch_add(1, Ordering::SeqCst) == 0 {
+                    assert_eq!(req.last_user_image_urls.len(), 1);
+                    let b = r#"{"error":{"type":"invalid_request_error","message":"image_url is not supported"}}"#;
+                    MockReply::HttpStatus(400, b.into())
+                } else {
+                    assert_eq!(req.last_user_image_urls, Vec::<String>::new());
+                    MockReply::Text("recovered 400".into())
+                };
+            }
+            if !req.tool_names.iter().any(|t| t == "dispatch_work") {
+                return MockReply::Text("worker saw".into());
+            }
+            if req.last_tool_result.is_some() {
+                return MockReply::Text("dispatched".into());
+            }
+            if req.last_user.contains("analyze chart") {
+                let a = json!({"brief": "w inspect", "requested_mode": "read_only"});
+                return MockReply::ToolCalls(vec![(
+                    "c1".into(),
+                    "dispatch_work".into(),
+                    a,
+                )]);
+            }
+            MockReply::Text("ack".into())
+        }),
+    );
+    let mut cfg = srv.config();
+    cfg.supports_vision = Some(true);
+    let ha = AgentHandle::with_config(root.clone(), cfg);
+    ha.set_autonomous_drain(true);
+    let rid = ha.create_router_session().unwrap();
+    let sub_of = |t: &str, a: Vec<AttachmentReference>| PromptSubmission {
+        text: t.into(),
+        attachments: a,
+        ..Default::default()
+    };
+
+    // 1. Cross-session isolation + Router -> Worker propagation.
+    let bad = sub_of("steal", vec![p2_att(&vpng, "secret.png", true)]);
+    let err = Phase2Harness::sub(&ha, 93000, Some(&rid), bad);
+    assert_eq!(err, Err("notice.session_storage_failed"));
+    let ok_a = vec![
+        p2_att(&draft, "chart.png", true),
+        p2_att(&vpng, "secret.png", false),
+    ];
+    Phase2Harness::sub(&ha, 93001, Some(&rid), sub_of("analyze chart", ok_a))
+        .unwrap();
+    wait_idle(&ha, &rid, "vision router");
+    wait_until(
+        Duration::from_secs(15),
+        || {
+            ha.child_works(&rid)
+                .first()
+                .is_some_and(|w| w.state == "completed")
+                && !ha.session_status(&rid).is_busy()
+        },
+        "worker settled",
+    );
+    let wid = ha.child_works(&rid)[0].work_id.clone();
+
+    let rec = srv.recorded();
+    let ok_u = |u: &[String]| {
+        u.len() == 1 && u[0].starts_with("data:image/png;base64,")
+    };
+    let rr = rec
+        .iter()
+        .find(|r| r.last_user.contains("analyze chart"))
+        .unwrap();
+    let wr = rec
+        .iter()
+        .find(|r| r.last_user.contains("w inspect"))
+        .unwrap();
+    assert!(ok_u(&rr.last_user_image_urls) && ok_u(&wr.last_user_image_urls));
+
+    let eng = Phase2Harness::eng(&ha);
+    for sid in [&rid, &wid] {
+        let s = eng.session(sid).unwrap();
+        let imgs: Vec<_> = s
+            .messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|b| match b {
+                flowy_agent_core::ContentBlock::Image {
+                    path,
+                    display_name,
+                    ..
+                } => Some((
+                    path.to_string_lossy().into_owned(),
+                    display_name.as_str(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(imgs.len() == 1 && imgs[0].1 == "chart.png");
+        assert!(!imgs[0].0.starts_with(r"\\?\") && imgs[0].0.contains(&rid));
+    }
+    let hp = flowy_agent_core::SessionIndex::path(&root);
+    let raw = std::fs::read_to_string(&hp).unwrap();
+    assert!(!raw.contains("data:image") && !raw.contains("iVBORw0KGgo"));
+
+    // 2. Real HTTP 400 triggers single text-only fallback retry.
+    let pro = att_dir.join(&rid).join("chart.png");
+    let s400 = sub_of("probe 400", vec![p2_att(&pro, "chart.png", true)]);
+    Phase2Harness::sub(&ha, 93002, Some(&rid), s400).unwrap();
+    wait_idle(&ha, &rid, "400 fallback");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(eng.session(&rid).unwrap().messages.iter().any(|m| {
+        m.role == flowy_agent_core::Role::Assistant
+            && m.text().contains("recovered 400")
+    }));
+
+    // 3. Non-vision route sends Phase 1 text path reference without image_url.
+    let mut nv = srv.config();
+    nv.supports_vision = Some(false);
+    *lock(&ha.inner.config) = nv;
+    let snv = sub_of("text-only check", vec![p2_att(&pro, "chart.png", true)]);
+    Phase2Harness::sub(&ha, 93003, Some(&rid), snv).unwrap();
+    wait_idle(&ha, &rid, "non-vision");
+    let all = srv.recorded();
+    let nr = all
+        .iter()
+        .find(|r| r.last_user.contains("text-only check"))
+        .unwrap();
+    assert_eq!(nr.last_user_image_urls, Vec::<String>::new());
+    assert!(nr.last_user.contains("[SubmissionContext]"));
 }

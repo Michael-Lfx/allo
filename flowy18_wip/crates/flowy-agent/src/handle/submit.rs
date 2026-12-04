@@ -555,6 +555,7 @@ impl Harness {
                     attribution: None,
                     turn_id: None,
                     submission: None,
+                    images: Vec::new(),
                 },
             };
         } else {
@@ -600,12 +601,20 @@ impl Harness {
         prompt = prompt
             .with_attribution(turn_attribution.clone())
             .with_turn_id(&turn_id);
-        if !matches!(
-            prompt.source,
-            MessageSource::SystemEvent { .. } | MessageSource::CardResume
-        ) && let Some(sub) = effective_submission.as_ref()
+        if !matches!(prompt.source, MessageSource::SystemEvent { .. })
+            && let Some(sub) = effective_submission.as_ref()
         {
-            prompt = prompt.with_submission(sub.clone());
+            let images = super::extract_authorized_image_blocks(
+                &state.root,
+                attachment_owner,
+                sub,
+            );
+            if !images.is_empty() {
+                prompt = prompt.with_images(images);
+            }
+            if !matches!(prompt.source, MessageSource::CardResume) {
+                prompt = prompt.with_submission(sub.clone());
+            }
         }
         let is_background_announcement = is_router_announcement
             || matches!(prompt.source, MessageSource::SystemEvent { .. });

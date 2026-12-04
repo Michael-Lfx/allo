@@ -288,7 +288,7 @@ pub(crate) fn openai_stream_fn_with_model(
             http_client(),
             vec![model.clone()],
         ));
-    rpi_agent::stream_fn(move |_requested, context, options| {
+    rpi_agent::stream_fn(move |requested, context, options| {
         let started = std::time::Instant::now();
         let host = sanitize_http_host(&model.base_url);
         tracing::info!(
@@ -300,7 +300,8 @@ pub(crate) fn openai_stream_fn_with_model(
             "llm http stream request started"
         );
         let provider = Arc::clone(&provider);
-        let model = model.clone();
+        let mut model = model.clone();
+        model.input.clone_from(&requested.input);
         let context = context.clone();
         let options = options.clone();
         let (mut producer, consumer) =

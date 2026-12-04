@@ -20,6 +20,9 @@ pub struct CloudModel {
     /// Catalog-declared minimum plan tier; `0` means unrestricted.
     #[serde(default)]
     pub min_tier_level: i32,
+    /// Catalog-declared vision support; `None` defers to local tier defaults.
+    #[serde(default)]
+    pub supports_vision: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +87,35 @@ fn apply_extra(model: &mut CloudModel, extra: &Value) {
     if let Some(value) = extra.get("credit_rate").and_then(Value::as_f64) {
         model.credit_rate = value;
     }
+    if let Some(vision) = parse_extra_vision(extra) {
+        model.supports_vision = Some(vision);
+    }
+}
+
+fn parse_extra_vision(extra: &Value) -> Option<bool> {
+    if let Some(flag) = extra
+        .get("supports_vision")
+        .or_else(|| extra.get("supportsVision"))
+        .and_then(Value::as_bool)
+    {
+        return Some(flag);
+    }
+    if let Some(flag) = extra.get("vision").and_then(Value::as_bool) {
+        return Some(flag);
+    }
+    if let Some(modalities) = extra
+        .get("input_modalities")
+        .or_else(|| extra.get("inputModalities"))
+        .and_then(Value::as_array)
+    {
+        let has_image = modalities.iter().any(|entry| {
+            entry
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("image"))
+        });
+        return Some(has_image);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -156,5 +188,42 @@ mod tests {
     fn missing_fields_use_defaults() {
         let catalog = parse_available_models(&json!({"cloud":[{}]})).unwrap();
         assert_eq!(catalog.cloud.as_slice(), []);
+    }
+
+    #[test]
+    fn parses_vision_capability_from_extra_and_top_level() {
+        let payload = json!({
+            "cloud": [
+                { "id": "m-none" },
+                { "id": "m-sv-true", "extra": "{\"supports_vision\":true}" },
+                { "id": "m-sv-false", "extra": { "supports_vision": false, "input_modalities": ["text", "image"] } },
+                { "id": "m-vision-true", "extra": { "vision": true } },
+                { "id": "m-vision-false", "extra": { "vision": false } },
+                { "id": "m-mod-img", "extra": { "input_modalities": ["text", "IMAGE"] } },
+                { "id": "m-mod-text", "extra": { "input_modalities": ["text"] } },
+                { "id": "m-mod-empty", "extra": { "input_modalities": [] } },
+                { "id": "m-top-true", "supportsVision": true },
+                { "id": "m-top-override", "supportsVision": true, "extra": { "supports_vision": false } }
+            ]
+        });
+        let catalog = parse_available_models(&payload).unwrap();
+        let vision_of = |id: &str| {
+            catalog
+                .cloud
+                .iter()
+                .find(|m| m.id == id)
+                .expect("model present")
+                .supports_vision
+        };
+        assert_eq!(vision_of("m-none"), None);
+        assert_eq!(vision_of("m-sv-true"), Some(true));
+        assert_eq!(vision_of("m-sv-false"), Some(false));
+        assert_eq!(vision_of("m-vision-true"), Some(true));
+        assert_eq!(vision_of("m-vision-false"), Some(false));
+        assert_eq!(vision_of("m-mod-img"), Some(true));
+        assert_eq!(vision_of("m-mod-text"), Some(false));
+        assert_eq!(vision_of("m-mod-empty"), Some(false));
+        assert_eq!(vision_of("m-top-true"), Some(true));
+        assert_eq!(vision_of("m-top-override"), Some(false));
     }
 }

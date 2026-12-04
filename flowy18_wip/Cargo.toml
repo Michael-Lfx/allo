@@ -51,6 +51,7 @@ oxml-opc = "0.15"
 roxmltree = "0.21"
 rpptx = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = { version = "=0.10.4", features = ["serde"] }
 fontdb = "0.23"

@@ -10,6 +10,9 @@ pub struct CatalogModel {
     pub credit_rate: f64,
     /// Catalog-declared plan gate (`minTierLevel`); `0` means unrestricted.
     pub min_tier_level: u8,
+    /// Catalog-declared vision support; `None` falls back to local tier defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

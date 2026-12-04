@@ -47,6 +47,7 @@ fn active_llm_flowy_api_key<'a>(
 }
 
 fn cloud_model_config(
+    tier: flowy_agent::Model,
     model: &flowy_agent::CatalogModel,
     token: &str,
 ) -> flowy_agent::LlmConfig {
@@ -57,6 +58,7 @@ fn cloud_model_config(
         provider: "flowy".into(),
         context_window: model.context_window,
         max_tokens: model.max_tokens,
+        supports_vision: Some(flowy_agent::supports_vision(tier, Some(model))),
     }
 }
 
@@ -322,7 +324,7 @@ impl FlowyApp {
             self.note("notice.upgrade_later", cx);
             return;
         }
-        let config = cloud_model_config(&model, &session.access_token);
+        let config = cloud_model_config(tier, &model, &session.access_token);
         match self.studio.read(cx).agent.apply_config(config) {
             Ok(()) => {
                 self.applied_tier = Some(tier);
@@ -459,6 +461,7 @@ impl FlowyApp {
                                 )
                                 .unwrap_or(0)
                                 .min(2),
+                                supports_vision: m.supports_vision,
                             })
                             .collect::<Vec<_>>();
                         app.prefs.model_account = account.unwrap_or_default();
@@ -1318,12 +1321,34 @@ mod cloud_config_tests {
             endpoint: "https://example.com/claw/v1".into(),
             ..Default::default()
         };
-        let config = super::cloud_model_config(&model, "account-token");
+        let config = super::cloud_model_config(
+            flowy_agent::Model::Standard,
+            &model,
+            "account-token",
+        );
         assert_eq!(config.provider, "flowy");
         assert_eq!(config.model, "selected-model");
         assert_eq!(config.base_url, "https://example.com/claw/v1");
         assert_eq!(config.api_key.as_deref(), Some("account-token"));
-        assert!(!super::cloud_model_config(&model, " ").uses_live());
+        assert_eq!(config.supports_vision, Some(true));
+        assert!(
+            !super::cloud_model_config(
+                flowy_agent::Model::Standard,
+                &model,
+                " ",
+            )
+            .uses_live()
+        );
+        let text_only_model = flowy_agent::CatalogModel {
+            supports_vision: Some(false),
+            ..model
+        };
+        let text_only_cfg = super::cloud_model_config(
+            flowy_agent::Model::Standard,
+            &text_only_model,
+            "account-token",
+        );
+        assert_eq!(text_only_cfg.supports_vision, Some(false));
     }
 
     #[test]

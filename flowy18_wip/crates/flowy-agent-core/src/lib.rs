@@ -7,8 +7,10 @@
 pub mod acceptance;
 pub mod engine;
 pub mod loop_runner;
+pub mod multimodal;
 pub mod retry_policy;
 pub mod run_fence;
+pub mod safe_file;
 pub mod session;
 pub mod tools;
 pub mod transport;
@@ -23,8 +25,18 @@ pub use engine::{
 };
 pub use loop_runner::{
     LoopOutcome, ModelRoute, PreToolDecision, PreToolHook, StructuredRequest,
-    TurnRequest, TurnResult, canonical_tool_args_json, complete_structured,
-    complete_structured_with_stream, complete_text, log_preview, run_turn,
+    TurnRequest, TurnResult, VisionDowngradeHook, canonical_tool_args_json,
+    complete_structured, complete_structured_with_stream, complete_text,
+    log_preview, run_turn,
+};
+pub use multimodal::{
+    MAX_ENCODED_IMAGE_BYTES, MAX_IMAGE_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION,
+    MAX_IMAGE_LONG_EDGE, MAX_IMAGE_PIXELS, MAX_IMAGE_RAW_BYTES,
+    MAX_IMAGES_PER_TURN, MAX_TOTAL_LIVE_IMAGES, MultimodalError,
+    MultimodalWindowBudget, PreparedImage, RECENT_IMAGE_USER_TURNS,
+    VisionDowngradeReason, apply_multimodal_window,
+    is_vision_unsupported_400_error, normalize_vision_image_mime,
+    prepare_image_content,
 };
 pub use retry_policy::{
     EffectOutcome, EffectVerification, ExternalEffectVerifier, FailureClass,

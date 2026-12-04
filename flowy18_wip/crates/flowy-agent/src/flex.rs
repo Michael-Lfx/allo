@@ -54,6 +54,14 @@ impl FlexProvider {
     }
 
     #[must_use]
+    pub const fn default_supports_vision(self) -> bool {
+        match self {
+            Self::OpenAi | Self::OpenRouter => true,
+            Self::DeepSeek => false,
+        }
+    }
+
+    #[must_use]
     pub fn parse(id: &str) -> Option<Self> {
         match id.trim() {
             "openai" => Some(Self::OpenAi),
