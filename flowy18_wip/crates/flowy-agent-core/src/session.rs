@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::invocation_telemetry::{
+    InvocationTelemetryRecord, MAX_SESSION_TELEMETRY_RECORDS,
+};
 use crate::types::{Message, PromptSubmission, TodoItem};
 
 /// Durable origin label. Older sessions default to `Unknown`; callers must
@@ -797,6 +800,10 @@ pub struct SessionRecord {
     /// Absent on sessions written before goal continuation existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_goals: Vec<OpenGoal>,
+    /// Bounded FIFO invocation telemetry (LLM requests and tool calls),
+    /// retained up to [`MAX_SESSION_TELEMETRY_RECORDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub telemetry: Vec<InvocationTelemetryRecord>,
 }
 
 /// How a dependent Worker binds to a predecessor Worker's task version.
@@ -1011,6 +1018,22 @@ impl SessionRecord {
     #[must_use]
     pub fn turn_usage_index(&self) -> SessionTurnUsageIndex {
         SessionTurnUsageIndex::merge_records(std::iter::once(self))
+    }
+
+    /// Appends invocation telemetry records in chronological order, retaining
+    /// at most [`MAX_SESSION_TELEMETRY_RECORDS`] newest entries via FIFO trim.
+    pub fn append_telemetry(
+        &mut self,
+        incoming: Vec<InvocationTelemetryRecord>,
+    ) {
+        if incoming.is_empty() {
+            return;
+        }
+        self.telemetry.extend(incoming);
+        if self.telemetry.len() > MAX_SESSION_TELEMETRY_RECORDS {
+            let overflow = self.telemetry.len() - MAX_SESSION_TELEMETRY_RECORDS;
+            self.telemetry.drain(..overflow);
+        }
     }
 }
 
