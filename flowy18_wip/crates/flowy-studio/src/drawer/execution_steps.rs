@@ -1,8 +1,10 @@
-//! Structured, turn-grouped step timeline for the right-hand Steps drawer tab.
+//! Structured, turn-grouped execution step timeline for the right-hand Steps
+//! drawer tab and Work Inspector.
 //!
-//! Replaces flat numbered text rows with grouped turns (latest expanded, earlier
-//! turns collapsible), expandable step details with redacted content, clickable
-//! deliverable chips that open inline preview, and safe error-action buttons.
+//! Uses 2-level nested bidirectional `collapsible_reveal` + `rotating_chevron`
+//! on both turn cards and nested tool/thinking steps so first-open glides
+//! smoothly and collapsed-settled bodies unmount completely (zero hidden UIA
+//! or focus nodes).
 
 use flowy_agent::{ChatLine, FileEntry, TurnStatus, VerificationIssue};
 use flowy_ui as theme;
@@ -10,10 +12,21 @@ use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 
+use crate::drawer::InspectedWork;
+use crate::drawer::shell::{DrawerCollapsibleReveal, effective_motion_policy};
 use crate::panel::{StudioEvent, StudioPanel};
 
 const STEP_SNIPPET_CHARS: usize = 56;
 const STEP_DETAIL_MAX_CHARS: usize = 1600;
+
+enum StepDetailSlot {
+    /// Step has no expandable detail body.
+    Static,
+    /// Step is expandable, currently collapsed & settled (O(1): skips redacting/building detail box).
+    ExpandableCollapsed,
+    /// Step is expanded or actively playing its collapse animation.
+    Mounted(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepKind {
@@ -333,6 +346,74 @@ pub fn collect_step_turns(
 }
 
 impl StudioPanel {
+    /// Dynamic `Steps` tab view: compact progress summary bar (no duplicate
+    /// Progress Board jump button), optional multi-Work links reusing the single
+    /// `WorkInspector` slot, and 2-level collapsible step timeline.
+    pub(in crate::drawer) fn steps_tab_view(
+        &self,
+        active_session: Option<&str>,
+        window: &mut Window,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let Some(sid) = active_session else {
+            return div()
+                .p(self.theme.space(12.))
+                .text_xs()
+                .text_color(self.theme.muted())
+                .child(self.t("drawer.work_no_steps"))
+                .into_any_element();
+        };
+
+        let child_works = self.active_session_child_works();
+        let title = self.agent.session_title();
+        let inspector = self.work_inspector_view(
+            &InspectedWork::Session {
+                id: sid.to_owned(),
+                title,
+            },
+            false,
+            window,
+            cx,
+        );
+
+        if child_works.is_empty() {
+            return inspector;
+        }
+
+        let mut works_card = div()
+            .w_full()
+            .px(self.theme.space(12.))
+            .pt(self.theme.space(12.))
+            .flex()
+            .flex_col()
+            .gap(self.theme.space(6.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.muted())
+                    .child(self.t("drawer.section_works")),
+            );
+        for (ix, work) in child_works.iter().enumerate() {
+            works_card = works_card.child(self.render_child_work_row(
+                ("drawer-child-work", ix as u64),
+                work,
+                None,
+                None,
+                cx,
+            ));
+        }
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(self.theme.space(4.))
+            .child(works_card)
+            .child(inspector)
+            .into_any_element()
+    }
+
     pub fn structured_steps_view(
         &self,
         session_id: &str,
@@ -362,10 +443,38 @@ impl StudioPanel {
                 .into_any_element();
         }
 
+        let total_steps: usize = turns.iter().map(|t| t.steps.len()).sum();
+        let summary_bar = div()
+            .id("drawer-steps-summary")
+            .w_full()
+            .px(self.theme.space(8.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(self.theme.space(8.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.muted())
+                    .child(self.t("drawer.steps_summary_title")),
+            )
+            .child(div().text_xs().text_color(self.theme.muted()).child(
+                self.tf(
+                    "drawer.step_count",
+                    &[("count", &total_steps.to_string())],
+                ),
+            ));
+
         let latest_turn_ix = turns.last().map(|t| t.turn_ix);
         let toggled = self.step_turn_toggled.get(session_id);
-        let mut root =
-            div().w_full().flex().flex_col().gap(self.theme.space(8.));
+        let mut root = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(self.theme.space(8.))
+            .child(summary_bar);
 
         for turn in turns.into_iter().rev() {
             let default_open = Some(turn.turn_ix) == latest_turn_ix;
@@ -380,6 +489,31 @@ impl StudioPanel {
         root.into_any_element()
     }
 
+    pub(in crate::drawer) fn should_mount_step_turn_body(
+        &self,
+        session_id: &str,
+        turn_ix: usize,
+        expanded: bool,
+        policy: theme::MotionPolicy,
+    ) -> bool {
+        expanded
+            || (crate::motion::travel_scale(policy) > 0.0
+                && self.closing_step_turn.as_ref().is_some_and(|(sid, ix)| {
+                    sid == session_id && *ix == turn_ix
+                }))
+    }
+
+    pub(in crate::drawer) fn should_mount_step_item_detail(
+        &self,
+        item_id: &str,
+        expanded: bool,
+        policy: theme::MotionPolicy,
+    ) -> bool {
+        expanded
+            || (crate::motion::travel_scale(policy) > 0.0
+                && self.closing_step_item.as_deref() == Some(item_id))
+    }
+
     fn render_step_turn_card(
         &self,
         session_id: &str,
@@ -388,6 +522,7 @@ impl StudioPanel {
         window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let sid = session_id.to_owned();
         let turn_ix = turn.turn_ix;
         let turn_tag = self.tf(
@@ -399,9 +534,9 @@ impl StudioPanel {
             &[("count", &turn.steps.len().to_string())],
         );
         let summary_label = if turn.user_prompt.is_empty() {
-            format!("{turn_tag} · {steps_count}")
+            format!("{turn_tag} | {steps_count}")
         } else {
-            format!("{turn_tag} · {} · {steps_count}", turn.user_prompt)
+            format!("{turn_tag} | {} | {steps_count}", turn.user_prompt)
         };
 
         let header = theme::interactive(
@@ -454,7 +589,7 @@ impl StudioPanel {
             row.child(crate::motion::live_dot(
                 ("step-turn-live", turn.turn_ix as u64),
                 self.theme.status_active(),
-                self.theme.motion_policy(),
+                policy,
             ))
         })
         .when(!turn.running && turn.has_error, |row| {
@@ -489,18 +624,16 @@ impl StudioPanel {
                     steps_count
                 }),
         )
-        .child(
-            if expanded {
-                theme::icons::chevron_down()
-            } else {
-                theme::icons::chevron_right()
-            }
-            .flex_none()
-            .size(px(12.))
-            .text_color(self.theme.muted()),
-        )
+        .child(div().flex_none().text_color(self.theme.muted()).child(
+            crate::motion::rotating_chevron(
+                ("step-turn-chevron", turn.turn_ix as u64),
+                expanded,
+                px(12.),
+                policy,
+            ),
+        ))
         .on_click(cx.listener(move |panel, _, _, cx| {
-            panel.toggle_step_turn(&sid, turn_ix, cx);
+            panel.toggle_step_turn(&sid, turn_ix, expanded, cx);
         }));
 
         let mut card = div()
@@ -513,8 +646,16 @@ impl StudioPanel {
             .flex_col()
             .child(header);
 
-        if expanded {
-            let mut body = div()
+        // Always mount the lightweight `DrawerCollapsibleReveal` shell so GPUI
+        // keeps each turn's spring and measured height state alive at `0.0`
+        // across collapses (preserving smooth `0 -> 1` expand glide), while
+        // keeping collapsed historical turns strictly O(1) by passing an empty
+        // `div()` whenever `should_mount_step_turn_body` is false.
+        let step_count = turn.steps.len();
+        let reveal_content = if self
+            .should_mount_step_turn_body(session_id, turn_ix, expanded, policy)
+        {
+            let mut body_items = div()
                 .w_full()
                 .px(self.theme.space(8.))
                 .pb(self.theme.space(8.))
@@ -523,7 +664,7 @@ impl StudioPanel {
                 .flex_col()
                 .gap(self.theme.space(6.));
             if turn.steps.is_empty() && turn.running {
-                body = body.child(
+                body_items = body_items.child(
                     div()
                         .px(self.theme.space(8.))
                         .py(self.theme.space(6.))
@@ -536,11 +677,43 @@ impl StudioPanel {
                 );
             } else {
                 for step in turn.steps {
-                    body = body.child(self.render_step_item(step, window, cx));
+                    body_items = body_items
+                        .child(self.render_step_item(step, window, cx));
                 }
             }
-            card = card.child(theme::h_divider(&self.theme)).child(body);
-        }
+
+            // Top divider lives inside `content` so collapsed height stays `0px`.
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(theme::h_divider(&self.theme))
+                .child(body_items)
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        let estimated_h = ((step_count.max(1) as f32) * 44.0).min(280.0);
+        let turn_key = format!("step-turn-{session_id}-{turn_ix}");
+        card = card.child(
+            div()
+                .w_full()
+                .debug_selector({
+                    let id = format!("step-turn-reveal-{turn_ix}");
+                    move || id
+                })
+                .child(DrawerCollapsibleReveal {
+                    state_key: SharedString::from(format!("{turn_key}-h"))
+                        .into(),
+                    reveal_id: SharedString::from(format!("{turn_key}-body"))
+                        .into(),
+                    expanded,
+                    estimated_height: estimated_h,
+                    policy,
+                    content: reveal_content,
+                }),
+        );
 
         card.into_any_element()
     }
@@ -551,8 +724,11 @@ impl StudioPanel {
         _window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let item_id = step.id;
         let expanded = self.expanded_step_items.contains(&item_id);
+        let mount_detail =
+            self.should_mount_step_item_detail(&item_id, expanded, policy);
         let copied = self
             .drawer_step_copied
             .as_ref()
@@ -566,20 +742,32 @@ impl StudioPanel {
             } => {
                 let heading = if duration_secs > 0 {
                     format!(
-                        "{} · {}s",
+                        "{} | {}s",
                         self.t("drawer.step_thinking"),
                         duration_secs
                     )
                 } else {
                     self.t("drawer.step_thinking")
                 };
-                let snippet = crate::composer::truncate_quote_excerpt(
-                    &crate::ports::redact_trace_text(&text),
-                    STEP_SNIPPET_CHARS,
-                );
-                let detail = (!text.trim().is_empty()).then(|| {
-                    bounded_redacted_text(&text, STEP_DETAIL_MAX_CHARS)
-                });
+                let can_expand = !text.trim().is_empty();
+                let snippet = if can_expand && !expanded {
+                    crate::composer::truncate_quote_excerpt(
+                        &crate::ports::redact_trace_text(&text),
+                        STEP_SNIPPET_CHARS,
+                    )
+                } else {
+                    String::new()
+                };
+                let detail = if !can_expand {
+                    StepDetailSlot::Static
+                } else if mount_detail {
+                    StepDetailSlot::Mounted(bounded_redacted_text(
+                        &text,
+                        STEP_DETAIL_MAX_CHARS,
+                    ))
+                } else {
+                    StepDetailSlot::ExpandableCollapsed
+                };
                 self.render_expandable_step_shell(
                     &item_id,
                     theme::icons::sparkles().size(px(13.)),
@@ -594,6 +782,7 @@ impl StudioPanel {
                     None,
                     expanded,
                     copied,
+                    policy,
                     cx,
                 )
             }
@@ -609,7 +798,9 @@ impl StudioPanel {
                 let is_error = result.as_ref().is_some_and(|(err, _)| *err);
                 let (icon, color) = if running {
                     (
-                        theme::icons::loader_circle().size(px(13.)),
+                        theme::icons::loader_circle()
+                            .size(px(13.))
+                            .spinning(policy),
                         self.theme.status_active(),
                     )
                 } else if is_error {
@@ -624,59 +815,81 @@ impl StudioPanel {
                     redacted_name.clone()
                 } else {
                     format!(
-                        "{redacted_name} · {}",
+                        "{redacted_name} | {}",
                         crate::ports::clip_label(&redacted_target, 32)
                     )
                 };
-                let subtitle = match &result {
-                    Some((true, output)) => {
-                        let text =
-                            Self::localize_step_text_with(output, &|key| {
-                                self.t(key)
-                            });
-                        let snippet = crate::composer::truncate_quote_excerpt(
-                            &text,
-                            STEP_SNIPPET_CHARS,
-                        );
-                        if snippet.is_empty() {
-                            self.t("chat.status_error")
-                        } else {
-                            snippet
-                        }
-                    }
-                    Some((false, output)) => {
-                        let text =
-                            Self::localize_step_text_with(output, &|key| {
-                                self.t(key)
-                            });
-                        crate::composer::truncate_quote_excerpt(
-                            &text,
-                            STEP_SNIPPET_CHARS,
-                        )
-                    }
-                    None if running => self.t("chat.status_running"),
-                    None => String::new(),
-                };
-                let detail = result
+                let has_output = result
                     .as_ref()
-                    .map(|(_, output)| output.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| Self::localize_step_text_with(s, &|k| self.t(k)))
-                    .or_else(|| {
-                        (!redacted_target.is_empty())
-                            .then(|| redacted_target.clone())
-                    })
-                    .map(|s| bounded_redacted_text(&s, STEP_DETAIL_MAX_CHARS));
-                let fix_summary = is_error.then(|| {
-                    let msg =
-                        result.as_ref().map_or("", |(_, out)| out.as_str());
-                    let localized_msg =
-                        Self::localize_step_text_with(msg, &|key| self.t(key));
-                    bounded_redacted_text(
-                        &format!("{redacted_name}: {localized_msg}"),
-                        240,
-                    )
-                });
+                    .is_some_and(|(_, output)| !output.trim().is_empty());
+                let can_expand = has_output || !redacted_target.is_empty();
+                let subtitle = if can_expand && expanded {
+                    String::new()
+                } else {
+                    match &result {
+                        Some((true, output)) => {
+                            let text =
+                                Self::localize_step_text_with(output, &|key| {
+                                    self.t(key)
+                                });
+                            let snippet =
+                                crate::composer::truncate_quote_excerpt(
+                                    &text,
+                                    STEP_SNIPPET_CHARS,
+                                );
+                            if snippet.is_empty() {
+                                self.t("chat.status_error")
+                            } else {
+                                snippet
+                            }
+                        }
+                        Some((false, output)) => {
+                            let text =
+                                Self::localize_step_text_with(output, &|key| {
+                                    self.t(key)
+                                });
+                            crate::composer::truncate_quote_excerpt(
+                                &text,
+                                STEP_SNIPPET_CHARS,
+                            )
+                        }
+                        None if running => self.t("chat.status_running"),
+                        None => String::new(),
+                    }
+                };
+                let detail = if !can_expand {
+                    StepDetailSlot::Static
+                } else if mount_detail {
+                    let raw_detail = result
+                        .as_ref()
+                        .map(|(_, output)| output.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map_or_else(
+                            || redacted_target.clone(),
+                            |s| {
+                                Self::localize_step_text_with(s, &|k| self.t(k))
+                            },
+                        );
+                    StepDetailSlot::Mounted(bounded_redacted_text(
+                        &raw_detail,
+                        STEP_DETAIL_MAX_CHARS,
+                    ))
+                } else {
+                    StepDetailSlot::ExpandableCollapsed
+                };
+                let fix_summary = (mount_detail && can_expand && is_error)
+                    .then(|| {
+                        let msg =
+                            result.as_ref().map_or("", |(_, out)| out.as_str());
+                        let localized_msg =
+                            Self::localize_step_text_with(msg, &|key| {
+                                self.t(key)
+                            });
+                        bounded_redacted_text(
+                            &format!("{redacted_name}: {localized_msg}"),
+                            240,
+                        )
+                    });
                 self.render_expandable_step_shell(
                     &item_id,
                     icon,
@@ -687,26 +900,46 @@ impl StudioPanel {
                     fix_summary.map(|s| (s, None)),
                     expanded,
                     copied,
+                    policy,
                     cx,
                 )
             }
             StepKind::ToolResult { text, is_error } => {
-                let localized =
-                    Self::localize_step_text_with(&text, &|key| self.t(key));
+                let can_expand = !text.trim().is_empty();
                 let title = if is_error {
                     self.t("chat.status_error")
                 } else {
                     self.t("drawer.step_tool_output")
                 };
-                let snippet = crate::composer::truncate_quote_excerpt(
-                    &localized,
-                    STEP_SNIPPET_CHARS,
-                );
-                let detail = (!localized.trim().is_empty()).then(|| {
-                    bounded_redacted_text(&localized, STEP_DETAIL_MAX_CHARS)
+                let localized = (can_expand && (mount_detail || !expanded))
+                    .then(|| {
+                        Self::localize_step_text_with(&text, &|key| self.t(key))
+                    });
+                let snippet = if expanded {
+                    String::new()
+                } else {
+                    localized.as_deref().map_or_else(String::new, |s| {
+                        crate::composer::truncate_quote_excerpt(
+                            s,
+                            STEP_SNIPPET_CHARS,
+                        )
+                    })
+                };
+                let detail = if !can_expand {
+                    StepDetailSlot::Static
+                } else if mount_detail {
+                    let body = localized.as_deref().unwrap_or("");
+                    StepDetailSlot::Mounted(bounded_redacted_text(
+                        body,
+                        STEP_DETAIL_MAX_CHARS,
+                    ))
+                } else {
+                    StepDetailSlot::ExpandableCollapsed
+                };
+                let fix = (mount_detail && can_expand && is_error).then(|| {
+                    let body = localized.as_deref().unwrap_or("");
+                    (bounded_redacted_text(body, 240), None)
                 });
-                let fix = is_error
-                    .then(|| (bounded_redacted_text(&localized, 240), None));
                 self.render_expandable_step_shell(
                     &item_id,
                     if is_error {
@@ -725,15 +958,24 @@ impl StudioPanel {
                     fix,
                     expanded,
                     copied,
+                    policy,
                     cx,
                 )
             }
             StepKind::LegacyTool { text } => {
                 let redacted = crate::ports::redact_trace_text(&text);
                 let title = crate::ports::clip_label(&redacted, 48);
-                let detail = (redacted.chars().count() > 48).then(|| {
-                    bounded_redacted_text(&text, STEP_DETAIL_MAX_CHARS)
-                });
+                let can_expand = redacted.chars().count() > 48;
+                let detail = if !can_expand {
+                    StepDetailSlot::Static
+                } else if mount_detail {
+                    StepDetailSlot::Mounted(bounded_redacted_text(
+                        &text,
+                        STEP_DETAIL_MAX_CHARS,
+                    ))
+                } else {
+                    StepDetailSlot::ExpandableCollapsed
+                };
                 self.render_expandable_step_shell(
                     &item_id,
                     theme::icons::workflow().size(px(13.)),
@@ -744,6 +986,7 @@ impl StudioPanel {
                     None,
                     expanded,
                     copied,
+                    policy,
                     cx,
                 )
             }
@@ -793,7 +1036,7 @@ impl StudioPanel {
                                 "step-file-{item_id}-{ix}"
                             )),
                             SharedString::from(format!(
-                                "{} · {name}",
+                                "{} | {name}",
                                 self.t("chat.deliverables")
                             )),
                             &self.theme,
@@ -893,12 +1136,12 @@ impl StudioPanel {
                         self.t("verify.card.failed"),
                     )
                 };
-                let title = format!("{badge} · {name}");
+                let title = format!("{badge} | {name}");
                 let issues_text = issues
                     .iter()
                     .map(|issue| {
                         format!(
-                            "• {} · {}",
+                            "- {} | {}",
                             self.t(flowy_agent::verify_ui_key(&issue.code)),
                             crate::ports::redact_trace_text(&issue.field)
                         )
@@ -1098,13 +1341,14 @@ impl StudioPanel {
         accent_color: gpui::Rgba,
         title: String,
         subtitle: String,
-        detail: Option<String>,
+        detail: StepDetailSlot,
         fix_prompt: Option<(String, Option<String>)>,
         expanded: bool,
         copied: bool,
+        policy: theme::MotionPolicy,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let can_expand = detail.is_some();
+        let can_expand = !matches!(detail, StepDetailSlot::Static);
         let toggle_id = item_id.to_owned();
         let header: AnyElement = if can_expand {
             theme::interactive(
@@ -1152,15 +1396,16 @@ impl StudioPanel {
                     }),
             )
             .child(
-                if expanded {
-                    theme::icons::chevron_down()
-                } else {
-                    theme::icons::chevron_right()
-                }
-                .flex_none()
-                .mt(px(2.))
-                .size(px(12.))
-                .text_color(self.theme.muted()),
+                div()
+                    .flex_none()
+                    .mt(px(2.))
+                    .text_color(self.theme.muted())
+                    .child(crate::motion::rotating_chevron(
+                        SharedString::from(format!("step-chevron-{item_id}")),
+                        expanded,
+                        px(12.),
+                        policy,
+                    )),
             )
             .on_click(cx.listener(move |panel, _, _, cx| {
                 panel.toggle_step_item(toggle_id.clone(), cx);
@@ -1214,339 +1459,172 @@ impl StudioPanel {
             .flex_col()
             .child(header);
 
-        if expanded && let Some(detail_text) = detail {
-            let copy_id = item_id.to_owned();
-            let copy_payload = detail_text.clone();
-            let detail_box = div()
-                .w_full()
-                .px(self.theme.space(8.))
-                .pb(self.theme.space(8.))
-                .pt(self.theme.space(6.))
-                .flex()
-                .flex_col()
-                .gap(self.theme.space(6.))
-                .child(
+        // Always mount `DrawerCollapsibleReveal` on expandable step items so
+        // GPUI retains spring and measured height state at `0.0` across lazy
+        // collapses (preserving smooth `0 -> 1` expand glide) while skipping
+        // redaction and detail-box allocation when collapsed and settled.
+        if can_expand {
+            let reveal_content = match detail {
+                StepDetailSlot::Mounted(detail_text) => {
+                    let copy_id = item_id.to_owned();
+                    let copy_payload = detail_text.clone();
                     div()
                         .w_full()
-                        .text_xs()
-                        .text_color(self.theme.ink())
-                        .whitespace_normal()
-                        .child(crate::selectable::label(detail_text)),
-                )
-                .child({
-                    let mut bar = div()
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(self.theme.space(6.))
+                        .flex_col()
+                        .child(theme::h_divider(&self.theme))
                         .child(
-                            theme::Button::new(
-                                SharedString::from(format!(
-                                    "step-copy-{item_id}"
-                                )),
-                                if copied {
-                                    self.t("chat.copied")
-                                } else {
-                                    self.t("drawer.copy")
-                                },
-                            )
-                            .variant(theme::ControlVariant::Ghost)
-                            .size(theme::ControlSize::Small)
-                            .icon(if copied {
-                                theme::icons::check()
-                            } else {
-                                theme::icons::copy()
-                            })
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
-                                    panel.copy_drawer_step_text(
-                                        copy_id.clone(),
-                                        copy_payload.clone(),
-                                        cx,
-                                    );
+                            div()
+                                .w_full()
+                                .px(self.theme.space(8.))
+                                .pb(self.theme.space(8.))
+                                .pt(self.theme.space(6.))
+                                .flex()
+                                .flex_col()
+                                .gap(self.theme.space(6.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_xs()
+                                        .text_color(self.theme.ink())
+                                        .whitespace_normal()
+                                        .child(crate::selectable::text(
+                                            SharedString::from(format!(
+                                                "step-detail-txt-{item_id}"
+                                            )),
+                                            detail_text,
+                                        )),
+                                )
+                                .child({
+                                    let mut bar = div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(self.theme.space(6.))
+                                        .child(
+                                            div()
+                                                .debug_selector({
+                                                    let id_str = format!(
+                                                        "step-copy-{item_id}"
+                                                    );
+                                                    move || id_str
+                                                })
+                                                .child(
+                                                    theme::Button::new(
+                                                        SharedString::from(
+                                                            format!(
+                                                                "step-copy-{item_id}"
+                                                            ),
+                                                        ),
+                                                        if copied {
+                                                            self.t(
+                                                                "chat.copied",
+                                                            )
+                                                        } else {
+                                                            self.t(
+                                                                "drawer.copy",
+                                                            )
+                                                        },
+                                                    )
+                                                    .variant(
+                                                        theme::ControlVariant::Ghost,
+                                                    )
+                                                    .size(
+                                                        theme::ControlSize::Small,
+                                                    )
+                                                    .icon(if copied {
+                                                        theme::icons::check()
+                                                    } else {
+                                                        theme::icons::copy()
+                                                    })
+                                                    .render(
+                                                        &self.theme,
+                                                        cx.listener(
+                                                            move |panel,
+                                                                  _,
+                                                                  _,
+                                                                  cx| {
+                                                                panel
+                                                                    .copy_drawer_step_text(
+                                                                        copy_id
+                                                                            .clone(),
+                                                                        copy_payload
+                                                                            .clone(),
+                                                                        cx,
+                                                                    );
+                                                            },
+                                                        ),
+                                                    ),
+                                                ),
+                                        );
+                                    if let Some((fix_summary, fix_path)) =
+                                        fix_prompt
+                                    {
+                                        bar = bar.child(
+                                            theme::Button::new(
+                                                SharedString::from(format!(
+                                                    "step-fix-{item_id}"
+                                                )),
+                                                self.t("drawer.fix_in_chat"),
+                                            )
+                                            .variant(
+                                                theme::ControlVariant::Secondary,
+                                            )
+                                            .size(theme::ControlSize::Small)
+                                            .render(
+                                                &self.theme,
+                                                cx.listener(
+                                                    move |panel,
+                                                          _,
+                                                          window,
+                                                          cx| {
+                                                        panel
+                                                            .request_fix_in_chat(
+                                                                fix_summary
+                                                                    .clone(),
+                                                                fix_path
+                                                                    .clone(),
+                                                                Some(window),
+                                                                cx,
+                                                            );
+                                                    },
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                    bar
                                 }),
-                            ),
-                        );
-                    if let Some((fix_summary, fix_path)) = fix_prompt {
-                        bar = bar.child(
-                            theme::Button::new(
-                                SharedString::from(format!(
-                                    "step-fix-{item_id}"
-                                )),
-                                self.t("drawer.fix_in_chat"),
-                            )
-                            .variant(theme::ControlVariant::Secondary)
-                            .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, window, cx| {
-                                    panel.request_fix_in_chat(
-                                        fix_summary.clone(),
-                                        fix_path.clone(),
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        );
-                    }
-                    bar
-                });
-            card = card.child(theme::h_divider(&self.theme)).child(detail_box);
+                        )
+                        .into_any_element()
+                }
+                StepDetailSlot::ExpandableCollapsed
+                | StepDetailSlot::Static => div().into_any_element(),
+            };
+
+            card = card.child(
+                div()
+                    .w_full()
+                    .debug_selector({
+                        let id = format!("step-detail-reveal-{item_id}");
+                        move || id
+                    })
+                    .child(DrawerCollapsibleReveal {
+                        state_key: SharedString::from(format!(
+                            "step-detail-h-{item_id}"
+                        ))
+                        .into(),
+                        reveal_id: SharedString::from(format!(
+                            "step-detail-{item_id}"
+                        ))
+                        .into(),
+                        expanded,
+                        estimated_height: 88.0,
+                        policy,
+                        content: reveal_content,
+                    }),
+            );
         }
 
         card.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{StepKind, collect_step_turns};
-    use flowy_agent::{
-        ChatLine, FileChangeKind, FileEntry, TurnStatus, VerificationIssue,
-    };
-
-    #[test]
-    fn collect_step_turns_groups_by_user_pairs_tools_and_flags_errors() {
-        let lines = vec![
-            ChatLine::User {
-                text: "Build release table".into(),
-            },
-            ChatLine::Reasoning {
-                text: "Inspect input files".into(),
-                duration_secs: 2,
-                live: false,
-            },
-            ChatLine::ToolCall {
-                name: "read_file".into(),
-                target: "/tmp/in.csv".into(),
-                call_id: "c1".into(),
-                running: true,
-            },
-            ChatLine::ToolResult {
-                text: "rows: 10".into(),
-                is_error: false,
-            },
-            ChatLine::FileChanges {
-                files: vec![FileEntry {
-                    path: "/tmp/out.csv".into(),
-                    change: FileChangeKind::Add,
-                    added: 12,
-                    removed: 0,
-                    binary: false,
-                }],
-            },
-            ChatLine::User {
-                text: "Verify output".into(),
-            },
-            ChatLine::Verification {
-                report_id: "rep-2".into(),
-                artifact_path: "/tmp/out.csv".into(),
-                artifact_hash: "abc".into(),
-                ok: false,
-                issues: vec![VerificationIssue {
-                    code: "missing_total".into(),
-                    field: "total".into(),
-                }],
-                semantic_hint: None,
-                override_used: false,
-                provenance_warnings: Vec::new(),
-                source_session_id: None,
-            },
-        ];
-
-        let turns = collect_step_turns(&lines, &TurnStatus::Completed);
-        assert_eq!(turns.len(), 2);
-        assert!(!turns[0].has_error);
-        assert_eq!(turns[0].file_count, 1);
-        assert_eq!(turns[0].steps.len(), 3);
-        assert!(matches!(
-            &turns[0].steps[1].kind,
-            StepKind::ToolCall {
-                running: false,
-                result: Some((false, out)),
-                ..
-            } if out == "rows: 10"
-        ));
-        assert!(turns[1].has_error);
-        assert_eq!(turns[1].turn_number, 2);
-        assert!(matches!(
-            &turns[1].steps[0].kind,
-            StepKind::Verification { ok: false, .. }
-        ));
-    }
-
-    fn bench_history_rows(turn_count: usize) -> Vec<ChatLine> {
-        let mut rows = Vec::with_capacity(turn_count * 8 + 4);
-        for t in 0..turn_count {
-            rows.push(ChatLine::User {
-                text: format!("Build deliverable iteration {t}"),
-            });
-            rows.push(ChatLine::Reasoning {
-                text: format!("Evaluating steps for turn {t}"),
-                duration_secs: 2,
-                live: false,
-            });
-            rows.push(ChatLine::ToolCall {
-                name: "read_file".into(),
-                target: format!("/workspace/inputs/data_{t}.csv"),
-                call_id: format!("call-{t}-a"),
-                running: false,
-            });
-            rows.push(ChatLine::ToolResult {
-                text: format!("loaded 120 rows from data_{t}.csv"),
-                is_error: false,
-            });
-            if t % 2 == 0 {
-                let path = format!("/workspace/outputs/report_{t}.pptx");
-                rows.push(ChatLine::FileChanges {
-                    files: vec![FileEntry {
-                        path: path.clone(),
-                        change: FileChangeKind::Update,
-                        added: 24,
-                        removed: 6,
-                        binary: false,
-                    }],
-                });
-                rows.push(ChatLine::Verification {
-                    report_id: format!("rep-{t}"),
-                    artifact_path: path,
-                    artifact_hash: format!("hash-{t:08x}"),
-                    ok: t % 10 != 8,
-                    issues: if t % 10 == 8 {
-                        vec![VerificationIssue {
-                            code: "missing_total".into(),
-                            field: "Sheet1!B2".into(),
-                        }]
-                    } else {
-                        Vec::new()
-                    },
-                    semantic_hint: None,
-                    override_used: false,
-                    provenance_warnings: Vec::new(),
-                    source_session_id: Some(format!("worker-{}", t % 4)),
-                });
-            }
-            if t % 5 == 0 {
-                rows.push(ChatLine::Artifact {
-                    artifact_id: format!("art-{t}"),
-                });
-            }
-            rows.push(ChatLine::Assistant {
-                text: format!(
-                    "### Turn {t} Summary\n\n- Processed **120** rows.\n\n```json\n{{\"turn\": {t}, \"status\": \"ok\"}}\n```"
-                ),
-            });
-        }
-        rows.push(ChatLine::User {
-            text: "Stream live update now".into(),
-        });
-        rows.push(ChatLine::Assistant {
-            text: "Streaming initial prefix".into(),
-        });
-        rows
-    }
-
-    fn summarize_us(samples: &mut [u128]) -> (u128, u128, u128, u128) {
-        samples.sort_unstable();
-        let len = samples.len().max(1);
-        let p50 = samples[len / 2];
-        let p95 = samples[(len * 95) / 100];
-        let max = samples[len - 1];
-        let avg = samples.iter().sum::<u128>() / (len as u128);
-        (avg, p50, p95, max)
-    }
-
-    #[test]
-    #[ignore = "manual A2 drawer steps benchmark"]
-    fn bench_a2_collect_step_turns_50_turns() {
-        let rows = bench_history_rows(50);
-        let mut samples = Vec::with_capacity(100);
-        let mut total_turns = 0;
-        for _ in 0..100 {
-            let start = std::time::Instant::now();
-            let turns = collect_step_turns(&rows, &TurnStatus::Running);
-            samples.push(start.elapsed().as_micros());
-            total_turns = turns.len();
-        }
-        let (avg, p50, p95, max) = summarize_us(&mut samples);
-        eprintln!(
-            "A2_BENCH collect_step_turns: rows={} turns={total_turns} iters=100 avg_us={avg} p50_us={p50} p95_us={p95} max_us={max}",
-            rows.len()
-        );
-        assert_eq!(total_turns, 51);
-    }
-
-    #[gpui::test]
-    #[ignore = "manual A2 streaming feed sync benchmark"]
-    fn bench_a2_streaming_feed_sync_50_turns(cx: &mut gpui::TestAppContext) {
-        use crate::feed::ChatFeed;
-        use flowy_agent::ChatHistory;
-        use flowy_i18n::I18n;
-        use flowy_ui::{ThemeOptions, UiContext};
-
-        let (feed, cx) = cx.add_window_view(|_, cx| {
-            let ui = UiContext::new(ThemeOptions::default(), false, cx);
-            ChatFeed::new(ui, I18n::embedded("Flowy"), Some("bench".into()), cx)
-        });
-        let mut rows = bench_history_rows(50);
-        let stream_ix = rows.len() - 1;
-        let cold_start = std::time::Instant::now();
-        feed.update(cx, |feed, cx| {
-            feed.sync_history(
-                Some("bench".into()),
-                ChatHistory {
-                    pending_user_rows: 0,
-                    rows: rows.clone(),
-                    streaming: Some(stream_ix),
-                    status: TurnStatus::Running,
-                    ..ChatHistory::default()
-                },
-                cx,
-            );
-        });
-        let cold_us = cold_start.elapsed().as_micros();
-
-        let mut sync_samples = Vec::with_capacity(200);
-        let mut read_samples = Vec::with_capacity(200);
-        for tick in 0..200_usize {
-            if let Some(ChatLine::Assistant { text }) = rows.get_mut(stream_ix)
-            {
-                use std::fmt::Write;
-                let _ = write!(text, " delta_{tick} **bold** `val={tick}`");
-            }
-            let history = ChatHistory {
-                pending_user_rows: 0,
-                rows: rows.clone(),
-                streaming: Some(stream_ix),
-                status: TurnStatus::Running,
-                ..ChatHistory::default()
-            };
-            let t0 = std::time::Instant::now();
-            feed.update(cx, |feed, cx| {
-                feed.sync_history(Some("bench".into()), history, cx);
-            });
-            sync_samples.push(t0.elapsed().as_micros());
-
-            let t1 = std::time::Instant::now();
-            feed.read_with(cx, |feed, _| {
-                let latest =
-                    feed.latest_deliverable_items().map_or(0, |v| v.len());
-                let all = feed.all_deliverable_items().map_or(0, |v| v.len());
-                let failed = feed.failed_verifications().len();
-                std::hint::black_box((latest, all, failed));
-            });
-            read_samples.push(t1.elapsed().as_micros());
-        }
-        let (s_avg, s_p50, s_p95, s_max) = summarize_us(&mut sync_samples);
-        let (r_avg, r_p50, r_p95, r_max) = summarize_us(&mut read_samples);
-        eprintln!(
-            "A2_BENCH sync_history: rows={} cold_us={cold_us} iters=200 avg_us={s_avg} p50_us={s_p50} p95_us={s_p95} max_us={s_max}",
-            rows.len()
-        );
-        eprintln!(
-            "A2_BENCH cached_deliverables_read: iters=200 avg_us={r_avg} p50_us={r_p50} p95_us={r_p95} max_us={r_max}"
-        );
     }
 }

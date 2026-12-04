@@ -235,6 +235,20 @@ impl crate::panel::StudioPanel {
                         ));
                     }
                 }
+                ActivePopover::DrawerDiagCopy => {
+                    if surface_supports_drawer(self.surface) && self.drawer_open
+                    {
+                        workspace = workspace.child(theme::popover(
+                            "drawer-diag-copy-menu",
+                            "drawer-diag-copy-trigger",
+                            self.drawer_diag_copy_menu(cx),
+                            &self.ui,
+                            window,
+                            cx,
+                            rtl,
+                        ));
+                    }
+                }
             }
         } else if !chrome
             && !self.has_board_drawer()
@@ -267,6 +281,8 @@ impl crate::panel::StudioPanel {
                         && (panel.workspace_width_px - next_w).abs() > 2.0;
                     if width_changed {
                         panel.workspace_width_px = next_w;
+                        panel.drawer_width_spring_epoch =
+                            panel.drawer_width_spring_epoch.wrapping_add(1);
                     }
                     let height_changed = next_h >= 120.0
                         && (panel.workspace_height_px - next_h).abs() > 2.0;

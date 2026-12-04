@@ -19,6 +19,7 @@ impl StudioPanel {
             }
             self.invalidate_submission(cx);
             self.close_all_popovers();
+            self.board_state.close_modal();
             self.surface = surface;
             if matches!(surface, StudioSurface::Chat) {
                 self.refresh_active_workspace_availability();
@@ -27,6 +28,7 @@ impl StudioPanel {
             if matches!(surface, StudioSurface::Board) {
                 self.refresh_board_snapshot();
             }
+            self.refresh_trace_cache();
             cx.notify();
         }
     }
@@ -147,9 +149,11 @@ impl StudioPanel {
             self.sync_quote_session();
             self.invalidate_submission(cx);
             self.revision_target = None;
+            self.board_state.close_modal();
             self.reset_drawer();
         }
         self.apply_draft_workspace(Some(entry.root.clone()));
+        self.board_state.close_modal();
         self.surface = StudioSurface::Home;
         self.refresh_local_env();
         self.emit_notice(None, cx);
@@ -342,8 +346,12 @@ impl StudioPanel {
             );
         if active_is_live && self.agent.has_messages() {
             self.session_opened_by_user = true;
+            if self.surface != StudioSurface::Chat {
+                self.board_state.close_modal();
+            }
             self.surface = StudioSurface::Chat;
             self.refresh_chat(cx);
+            self.refresh_trace_cache();
             self.refresh_popover_works();
             if let Some(active_id) = self.agent.active_session_id() {
                 cx.emit(StudioEvent::SessionOpened(
@@ -490,6 +498,8 @@ impl StudioPanel {
                 if self.surface == StudioSurface::Board {
                     self.board_state.close_action_drawer();
                     self.preview_state.clear();
+                } else if !same {
+                    self.board_state.close_modal();
                 }
                 if !same {
                     self.sync_quote_session();
@@ -537,6 +547,7 @@ impl StudioPanel {
                 {
                     StudioSurface::Chat
                 } else {
+                    self.board_state.close_modal();
                     StudioSurface::Home
                 };
                 if self.surface != StudioSurface::Home
@@ -559,6 +570,7 @@ impl StudioPanel {
                 });
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
+                self.refresh_active_context_reports();
                 self.refresh_trace_cache();
                 self.refresh_mention_threads();
                 self.emit_notice(
@@ -680,6 +692,7 @@ impl StudioPanel {
             self.active_quote = None;
             self.quote_session = None;
             self.invalidate_submission(cx);
+            self.board_state.close_modal();
             self.reset_drawer();
             self.surface = StudioSurface::Home;
             self.apply_draft_workspace(None);

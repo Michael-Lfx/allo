@@ -8,6 +8,15 @@ use super::{clip_label, display_path_str};
 /// Maximum UTF-8 byte budget retained per trace summary line.
 const MAX_TRACE_SUMMARY_BYTES: usize = 2048;
 
+/// Filter level for trace and call-diagnostics views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceFilter {
+    #[default]
+    All,
+    WarnAndError,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceLevel {
@@ -256,6 +265,9 @@ fn is_auth_scheme(raw: &str) -> bool {
 }
 
 fn looks_like_secret_token(raw: &str) -> bool {
+    if raw.len() < 12 {
+        return false;
+    }
     let core = raw.trim_matches(|c: char| {
         matches!(
             c,
@@ -297,8 +309,8 @@ const fn resets_pending_redaction(c: char) -> bool {
     )
 }
 
-fn push_bounded(out: &mut String, text: &str) {
-    let budget = MAX_TRACE_SUMMARY_BYTES.saturating_add(16);
+fn push_bounded(out: &mut String, text: &str, max_bytes: usize) {
+    let budget = max_bytes.saturating_add(16);
     if out.len() >= budget {
         return;
     }
@@ -358,23 +370,33 @@ fn push_redacted_segment(
     segment: &str,
     redact_next: &mut bool,
     out: &mut String,
+    max_bytes: usize,
 ) {
+    let bytes = segment.as_bytes();
+    let has_sep = bytes.contains(&b'=') || bytes.contains(&b':');
+    // Fast path: short plain tokens (< 5 bytes) without `=`/`:` when no prior
+    // key/scheme armed `redact_next` cannot be auth schemes, secret keys,
+    // secret tokens (>= 12 bytes), or URLs.
+    if !*redact_next && !has_sep && bytes.len() < 5 {
+        push_bounded(out, segment, max_bytes);
+        return;
+    }
     let stripped =
         segment.trim_matches(|c: char| matches!(c, '"' | '\'' | '\\'));
     if stripped == ":" || stripped == "=" {
-        push_bounded(out, segment);
+        push_bounded(out, segment, max_bytes);
         return;
     }
     if stripped.eq_ignore_ascii_case("bearer")
         || stripped.eq_ignore_ascii_case("basic")
     {
-        push_bounded(out, stripped);
+        push_bounded(out, stripped, max_bytes);
         *redact_next = true;
         return;
     }
     if *redact_next {
         if is_auth_scheme(segment) {
-            push_bounded(out, stripped);
+            push_bounded(out, stripped, max_bytes);
             // Keep `redact_next = true` so the credential after the scheme is redacted.
             return;
         }
@@ -382,23 +404,36 @@ fn push_redacted_segment(
         out.push_str("[REDACTED]");
         return;
     }
+    // Fast path for plain alphanumeric/word tokens containing no separators or
+    // path slashes (the common case in long payloads).
+    if !has_sep {
+        // Handle standalone quoted secret key followed by spaced colon/value
+        // (e.g. `{"api_key" : "secret"}`) without redacting normal prose words
+        // such as "key takeaway" or "token limit".
+        if segment.starts_with('"')
+            && segment.ends_with('"')
+            && is_secret_key(segment)
+        {
+            push_bounded(out, segment, max_bytes);
+            *redact_next = true;
+            return;
+        }
+        if looks_like_secret_token(segment) {
+            out.push_str("[REDACTED]");
+            return;
+        }
+        if bytes.contains(&b'/') || bytes.contains(&b'\\') {
+            let path_safe = redact_path_embedded_tokens(segment);
+            push_bounded(out, &path_safe, max_bytes);
+        } else {
+            push_bounded(out, segment, max_bytes);
+        }
+        return;
+    }
     // Check URL userinfo (`https://user:pass@host/...`) first.
     if let Some(masked_url) = redact_url_userinfo(segment) {
         let masked_path = redact_path_embedded_tokens(&masked_url);
-        push_bounded(out, &masked_path);
-        return;
-    }
-    // Handle standalone quoted secret key followed by spaced colon/value
-    // (e.g. `{"api_key" : "secret"}`) without redacting normal prose words
-    // such as "key takeaway" or "token limit".
-    if segment.starts_with('"')
-        && segment.ends_with('"')
-        && is_secret_key(segment)
-        && !segment.contains('=')
-        && !segment.contains(':')
-    {
-        push_bounded(out, segment);
-        *redact_next = true;
+        push_bounded(out, &masked_path, max_bytes);
         return;
     }
     // Scan every `=`/`:` separator so nested forms like `$env:OPENAI_API_KEY=...`
@@ -414,12 +449,12 @@ fn push_redacted_segment(
         let rhs_stripped =
             rhs.trim_matches(|c: char| matches!(c, '"' | '\'' | '\\'));
         if is_secret_key(lhs_local) {
-            push_bounded(out, lhs_full);
+            push_bounded(out, lhs_full, max_bytes);
             out.push(sep_char);
             if rhs.is_empty() {
                 *redact_next = true;
             } else if is_auth_scheme(rhs_stripped) {
-                push_bounded(out, rhs_stripped);
+                push_bounded(out, rhs_stripped, max_bytes);
                 *redact_next = true;
             } else {
                 out.push_str("[REDACTED]");
@@ -427,7 +462,7 @@ fn push_redacted_segment(
             return;
         }
         if looks_like_secret_token(rhs) {
-            push_bounded(out, lhs_full);
+            push_bounded(out, lhs_full, max_bytes);
             out.push(sep_char);
             out.push_str("[REDACTED]");
             return;
@@ -437,7 +472,7 @@ fn push_redacted_segment(
             || rhs_stripped.eq_ignore_ascii_case("apikey")
             || rhs_stripped.eq_ignore_ascii_case("api-key")
         {
-            push_bounded(out, segment);
+            push_bounded(out, segment, max_bytes);
             *redact_next = true;
             return;
         }
@@ -448,7 +483,7 @@ fn push_redacted_segment(
         return;
     }
     let path_safe = redact_path_embedded_tokens(segment);
-    push_bounded(out, &path_safe);
+    push_bounded(out, &path_safe, max_bytes);
 }
 
 /// Retains the final non-empty trimmed line of an error payload, keeping its
@@ -475,14 +510,17 @@ pub(crate) fn clip_error_tail(raw: &str, max_chars: usize) -> String {
     format!("\u{2026}{tail}")
 }
 
-/// Masks secret tokens and clamps payload length before displaying or exporting trace text.
-///
-/// Handles compact/spaced JSON key-value pairs, URL credentials/query/fragment
-/// parameters, PowerShell `$env:` assignments, `Authorization` schemes,
-/// path-embedded tokens, and JWTs.
+/// Redacts every complete token up through `max_bytes` (so a secret token
+/// straddling the `max_bytes` boundary is inspected and redacted in full before
+/// clamping), then UTF-8-safely truncates to `<= max_bytes` and appends
+/// `truncated_suffix` when truncated.
 #[must_use]
-pub fn redact_trace_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(MAX_TRACE_SUMMARY_BYTES));
+pub(super) fn redact_trace_text_with_limit(
+    raw: &str,
+    max_bytes: usize,
+    truncated_suffix: &str,
+) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_bytes));
     let mut redact_next = false;
     let mut seg_start: Option<usize> = None;
 
@@ -493,34 +531,56 @@ pub fn redact_trace_text(raw: &str) -> String {
                     &raw[start..idx],
                     &mut redact_next,
                     &mut out,
+                    max_bytes,
                 );
             }
             if resets_pending_redaction(ch) {
                 redact_next = false;
             }
-            push_bounded(&mut out, ch.encode_utf8(&mut [0; 4]));
-            if out.len() > MAX_TRACE_SUMMARY_BYTES {
+            if ch.is_ascii() {
+                if out.len() < max_bytes.saturating_add(16) {
+                    out.push(ch);
+                }
+            } else {
+                push_bounded(&mut out, ch.encode_utf8(&mut [0; 4]), max_bytes);
+            }
+            if out.len() > max_bytes {
                 break;
             }
         } else if seg_start.is_none() {
             seg_start = Some(idx);
         }
     }
-    if out.len() <= MAX_TRACE_SUMMARY_BYTES
+    if out.len() <= max_bytes
         && let Some(start) = seg_start
     {
-        push_redacted_segment(&raw[start..], &mut redact_next, &mut out);
+        push_redacted_segment(
+            &raw[start..],
+            &mut redact_next,
+            &mut out,
+            max_bytes,
+        );
     }
 
-    if out.len() > MAX_TRACE_SUMMARY_BYTES {
-        let mut end = MAX_TRACE_SUMMARY_BYTES;
+    if out.len() > max_bytes {
+        let mut end = max_bytes;
         while end > 0 && !out.is_char_boundary(end) {
             end -= 1;
         }
         out.truncate(end);
-        out.push('\u{2026}');
+        out.push_str(truncated_suffix);
     }
     out
+}
+
+/// Masks secret tokens and clamps payload length before displaying or exporting trace text.
+///
+/// Handles compact/spaced JSON key-value pairs, URL credentials/query/fragment
+/// parameters, PowerShell `$env:` assignments, `Authorization` schemes,
+/// path-embedded tokens, and JWTs.
+#[must_use]
+pub fn redact_trace_text(raw: &str) -> String {
+    redact_trace_text_with_limit(raw, MAX_TRACE_SUMMARY_BYTES, "\u{2026}")
 }
 
 #[cfg(test)]

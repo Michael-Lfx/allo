@@ -382,6 +382,21 @@ impl ChatFeed {
             )
         };
         if is_error && !in_process_fold {
+            let copied = self.copied_row.is_some_and(|(id, _)| id == row_id);
+            let copy_payload = crate::ports::redact_diagnostic_payload(text);
+            let turn_ix = self.turn_index_for_row(index);
+            let call_id = self.tool_call_id_for_error_row(index);
+            let focus = call_id.map_or(
+                crate::ports::InspectFocus::Turn(turn_ix),
+                crate::ports::InspectFocus::ToolCallId,
+            );
+            let copy_label = if copied {
+                self.t("chat.copied")
+            } else {
+                self.t("chat.copy_error")
+            };
+            let inspect_label = self.t("chat.inspect_call_detail");
+
             return div()
                 .id((id_prefix, row_id))
                 .debug_selector(|| "chat-tool-error-alert".to_owned())
@@ -394,21 +409,100 @@ impl ChatFeed {
                 .px(self.theme.space(10.))
                 .py(self.theme.space(8.))
                 .flex()
-                .items_start()
-                .gap(self.theme.space(8.))
+                .flex_col()
+                .gap(self.theme.space(6.))
                 .child(
-                    theme::icons::circle_alert()
-                        .size(px(14.))
-                        .text_color(self.theme.danger()),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(self.theme.space(8.))
+                        .child(
+                            theme::icons::circle_alert()
+                                .flex_none()
+                                .mt(px(1.))
+                                .size(px(14.))
+                                .text_color(self.theme.danger()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(self.theme.danger())
+                                .whitespace_normal()
+                                .child(crate::selectable::text(
+                                    ("tool-err-txt", row_id),
+                                    safe_text,
+                                )),
+                        ),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(self.theme.danger())
-                        .whitespace_normal()
-                        .child(crate::selectable::label(safe_text)),
+                        .debug_selector(|| "chat-tool-error-actions".to_owned())
+                        .pl(px(22.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(self.theme.space(6.))
+                        .child(
+                            div()
+                                .debug_selector(|| {
+                                    "chat-tool-error-copy".to_owned()
+                                })
+                                .child(
+                                    theme::Button::new(
+                                        ("chat-tool-error-copy", row_id),
+                                        copy_label,
+                                    )
+                                    .variant(theme::ControlVariant::Secondary)
+                                    .size(theme::ControlSize::Small)
+                                    .icon(if copied {
+                                        theme::icons::check().size(px(12.))
+                                    } else {
+                                        theme::icons::copy().size(px(12.))
+                                    })
+                                    .render(
+                                        &self.theme,
+                                        cx.listener(move |feed, _, _, cx| {
+                                            feed.copy_row(
+                                                row_id,
+                                                copy_payload.clone(),
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| {
+                                    "chat-tool-error-inspect".to_owned()
+                                })
+                                .child(
+                                    theme::Button::new(
+                                        ("chat-tool-error-inspect", row_id),
+                                        inspect_label,
+                                    )
+                                    .variant(theme::ControlVariant::Ghost)
+                                    .size(theme::ControlSize::Small)
+                                    .render(
+                                        &self.theme,
+                                        cx.listener(move |_, _, _, cx| {
+                                            cx.emit(
+                                                crate::ports::InspectRequest::Diagnostics {
+                                                    session_id: None,
+                                                    sub_view: crate::ports::DiagnosticsSubView::Calls,
+                                                    filter: Some(
+                                                        crate::ports::TraceFilter::WarnAndError,
+                                                    ),
+                                                    focus: Some(focus.clone()),
+                                                },
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        ),
                 )
                 .into_any_element();
         }

@@ -7,6 +7,8 @@
 //! `acceptance/journal.jsonl`) directly.
 
 mod board;
+mod diagnostics;
+mod inspect;
 mod local_env;
 mod local_path;
 mod router_projection;
@@ -23,6 +25,15 @@ pub use board::{
     local_days_ago, local_tz_offset_secs, matches_day_filter,
     normalize_epoch_ms, now_epoch_ms,
 };
+pub use diagnostics::{
+    ContextAccuracy, DIAGNOSTIC_TRUNCATION_MARKER, InvocationKind,
+    InvocationSpan, InvocationStatus, InvocationTelemetry,
+    MAX_DIAGNOSTIC_CLIPBOARD_BYTES, MAX_DIAGNOSTIC_PAYLOAD_BYTES,
+    collect_session_diagnostics, format_diagnostic_summary,
+    format_diagnostics_jsonl, format_span_copy_text, project_diagnostic_spans,
+    redact_diagnostic_payload,
+};
+pub use inspect::{DiagnosticsSubView, InspectFocus, InspectRequest};
 pub use local_env::{
     EnvSeverity, LocalEnvCheck, LocalEnvDetail, LocalEnvSnapshot,
     probe_local_env,
@@ -37,7 +48,7 @@ pub use local_path::{
 #[cfg(test)]
 pub(crate) use router_projection::project_router_children;
 pub use trace::{
-    RedactedTraceEntry, TraceLevel, collect_session_traces,
+    RedactedTraceEntry, TraceFilter, TraceLevel, collect_session_traces,
     format_traces_jsonl, redact_trace_text,
 };
 
@@ -60,15 +71,37 @@ pub(crate) fn basename(path: &str) -> String {
 }
 
 pub(crate) fn clip_label(text: &str, max_chars: usize) -> String {
-    let collapsed: String =
-        text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}\u{2026}")
-    } else {
-        head
+    if max_chars == 0 {
+        return String::new();
     }
+    let mut head = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for word in text.split_whitespace() {
+        if count > 0 {
+            if count == max_chars {
+                truncated = true;
+                break;
+            }
+            head.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count == max_chars {
+                truncated = true;
+                break;
+            }
+            head.push(ch);
+            count += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        head.push('\u{2026}');
+    }
+    head
 }
 
 #[cfg(test)]

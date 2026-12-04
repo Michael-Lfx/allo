@@ -1,4 +1,5 @@
-//! Pure drawer tab-deck state machine and co-planar 44px drawer top bar.
+//! Pure drawer tab-deck state machine (pinned Hub + single-slot reusable
+//! `WorkInspector`) and co-planar 44px drawer top bar.
 
 use std::path::PathBuf;
 
@@ -23,7 +24,7 @@ pub const DRAWER_EXPANDED_MAX_W: f32 = 840.0;
 pub enum DrawerTabId {
     Deliverables,
     Steps,
-    Trace,
+    Diagnostics,
     FilePreview(PathBuf),
     WorkInspector(String),
 }
@@ -38,11 +39,13 @@ impl DrawerTabId {
 /// Pure GPUI-independent state machine for the drawer's unified tab strip.
 ///
 /// Invariants:
-/// - `DrawerTabId::Deliverables` is always pinned at index `0` and cannot be
-///   closed.
-/// - Dynamic tabs (`Steps`, `Trace`, `FilePreview`, `WorkInspector`) open on
-///   demand without duplicates and close with deterministic fallback to the
-///   nearest left tab (always `>= Deliverables`).
+/// - `DrawerTabId::Deliverables` (Workbench Hub) is always pinned at index `0`
+///   and cannot be closed.
+/// - Dynamic tabs (`Steps`, `FilePreview`, `WorkInspector`) open on demand
+///   without duplicates and close with deterministic fallback to the nearest
+///   left tab (always `>= Deliverables`).
+/// - At most one `WorkInspector` slot exists at any time: opening a different
+///   sub-Work updates the existing `WorkInspector` slot in-place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawerTabDeck {
     tabs: Vec<DrawerTabId>,
@@ -67,6 +70,16 @@ impl DrawerTabDeck {
     pub(crate) fn open_or_focus(&mut self, id: DrawerTabId) {
         if let Some(pos) = self.tabs.iter().position(|tab| tab == &id) {
             self.active_ix = pos;
+            return;
+        }
+        if matches!(id, DrawerTabId::WorkInspector(_))
+            && let Some(slot) = self
+                .tabs
+                .iter()
+                .position(|tab| matches!(tab, DrawerTabId::WorkInspector(_)))
+        {
+            self.tabs[slot] = id;
+            self.active_ix = slot;
             return;
         }
         self.tabs.push(id);
@@ -110,6 +123,11 @@ impl DrawerTabDeck {
     }
 
     #[must_use]
+    pub(crate) const fn active_index(&self) -> usize {
+        self.active_ix
+    }
+
+    #[must_use]
     pub(crate) fn tabs(&self) -> &[DrawerTabId] {
         &self.tabs
     }
@@ -120,7 +138,7 @@ impl DrawerTabDeck {
     }
 
     /// Prunes all session-scoped dynamic tabs and resets focus to pinned
-    /// `Deliverables`.
+    /// `Deliverables` (Workbench Hub).
     pub(crate) fn on_session_changed(&mut self) {
         self.tabs.retain(DrawerTabId::is_pinned);
         if self.tabs.first() != Some(&DrawerTabId::Deliverables) {
@@ -131,7 +149,7 @@ impl DrawerTabDeck {
     }
 
     #[must_use]
-    fn is_pinned(&self, id: &DrawerTabId) -> bool {
+    pub(in crate::drawer) fn is_pinned(&self, id: &DrawerTabId) -> bool {
         self.tabs
             .first()
             .is_some_and(|first| first == id && first.is_pinned())
@@ -141,7 +159,10 @@ impl DrawerTabDeck {
     /// tab should compact down to icon + optional badge while dynamic tabs are
     /// present.
     #[must_use]
-    fn should_compact_pinned(&self, drawer_w: f32) -> bool {
+    pub(in crate::drawer) fn should_compact_pinned(
+        &self,
+        drawer_w: f32,
+    ) -> bool {
         self.tabs.len() > 1
             && drawer_w.is_finite()
             && drawer_w > 0.0
@@ -171,14 +192,14 @@ fn truncate_tab_label(raw: &str, max_chars: usize) -> String {
 impl StudioPanel {
     fn drawer_tab_label(&self, tab: &DrawerTabId) -> String {
         match tab {
-            DrawerTabId::Deliverables => self.t("chat.deliverables"),
+            DrawerTabId::Deliverables => self.t("drawer.tab_hub"),
             DrawerTabId::Steps => self.t("drawer.tab_steps"),
-            DrawerTabId::Trace => self.t("drawer.toggle_trace"),
+            DrawerTabId::Diagnostics => self.t("drawer.tab_diagnostics"),
             DrawerTabId::FilePreview(path) => {
                 let raw = path.to_string_lossy();
                 let name = crate::ports::basename(raw.as_ref());
                 if name.trim().is_empty() {
-                    self.t("chat.deliverables")
+                    self.t("drawer.tab_hub")
                 } else {
                     name
                 }
@@ -205,7 +226,7 @@ impl StudioPanel {
         match tab {
             DrawerTabId::Deliverables => "drawer-tab-deliverables".into(),
             DrawerTabId::Steps => "drawer-tab-steps".into(),
-            DrawerTabId::Trace => "drawer-tab-trace".into(),
+            DrawerTabId::Diagnostics => "drawer-tab-diagnostics".into(),
             DrawerTabId::FilePreview(path) => SharedString::from(format!(
                 "drawer-tab-file-{:016x}",
                 stable_path_hash(&path.to_string_lossy())
@@ -220,7 +241,8 @@ impl StudioPanel {
     }
 
     /// Co-planar 44px drawer top bar composed strictly from `flowy-ui::TopBar`,
-    /// `TopBarTabStrip`, and `TopBarTab`.
+    /// `TopBarTabStrip`, and `TopBarTab`. Keeps trailing actions minimal
+    /// (expand/restore + collapse) with zero duplicate Progress Board jump buttons.
     pub(crate) fn drawer_top_bar(
         &self,
         drawer_w: f32,
@@ -230,7 +252,6 @@ impl StudioPanel {
     ) -> AnyElement {
         let active_tab = self.drawer_deck.active();
         let compact_pinned = self.drawer_deck.should_compact_pinned(drawer_w);
-        let trace_attention = self.feed.read(cx).has_trace_attention();
         let close_label = self.t("ui.close");
         let rtl = self.i18n.locale().is_rtl();
 
@@ -245,7 +266,9 @@ impl StudioPanel {
                 let icon = match tab_id {
                     DrawerTabId::Deliverables => theme::icons::folder(),
                     DrawerTabId::Steps => theme::icons::list_check(),
-                    DrawerTabId::Trace => theme::icons::sliders_horizontal(),
+                    DrawerTabId::Diagnostics => {
+                        theme::icons::sliders_horizontal()
+                    }
                     DrawerTabId::FilePreview(_) => theme::icons::file_text(),
                     DrawerTabId::WorkInspector(_) => theme::icons::workflow(),
                 };
@@ -258,11 +281,6 @@ impl StudioPanel {
                 .pinned(pinned)
                 .active(active)
                 .compact(pinned && compact_pinned)
-                .attention_dot(
-                    matches!(tab_id, DrawerTabId::Trace)
-                        && !active
-                        && trace_attention,
-                )
                 .on_select(cx.listener(
                     move |panel, _, _, cx| {
                         panel.close_all_popovers();
@@ -290,7 +308,7 @@ impl StudioPanel {
 
         let strip = theme::TopBarTabStrip::new(
             "drawer-tab-strip",
-            self.t("chat.deliverables"),
+            self.t("drawer.tab_hub"),
         )
         .scroll_a11y_label(self.t("a11y.scroll_deliverables_drawer"))
         .track_scroll(&self.drawer_tab_scroll)
@@ -344,7 +362,7 @@ impl StudioPanel {
         );
 
         let collapse_label =
-            self.tf("dock.collapse", &[("name", &self.t("chat.deliverables"))]);
+            self.tf("dock.collapse", &[("name", &self.t("drawer.tab_hub"))]);
         let collapse_btn = theme::interactive(
             "deliverables",
             collapse_label.clone(),
@@ -395,15 +413,15 @@ impl StudioPanel {
             .into_any_element()
     }
 
-    /// Popover menu opened by the drawer's `+` button, listing only real
-    /// existing dynamic views (`Steps` and `Trace`).
+    /// Popover menu opened by the drawer's `+` button: opens the `Steps` tab
+    /// or launches the window-root frosted `BoardModal::AgentTrace` modal.
     pub(crate) fn drawer_add_tab_menu(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let trace_attention = self.feed.read(cx).has_trace_attention();
         let steps_open = self.drawer_deck.contains(&DrawerTabId::Steps);
-        let trace_open = self.drawer_deck.contains(&DrawerTabId::Trace);
+        let active_session = self.agent.active_session_id();
         let steps_label = self.t("drawer.tab_steps");
         let trace_label = if trace_attention {
             self.t("drawer.trace_attention_label")
@@ -411,69 +429,121 @@ impl StudioPanel {
             self.t("drawer.toggle_trace")
         };
 
-        let row = |id: &'static str,
-                   label: String,
-                   icon: theme::icons::Icon,
-                   checked: bool,
-                   attention: bool,
-                   tab: DrawerTabId| {
-            theme::interactive(id, label.clone(), &self.theme)
-                .w_full()
-                .px(self.theme.space(10.))
-                .py(px(6.))
-                .rounded(self.theme.radius_control())
-                .cursor_pointer()
-                .hover(|style| style.bg(self.theme.soft()))
+        let steps_row = theme::interactive(
+            "drawer-add-steps",
+            steps_label.clone(),
+            &self.theme,
+        )
+        .w_full()
+        .px(self.theme.space(10.))
+        .py(px(6.))
+        .rounded(self.theme.radius_control())
+        .cursor_pointer()
+        .hover(|style| style.bg(self.theme.soft()))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(self.theme.space(8.))
+        .child(
+            div()
+                .min_w_0()
                 .flex()
                 .items_center()
-                .justify_between()
                 .gap(self.theme.space(8.))
+                .child(
+                    theme::icons::list_check()
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(self.theme.muted()),
+                )
                 .child(
                     div()
                         .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(self.theme.space(8.))
-                        .child(
-                            icon.size(px(14.))
-                                .flex_none()
-                                .text_color(self.theme.muted()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .font(theme::ui_font())
-                                .text_size(self.theme.body_size())
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(self.theme.ink())
-                                .child(label),
-                        )
-                        .when(attention, |el| {
-                            el.child(
-                                div()
-                                    .size(px(6.))
-                                    .flex_none()
-                                    .rounded(self.theme.radius_pill())
-                                    .bg(self.theme.status_attention()),
-                            )
-                        }),
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(self.theme.ink())
+                        .child(steps_label),
+                ),
+        )
+        .when(steps_open, |el| {
+            el.child(
+                theme::icons::check()
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(self.theme.muted()),
+            )
+        })
+        .on_click(cx.listener(|panel, _, _, cx| {
+            panel.open_drawer_tab(DrawerTabId::Steps, cx);
+            panel.close_all_popovers();
+        }));
+
+        let trace_sid = active_session.clone();
+        let trace_row = theme::interactive(
+            "drawer-add-trace",
+            trace_label.clone(),
+            &self.theme,
+        )
+        .w_full()
+        .px(self.theme.space(10.))
+        .py(px(6.))
+        .rounded(self.theme.radius_control())
+        .cursor_pointer()
+        .hover(|style| style.bg(self.theme.soft()))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(self.theme.space(8.))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(self.theme.space(8.))
+                .child(
+                    theme::icons::sliders_horizontal()
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(self.theme.muted()),
                 )
-                .when(checked, |el| {
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .font(theme::ui_font())
+                        .text_size(self.theme.body_size())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(self.theme.ink())
+                        .child(trace_label),
+                )
+                .when(trace_attention, |el| {
                     el.child(
-                        theme::icons::check()
-                            .size(px(13.))
+                        div()
+                            .size(px(6.))
                             .flex_none()
-                            .text_color(self.theme.muted()),
+                            .rounded(self.theme.radius_pill())
+                            .bg(self.theme.status_attention()),
                     )
-                })
-                .on_click(cx.listener(move |panel, _, _, cx| {
-                    panel.open_drawer_tab(tab.clone(), cx);
-                    panel.close_all_popovers();
-                }))
-        };
+                }),
+        )
+        .child(
+            theme::icons::arrow_up_right()
+                .size(px(12.))
+                .flex_none()
+                .text_color(self.theme.muted()),
+        )
+        .on_click(cx.listener(move |panel, _, _, cx| {
+            panel.close_all_popovers();
+            if let Some(sid) = trace_sid.clone() {
+                panel.open_session_trace_modal(sid, cx);
+            }
+        }));
 
         theme::menu(
             "drawer-add-tab-content",
@@ -483,136 +553,12 @@ impl StudioPanel {
             cx,
         )
         .occlude()
-        .w(px(220.))
+        .w(px(228.))
         .p(self.theme.space(6.))
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(row(
-            "drawer-add-steps",
-            steps_label,
-            theme::icons::list_check(),
-            steps_open,
-            false,
-            DrawerTabId::Steps,
-        ))
-        .child(row(
-            "drawer-add-trace",
-            trace_label,
-            theme::icons::sliders_horizontal(),
-            trace_open,
-            trace_attention,
-            DrawerTabId::Trace,
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{DrawerTabDeck, DrawerTabId};
-    use std::path::PathBuf;
-
-    #[test]
-    fn closing_pinned_deliverables_is_noop() {
-        let mut deck = DrawerTabDeck::new();
-        assert!(deck.is_pinned(&DrawerTabId::Deliverables));
-        assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-
-        assert!(!deck.close(&DrawerTabId::Deliverables));
-        assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-
-        deck.open_or_focus(DrawerTabId::Steps);
-        assert!(!deck.is_pinned(&DrawerTabId::Steps));
-        assert!(!deck.close(&DrawerTabId::Deliverables));
-        assert_eq!(
-            deck.tabs(),
-            &[DrawerTabId::Deliverables, DrawerTabId::Steps]
-        );
-        assert_eq!(deck.active(), &DrawerTabId::Steps);
-    }
-
-    #[test]
-    fn closing_last_dynamic_tab_falls_back_to_nearest_left_and_deliverables() {
-        let mut deck = DrawerTabDeck::new();
-        let file = DrawerTabId::FilePreview(PathBuf::from("report.md"));
-        let work = DrawerTabId::WorkInspector("work-1".into());
-        deck.open_or_focus(DrawerTabId::Steps);
-        deck.open_or_focus(file.clone());
-        deck.open_or_focus(work.clone());
-        assert_eq!(deck.active(), &work);
-
-        // Closing active rightmost tab falls back to nearest left (`file`).
-        assert!(deck.close(&work));
-        assert_eq!(deck.active(), &file);
-
-        // Closing non-active left tab keeps active (`file`) focused.
-        assert!(deck.close(&DrawerTabId::Steps));
-        assert_eq!(deck.active(), &file);
-
-        // Closing last dynamic tab falls back to pinned `Deliverables`.
-        assert!(deck.close(&file));
-        assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-    }
-
-    #[test]
-    fn duplicate_open_or_focus_deduplicates_and_focuses_existing_tab() {
-        let mut deck = DrawerTabDeck::new();
-        let file = DrawerTabId::FilePreview(PathBuf::from("notes.md"));
-        deck.open_or_focus(DrawerTabId::Steps);
-        deck.open_or_focus(file.clone());
-        deck.open_or_focus(DrawerTabId::Trace);
-        assert_eq!(deck.tabs().len(), 4);
-        assert_eq!(deck.active(), &DrawerTabId::Trace);
-
-        deck.open_or_focus(file.clone());
-        assert_eq!(deck.tabs().len(), 4);
-        assert_eq!(deck.active(), &file);
-
-        deck.open_or_focus(DrawerTabId::Deliverables);
-        assert_eq!(deck.tabs().len(), 4);
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-    }
-
-    #[test]
-    fn on_session_changed_prunes_dynamic_tabs_and_resets_to_deliverables() {
-        let mut deck = DrawerTabDeck::new();
-        deck.open_or_focus(DrawerTabId::Steps);
-        deck.open_or_focus(DrawerTabId::Trace);
-        deck.open_or_focus(DrawerTabId::FilePreview(PathBuf::from("a.csv")));
-        deck.open_or_focus(DrawerTabId::WorkInspector("w-42".into()));
-        assert_eq!(deck.tabs().len(), 5);
-
-        deck.on_session_changed();
-        assert_eq!(deck.tabs(), &[DrawerTabId::Deliverables]);
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-    }
-
-    #[test]
-    fn narrow_280px_compacts_pinned_tab_only_when_dynamic_tabs_open() {
-        let mut deck = DrawerTabDeck::new();
-        assert!(!deck.should_compact_pinned(280.0));
-
-        deck.open_or_focus(DrawerTabId::Steps);
-        assert!(deck.should_compact_pinned(280.0));
-        assert!(deck.should_compact_pinned(320.0));
-        assert!(!deck.should_compact_pinned(360.0));
-        assert!(!deck.should_compact_pinned(0.0));
-        assert!(!deck.should_compact_pinned(f32::NAN));
-    }
-
-    #[test]
-    fn set_active_rejects_unopened_tab_and_switches_open_tabs() {
-        let mut deck = DrawerTabDeck::new();
-        assert!(!deck.set_active(&DrawerTabId::Trace));
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-
-        deck.open_or_focus(DrawerTabId::Trace);
-        assert!(deck.set_active(&DrawerTabId::Deliverables));
-        assert_eq!(deck.active(), &DrawerTabId::Deliverables);
-        assert!(deck.set_active(&DrawerTabId::Trace));
-        assert_eq!(deck.active(), &DrawerTabId::Trace);
+        .child(steps_row)
+        .when(active_session.is_some(), |menu| menu.child(trace_row))
     }
 }

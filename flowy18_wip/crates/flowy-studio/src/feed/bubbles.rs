@@ -8,7 +8,7 @@ use super::{ChatFeed, OpenAttention, OpenTask, QuoteMessage};
 use crate::markdown;
 
 impl ChatFeed {
-    fn copy_row(
+    pub(super) fn copy_row(
         &mut self,
         row_id: u64,
         text: String,
@@ -297,13 +297,52 @@ impl ChatFeed {
             feed.set_turn_expanded(fold.key, show, cx);
         }));
 
+        let turn_ix = self.turn_index_for_row(index);
+        let inspect_label = self.t("chat.inspect_in_drawer");
+        let inspect_btn = theme::interactive(
+            ("turn-fold-inspect", row_id),
+            inspect_label.clone(),
+            &self.theme,
+        )
+        .debug_selector(|| "chat-turn-fold-inspect".to_owned())
+        .flex_none()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(self.theme.radius_control())
+        .cursor_pointer()
+        .hover(|style| style.bg(self.theme.soft()).text_color(self.theme.ink()))
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .text_xs()
+        .text_color(self.theme.muted())
+        .child(inspect_label)
+        .child(theme::icons::chevron_right().size(px(11.)))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(crate::ports::InspectRequest::Diagnostics {
+                session_id: None,
+                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                filter: None,
+                focus: Some(crate::ports::InspectFocus::Turn(turn_ix)),
+            });
+        }));
+
         div()
             .w_full()
             .flex()
             .flex_col()
             .items_start()
             .gap(self.theme.space(6.))
-            .child(capsule)
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(capsule)
+                    .child(inspect_btn),
+            )
             .when(fold.expanded, |col| {
                 let body = div()
                     .w_full()

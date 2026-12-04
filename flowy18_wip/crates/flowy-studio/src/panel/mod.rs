@@ -163,6 +163,8 @@ pub enum ActivePopover {
     BoardScope,
     /// Drawer `+` menu for opening dynamic views (`Steps` / `Trace`).
     DrawerAddTab,
+    /// Diagnostics tab top-bar copy popover (`复制当前筛选 JSONL` / `复制诊断摘要`).
+    DrawerDiagCopy,
 }
 
 impl ActivePopover {
@@ -182,6 +184,7 @@ impl ActivePopover {
             Self::Automations => Some("conversation-automations-popover"),
             Self::BoardScope => Some("board-scope-menu"),
             Self::DrawerAddTab => Some("drawer-add-tab-menu"),
+            Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
         }
     }
 }
@@ -245,6 +248,7 @@ pub struct StudioPanel {
     _reveal_sub: gpui::Subscription,
     _deliverables_sub: gpui::Subscription,
     _artifact_sub: gpui::Subscription,
+    _inspect_sub: gpui::Subscription,
     _working_sub: gpui::Subscription,
     submission: Option<u128>,
     pub(crate) submission_pending: bool,
@@ -280,14 +284,58 @@ pub struct StudioPanel {
     pub(crate) workspace_height_px: f32,
     pub(crate) board_state: crate::board::BoardState,
     pub(crate) trace_filter: crate::board::TraceFilter,
-    /// Dirty-cached redacted traces for the currently open Trace tab so
+    /// Dirty-cached redacted traces for the currently open Trace modal so
     /// `Render::render` never touches kernel journal files on disk.
     pub(crate) cached_trace:
         Option<(String, Vec<crate::ports::RedactedTraceEntry>)>,
+    /// Dirty-cached structured Diagnostics spans (`None` whenever neither
+    /// `DrawerTabId::Diagnostics` nor `BoardModal::AgentTrace` is open).
+    pub(crate) cached_diagnostics:
+        Option<(String, Vec<crate::ports::InvocationSpan>)>,
+    /// Dirty-cached per-agent context reports for the active conversation
+    /// (refreshed only on snapshot/session updates, zero render allocations).
+    pub(crate) cached_active_context_reports: Option<(
+        String,
+        Vec<crate::board::context_report::AgentContextReport>,
+    )>,
+    pub(crate) diagnostics_sub_view: crate::ports::DiagnosticsSubView,
+    pub(crate) diagnostics_session_id: Option<String>,
+    pub(crate) diagnostics_context_agent: String,
+    pub(crate) diagnostics_expanded_turns: std::collections::HashSet<usize>,
+    pub(crate) diagnostics_closing_turn: Option<usize>,
+    diagnostics_closing_turn_task: Option<Task<()>>,
+    pub(crate) diagnostics_expanded_spans: std::collections::HashSet<String>,
+    pub(crate) diagnostics_closing_span: Option<String>,
+    diagnostics_closing_span_task: Option<Task<()>>,
+    pub(crate) diagnostics_expanded_ctx_cats: std::collections::HashSet<String>,
+    pub(crate) diagnostics_focused_span_id: Option<String>,
+    pub(crate) diagnostics_copied_key: Option<(String, u64)>,
+    diagnostics_copy_epoch: u64,
+    diagnostics_copy_task: Option<Task<()>>,
+    /// Structural fingerprint of the last `sync_drawer_files` diagnostics
+    /// refresh so streaming text deltas stay 0-mutex / 120fps.
+    pub(crate) diagnostics_sync_stamp: Option<DiagnosticsSyncStamp>,
     pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
     pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
     pub(crate) drawer_expanded: bool,
+    /// Monotonic transition epoch incremented ONLY on genuine drawer tab changes
+    /// so background syncs never replay tab slide animations.
+    pub(crate) drawer_tab_epoch: u64,
+    /// Horizontal slide direction (`+1.0` rightward / new tab, `-1.0` leftward / close).
+    pub(crate) drawer_tab_dir: f32,
+    /// Monotonic spring key bumped when manual resize ends so width does not
+    /// spring back to a pre-drag value after releasing the handle.
+    pub(crate) drawer_width_spring_epoch: u64,
+    /// Whether the Hub Deliverables overflow section (`> 4` items) is expanded.
+    pub(crate) drawer_files_expanded: bool,
+    /// Whether the Hub Collaborative Works overflow section (`> 3` items) is expanded.
+    pub(crate) drawer_works_expanded: bool,
+    /// Live search filter input for the pinned Hub tab.
+    pub(crate) drawer_search: Entity<gpui_kit::base::input::InputState>,
+    _drawer_search_sub: gpui::Subscription,
+    /// Deferred clear flag applied on the next render pass when reset outside a `Window`.
+    drawer_search_pending_clear: bool,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
     pub(crate) home_sparkle_epoch: u64,
     pub(crate) home_greeting_epoch: u64,
@@ -341,16 +389,24 @@ pub struct StudioPanel {
     pub(crate) deliverables_view_scope: crate::drawer::DeliverablesViewScope,
     pub(crate) drawer_width: f32,
     pub(crate) drawer_resize: Option<flowy_ui::PanelResizeDrag>,
-    /// Background-probed local file sizes keyed by canonical path.
-    pub(crate) deliverable_sizes:
-        std::collections::HashMap<String, Option<u64>>,
+    /// Background-probed local file health (`Available` / `MissingOrMoved`) keyed by canonical path.
+    pub(crate) deliverable_statuses:
+        std::collections::HashMap<String, crate::drawer::FileIndexStatus>,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
     /// Per-session overrides flipping default expand state for step turn groups.
     pub(crate) step_turn_toggled:
         std::collections::HashMap<String, std::collections::HashSet<usize>>,
+    /// Most recently collapsed `(session_id, turn_ix)` kept mounted solely while
+    /// its collapse animation runs so collapsed historical turns stay O(1).
+    pub(crate) closing_step_turn: Option<(String, usize)>,
+    closing_step_turn_task: Option<Task<()>>,
     /// Expanded individual step detail cards inside the Steps tab.
     pub(crate) expanded_step_items: std::collections::HashSet<String>,
+    /// Most recently collapsed step `item_id` kept mounted solely while its
+    /// collapse animation runs so collapsed steps skip detail construction.
+    pub(crate) closing_step_item: Option<String>,
+    closing_step_item_task: Option<Task<()>>,
     pub(crate) drawer_step_copied: Option<(String, u64)>,
     drawer_step_copy_epoch: u64,
     drawer_step_copy_task: Option<Task<()>>,
@@ -379,6 +435,15 @@ pub struct StudioPanel {
     _prompt_sub: gpui::Subscription,
     pump: Option<Task<()>>,
 }
+
+pub type DiagnosticsSyncStamp = (
+    String,
+    usize,
+    usize,
+    usize,
+    usize,
+    std::mem::Discriminant<flowy_agent::TurnStatus>,
+);
 
 impl std::fmt::Debug for StudioPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -451,6 +516,17 @@ impl StudioPanel {
             state.set_accessibility(prompt_a11y);
             state
         });
+        let drawer_search =
+            cx.new(|cx| gpui_kit::base::input::InputState::new(window, cx));
+        let drawer_search_sub = cx.subscribe(
+            &drawer_search,
+            |panel, _, event: &gpui_kit::base::input::InputEvent, cx| {
+                if matches!(event, gpui_kit::base::input::InputEvent::Change) {
+                    panel.drawer_search_pending_clear = false;
+                    cx.notify();
+                }
+            },
+        );
         let prompt_sub = cx.subscribe(
             &prompt,
             |panel, _, event: &gpui_kit::base::input::InputEvent, cx| {
@@ -540,6 +616,28 @@ impl StudioPanel {
                 WorkingIndicatorEvent::RetryDelivery => {
                     panel.retry_delivery(cx);
                 }
+                WorkingIndicatorEvent::CopyError => {
+                    panel.copy_active_turn_error(cx);
+                }
+                WorkingIndicatorEvent::InspectError => {
+                    panel.handle_inspect(
+                        crate::ports::InspectRequest::Diagnostics {
+                            session_id: None,
+                            sub_view: crate::ports::DiagnosticsSubView::Calls,
+                            filter: Some(
+                                crate::ports::TraceFilter::WarnAndError,
+                            ),
+                            focus: Some(crate::ports::InspectFocus::TurnError),
+                        },
+                        cx,
+                    );
+                }
+            },
+        );
+        let inspect_sub = cx.subscribe(
+            &feed,
+            |panel, _, req: &crate::ports::InspectRequest, cx| {
+                panel.handle_inspect(req.clone(), cx);
             },
         );
         let feed_sub = cx.subscribe(&feed, |panel, _, event: &OpenTask, cx| {
@@ -725,6 +823,7 @@ impl StudioPanel {
             _reveal_sub: reveal_sub,
             _deliverables_sub: deliverables_sub,
             _artifact_sub: artifact_sub,
+            _inspect_sub: inspect_sub,
             _working_sub: working_sub,
             submission: None,
             submission_pending: false,
@@ -763,10 +862,36 @@ impl StudioPanel {
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,
+            cached_diagnostics: None,
+            cached_active_context_reports: None,
+            diagnostics_sub_view: crate::ports::DiagnosticsSubView::Calls,
+            diagnostics_session_id: None,
+            diagnostics_context_agent: crate::board::state::ROUTER_AGENT_ID
+                .to_owned(),
+            diagnostics_expanded_turns: std::collections::HashSet::new(),
+            diagnostics_closing_turn: None,
+            diagnostics_closing_turn_task: None,
+            diagnostics_expanded_spans: std::collections::HashSet::new(),
+            diagnostics_closing_span: None,
+            diagnostics_closing_span_task: None,
+            diagnostics_expanded_ctx_cats: std::collections::HashSet::new(),
+            diagnostics_focused_span_id: None,
+            diagnostics_copied_key: None,
+            diagnostics_copy_epoch: 0,
+            diagnostics_copy_task: None,
+            diagnostics_sync_stamp: None,
             drawer_deck: crate::drawer::DrawerTabDeck::new(),
             drawer_tab_scroll: gpui::ScrollHandle::new(),
             drawer_open: false,
             drawer_expanded: false,
+            drawer_tab_epoch: 0,
+            drawer_tab_dir: 1.0,
+            drawer_width_spring_epoch: 0,
+            drawer_files_expanded: false,
+            drawer_works_expanded: false,
+            drawer_search,
+            _drawer_search_sub: drawer_search_sub,
+            drawer_search_pending_clear: false,
             installed_skills: Vec::new(),
             home_sparkle_epoch: 0,
             home_greeting_epoch: 0,
@@ -804,11 +929,15 @@ impl StudioPanel {
                 crate::drawer::DeliverablesViewScope::Latest,
             drawer_width,
             drawer_resize: None,
-            deliverable_sizes: std::collections::HashMap::new(),
+            deliverable_statuses: std::collections::HashMap::new(),
             drawer_meta_generation: 0,
             drawer_meta_task: None,
             step_turn_toggled: std::collections::HashMap::new(),
+            closing_step_turn: None,
+            closing_step_turn_task: None,
             expanded_step_items: std::collections::HashSet::new(),
+            closing_step_item: None,
+            closing_step_item_task: None,
             drawer_step_copied: None,
             drawer_step_copy_epoch: 0,
             drawer_step_copy_task: None,
@@ -1176,6 +1305,7 @@ impl StudioPanel {
             let was_busy = self.status.is_busy();
             self.status = status;
             self.refresh_working(cx);
+            self.refresh_diagnostics_cache();
             cx.notify();
             if was_busy && !self.status.is_busy() {
                 if self.agent.autonomous_drain() {
@@ -1248,9 +1378,18 @@ impl StudioPanel {
             && self.retrying_delivery.is_none()
             && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);
         let retry_label = self.t("chat.retry_delivery");
+        let copy_error_label = self.t("chat.copy_error");
+        let copied_label = self.t("chat.copied");
+        let inspect_error_label = self.t("chat.inspect_error_detail");
         self.working.update(cx, |working, cx| {
             working.set_label(label, visible, error, cx);
             working.set_retry(retry, retry_label, cx);
+            working.set_error_actions(
+                copy_error_label,
+                copied_label,
+                inspect_error_label,
+                cx,
+            );
         });
     }
 
@@ -1535,6 +1674,7 @@ impl Render for StudioPanel {
             composer.sync_state(composer_state, cx);
         });
         self.apply_prompt_pending(window, cx);
+        self.apply_drawer_search_pending(window, cx);
         self.apply_pending_picked_files(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
         self.workspace(window, cx)

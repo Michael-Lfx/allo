@@ -4729,4 +4729,193 @@ mod session_workspace_tests {
         drop(handle);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn session_invocation_records_pairs_raw_args_ok_error_and_running_calls() {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-session-invocations-{}", next_stamp()));
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            LlmConfig {
+                api_key: None,
+                ..LlmConfig::default()
+            },
+        );
+        handle.set_origin_for_new_sessions(SessionOrigin::Home);
+        let sid = handle.create_session().expect("create session");
+
+        {
+            let engine = lock(&handle.inner.engine).clone().expect("engine");
+            engine
+                .append_message(
+                    &sid,
+                    Message {
+                        id: "u-1".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::text("Turn 1 read")],
+                        source: MessageSource::User,
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                    },
+                )
+                .expect("append u1");
+            engine
+                .append_message(
+                    &sid,
+                    Message {
+                        id: "a-1".into(),
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::ToolCall {
+                            id: "call-ok".into(),
+                            name: "read_file".into(),
+                            arguments: r#"{"path":"pricing.md","limit":50}"#
+                                .into(),
+                        }],
+                        source: MessageSource::Model {
+                            provider: "test".into(),
+                            model: "test".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                    },
+                )
+                .expect("append a1");
+            engine
+                .append_message(
+                    &sid,
+                    Message {
+                        id: "tr-1".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::ToolResult {
+                            tool_call_id: "call-ok".into(),
+                            content: vec![ContentBlock::text(
+                                "# Pricing\nRow 1",
+                            )],
+                            is_error: Some(false),
+                            artifact: None,
+                        }],
+                        source: MessageSource::Tool {
+                            tool: "read_file".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                    },
+                )
+                .expect("append tr1");
+            engine
+                .append_message(
+                    &sid,
+                    Message {
+                        id: "u-2".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::text("Turn 2 fetch")],
+                        source: MessageSource::User,
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                    },
+                )
+                .expect("append u2");
+            engine
+                .append_message(
+                    &sid,
+                    Message {
+                        id: "a-2".into(),
+                        role: Role::Assistant,
+                        content: vec![
+                            ContentBlock::ToolCall {
+                                id: "call-err".into(),
+                                name: "shell_exec".into(),
+                                arguments:
+                                    r#"{"cmd":"curl https://api.example.com"}"#
+                                        .into(),
+                            },
+                            ContentBlock::ToolCall {
+                                id: "call-running".into(),
+                                name: "web_fetch".into(),
+                                arguments:
+                                    r#"{"url":"https://docs.example.com"}"#
+                                        .into(),
+                            },
+                        ],
+                        source: MessageSource::Model {
+                            provider: "test".into(),
+                            model: "test".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                    },
+                )
+                .expect("append a2");
+            engine
+                .append_message(
+                    &sid,
+                    Message {
+                        id: "tr-2".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::ToolResult {
+                            tool_call_id: "call-err".into(),
+                            content: vec![ContentBlock::text(
+                                "timeout after 30s (exit 124)",
+                            )],
+                            is_error: Some(true),
+                            artifact: None,
+                        }],
+                        source: MessageSource::Tool {
+                            tool: "shell_exec".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                    },
+                )
+                .expect("append tr2");
+        }
+
+        let records = handle.session_invocation_records(&sid);
+        assert_eq!(records.len(), 3);
+
+        assert_eq!(records[0].turn_index, 0);
+        assert_eq!(records[0].tool_call_id, "call-ok");
+        assert_eq!(records[0].tool_name, "read_file");
+        assert_eq!(
+            records[0].arguments_json,
+            r#"{"path":"pricing.md","limit":50}"#
+        );
+        assert_eq!(records[0].output.as_deref(), Some("# Pricing\nRow 1"));
+        assert!(!records[0].is_error);
+
+        assert_eq!(records[1].turn_index, 1);
+        assert_eq!(records[1].tool_call_id, "call-err");
+        assert_eq!(records[1].tool_name, "shell_exec");
+        assert_eq!(
+            records[1].arguments_json,
+            r#"{"cmd":"curl https://api.example.com"}"#
+        );
+        assert_eq!(
+            records[1].output.as_deref(),
+            Some("timeout after 30s (exit 124)")
+        );
+        assert!(records[1].is_error);
+
+        assert_eq!(records[2].turn_index, 1);
+        assert_eq!(records[2].tool_call_id, "call-running");
+        assert_eq!(records[2].tool_name, "web_fetch");
+        assert!(records[2].output.is_none());
+        assert!(!records[2].is_error);
+
+        assert!(
+            handle
+                .session_invocation_records("nonexistent-session-id")
+                .is_empty(),
+            "missing session must return empty invocation list"
+        );
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

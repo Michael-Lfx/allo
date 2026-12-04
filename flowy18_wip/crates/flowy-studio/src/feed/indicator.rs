@@ -1,11 +1,14 @@
-//! Bottom elapsed-time working indicator and delivery retry prompt.
+//! Bottom elapsed-time working indicator, delivery retry prompt, and
+//! error copy / diagnostics inspect actions.
 
 use flowy_ui::{self as theme, ResolvedTheme, UiContext};
 use gpui::{Context, Render, Subscription, Window, div, prelude::*, px};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkingIndicatorEvent {
     RetryDelivery,
+    CopyError,
+    InspectError,
 }
 
 impl gpui::EventEmitter<WorkingIndicatorEvent> for WorkingIndicator {}
@@ -16,6 +19,11 @@ pub struct WorkingIndicator {
     pub(super) error: bool,
     pub(super) retry: bool,
     pub(super) retry_label: String,
+    pub(super) copy_error_label: String,
+    pub(super) copied_label: String,
+    pub(super) inspect_error_label: String,
+    error_copied: bool,
+    copy_epoch: u64,
     theme: ResolvedTheme,
     _theme_sub: Subscription,
 }
@@ -33,6 +41,11 @@ impl WorkingIndicator {
             error: false,
             retry: false,
             retry_label: String::new(),
+            copy_error_label: String::new(),
+            copied_label: String::new(),
+            inspect_error_label: String::new(),
+            error_copied: false,
+            copy_epoch: 0,
             theme,
             _theme_sub: theme_sub,
         }
@@ -65,6 +78,9 @@ impl WorkingIndicator {
             self.label = label;
             self.visible = visible;
             self.error = error;
+            if !error {
+                self.error_copied = false;
+            }
             cx.notify();
         }
     }
@@ -80,6 +96,43 @@ impl WorkingIndicator {
             self.retry_label = retry_label;
             cx.notify();
         }
+    }
+
+    pub(crate) fn set_error_actions(
+        &mut self,
+        copy_error_label: String,
+        copied_label: String,
+        inspect_error_label: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.copy_error_label != copy_error_label
+            || self.copied_label != copied_label
+            || self.inspect_error_label != inspect_error_label
+        {
+            self.copy_error_label = copy_error_label;
+            self.copied_label = copied_label;
+            self.inspect_error_label = inspect_error_label;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn mark_error_copied(&mut self, cx: &mut Context<'_, Self>) {
+        self.copy_epoch = self.copy_epoch.wrapping_add(1);
+        let epoch = self.copy_epoch;
+        self.error_copied = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(crate::motion::COPY_FEEDBACK)
+                .await;
+            let _ = weak.update(cx, |indicator, cx| {
+                if indicator.copy_epoch == epoch {
+                    indicator.error_copied = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     #[cfg(test)]
@@ -101,6 +154,16 @@ impl Render for WorkingIndicator {
     ) -> impl IntoElement {
         let retry = self.retry;
         let retry_label = self.retry_label.clone();
+        let show_error_actions = self.error
+            && !self.copy_error_label.is_empty()
+            && !self.inspect_error_label.is_empty();
+        let copied = self.error_copied;
+        let copy_label = if copied && !self.copied_label.is_empty() {
+            self.copied_label.clone()
+        } else {
+            self.copy_error_label.clone()
+        };
+        let inspect_label = self.inspect_error_label.clone();
         div().id("chat-working").role(gpui::Role::Status).when(
             self.visible,
             |element| {
@@ -118,6 +181,7 @@ impl Render for WorkingIndicator {
                     .when(self.error, |row| {
                         row.child(
                             theme::icons::circle_alert()
+                                .flex_none()
                                 .size(px(14.))
                                 .text_color(self.theme.danger()),
                         )
@@ -129,8 +193,63 @@ impl Render for WorkingIndicator {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(self.label.clone()),
+                            .child(crate::selectable::label(
+                                self.label.clone(),
+                            )),
                     )
+                    .when(show_error_actions, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(|| {
+                                    "chat-working-copy-error".to_owned()
+                                })
+                                .child(
+                                    theme::Button::new(
+                                        "chat-working-copy-error",
+                                        copy_label,
+                                    )
+                                    .size(theme::ControlSize::Small)
+                                    .variant(theme::ControlVariant::Secondary)
+                                    .icon(if copied {
+                                        theme::icons::check().size(px(12.))
+                                    } else {
+                                        theme::icons::copy().size(px(12.))
+                                    })
+                                    .render(
+                                        &self.theme,
+                                        cx.listener(|_, _, _, cx| {
+                                            cx.emit(
+                                                WorkingIndicatorEvent::CopyError,
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .debug_selector(|| {
+                                    "chat-working-inspect-error".to_owned()
+                                })
+                                .child(
+                                    theme::Button::new(
+                                        "chat-working-inspect-error",
+                                        inspect_label,
+                                    )
+                                    .size(theme::ControlSize::Small)
+                                    .variant(theme::ControlVariant::Ghost)
+                                    .render(
+                                        &self.theme,
+                                        cx.listener(|_, _, _, cx| {
+                                            cx.emit(
+                                                WorkingIndicatorEvent::InspectError,
+                                            );
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
                     .when(retry, |row| {
                         row.child(
                             theme::Button::new(

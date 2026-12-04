@@ -65,9 +65,9 @@ pub use handle::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, CancelOutcome, CardAction, CardActionOutcome,
     CardSelection, ChildWorkSummary, DispatchWorkResult, RoutedPendingCard,
-    SessionSearchHit, SessionSummary, SettledSessionResult, StopTarget,
-    StopWorkResult, TaskTarget, WorkStatus, pending_card_summary_title,
-    sanitize_user_facing_text,
+    SessionInvocationRecord, SessionSearchHit, SessionSummary,
+    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget, WorkStatus,
+    pending_card_summary_title, sanitize_user_facing_text,
 };
 pub use index::validate_session_index;
 pub use local_path::{
