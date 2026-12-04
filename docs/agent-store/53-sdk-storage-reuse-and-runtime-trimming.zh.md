@@ -916,9 +916,18 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
   （`/api/app-server/imports/:snapshot/assets/*` 与 `/api/app-server/store/:market/entries/:entry/assets/*`），
   `store/list` 的 `avatar_url` 现在真的能取到字节。第六套 smoke `manage-smoke`（18 条断言）覆盖这些。
 
-  剩余 11 个是运行面（`agent/run`、`team/run`、`conversation/*`、`run/*`、`workspace/*`，Rust store-core 同样
-  返回 `unsupported_operation`），6 个凭据/OAuth（`connector/credential/*`、`connector/auth/*`），4 个市场策略与
-  升级（`market/settings|settings-set|auto-update`、`store/update-entry`），以及多段上传。定位上这不是 S6
+  再补齐凭据与策略面后，方法覆盖到 **55 / 56**，`capabilities.oauth` 随之翻成 `true`：
+
+  - **凭据**：`connector/credential/{get,set,clear}` 走 AES-256-GCM 加密存储，密钥文件（0600）与状态文件分离；
+    读面只返回键名、`missing` 与 `status`，值永不出宿主。存好的凭据注入每个 MCP 子进程 env，
+    `connector/test` / `connector/call` 直接生效（第七套 smoke 用"子进程报告 env 是否就位"实测）。
+  - **OAuth**：`connector/auth/{start,status,logout}` 走授权码 + PKCE（S256），回调是本机 loopback 单次监听，
+    换到的令牌落进同一个凭据库；实测用一个本地授权/令牌服务器跑通 `start → 回调 → authorized → logout`。
+  - **策略与升级**：`market/settings` / `settings-set`（`0` 读回 `null`）/ `auto-update`，以及 `store/update-entry`
+    （同版本返回 `reused`，升级时给 `previous_version` / `previous_snapshot_id` / `released_count`，且**先装新的再释放旧的**）。
+
+  剩余 11 个全是运行面（`agent/run`、`team/run`、`conversation/*`、`run/*`、`workspace/*`，Rust store-core 同样
+  返回 `unsupported_operation`），外加多段上传与审批/artifacts/`run_notifications`。定位上这不是 S6
   的一刀，而是**替代路线**：
   若迁移完成，SDK 不再携带原生二进制，Rust 宿主只保留给桌面端与尚未迁移的方法。DB 不需对齐
   （SDK 用临时 dataDir、关闭即删），但**目录布局必须对齐**，因为调用方自己的 agent 直接读快照文件。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
