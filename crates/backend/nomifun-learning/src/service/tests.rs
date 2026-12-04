@@ -23763,6 +23763,7 @@ async fn graph_reference_sources_switch_off_is_noop_and_on_without_provider_jour
         course_id: course_id.as_str(),
         course_title: "并发控制",
         course_goal: "理解事务隔离",
+        learner_basis: "",
         lesson_title: "首更新者获胜",
         teaches_tiers: &[],
         aliases: &[],

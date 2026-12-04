@@ -1254,15 +1254,23 @@ impl LearningService {
         // ac16 参考来源检索步（ADR-0021，动笔前预检索）：开关 off = 零行为
         // （逐字节基线）；on = 检索 + 留痕，任何失败降级为空片段集。片段挂
         // `excerpts`（`ExcerptRole::Reference`——图节点仍不读库，读的是联网
-        // 来源；引擎与修复面经 lesson_user_text 同一块渲染）。
+        // 来源；引擎与修复面经 lesson_user_text 同一块渲染）。课程行基础
+        // 声明在检索前读出（round 2：它是查询词「课程语境词」的来源之一，
+        // 也是 graph 段「学习者基础声明」行的唯一事实源——读一次两处用）。
+        let learner_basis = learner_basis_column(
+            course
+                .try_get::<Option<String>, _>("learner_basis")
+                .map_err(internal)?,
+        );
         let reference_sources = self
             .graph_lesson_reference_sources(&crate::service::lesson_sources::LessonSourceInput {
                 lesson_id: lesson_id.as_str(),
                 course_id: course_id.as_str(),
-                // 课程标题不进查询词（机械派生只用标题 + 概念英文词），只进
-                // 留痕——复审按课程语境读数。
+                // 课程标题/目标进留痕 + round 2 语境词收割；基础声明同样进
+                // 语境词收割（如课程自述里的 `MySQL` / `Rust`）。
                 course_title: &course_title,
                 course_goal: &goal,
+                learner_basis: &learner_basis,
                 lesson_title: &lesson_title,
                 teaches_tiers: &topology.teaches_tiers,
                 aliases: topology
@@ -1309,12 +1317,9 @@ impl LearningService {
                 intent,
                 scope,
                 // 课程行基础声明（ac6-1，ADR-0020 单源）：只读课程行列，
-                // 无回执兜底（[`learner_basis_column`]）。
-                learner_basis: learner_basis_column(
-                    course
-                        .try_get::<Option<String>, _>("learner_basis")
-                        .map_err(internal)?,
-                ),
+                // 无回执兜底（[`learner_basis_column`]；检索步已在上面读出
+                // 同一列——round 2 语境词的第三来源）。
+                learner_basis,
                 // 节点行难度（ac7 Q34）：适用域门槛的输入面（行列 ONLY，
                 // 见上）。
                 node_difficulty,
