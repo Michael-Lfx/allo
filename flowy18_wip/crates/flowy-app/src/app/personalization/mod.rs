@@ -9,7 +9,10 @@ use gpui::{
 };
 use gpui_kit::base::input::TextareaState;
 
-mod personalization;
+mod canvas;
+mod memory;
+mod profile;
+mod tabs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {

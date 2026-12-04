@@ -10,20 +10,26 @@
 use flowy_ui as theme;
 use gpui::{Context, FontWeight, div, prelude::*, px};
 
-use super::FlowyApp;
 use super::dock::dock_avatar;
+use crate::app::{FlowyApp, settings};
 
 const ACCOUNT_MENU_WIDTH: f32 = 274.0;
 
 impl FlowyApp {
-    pub(super) fn toggle_user_menu(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn toggle_user_menu(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.prepare_dock_popover_toggle(cx);
         self.notification_popover = false;
         self.user_menu = !self.user_menu;
         cx.notify();
     }
 
-    pub(super) fn close_user_menu(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn close_user_menu(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.user_menu {
             return;
         }
@@ -31,7 +37,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn user_menu_content(
+    pub(in crate::app) fn user_menu_content(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -74,7 +80,7 @@ impl FlowyApp {
             false,
             cx,
             |app, cx| {
-                app.open_settings_page(super::settings::Page::Account, cx);
+                app.open_settings_page(settings::Page::Account, cx);
             },
         ))
         .child(self.account_menu_row(
@@ -84,7 +90,7 @@ impl FlowyApp {
             false,
             cx,
             |app, cx| {
-                app.open_settings_page(super::settings::Page::General, cx);
+                app.open_settings_page(settings::Page::General, cx);
             },
         ))
         .child(account_menu_divider(&self.theme))

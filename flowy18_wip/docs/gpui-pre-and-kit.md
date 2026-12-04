@@ -293,6 +293,24 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    - `gpui-pre` 在 Linux 上经 `font-kit` + `swash` 光栅化时未向 `swash` 传入可变字体 `wght` 轴坐标，若回退命中可变字体（Variable Font）会导致字重层级扁平。
    - Linux 下优先探测并选择拥有独立静态字重文件的系统字体族（如 `Noto Sans` / `DejaVu Sans` 与对应静态 CJK 族），不内置可变字体作为回退方案。
 
+## 窗口装饰、退出生命周期与后台线程边界（2026-12-04 实测增补）
+
+1. **Windows `CreateProcessW` 重入导致 `AppCell` 双重借用**：
+   - 在 Windows 上，从 `cx.on_app_quit`、`weak.update(...)` 或任何持有 `App` 可变借用的回调内直接调用 `Command::spawn()`（`CreateProcessW`）可能触发 Win32 消息循环重入，导致 `gpui-pre` 内部 `AppCell` 二次借用 panic（实证见 `gpui-pre-windows 0.3.14` 平台消息泵）。
+   - 外部进程启动（如 OTA 两段式交接 `PreparedInstall::spawn_after_exit`）必须放在 `cx.background_executor().spawn(...)` 中，并严格在 `weak.update` 作用域之外执行；交接成功后回到主线程调用 `cx.quit()`。
+2. **macOS `[NSApplication terminate:]` 不返回 `main()`**：
+   - `gpui-pre` 在 macOS 上调用 `cx.quit()` 最终经 `[NSApplication terminate:]` 触发 C `exit(0)`，不会从 `application.run(...)` 返回，因此 `main()` 栈局部变量（如日志 guard、单实例锁句柄）不会运行 Rust `Drop`。
+   - 需跨端保证的收尾清理必须同步写在 `cx.on_app_quit` 回调内；Windows / Linux 下 `application.run(...)` 正常返回，将 `_log_guards` 声明在 `_instance` 之后即可确保日志与遥测先 flush、再释放 `instance.lock`（macOS 由 OS 进程描述符回收在 PID 消失前自动释放文件锁）。
+3. **Windows / Linux CSD 标题栏与 `zoom_window()` 差异**：
+   - Windows 上 `window.zoom_window()` 为单向最大化；自绘标题栏必须为最大化按钮标注 `WindowControlArea::Max`（`HTMAXBUTTON`）并由 `DefWindowProcW` 原生处理双击 `HTCAPTION` 与最大化/还原切换，以同时保留 Windows 11 Snap Layouts 浮层与双向切换。
+   - Linux CSD 下若在 `on_mouse_down` 立即调用 `window.start_window_move()` 会吞掉第二次点击导致双击标题栏无法最大化；需在 `on_mouse_down` 仅标记待拖拽并在 `on_mouse_move` 中延迟触发 `start_window_move()`，双击（`click_count == 2`）再执行 `window.zoom_window()`。
+4. **`TestPlatform::quit` 空实现与 `App::restart()` 吞错**：
+   - `gpui-pre 0.3.14` 的 `TestPlatform::quit(&self)` 为空实现（no-op），且 `App::restart(&mut self)` 吞掉子进程启动错误返回 `()`。
+   - 涉及退出/重启交接的控制器应显式分离「准备 → 后台拉起交接进程 → `cx.quit()`」并在 `#[cfg(test)]` 维护退出请求计数，确保 `#[gpui::test]` 可确定性断言退出触发与失败回滚。
+5. **后台 OS 线程统一加固与 `WeakEntity` 防泄漏**：
+   - 阻塞式 I/O / HTTP 后台 OS 线程严禁裸调 `std::thread::spawn` + 无退出条件的 40ms 轮询循环：一旦工作线程 panic、OS 拒绝创建线程或宿主 `Entity` 提前释放，会导致 UI `Loading` 状态永久卡死或定时器空转泄漏。
+   - `flowy-app` 的常规阻塞工作线程统一经 `crates/flowy-app/src/app/runtime/background_worker.rs`（`spawn_one_shot` / `spawn_stream`）派发命名线程（`<= 15` 字节兼容 Linux `PR_SET_NAME`），统一覆盖 `catch_unwind`、静默早退兜底、线程创建失败同步兜底、poison-safe 队列恢复与 `weak.upgrade().is_none()` 即时退出（仅 `crates/flowy-app/src/app/runtime/ota.rs` 因两段式交接与 `SlotRollbackGuard` 保留独立的 `flowy-ota` 命名线程并遵守同等不变量）；`cx.on_action` / 窗口租借期内涉及 `ensure_main_window` 的回调须经 `cx.defer` / 前台 `cx.spawn` 延后，避免租借窗口未归还前误判无主窗。
+
 ## 相关文档
 
 - `DESIGN.md` —— 界面规则与布局陷阱

@@ -1,12 +1,12 @@
-use super::state::{LegalDoc, LoginPhase, LoginStep};
-use super::{FlowyApp, Screen, SignIn};
+use crate::app::state::{ActiveDialog, LegalDoc, LoginPhase, LoginStep};
+use crate::app::{FlowyApp, Screen, SignIn, product_mark};
 use flowy_auth::{EMAIL_OTP_LENGTH, valid_email};
 use flowy_ui as theme;
 use flowy_ui::text_input;
 use gpui::{Context, FontWeight, Window, div, prelude::*, px};
 
 impl FlowyApp {
-    pub(super) fn login_canvas(
+    pub(in crate::app) fn login_canvas(
         &self,
         _window: &mut Window,
         cx: &Context<'_, Self>,
@@ -61,7 +61,7 @@ impl FlowyApp {
             .p_6()
             .on_action(cx.listener(|app, _: &SignIn, _window, cx| {
                 if app.screen == Screen::Login
-                    && app.active_dialog == super::state::ActiveDialog::None
+                    && app.active_dialog == ActiveDialog::None
                 {
                     app.submit_login(cx);
                 }
@@ -189,7 +189,7 @@ impl FlowyApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(super::product_mark(30.)),
+                            .child(product_mark(30.)),
                     )
                     .child(
                         div()
@@ -253,12 +253,12 @@ impl FlowyApp {
             )
     }
 
-    pub(super) fn legal_layer(
+    pub(in crate::app) fn legal_layer(
         &self,
         _window: &Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let super::state::ActiveDialog::Legal(doc) = self.active_dialog else {
+        let ActiveDialog::Legal(doc) = self.active_dialog else {
             return div().id("legal-layer-empty").into_any_element();
         };
         let title = self.t(doc.title_key());

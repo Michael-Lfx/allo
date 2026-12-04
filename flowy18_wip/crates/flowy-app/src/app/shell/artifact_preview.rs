@@ -1,4 +1,4 @@
-use super::{FlowyApp, state::ActiveDialog};
+use crate::app::{FlowyApp, Section, state::ActiveDialog};
 use flowy_studio::library::{
     ArtifactAvailability, Category, LibraryEvent, LibraryItem,
     MAX_LOCAL_PREVIEW_BYTES, PreviewEvent, PreviewPanel,
@@ -21,7 +21,7 @@ enum PreviewSource {
 }
 
 #[derive(Default)]
-pub(super) struct ArtifactPreviewState {
+pub(in crate::app) struct ArtifactPreviewState {
     view: Option<Entity<PreviewPanel>>,
     source: Option<PreviewSource>,
     request_id: u64,
@@ -32,11 +32,11 @@ pub(super) struct ArtifactPreviewState {
 }
 
 impl ArtifactPreviewState {
-    pub(super) const fn has_view(&self) -> bool {
+    pub(in crate::app) const fn has_view(&self) -> bool {
         self.view.is_some()
     }
 
-    pub(super) const fn return_focus(&self) -> Option<&FocusHandle> {
+    pub(in crate::app) const fn return_focus(&self) -> Option<&FocusHandle> {
         self.return_focus.as_ref()
     }
 
@@ -48,7 +48,7 @@ impl ArtifactPreviewState {
     }
 }
 
-pub(super) struct ArtifactFeedback {
+pub(in crate::app) struct ArtifactFeedback {
     artifact_id: String,
     request_id: Option<u64>,
 }
@@ -91,7 +91,7 @@ fn read_local_preview_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 impl FlowyApp {
-    pub(super) fn artifact_feedback(
+    pub(in crate::app) fn artifact_feedback(
         &self,
         artifact_id: &str,
     ) -> ArtifactFeedback {
@@ -103,7 +103,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn report_artifact_feedback(
+    pub(in crate::app) fn report_artifact_feedback(
         &mut self,
         feedback: &ArtifactFeedback,
         status: Option<&'static str>,
@@ -125,7 +125,7 @@ impl FlowyApp {
             self.note(status, cx);
         }
     }
-    pub(super) fn sync_artifact_preview(
+    pub(in crate::app) fn sync_artifact_preview(
         &self,
         items: &[LibraryItem],
         cx: &mut Context<'_, Self>,
@@ -140,7 +140,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn sync_artifact_preview_locale(
+    pub(in crate::app) fn sync_artifact_preview_locale(
         &self,
         cx: &mut Context<'_, Self>,
     ) {
@@ -187,7 +187,7 @@ impl FlowyApp {
         view.update(cx, |preview, cx| preview.request_bytes(request_id, cx));
     }
 
-    pub(super) fn open_artifact_preview(
+    pub(in crate::app) fn open_artifact_preview(
         &mut self,
         artifact_id: &str,
         cx: &mut Context<'_, Self>,
@@ -204,7 +204,7 @@ impl FlowyApp {
             self.note("library.preview.unavailable", cx);
             return;
         };
-        let return_focus = if self.section == super::Section::Library {
+        let return_focus = if self.section == Section::Library {
             self.library.read(cx).artifact_focus(artifact_id)
         } else {
             self.studio.read(cx).artifact_focus(artifact_id, cx)
@@ -217,7 +217,7 @@ impl FlowyApp {
         );
     }
 
-    pub(super) fn open_local_file_preview(
+    pub(in crate::app) fn open_local_file_preview(
         &mut self,
         raw_path: &str,
         cx: &mut Context<'_, Self>,
@@ -423,7 +423,7 @@ impl FlowyApp {
         .detach();
     }
 
-    pub(super) fn reconcile_artifact_preview(
+    pub(in crate::app) fn reconcile_artifact_preview(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -446,7 +446,7 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn artifact_preview_layer(
+    pub(in crate::app) fn artifact_preview_layer(
         &self,
         _cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -486,7 +486,7 @@ mod tests {
         std::fs::write(
             &pdf_path,
             include_bytes!(
-                "../../../flowy-studio/examples/fixtures/preview/sample.pdf"
+                "../../../../flowy-studio/examples/fixtures/preview/sample.pdf"
             ),
         )
         .unwrap();

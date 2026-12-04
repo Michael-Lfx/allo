@@ -1,4 +1,4 @@
-use super::{FlowyApp, Section};
+use crate::app::{FlowyApp, Section, product_mark};
 use flowy_ui as theme;
 use gpui::{
     Animation, AnimationExt, Context, SharedString, Window, div, prelude::*, px,
@@ -282,7 +282,7 @@ impl FlowyApp {
             .flex()
             .items_center()
             .justify_center()
-            .child(super::product_mark(34.));
+            .child(product_mark(34.));
         let badge = if is_working && scale > 0.0 {
             badge_core
                 .with_animation(
@@ -542,7 +542,7 @@ impl FlowyApp {
         }))
     }
 
-    pub(super) fn select_navigation(
+    pub(in crate::app) fn select_navigation(
         &mut self,
         id: &str,
         section: Section,
@@ -1001,7 +1001,10 @@ impl FlowyApp {
         div().pt_4().child(header)
     }
 
-    pub(super) fn toggle_tasks_section(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn toggle_tasks_section(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.close_dock_popovers();
         self.tasks_open = !self.tasks_open;
         cx.notify();

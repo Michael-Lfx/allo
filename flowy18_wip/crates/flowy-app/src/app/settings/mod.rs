@@ -1,3 +1,6 @@
+mod appearance;
+pub(super) mod invite;
+
 use super::FlowyApp;
 use crate::i18n::Locale;
 use flowy_ui as theme;

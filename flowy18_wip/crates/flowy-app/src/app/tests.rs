@@ -671,7 +671,7 @@ fn quick_search_matches_bound_session_by_folder_name_without_projects_scope(
 
     cx.update(|_window, cx| {
         app.update(cx, |app, cx| {
-            assert_eq!(quick_search::SearchScope::ALL.len(), 4);
+            assert_eq!(shell::quick_search::SearchScope::ALL.len(), 4);
             let rows = app.quick_search_results(cx);
             let matched = rows
                 .iter()

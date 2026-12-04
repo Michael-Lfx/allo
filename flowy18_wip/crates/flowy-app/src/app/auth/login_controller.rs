@@ -1,6 +1,5 @@
 //! Email OTP authentication controller, invite deep-link handoff, and sign-out cleanup.
 
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flowy_auth::{
@@ -9,8 +8,9 @@ use flowy_auth::{
 };
 use gpui::Context;
 
-use super::state::{self, LegalDoc, LoginPhase, LoginStep};
-use super::{FlowyApp, Screen, Section};
+use crate::app::runtime::background_worker;
+use crate::app::state::{self, LegalDoc, LoginPhase, LoginStep};
+use crate::app::{FlowyApp, Screen, Section};
 
 impl FlowyApp {
     pub fn receive_invite_code(
@@ -28,20 +28,26 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn flush_pending_invite(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn flush_pending_invite(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.screen == Screen::Main && self.invite.pending_open {
             self.open_invite_with_status(Some("invite.deep_link_received"), cx);
         }
     }
 
-    pub(super) fn submit_login(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn submit_login(&mut self, cx: &mut Context<'_, Self>) {
         match self.auth.step {
             LoginStep::Email => self.send_login_code(cx),
             LoginStep::Otp => self.verify_login_code(cx),
         }
     }
 
-    pub(super) fn send_login_code(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn send_login_code(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if matches!(
             self.auth.phase,
             LoginPhase::Sending | LoginPhase::Verifying | LoginPhase::Success
@@ -59,46 +65,35 @@ impl FlowyApp {
         cx.notify();
 
         let client = AuthClient::from_env();
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let result = client.send_email_code(&email);
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(result);
-            }
-        });
-        self.auth.task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(result) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    if app.auth.generation != generation {
-                        return;
+        self.auth.task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-auth-otp",
+            move || client.send_email_code(&email),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |app, result, cx| {
+                if app.auth.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(req_no) => {
+                        app.auth.pending_req_no = Some(req_no);
+                        app.auth.step = LoginStep::Otp;
+                        app.auth.phase = LoginPhase::Idle;
+                        app.auth.message = Some("login.code_sent");
+                        app.start_login_cooldown(cx);
                     }
-                    match result {
-                        Ok(req_no) => {
-                            app.auth.pending_req_no = Some(req_no);
-                            app.auth.step = LoginStep::Otp;
-                            app.auth.phase = LoginPhase::Idle;
-                            app.auth.message = Some("login.code_sent");
-                            app.start_login_cooldown(cx);
-                        }
-                        Err(error) => {
-                            app.auth.phase = LoginPhase::Idle;
-                            app.auth.message = Some(error.key());
-                        }
+                    Err(error) => {
+                        app.auth.phase = LoginPhase::Idle;
+                        app.auth.message = Some(error.key());
                     }
-                    cx.notify();
-                });
-                break;
-            }
-        }));
+                }
+                cx.notify();
+            },
+        ) {
+            self.auth.task = Some(task);
+        }
     }
 
     fn verify_login_code(&mut self, cx: &mut Context<'_, Self>) {
@@ -128,86 +123,77 @@ impl FlowyApp {
         cx.notify();
 
         let client = AuthClient::from_env();
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let result = client.complete_login(&email, &code, &req_no);
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(result);
-            }
-        });
-        self.auth.task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(result) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    if app.auth.generation != generation {
-                        return;
-                    }
-                    match result {
-                        Ok(session) => {
-                            if let Err(error) = app.store.save(&session) {
-                                app.auth.phase = LoginPhase::Idle;
-                                app.auth.message = Some(error.key());
-                                cx.notify();
-                                return;
-                            }
-                            app.auth.attempted_code.clear();
-                            app.set_input_text(&app.auth.code, "", cx);
-                            app.auth.session = Some(session);
-                            app.set_automation_signed_in(true);
-                            app.load_account_notifications(cx);
-                            app.auth.phase = LoginPhase::Success;
-                            app.auth.message = Some("login.success");
-                            app.auth.pending_req_no = None;
-                            app.auth.cooldown_left = 0;
-                            app.notice = None;
-                            app.screen = Screen::Main;
-                            app.sync_studio_shell_nav(cx);
-                            app.sync_billing_mode(cx);
-                            app.refresh_models(cx);
-                            app.refresh_credits(cx);
-                            app.trigger_daily_checkin(false, cx);
-                            app.studio.update(cx, |panel, cx| {
-                                panel.dismiss_overlay("model-info", cx);
-                            });
-                            app.flush_pending_invite(cx);
-                        }
-                        Err(AuthError::InvalidCode) => {
-                            app.auth.phase = LoginPhase::Idle;
-                            app.auth.attempted_code.clear();
-                            app.set_input_text(&app.auth.code, "", cx);
-                            app.auth.message =
-                                Some(AuthError::InvalidCode.key());
-                        }
-                        Err(AuthError::SessionExpired) => {
-                            app.auth.phase = LoginPhase::Idle;
-                            app.auth.pending_req_no = None;
-                            app.auth.attempted_code.clear();
-                            app.set_input_text(&app.auth.code, "", cx);
-                            app.auth.cooldown_left = 0;
-                            app.auth.message =
-                                Some(AuthError::SessionExpired.key());
-                        }
-                        Err(error) => {
+        self.auth.task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-auth-vfy",
+            move || client.complete_login(&email, &code, &req_no),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |app, result, cx| {
+                if app.auth.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(session) => {
+                        if let Err(error) = app.store.save(&session) {
                             app.auth.phase = LoginPhase::Idle;
                             app.auth.message = Some(error.key());
+                            cx.notify();
+                            return;
                         }
+                        app.auth.attempted_code.clear();
+                        app.set_input_text(&app.auth.code, "", cx);
+                        app.auth.session = Some(session);
+                        app.set_automation_signed_in(true);
+                        app.load_account_notifications(cx);
+                        app.auth.phase = LoginPhase::Success;
+                        app.auth.message = Some("login.success");
+                        app.auth.pending_req_no = None;
+                        app.auth.cooldown_left = 0;
+                        app.notice = None;
+                        app.screen = Screen::Main;
+                        app.sync_studio_shell_nav(cx);
+                        app.sync_billing_mode(cx);
+                        app.refresh_models(cx);
+                        app.refresh_credits(cx);
+                        app.trigger_daily_checkin(false, cx);
+                        app.studio.update(cx, |panel, cx| {
+                            panel.dismiss_overlay("model-info", cx);
+                        });
+                        app.flush_pending_invite(cx);
                     }
-                    cx.notify();
-                });
-                break;
-            }
-        }));
+                    Err(AuthError::InvalidCode) => {
+                        app.auth.phase = LoginPhase::Idle;
+                        app.auth.attempted_code.clear();
+                        app.set_input_text(&app.auth.code, "", cx);
+                        app.auth.message = Some(AuthError::InvalidCode.key());
+                    }
+                    Err(AuthError::SessionExpired) => {
+                        app.auth.phase = LoginPhase::Idle;
+                        app.auth.pending_req_no = None;
+                        app.auth.attempted_code.clear();
+                        app.set_input_text(&app.auth.code, "", cx);
+                        app.auth.cooldown_left = 0;
+                        app.auth.message =
+                            Some(AuthError::SessionExpired.key());
+                    }
+                    Err(error) => {
+                        app.auth.phase = LoginPhase::Idle;
+                        app.auth.message = Some(error.key());
+                    }
+                }
+                cx.notify();
+            },
+        ) {
+            self.auth.task = Some(task);
+        }
     }
 
-    pub(super) fn on_otp_changed(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn on_otp_changed(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.auth.phase != LoginPhase::Idle {
             return;
         }
@@ -229,7 +215,10 @@ impl FlowyApp {
         }
     }
 
-    pub(super) fn reset_login_to_email(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn reset_login_to_email(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.auth.generation = self.auth.generation.saturating_add(1);
         self.auth.step = LoginStep::Email;
         self.auth.phase = LoginPhase::Idle;
@@ -243,7 +232,7 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn open_legal(
+    pub(in crate::app) fn open_legal(
         &mut self,
         doc: LegalDoc,
         cx: &mut Context<'_, Self>,
@@ -252,12 +241,15 @@ impl FlowyApp {
         cx.notify();
     }
 
-    pub(super) fn close_legal(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn close_legal(&mut self, cx: &mut Context<'_, Self>) {
         self.active_dialog = state::ActiveDialog::None;
         cx.notify();
     }
 
-    pub(super) fn run_login_diagnose(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn run_login_diagnose(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         if matches!(
             self.auth.phase,
             LoginPhase::Sending | LoginPhase::Verifying
@@ -269,38 +261,27 @@ impl FlowyApp {
         self.auth.message = Some("login.diagnose_running");
         cx.notify();
         let client = AuthClient::from_env();
-        let outcome = Arc::new(Mutex::new(None));
-        let writer = Arc::clone(&outcome);
-        std::thread::spawn(move || {
-            let ok = client.diagnose_network();
-            if let Ok(mut guard) = writer.lock() {
-                *guard = Some(ok);
-            }
-        });
-        self.auth.task = Some(cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                let Some(ok) =
-                    outcome.lock().ok().and_then(|mut guard| guard.take())
-                else {
-                    continue;
-                };
-                let _ = weak.update(cx, |app, cx| {
-                    if app.auth.generation != generation {
-                        return;
-                    }
-                    app.auth.message = Some(if ok {
-                        "login.diagnose_ok"
-                    } else {
-                        "login.diagnose_failed"
-                    });
-                    cx.notify();
+        self.auth.task = None;
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-auth-net",
+            move || client.diagnose_network(),
+            |_| false,
+            move |app, ok, cx| {
+                if app.auth.generation != generation {
+                    return;
+                }
+                app.auth.message = Some(if ok {
+                    "login.diagnose_ok"
+                } else {
+                    "login.diagnose_failed"
                 });
-                break;
-            }
-        }));
+                cx.notify();
+            },
+        ) {
+            self.auth.task = Some(task);
+        }
     }
 
     #[expect(
@@ -330,7 +311,7 @@ impl FlowyApp {
         }));
     }
 
-    pub(super) fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn sign_out(&mut self, cx: &mut Context<'_, Self>) {
         self.catalog_generation = self.catalog_generation.wrapping_add(1);
         self.catalog_task = None;
         self.catalog_loading = false;

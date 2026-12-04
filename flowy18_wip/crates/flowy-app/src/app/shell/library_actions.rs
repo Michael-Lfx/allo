@@ -1,4 +1,4 @@
-use super::{FlowyApp, Section};
+use crate::app::{FlowyApp, Section, state::ActiveDialog};
 use flowy_studio::library::LibraryEvent;
 use gpui::Context;
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ enum ArtifactAction {
 }
 
 impl FlowyApp {
-    pub(super) fn load_library(&mut self, cx: &mut Context<'_, Self>) {
+    pub(in crate::app) fn load_library(&mut self, cx: &mut Context<'_, Self>) {
         self.library_generation = self.library_generation.wrapping_add(1);
         let generation = self.library_generation;
         let agent = self.studio.read(cx).agent.clone();
@@ -95,7 +95,7 @@ impl FlowyApp {
         .detach();
     }
 
-    pub(super) fn library_event(
+    pub(in crate::app) fn library_event(
         &mut self,
         event: &LibraryEvent,
         cx: &mut Context<'_, Self>,
@@ -238,7 +238,7 @@ impl FlowyApp {
                         panel.show_selected_artifact(&artifact_id, cx)
                     });
                     if focused.is_ok() {
-                        app.active_dialog = super::state::ActiveDialog::None;
+                        app.active_dialog = ActiveDialog::None;
                         app.push_section(Section::Studio, cx);
                         return;
                     }
@@ -253,7 +253,7 @@ impl FlowyApp {
         .detach();
     }
 
-    pub(super) fn start_library_conversation(
+    pub(in crate::app) fn start_library_conversation(
         &mut self,
         cx: &Context<'_, Self>,
     ) {
@@ -289,7 +289,7 @@ impl FlowyApp {
         .detach();
     }
 
-    pub(super) fn save_artifact_as(
+    pub(in crate::app) fn save_artifact_as(
         &self,
         artifact_id: &str,
         cx: &Context<'_, Self>,

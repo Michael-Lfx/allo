@@ -9,17 +9,17 @@ use gpui::{
     AnyElement, Context, FontWeight, SharedString, div, prelude::*, px,
 };
 
-use super::FlowyApp;
+use crate::app::FlowyApp;
 use crate::notifications::{
     NotificationItem, NotificationKind, NotificationTab,
 };
 use flowy_studio::ports::now_epoch_ms;
 
-pub(super) const NOTIFICATION_POPOVER_WIDTH: f32 = 372.0;
-pub(super) const NOTIFICATION_POPOVER_HEIGHT: f32 = 440.0;
+const NOTIFICATION_POPOVER_WIDTH: f32 = 372.0;
+const NOTIFICATION_POPOVER_HEIGHT: f32 = 440.0;
 
 impl FlowyApp {
-    pub(super) fn notification_popover_content(
+    pub(in crate::app) fn notification_popover_content(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
