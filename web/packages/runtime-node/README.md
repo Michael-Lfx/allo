@@ -5,7 +5,7 @@ on-disk layout, **no native binary**.
 
 | | Rust host (`flowy-agent-store.exe`) | Node host (this package) |
 | --- | --- | --- |
-| Ship size | 149,075,968 B（142.2 MiB） | **180 KB**（2,368 行源码，0 依赖） |
+| Ship size | 149,075,968 B（142.2 MiB） | **220 KB**（2,850 行源码，0 依赖） |
 | Start-up | spawn 进程 + WS 握手 | 同进程 `createHost()`，或 `flowy-agent-store-node` CLI |
 | Platform | 每个 OS/arch 一个 exe | 一份 JS |
 
@@ -31,7 +31,11 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `models/list` | 本宿主不跑 agent，返回空目录（`capabilities.models` 仍为 false） |
 | `agent/list` / `team/list` | 已安装实体投影 |
 | `connector/list` / `get` / `register` / `status` / `test` | 连接器注册（持久化到 state）与连通性自检 |
+| `connector/credential` `get`/`set`/`clear` | AES-256-GCM 加密存储；读面只给键名与 `configured`，值永不出宿主；存好的凭据注入 MCP 子进程 env |
+| `connector/auth` `start`/`status`/`logout` | OAuth 授权码 + PKCE，回调走本机 loopback 单次监听，令牌落到凭据库 |
 | `connector/call` / `mcp/tools` | MCP stdio 客户端：`initialize` → `tools/list` → `tools/call` |
+| `market/settings` / `settings-set` / `auto-update` | 扫描策略（本宿主 `sweep_enabled:false`，只记录不执行）与逐市场开关 |
+| `store/update-entry` | 升级到市场当前版本；同版本返回 `reused`，并给出 `previous_version`/`released_count` |
 | `import/list` / `import/get` / `import/assets` / `import/asset` | 快照清单、组件投影、插件级资产清单与字节读面 |
 | `market/add` / `list` / `get` / `refresh` / `remove` / `entry-import` | `directory`（CodeBuddy 五种布局 + 裸 pack 目录）、`index`、`url`、`zip`、`github`、`git` 源 |
 | `store/list` / `categories` / `install-entry` | 跨市场投影、复合 id `<marketplace>/<entry>`、从条目安装并返回 `resources` |
@@ -63,13 +67,11 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 
 ## 未实现（有意为之）
 
-SDK 的 56 个方法里已实现 45 个，剩下的分三类：
+SDK 的 56 个方法里已实现 **55 个**，剩下 11 个全是运行面（Rust store-core 同样只回 `unsupported_operation`）：
 
-- **运行面（11 个，Rust store-core 同样不提供）**：`agent/run`、`team/run`、`conversation/{list,get,delete,cancel}`、`run/{events,result,answer-decision}`、`workspace/{list,revoke}` —— 统一回 `unsupported_operation`
-- **凭据与 OAuth（6 个）**：`connector/credential/{get,set,clear}`、`connector/auth/{start,status,logout}`
-- **市场策略与商店升级（4 个）**：`market/{settings,settings-set,auto-update}`、`store/update-entry`
+- `agent/run`、`team/run`、`run/{events,result,answer-decision}`、`conversation/{list,get,delete,cancel}`、`workspace/{list,revoke}`
 
-另有：多段上传（HTTP 分片写资产）与审批/artifacts/`run_notifications`。
+另有：多段上传（HTTP 分片写资产）、审批/artifacts/`run_notifications`。
 
 ## 与 Rust 宿主的差异
 
@@ -77,7 +79,7 @@ SDK 的 56 个方法里已实现 45 个，剩下的分三类：
 
 | 面 | 差异 |
 | --- | --- |
-| `capabilities` | Node 的 `models` / `oauth` 为 `false`（`models/list` 能应答但目录为空；OAuth 未实现），其余 18 项一致 |
+| `capabilities` | 只剩 `models` 一项不同（Node 无模型目录，`models/list` 返回空）；`oauth` 已为 true |
 | `market/add` | Node 额外返回 `description` / `version` / `resolved_revision` / `last_checked_at`（Rust 的 add 只回摘要） |
 | `store/install-entry` | Node 额外返回 `name` / `skipped`（协议 `InstallResult` 声明的字段，Rust 侧当前未填） |
 | `store/resources` | **字段集完全一致** |
@@ -123,6 +125,7 @@ node test/smoke.mjs        # import → install → resources → skill/*（含�
 node test/mcp-smoke.mjs    # 真实 stdio MCP server：connector/list → mcp/tools → connector/call
 node test/market-smoke.mjs # 目录市场 + zip 市场（digest 校验/拒绝）、store 投影、导出确定性、级联删除
 node test/manage-smoke.mjs  # 连接器注册/自检、安装开关、skill/get、models/list、HTTP 资产路由
+node test/auth-smoke.mjs    # 凭据加密存储与注入、OAuth(PKCE) 全流程、市场策略、store/update-entry
 node test/parity.mjs       # Rust 宿主 vs Node 宿主：同一脚本，逐字段 diff
 ```
 

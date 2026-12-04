@@ -112,16 +112,22 @@ export class McpClient {
 
 /** Start (and memoise) one client per server key. */
 export class McpPool {
-  constructor(servers) {
+  constructor(servers, secretResolver = () => ({})) {
     this.servers = servers ?? {};
     this.clients = new Map();
+    this.secretResolver = secretResolver;
   }
 
   async client(serverId) {
     const config = this.servers[serverId];
     if (!config) return null;
     if (this.clients.has(serverId)) return this.clients.get(serverId);
-    const client = new McpClient(config);
+    const client = new McpClient({
+      ...config,
+      // Stored credentials are merged last so a saved token wins over a stale
+      // inline env value.
+      env: { ...(config.env ?? {}), ...this.secretResolver(serverId) },
+    });
     await client.start();
     this.clients.set(serverId, client);
     return client;

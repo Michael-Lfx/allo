@@ -29,6 +29,46 @@ export class Markets {
     return Object.values(this.state).map(summary);
   }
 
+  /** Sweep policy. This host never sweeps; the cadence is recorded, not run. */
+  settings() {
+    const policy = this.store.state.marketSettings ?? {
+      auto_update_interval_hours: null,
+      entry_auto_update_kinds: ["agent", "team", "skill"],
+    };
+    return policy;
+  }
+
+  /** `0` is the wire spelling for "off"; it reads back as `null`. */
+  async patchSettings(patch) {
+    const current = this.settings();
+    const next = {
+      auto_update_interval_hours:
+        patch?.auto_update_interval_hours === undefined
+          ? current.auto_update_interval_hours
+          : patch.auto_update_interval_hours === 0
+            ? null
+            : patch.auto_update_interval_hours,
+      entry_auto_update_kinds: patch?.entry_auto_update_kinds ?? current.entry_auto_update_kinds,
+    };
+    this.store.state.marketSettings = next;
+    await this.store.save();
+    return next;
+  }
+
+  async setAutoUpdate(marketplaceId, enabled) {
+    const record = this.state[marketplaceId];
+    if (!record) return null;
+    record.auto_update = Boolean(enabled);
+    await this.store.save();
+    return summary(record);
+  }
+
+  /** What version the market currently advertises for an entry. */
+  entryVersion(marketplaceId, entryName) {
+    const entry = this.state[marketplaceId]?.entries.find((candidate) => candidate.name === entryName);
+    return entry?.version ?? null;
+  }
+
   get(marketplaceId) {
     const record = this.state[marketplaceId];
     if (!record) return null;

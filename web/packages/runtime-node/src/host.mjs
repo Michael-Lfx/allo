@@ -13,7 +13,9 @@ import path from "node:path";
 
 import { exportPack, exportTeamPack } from "./export.mjs";
 import { Markets } from "./market.mjs";
+import { OAuthFlows } from "./oauth.mjs";
 import { McpPool } from "./mcp.mjs";
+import { SecretStore } from "./secrets.mjs";
 import { detectComponents, Store } from "./state.mjs";
 import { attachWebSocket } from "./ws-server.mjs";
 
@@ -37,7 +39,7 @@ const CAPABILITIES = {
   expert_export: true,
   marketplaces: true,
   store: true,
-  oauth: false,
+  oauth: true,
   approvals: false,
   run_notifications: false,
   artifacts: false,
@@ -67,10 +69,14 @@ const unsupported = (what) =>
 
 export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpServers = {} } = {}) {
   const store = await new Store(dataDir ?? path.join(process.cwd(), ".agent-store")).load();
-  const mcp = new McpPool(mcpServers);
+  const secrets = await new SecretStore(dataDir ?? path.join(process.cwd(), ".agent-store")).load();
+  // Stored credentials are injected into every spawned MCP server, so a token
+  // entered once is used by tool calls without ever crossing the wire again.
+  const mcp = new McpPool(mcpServers, (id) => secrets.values(id));
   const markets = new Markets(store);
+  const oauth = new OAuthFlows(secrets);
 
-  const methods = buildMethods(store, mcp, markets);
+  const methods = buildMethods(store, mcp, markets, secrets, oauth);
   const server = http.createServer((req, res) => serveHttp(store, markets, req, res));
   const connections = new Set();
 
@@ -123,12 +129,13 @@ export async function createHost({ dataDir, host = "127.0.0.1", port = 0, mcpSer
     async close() {
       for (const connection of connections) connection.close();
       mcp.stopAll();
+      oauth.closeAll();
       await new Promise((resolve) => server.close(resolve));
     },
   };
 }
 
-function buildMethods(store, mcp, markets) {
+function buildMethods(store, mcp, markets, secrets, oauth) {
   const methods = new Map();
 
   methods.set("initialize", () => ({
@@ -351,9 +358,98 @@ function buildMethods(store, mcp, markets) {
     }),
   );
 
+  // ---- market policy --------------------------------------------------------
+
+  const marketSettings = () => {
+    const settings = markets.settings();
+    return {
+      auto_update_interval_hours: settings.auto_update_interval_hours,
+      entry_auto_update_kinds: settings.entry_auto_update_kinds,
+      // This host has no config.toml and never runs a background sweep, so a
+      // client must not read a cadence as "updates will happen" (doc `37`).
+      sweep_enabled: false,
+      last_sweep: null,
+    };
+  };
+
+  methods.set("market/settings", () => marketSettings());
+
+  methods.set("market/settings-set", async (params) => {
+    await markets.patchSettings({
+      auto_update_interval_hours: params?.auto_update_interval_hours,
+      entry_auto_update_kinds: params?.entry_auto_update_kinds,
+    });
+    return marketSettings();
+  });
+
+  methods.set("market/auto-update", async ({ marketplace_id: marketplaceId, enabled }) => {
+    if (!marketplaceId) throw new RpcError("invalid_params", "marketplace_id is required");
+    const updated = await markets.setAutoUpdate(marketplaceId, enabled !== false);
+    if (!updated) throw new RpcError("not_found", `marketplace ${marketplaceId} not found`);
+    return updated;
+  });
+
   // ---- store ---------------------------------------------------------------
 
   methods.set("store/list", () => ({ items: markets.storeItems() }));
+
+  // Upgrade an installed entry to the version the market now advertises. Same
+  // contract as the Rust face: an entry already at that version is a no-op that
+  // reports `reused`, not an error (doc `36` D3/D4).
+  methods.set("store/update-entry", async (params) => {
+    const marketplaceId = params?.marketplace_id;
+    const entryName = params?.entry_name ?? params?.entry_id;
+    if (!marketplaceId || !entryName) {
+      throw new RpcError("invalid_params", "marketplace_id and entry_name are required");
+    }
+    const existing = Object.values(store.state.installs).find(
+      (install) => install.marketplace_id === marketplaceId && install.entry_name === entryName,
+    );
+    if (!existing) throw new RpcError("not_found", `${marketplaceId}/${entryName} is not installed`);
+
+    const entryDir = await markets.resolveEntryDir(marketplaceId, entryName);
+    if (!entryDir) throw new RpcError("not_found", `entry ${entryName} not found in ${marketplaceId}`);
+
+    const previousVersion = store.state.snapshots[existing.snapshot_id]?.version ?? null;
+    const advertised = markets.entryVersion(marketplaceId, entryName);
+    if (advertised && previousVersion && advertised === previousVersion) {
+      return {
+        marketplace_id: marketplaceId,
+        entry_name: entryName,
+        snapshot_id: existing.snapshot_id,
+        version: previousVersion,
+        reused: true,
+        installed_count: 0,
+        previous_version: previousVersion,
+        previous_snapshot_id: existing.snapshot_id,
+        released_count: 0,
+        warnings: [],
+        errors: [],
+        resources: await store.manifest(existing.snapshot_id),
+      };
+    }
+
+    const imported = await store.importDirectory(entryDir);
+    const result = await store.install(imported.snapshot_id, { marketplaceId, entryName });
+    // Release the previous snapshot only after the new one is installed, so a
+    // failure leaves the working installation untouched.
+    let released = 0;
+    for (const skill of existing.skills ?? []) {
+      await fs.rm(path.join(store.dataDir, skill.path), { recursive: true, force: true });
+      released += 1;
+    }
+    delete store.state.installs[existing.snapshot_id];
+    await store.save();
+
+    return {
+      ...result,
+      reused: false,
+      previous_version: previousVersion,
+      previous_snapshot_id: existing.snapshot_id,
+      released_count: released,
+      resources: await store.manifest(imported.snapshot_id),
+    };
+  });
 
   // No model catalog on this host (it runs no agent), but the method has to
   // answer: `capabilities.models` stays false so a client knows not to ask.
@@ -493,6 +589,10 @@ function buildMethods(store, mcp, markets) {
       name: params.name ?? id,
       command,
       env: params.env ?? {},
+      // Declared form fields and the OAuth endpoints, when the connector has
+      // them: credentials and auth both read this config.
+      credential_fields: params.credential_fields ?? [],
+      oauth: params.oauth ?? null,
       registered_at: new Date().toISOString(),
     };
     mcp.register(id, config);
@@ -554,6 +654,79 @@ function buildMethods(store, mcp, markets) {
         error: String(error?.message ?? error),
       };
     }
+  });
+
+  // ---- credentials and OAuth -----------------------------------------------
+
+  const credentialView = (connectorId) => {
+    const config = mcp.servers[connectorId];
+    if (!config) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    const declared = config.credential_fields?.length
+      ? config.credential_fields
+      : Object.keys(config.env ?? {}).map((key) => ({ key, kind: "secret", required: true }));
+    const stored = secrets.values(connectorId);
+    const mode = config.oauth ? "oauth" : declared.length ? "token" : "none";
+    const missing = declared.filter((field) => field.required !== false && !stored[field.key]).map((field) => field.key);
+    return {
+      connector_id: connectorId,
+      mode,
+      status: declared.length === 0 ? "not_required" : missing.length === 0 ? "configured" : "requires_input",
+      // Key names only: a secret's value never crosses the wire.
+      missing,
+      fields: declared.map((field) => ({
+        key: field.key,
+        kind: field.kind ?? "secret",
+        required: field.required !== false,
+        label: field.label ?? { zh: field.key, en: field.key },
+        placeholder: field.placeholder ?? { zh: "", en: "" },
+        description: field.description ?? { zh: "", en: "" },
+        value: field.kind === "plain" ? (stored[field.key] ?? field.value ?? null) : null,
+      })),
+    };
+  };
+
+  methods.set("connector/credential/get", async ({ connector_id: connectorId }) => credentialView(connectorId));
+
+  methods.set("connector/credential/set", async (params) => {
+    const connectorId = params?.connector_id;
+    const values = params?.values ?? params?.fields ?? {};
+    if (!connectorId) throw new RpcError("invalid_params", "connector_id is required");
+    if (!mcp.servers[connectorId]) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    await secrets.set(connectorId, values);
+    // The connection may have been opened with the old environment: restart it
+    // so the next call sees the new credential.
+    mcp.stop(connectorId);
+    return credentialView(connectorId);
+  });
+
+  methods.set("connector/credential/clear", async ({ connector_id: connectorId, keys }) => {
+    if (!mcp.servers[connectorId]) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    await secrets.clear(connectorId, keys);
+    mcp.stop(connectorId);
+    return credentialView(connectorId);
+  });
+
+  methods.set("connector/auth/start", async ({ connector_id: connectorId }) => {
+    const config = mcp.servers[connectorId];
+    if (!config) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    if (!config.oauth) throw new RpcError("unsupported_operation", `connector ${connectorId} declares no oauth config`);
+    try {
+      return await oauth.start(connectorId, config.oauth);
+    } catch (error) {
+      throw new RpcError("invalid_params", error?.message ?? String(error));
+    }
+  });
+
+  methods.set("connector/auth/status", async ({ connector_id: connectorId }) => {
+    if (!mcp.servers[connectorId]) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    return oauth.status(connectorId);
+  });
+
+  methods.set("connector/auth/logout", async ({ connector_id: connectorId }) => {
+    if (!mcp.servers[connectorId]) throw new RpcError("not_found", `connector ${connectorId} is not registered`);
+    await secrets.clear(connectorId, ["OAUTH_ACCESS_TOKEN"]);
+    mcp.stop(connectorId);
+    return oauth.logout(connectorId);
   });
 
   methods.set("connector/list", async () => {

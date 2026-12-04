@@ -55,8 +55,15 @@ export class Store {
     const stat = await fs.stat(src);
     if (!stat.isDirectory()) throw new Error(`not a directory: ${src}`);
 
+    // Version/name come from the expert-pack manifest when present, else from
+    // the CodeBuddy plugin manifest — a plugin pack carries them there.
     const packPath = path.join(src, "expert-pack.json");
-    const pack = existsSync(packPath) ? JSON.parse(await fs.readFile(packPath, "utf8")) : {};
+    const pluginPath = path.join(src, ".codebuddy-plugin", "plugin.json");
+    const pack = existsSync(packPath)
+      ? JSON.parse(await fs.readFile(packPath, "utf8"))
+      : existsSync(pluginPath)
+        ? JSON.parse(await fs.readFile(pluginPath, "utf8"))
+        : {};
 
     const snapshotId = `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const root = this.snapshotRoot(snapshotId);
