@@ -582,7 +582,7 @@ impl FlowyApp {
         selector: &'static str,
     ) -> impl IntoElement {
         let menu_open = self
-            .task_menu
+            .session_menu
             .as_ref()
             .is_some_and(|menu| menu.session_id == session_id);
         let hovered = window.use_keyed_state(
@@ -670,7 +670,7 @@ impl FlowyApp {
                 gpui::MouseButton::Right,
                 cx.listener(move |app, event: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    app.open_task_menu_at(&right_id, event.position, cx);
+                    app.open_session_menu_at(&right_id, event.position, cx);
                 }),
             )
             .on_click(cx.listener(move |app, _event, _window, cx| {
@@ -794,7 +794,7 @@ impl FlowyApp {
                     cx.listener({
                         move |app, _, _, cx| {
                             cx.stop_propagation();
-                            app.toggle_task_menu(&id, cx);
+                            app.toggle_session_menu(&id, cx);
                         }
                     }),
                 ),

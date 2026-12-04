@@ -34,8 +34,8 @@ use super::global_view::{
 use super::session_view::{AgentVisualState, sort_workers_by_urgency};
 use super::state::{
     ActivityMetric, BoardGranularity, BoardModal, BoardScope, BoardState,
-    ROUTER_AGENT_ID, TaskFilter, TopologyViewMode, is_wide_board_layout,
-    matches_task_filter,
+    ROUTER_AGENT_ID, SessionStatusFilter, TopologyViewMode,
+    is_wide_board_layout, matches_session_status_filter,
 };
 use super::trace_panel::TraceFilter;
 use crate::credits::{
@@ -259,19 +259,34 @@ fn task_filters_and_worker_urgency_sorting_behave_deterministically() {
     let g_done = make_session_group("done", TestGroupState::Done);
     let g_arch = make_session_group("arch", TestGroupState::Archived);
 
-    assert!(matches_task_filter(&g_err, TaskFilter::Attention));
-    assert!(matches_task_filter(&g_dec, TaskFilter::Attention));
-    assert!(!matches_task_filter(&g_run, TaskFilter::Attention));
-    assert!(matches_task_filter(&g_run, TaskFilter::Running));
-    assert!(matches_task_filter(&g_done, TaskFilter::Done));
+    assert!(matches_session_status_filter(
+        &g_err,
+        SessionStatusFilter::Attention
+    ));
+    assert!(matches_session_status_filter(
+        &g_dec,
+        SessionStatusFilter::Attention
+    ));
+    assert!(!matches_session_status_filter(
+        &g_run,
+        SessionStatusFilter::Attention
+    ));
+    assert!(matches_session_status_filter(
+        &g_run,
+        SessionStatusFilter::Running
+    ));
+    assert!(matches_session_status_filter(
+        &g_done,
+        SessionStatusFilter::Done
+    ));
     // Archived sessions must never leak into any active filter tab.
     for filter in [
-        TaskFilter::All,
-        TaskFilter::Attention,
-        TaskFilter::Running,
-        TaskFilter::Done,
+        SessionStatusFilter::All,
+        SessionStatusFilter::Attention,
+        SessionStatusFilter::Running,
+        SessionStatusFilter::Done,
     ] {
-        assert!(!matches_task_filter(&g_arch, filter));
+        assert!(!matches_session_status_filter(&g_arch, filter));
     }
 
     let workers = vec![

@@ -19,8 +19,7 @@ pub use state::{
     ComposerEvent, ComposerSurfaceMode, ComposerViewState,
     SubmitCommitDisposition,
 };
-pub use view::ChatComposer;
-pub use view::SubmitComposer;
+pub use view::{ComposerView, SubmitComposer};
 
 impl crate::panel::StudioPanel {
     pub(crate) fn format_duration_secs(&self, secs: u64) -> String {

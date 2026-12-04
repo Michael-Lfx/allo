@@ -21,7 +21,7 @@ pub(in crate::drawer) const MIN_CHAT_W: f32 = 420.0;
 
 /// Active view scope inside the Workspace Files section of the Workbench Hub.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DeliverablesViewScope {
+pub enum DeliverablesFilterMode {
     #[default]
     Latest,
     All,
@@ -31,13 +31,13 @@ pub enum DeliverablesViewScope {
 /// refreshes update live latest results without overwriting a user's pinned
 /// historical turn snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeliverableScope {
+pub enum DeliverablesSource {
     Latest(Vec<FileEntry>),
     TurnSnapshot(Vec<FileEntry>),
 }
 
 #[cfg(test)]
-impl DeliverableScope {
+impl DeliverablesSource {
     #[must_use]
     pub const fn files(&self) -> &[FileEntry] {
         match self {

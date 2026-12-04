@@ -35,12 +35,12 @@ pub enum PreviewMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DocumentKind {
+pub enum PaginatedDocumentKind {
     Pdf,
     Pptx,
 }
 
-impl DocumentKind {
+impl PaginatedDocumentKind {
     #[must_use]
     pub const fn badge_label(self) -> &'static str {
         match self {
@@ -72,7 +72,7 @@ pub enum PreviewBody {
         bytes: u64,
     },
     DocumentCard {
-        kind: DocumentKind,
+        kind: PaginatedDocumentKind,
         bytes: u64,
     },
     OfficeDocument {
@@ -344,7 +344,7 @@ pub fn load_file_preview_with_fingerprint(
             }
         }
         "pdf" => PreviewBody::DocumentCard {
-            kind: DocumentKind::Pdf,
+            kind: PaginatedDocumentKind::Pdf,
             bytes: meta.len(),
         },
         "docx" | "xlsx" | "pptx" => {
@@ -358,7 +358,7 @@ pub fn load_file_preview_with_fingerprint(
                     if extension == "pptx" {
                         return (
                             PreviewBody::DocumentCard {
-                                kind: DocumentKind::Pptx,
+                                kind: PaginatedDocumentKind::Pptx,
                                 bytes: meta.len(),
                             },
                             fingerprint,
@@ -397,7 +397,7 @@ pub fn load_file_preview_with_fingerprint(
                 Err(error) => {
                     if extension == "pptx" {
                         PreviewBody::DocumentCard {
-                            kind: DocumentKind::Pptx,
+                            kind: PaginatedDocumentKind::Pptx,
                             bytes: meta.len(),
                         }
                     } else {

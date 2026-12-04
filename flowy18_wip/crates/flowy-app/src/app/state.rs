@@ -105,7 +105,7 @@ pub struct SettingsState {
 }
 
 pub struct InviteState {
-    pub(super) panel: invite::Panel,
+    pub(super) panel: invite::InviteTab,
     pub(super) status: Option<&'static str>,
     pub(super) code: String,
     pub(super) inbound_code: Option<String>,
@@ -128,7 +128,7 @@ pub struct PersonaState {
     pub(super) knowledge_body: Entity<TextareaState>,
 }
 
-pub struct AppearanceChrome {
+pub struct AppearanceState {
     pub(super) known: bool,
     pub(super) forced: Option<WindowAppearance>,
     pub(super) font_size_field: Entity<InputState>,
