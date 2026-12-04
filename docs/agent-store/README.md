@@ -124,7 +124,7 @@ flowchart TD
 | 文档编号与标题 | 核心技术要点 | 现行状态 |
 | :--- | :--- | :--- |
 | [`11-webui-production-readiness.md`](file:///c:/workspace/allo/docs/agent-store/11-webui-production-readiness.md) | 生产化差距清单、`HttpOnly` Cookie 交换、多标签 Broadcast 总线 | 📋 设计规范 |
-| [`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md) | npm 跨平台 `optionalDependencies` 原生分发、回环 WS 进程绑定 | 🔧 推进中 |
+| [`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md) | npm 跨平台 `optionalDependencies` 原生分发、回环 WS 进程绑定 | ⚠️ 已被取代（2026-12-05：SDK 改为同进程 Node 宿主，不再分发二进制；见 doc 53 §6.4） |
 | [`19-webui-codex-alignment.zh.md`](file:///c:/workspace/allo/docs/agent-store/19-webui-codex-alignment.zh.md) | Codex 交互骨架 4 层体系、命令面板、审批卡、计划树、Git 快照回退 | ✅ 关键闭环 |
 | [`22-webui-productionization.zh.md`](file:///c:/workspace/allo/docs/agent-store/22-webui-productionization.zh.md) | 四组生产化路线（安全/可观测/功能/协议对齐）、杜绝假保护红线 | 📋 已立项 |
 | [`28-webui-composer-connector-switch-plan.zh.md`](file:///c:/workspace/allo/docs/agent-store/28-webui-composer-connector-switch-plan.zh.md) | 连接器退出 `@` 提及、输入区抽屉式开关、行内 OAuth 发起 | ✅ 已落地 |

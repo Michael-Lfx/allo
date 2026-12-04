@@ -927,8 +927,17 @@ cargo build --release -p agent-store --features static-webui   # 体积基线
     （同版本返回 `reused`，升级时给 `previous_version` / `previous_snapshot_id` / `released_count`，且**先装新的再释放旧的**）。
 
   剩余 11 个全是运行面（`agent/run`、`team/run`、`conversation/*`、`run/*`、`workspace/*`，Rust store-core 同样
-  返回 `unsupported_operation`），外加多段上传与审批/artifacts/`run_notifications`。定位上这不是 S6
-  的一刀，而是**替代路线**：
+  返回 `unsupported_operation`），外加多段上传与审批/artifacts/`run_notifications`。
+
+  **2026-12-05 SDK 切换完成**：`@flowy-agent-store/sdk` 不再携带或寻找任何原生二进制——
+  `launchHarness()` 改为 `startHost()`（同进程拉起 runtime-node）+ 回环 WS 连接，`bin` /
+  `AGENT_STORE_BIN` / 平台 `runtime-*` optionalDependencies / 就绪行解析与其四个测试全部删除；
+  新增 `host.ts`（临时 dataDir 归属、loopback-only、协议指纹校验）与六条宿主生命周期测试，
+  `index-market.e2e.test.ts` 从"远程市场 + 二进制"改成"本地 index fixture + 同进程宿主"，
+  现在不再被 env 变量跳过。`web/packages/sdk` 4 个测试文件 32 条、全仓 `web` 600 条全绿，
+  `tsc --noEmit` 干净。
+
+  定位上这不是 S6 的一刀，而是**替代路线**：
   若迁移完成，SDK 不再携带原生二进制，Rust 宿主只保留给桌面端与尚未迁移的方法。DB 不需对齐
   （SDK 用临时 dataDir、关闭即删），但**目录布局必须对齐**，因为调用方自己的 agent 直接读快照文件。第五刀之后 `companion` / `idmm` / `requirement` / `customer-service` / `cron` /
   `notify` / `webhook` 七个曾经的"公共层拉回方"已全部不再把 `requirement` 拉回图，但
