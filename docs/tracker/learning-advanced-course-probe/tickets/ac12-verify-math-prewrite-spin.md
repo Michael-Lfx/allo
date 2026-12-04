@@ -2,7 +2,7 @@
 id: ac12
 title: 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲
 type: research
-status: open
+status: closed
 assignee:
 blocked_by: []
 part_of: ../map.md
@@ -69,3 +69,27 @@ ac9 最终验收（after-r2 二进制）Run 5《雷诺数》暴露的第三种�
 - `RoundTraceState.verify_only_streak`：在 `agent_round` 结算处与 ac3 停滞跟踪同一锁块内更新（第 N 轮 handler 之后、第 N+1 轮 handler 之前），所以提示恰好落在连击第 6、12…轮的 `verify_math` 工具结果上（Ok / Err 两种结果都追加）。计数口径 = 只调 `verify_math` 且无 patch 报告且 revision 未变（工具错误不重置——真实 38 连击里夹着一次格式错）。只在生成段计数。轮次行新增 `verify_streak`（开关 off 也记，纯观测）。
 - 开关 `NOMI_LEARNING_VERIFY_SPIN_HINT` 缺省 off，off 臂工具结果逐字节一致。红测试证据：`verify_spin_hint` 过滤集 0 过 / 4 败（提示计数 0 vs 1/2、`verify_streak` 缺席）。`nomifun-ai-agent` lib 1221 → 1225/0。
 - 待办：探针（《雷诺数》×3 + 数值节点），随下一轮二进制。
+
+## Resolution（2026-12-04，探针跑完：[第一轮 §6](../assets/ac-switch-ab-batch-2026-12-04.md) / [第二轮 §4](../assets/ac-switch-ab-round2-2026-12-04.md)）
+
+冻结 after-r4，`NOMI_LEARNING_VERIFY_SPIN_HINT=on`，五个样本严格串行：《雷诺数》×3、
+《等熵关系式》《压强系数》各 1。
+
+| 样本 | 生成 / 修复轮数 | verify-only 最长连击 | 发布 |
+| --- | --- | --- | --- |
+| 雷诺数 run1 / run2 / run3 | 9 / 12、34 / 1、10 / 17 | 1 / 3 / 2 | 3/3 |
+| 等熵关系式 | 8 / 12 | 3 | 是 |
+| 压强系数 | 12 / 20（+收尾干净段 3 轮） | 1 | 是 |
+
+- **提示句机制未被真模型检验**：触发条件（连击 ≥ 6）五个样本一次未达——按机制定义提示句
+  一次都不会追加。观测面 `verify_streak` 逐轮正常（含连击中断后清零的形态）。
+- **零回归面**：5/5 发布、生成环零 `max_rounds`、scope 命中 0、移交全是既有的停滞判据，
+  轮数与 off 臂同量级。
+- **留观**：《压强系数》修复环第 20 轮打满轮次预算后，由 3 轮干净生成段收尾并正常发布
+  （HTTP 200、`ok=true`）——移交形态，不判优劣、不立项。
+- 观测缺口：`verify_math` 工具结果全文在现行二进制不落盘，提示句出现与否只能由连击读数
+  反证。
+
+**判定：探针完成，缺省保持 off，票关闭。** 开写前自旋（ac9 验收 16 次存档里 1 次、38 连击）
+在五个样本里没有复现。复测条件：真机再出现 ≥ 6 连击的样本时，开开关验证模型是否照提示
+批量提交并转去落 manifest——那时再决定是否翻缺省。

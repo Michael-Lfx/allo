@@ -41,9 +41,9 @@
 | `ac3` | 课时生成 `ls_patch_activities` 大 JSON 损坏、71 轮滚雪球失控与生产观测盲区 | task | — | closed | [tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md](tickets/ac3-lesson-loop-malformed-json-and-71-round-spin.md) |
 | `ac9` | `scope_boundary_hit` 闸门在硬学科课程上死磕（排除词是不可回避的近邻概念） | task | — | closed（after-r3 最终验收 PASS，见 [报告](assets/ac9-final-acceptance-r3-2026-12-04.md)） | [tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md](tickets/ac9-scope-boundary-hit-hard-discipline-deadlock.md) |
 | `ac11` | 教学范围排除词漏提取（顿号吞并 / 标记词缺口 / 括注垃圾词，加重拦截面） | task | `ac9` | open | [tickets/ac11-scope-exclusion-under-extraction.md](tickets/ac11-scope-exclusion-under-extraction.md) |
-| `ac12` | 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲 | task | — | open（`7279b539e` 连击 6 轮批量提示开关缺省 off；探针待跑） | [tickets/ac12-verify-math-prewrite-spin.md](tickets/ac12-verify-math-prewrite-spin.md) |
+| `ac12` | 课时生成「开写前核算自旋」：连打数十次 verify_math、revision 恒 0、既有熔断全盲 | task | — | closed（`7279b539e`；探针完成：五样本连击最长 3、提示句未触发、零回归；缺省 off，复测条件在票面） | [tickets/ac12-verify-math-prewrite-spin.md](tickets/ac12-verify-math-prewrite-spin.md) |
 | `ac13` | 结构生成排期红线按子串扫「计划」，「执行计划」等数据库/工程领域词被整份击穿（同目标 9 轮 5 败） | task | — | closed（`518d417d8`：「计划」只在排期语境算命中 + 豁免源扩到基础声明；r4 真机复验达标——同目标结构首试即过、`gd.no_schedule` 0 拒绝） | [tickets/ac13-schedule-redline-domain-words.md](tickets/ac13-schedule-redline-domain-words.md) |
-| `ac14` | 课时产物面卫生：内部规则编号泄漏、「旧称」别名直出、约束类核算缺口与图意一致性 | research | — | open（(1) `ad60bc7da`、(2) `0a3bc334d` 均已并回，开关缺省 off；探针待跑；(3)(4) 归 ac8） | [tickets/ac14-output-hygiene.md](tickets/ac14-output-hygiene.md) |
+| `ac14` | 课时产物面卫生：内部规则编号泄漏、「旧称」别名直出、约束类核算缺口与图意一致性 | research | — | closed（(1) `ad60bc7da`、(2) `0a3bc334d`；探针：旧称伪影 3→0、泄漏门零假阳性；缺省未翻；(3)(4) 已写入 ac8） | [tickets/ac14-output-hygiene.md](tickets/ac14-output-hygiene.md) |
 | `ac15` | 「计划视觉未交付」连续拒收 → 连续 2 次后自动降级计划视觉（只立票） | research | — | open（归 ac8 线探针） | [tickets/ac15-planned-visual-downgrade.md](tickets/ac15-planned-visual-downgrade.md) |
 
 ### B 组：高起点 / 中间态场景架构瓶颈（问题一核心线）
@@ -54,10 +54,10 @@
 | `ac10` | 基础声明课程行持久化 + 重生成补传 + 建课弹窗文字链输入口（Q35 = a） | task | — | closed（后端真机九项 PASS；前端静态闸绿，目验欠账） | [tickets/ac10-learner-basis-input-and-course-row-persistence.md](tickets/ac10-learner-basis-input-and-course-row-persistence.md) |
 | `ac5` | 已会声明在进阶与中间态场景下的覆盖天花板与地板以下失灵 | research | `ac4` | closed | [tickets/ac5-basis-declaration-ceiling-and-open-floor.md](tickets/ac5-basis-declaration-ceiling-and-open-floor.md) |
 | `ac5-1` | 入口清单里「暂无对应知识组」的门改为不可勾选的前提自检参考项（Q26） | task | — | closed | [tickets/ac5-1-gate-reference-items.md](tickets/ac5-1-gate-reference-items.md) |
-| `ac5-2` | goal-decomposition 的「从零基础起排」措辞按起点地板条件化（Q24，挂开关） | task | `ac10` | open（已并回 3e156235a，缺省 off；结构臂 A/B 待跑） | [tickets/ac5-2-goal-decomposition-floor-wording.md](tickets/ac5-2-goal-decomposition-floor-wording.md) |
+| `ac5-2` | goal-decomposition 的「从零基础起排」措辞按起点地板条件化（Q24，挂开关） | task | `ac10` | open（`3e156235a`；两轮 + 研究生输入补验达标——无回归、入门档抬到地板以上；建议翻 on，待用户） | [tickets/ac5-2-goal-decomposition-floor-wording.md](tickets/ac5-2-goal-decomposition-floor-wording.md) |
 | `ac6` | 进阶课程首批生长撞死零基础封闭评审门（130 碎片 / 7.3 万思考 / 降级放行） | research | `ac4` | closed | [tickets/ac6-advanced-growth-review-closed-world-clash.md](tickets/ac6-advanced-growth-review-closed-world-clash.md) |
-| `ac6-1` | 基础声明在场时教练语域与课时语域条件化 + 基础声明进课时上下文 + scope 自洽条款（Q28/Q31，开关缺省 off） | task | `ac10` | open（已并回 42ffaa6e4，缺省 off；配对 A/B 待跑） | [tickets/ac6-1-basis-conditional-register.md](tickets/ac6-1-basis-conditional-register.md) |
-| `ac6-2` | 评审机械层：点名清单切词压缩与两类格式死因的提取侧修复（Q30） | task | — | open（已并回 `07423b71e`，两开关缺省 off；生长臂 A/B 待跑） | [tickets/ac6-2-review-mechanical-layer.md](tickets/ac6-2-review-mechanical-layer.md) |
+| `ac6-1` | 基础声明在场时教练语域与课时语域条件化 + 基础声明进课时上下文 + scope 自洽条款（Q28/Q31，开关缺省 off） | task | `ac10` | open（`42ffaa6e4`；两轮达标——两门课语域 5/5 翻领域、零基础字节级不回归；建议两开关翻 on，待用户） | [tickets/ac6-1-basis-conditional-register.md](tickets/ac6-1-basis-conditional-register.md) |
+| `ac6-2` | 评审机械层：点名清单切词压缩与两类格式死因的提取侧修复（Q30） | task | — | open（`07423b71e`；两轮达标——同草案下降级放行变干净 pass；建议两开关翻 on，待用户） | [tickets/ac6-2-review-mechanical-layer.md](tickets/ac6-2-review-mechanical-layer.md) |
 
 ### C 组：复杂内容教学有效性与出题质量（问题二核心线）
 
