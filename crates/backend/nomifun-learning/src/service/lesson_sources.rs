@@ -19,12 +19,11 @@
 //! - **不新建数据库表**：缓存住数据目录下的文件（本票不动迁移）。
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use flowy_web::provider::SearchProvider;
 use flowy_web::{SearchHit, SearchQuery, SearchResult, WebError};
-use nomifun_knowledge::source_url::PageFetcher;
 use url::Url;
 
 use crate::generation::{
@@ -41,10 +40,13 @@ pub const LESSON_SOURCE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 /// 检索整步的墙钟预算（票面 Q52：≤ 30 s）——各阶段到点降级，不阻断课时生成。
 pub const LESSON_SOURCE_STEP_BUDGET: Duration = Duration::from_secs(30);
 
-/// 单页抓取超时（票面：≤ 8 s；维基 API 同一上限）。
+/// 单页抓取超时（实现选值——票面 Q53 只给「403 / 超时 / 超限跳过」的
+/// 跳过语义，未定数值；8 s 保证单页最坏情形也吃不满 30 s 步预算。维基
+/// API 同一上限）。
 pub const LESSON_SOURCE_PAGE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// 单页体积上限（票面：≤ 2 MiB；超限页跳过并留痕，不取半页）。
+/// 单页体积上限（实现选值——同 Q53 的「超限跳过」授权：超限页跳过并
+/// 留痕，不取半页；2 MiB 是官方文档页的宽松上界）。
 pub const LESSON_SOURCE_PAGE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// 取全文的 ① 级命中页数上限（票面 Q53：排名靠前的 1–3 页）。
@@ -65,10 +67,12 @@ const WIKIPEDIA_API: &str = "https://en.wikipedia.org/w/api.php";
 /// 维基 API 的 User-Agent（Wikimedia 政策要求描述性 UA 带联系方式）。
 const WIKIPEDIA_USER_AGENT: &str = "FlowyLearning/0.1 (+https://github.com/flowy)";
 
-/// 官方文档与标准的主机后缀清单（①级分级，ac16 票面列出的已证实形态；
-/// **文档化常量而非穷举**——没进清单的权威站点落 ③级被丢弃，读数看得见，
-/// 第二轮按读数增补）。匹配 = 主机名等于后缀或以 `.后缀` 结尾（后缀边界
-/// 对齐，`evil-mysql.com` 不撞 `mysql.com`）。
+/// 官方文档与标准的主机后缀清单（①级分级的实现选单——票面 Q54 只定
+/// 「官方文档与标准（含厂商文档）」的级别语义，未定站点清单；本清单是
+/// ac16 探针实测到的已证实形态，**文档化常量而非穷举**——没进清单的
+/// 权威站点落 ③级被丢弃，读数看得见，第二轮按读数增补；`.edu`/`.gov`
+/// 后缀同理按级别语义归入 ①级）。匹配 = 主机名等于后缀或以 `.后缀`
+/// 结尾（后缀边界对齐，`evil-mysql.com` 不撞 `mysql.com`）。
 pub const OFFICIAL_HOST_SUFFIXES: &[&str] = &[
     // 数据库厂商
     "postgresql.org", "mysql.com", "mariadb.com", "oracle.com", "sqlite.org",
@@ -116,49 +120,36 @@ pub(crate) fn reset_pacing_for_tests() {
     *pacing().lock().expect("lesson source pacing lock poisoned") = LessonSourcePacing::default();
 }
 
-/// 节流判定（纯函数面）：冷却期内 = [`SearchGate::Cooldown`]；距上次搜索
-/// 不足最小间隔 = [`SearchGate::Wait`]（等多久由调用方对照步预算决定等还
-/// 是放弃）；否则放行。
+/// 搜索节流判定 + 占锚（P2 加固：判定与锚点写入在**同一把锁内**原子完成
+/// ——「门到发」竞态不复存在：两个并发课时不可能都读到放行）。冷却期内
+/// = [`SendGate::Cooldown`]；距上次搜索不足最小间隔 = [`SendGate::Wait`]
+/// （等多久由调用方对照步预算决定等还是放弃；等待**不占锚**——重判通过
+/// 才占）；放行时锚点已在本函数内占下。只被「真发搜索」路径调用——缓存
+/// 命中零网络，不进本函数、不占锚。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SearchGate {
+enum SendGate {
+    /// 放行（锚点已占——本课时即将真发搜索）。
     Proceed,
+    /// 间隔未满：等这么久后重判（本次未占锚）。
     Wait(Duration),
+    /// 冷却期内（不占锚）。
     Cooldown,
 }
 
-fn pacing_decision(now: Instant, state: &LessonSourcePacing) -> SearchGate {
+fn reserve_send_slot(now: Instant, state: &mut LessonSourcePacing) -> SendGate {
     if let Some(until) = state.cooldown_until && now < until {
-        return SearchGate::Cooldown;
+        return SendGate::Cooldown;
     }
     if let Some(last) = state.last_search_at {
         let elapsed = now.saturating_duration_since(last);
         if elapsed < LESSON_SOURCE_SEARCH_MIN_INTERVAL {
-            return SearchGate::Wait(LESSON_SOURCE_SEARCH_MIN_INTERVAL - elapsed);
+            return SendGate::Wait(LESSON_SOURCE_SEARCH_MIN_INTERVAL - elapsed);
         }
     }
-    SearchGate::Proceed
-}
-
-/// 间隔到预算的归拢（纯函数面，票面 Q52「等得下就等、等不下放弃」的判定
-/// 单元）：`Ok(None)` = 直接搜；`Ok(Some(wait))` = 等这么久（预算装得下）；
-/// `Err("cooldown")` / `Err("paced")` = 放弃理由。搜索前与等待后各判一次
-/// （等待窗口的并发推进由第二次判定兜住）。
-fn resolve_search_gate(
-    now: Instant,
-    state: &LessonSourcePacing,
-    deadline: Instant,
-) -> Result<Option<Duration>, &'static str> {
-    match pacing_decision(now, state) {
-        SearchGate::Cooldown => Err("cooldown"),
-        SearchGate::Wait(wait) => {
-            if wait > deadline.saturating_duration_since(now) {
-                Err("paced")
-            } else {
-                Ok(Some(wait))
-            }
-        }
-        SearchGate::Proceed => Ok(None),
-    }
+    // 放行即占锚（同一锁内——预约即权利，后续无「占而不用」路径：
+    // 进本函数前缓存未命中已成立，锚点被消费的搜索必然发出）。
+    state.last_search_at = Some(now);
+    SendGate::Proceed
 }
 
 // ── 查询词机械派生 ──────────────────────────────────────────────────────
@@ -553,36 +544,41 @@ pub struct EncyclopediaSearchHit {
 }
 
 /// 百科直查缝（[`WikipediaLookup`] 的生产实现；测试注入罐头）。`Err` 的
-/// 消息只进留痕，不做控制流——fail-open。
+/// 消息只进留痕，不做控制流——fail-open。`timeout` = 本步剩余预算封顶后
+/// 的单次调用上限（实现按 min(自身上限, timeout) 执行——P2：整步预算不软）。
 #[async_trait::async_trait]
 pub trait EncyclopediaLookup: Send + Sync {
     /// `action=query&list=search&srsearch=<term>&srlimit=3` 的全部命中
     /// （按排名序；相关性门在检索步侧统一判，缝只如实带回）。
-    async fn search(&self, term: &str) -> Result<Vec<EncyclopediaSearchHit>, String>;
+    async fn search(&self, term: &str, timeout: Duration) -> Result<Vec<EncyclopediaSearchHit>, String>;
     /// `action=query&prop=extracts&explaintext=1&titles=<title>` 的纯文本。
-    async fn extract(&self, title: &str) -> Result<String, String>;
+    async fn extract(&self, title: &str, timeout: Duration) -> Result<String, String>;
 }
 
-/// 维基百科直查的生产实现（描述性 UA + 代理感知 + 8 s 超时——Wikimedia
-/// 政策要求 UA 带联系方式）。
-pub struct WikipediaLookup {
-    client: reqwest::Client,
-}
+/// 维基 HTTP 客户端（LazyLock——每进程构一次；代理探测 + 描述性 UA +
+/// 8 s 兜底超时。构建失败缓存为 Err——调用方 fail-open 跳过百科臂）。
+static WIKIPEDIA_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    nomifun_net::proxy::apply_detected_proxy(reqwest::Client::builder())
+        .user_agent(WIKIPEDIA_USER_AGENT)
+        .timeout(LESSON_SOURCE_PAGE_TIMEOUT)
+        .build()
+        .map_err(|error| format!("failed to build wikipedia client: {error}"))
+});
+
+/// 维基百科直查的生产实现（描述性 UA + 代理感知 + 每请求剩余预算封顶
+/// 超时——Wikimedia 政策要求 UA 带联系方式）。
+pub struct WikipediaLookup;
 
 impl WikipediaLookup {
-    pub fn new() -> Result<Self, String> {
-        let client = nomifun_net::proxy::apply_detected_proxy(reqwest::Client::builder())
-            .user_agent(WIKIPEDIA_USER_AGENT)
-            .timeout(LESSON_SOURCE_PAGE_TIMEOUT)
-            .build()
-            .map_err(|error| format!("failed to build wikipedia client: {error}"))?;
-        Ok(Self { client })
+    pub fn new() -> Self {
+        Self
     }
 }
 
 #[async_trait::async_trait]
 impl EncyclopediaLookup for WikipediaLookup {
-    async fn search(&self, term: &str) -> Result<Vec<EncyclopediaSearchHit>, String> {
+    async fn search(&self, term: &str, timeout: Duration) -> Result<Vec<EncyclopediaSearchHit>, String> {
+        let client = WIKIPEDIA_CLIENT.as_ref().map_err(Clone::clone)?;
         let url = Url::parse_with_params(
             WIKIPEDIA_API,
             &[
@@ -594,9 +590,10 @@ impl EncyclopediaLookup for WikipediaLookup {
             ],
         )
         .map_err(|error| format!("invalid wikipedia search url: {error}"))?;
-        let response = self
-            .client
+        let response = client
             .get(url)
+            // 剩余预算封顶（min 兜底——调用方传入值不该超上限，防御性收口）。
+            .timeout(timeout.min(LESSON_SOURCE_PAGE_TIMEOUT))
             .send()
             .await
             .map_err(|error| format!("wikipedia search failed: {error}"))?;
@@ -627,7 +624,8 @@ impl EncyclopediaLookup for WikipediaLookup {
             .collect())
     }
 
-    async fn extract(&self, title: &str) -> Result<String, String> {
+    async fn extract(&self, title: &str, timeout: Duration) -> Result<String, String> {
+        let client = WIKIPEDIA_CLIENT.as_ref().map_err(Clone::clone)?;
         let url = Url::parse_with_params(
             WIKIPEDIA_API,
             &[
@@ -639,9 +637,9 @@ impl EncyclopediaLookup for WikipediaLookup {
             ],
         )
         .map_err(|error| format!("invalid wikipedia extract url: {error}"))?;
-        let response = self
-            .client
+        let response = client
             .get(url)
+            .timeout(timeout.min(LESSON_SOURCE_PAGE_TIMEOUT))
             .send()
             .await
             .map_err(|error| format!("wikipedia extract failed: {error}"))?;
@@ -673,21 +671,35 @@ fn wikipedia_article_url(title: &str) -> String {
     url.to_string()
 }
 
-/// 生产页面抓取器（复用 nomifun-knowledge 的 SSRF 护栏 HttpFetcher：连接前
-/// 逐跳解析校验 + 地址钉扎 + 手动重定向限数 + HTML→markdown）。
-pub fn production_page_fetcher() -> Arc<dyn nomifun_knowledge::source_url::PageFetcher> {
-    Arc::new(
+/// 生产页面抓取基座（LazyLock——每进程构一次。HttpFetcher 是纯配置结构
+/// （连接时才建 reqwest Client），克隆近乎免费；超时在构造时定死，所以
+/// 每次抓取克隆基座并按剩余步预算重定——P2：整步预算不软）。
+static LESSON_SOURCE_PAGE_FETCHER: LazyLock<nomifun_knowledge::source_url::HttpFetcher> =
+    LazyLock::new(|| {
         nomifun_knowledge::source_url::HttpFetcher::new()
             .timeout(LESSON_SOURCE_PAGE_TIMEOUT)
-            .max_bytes(LESSON_SOURCE_PAGE_MAX_BYTES),
-    )
+            .max_bytes(LESSON_SOURCE_PAGE_MAX_BYTES)
+    });
+
+/// 生产抓取器工厂（入参 = 本步剩余预算；超时按 min(8s, 剩余) 封顶）。
+/// 复用 nomifun-knowledge 的 SSRF 护栏 HttpFetcher：连接前逐跳解析校验 +
+/// 地址钉扎 + 手动重定向限数 + HTML→markdown。
+pub fn production_page_fetcher_factory(
+) -> impl Fn(Duration) -> Box<dyn nomifun_knowledge::source_url::PageFetcher> + Send + Sync {
+    |remaining: Duration| {
+        Box::new(
+            LESSON_SOURCE_PAGE_FETCHER
+                .clone()
+                .timeout(remaining.min(LESSON_SOURCE_PAGE_TIMEOUT)),
+        )
+    }
 }
 
 /// 生产百科直查（service 面）：客户端构建失败 = 百科臂跳过（`None`，
 /// fail-open 只留结构化日志）。
 pub fn wikipedia_lookup() -> Option<Arc<dyn EncyclopediaLookup>> {
-    match WikipediaLookup::new() {
-        Ok(lookup) => Some(Arc::new(lookup)),
+    match WIKIPEDIA_CLIENT.as_ref() {
+        Ok(_) => Some(Arc::new(WikipediaLookup::new())),
         Err(error) => {
             tracing::warn!(%error, "维基客户端构建失败：百科直查跳过（fail-open）");
             None
@@ -702,8 +714,10 @@ pub struct LessonSourceDeps<'a> {
     pub search: Option<&'a dyn SearchProvider>,
     /// 百科直查（`None` = 百科臂整体跳过）。
     pub wiki: Option<&'a dyn EncyclopediaLookup>,
-    /// 页面抓取（SSRF 护栏在实现内）。
-    pub pages: &'a dyn nomifun_knowledge::source_url::PageFetcher,
+    /// 页面抓取器工厂：入参 = 本步剩余预算（实现按 min(自身上限, 剩余)
+    /// 执行——P2：整步预算不软）。生产实现是 SSRF 护栏 HttpFetcher。
+    pub page_fetcher:
+        &'a (dyn Fn(Duration) -> Box<dyn nomifun_knowledge::source_url::PageFetcher> + Send + Sync),
     /// 数据目录（`None` = 缓存与留痕无处落盘，跳过）。
     pub data_dir: Option<&'a Path>,
     /// 注入时钟。
@@ -759,20 +773,44 @@ pub struct LessonSourceInput<'a> {
     pub aliases: &'a [(String, Vec<String>)],
 }
 
-/// 组装一行业留痕（status/blocked/error 等短臂与成功臂共用同一形状——
-/// 缺席字段可比）。片段全文只在成功臂有货。
-fn journal_record(
-    input: &LessonSourceInput<'_>,
-    terms: &LessonSourceTerms,
-    status: &str,
+/// 一行留痕的载荷（各短臂组装一次，[`journal_and_log`] 单入口消费——
+/// status/blocked/error 等短臂与成功臂共用同一形状，缺席字段可比）。
+struct LessonSourceJournal<'a> {
+    status: &'static str,
+    /// 行级补充字段（blocked_reason / error 等；Null = 无）。
     extra: serde_json::Value,
     hits: Vec<serde_json::Value>,
     wiki: Vec<serde_json::Value>,
     pages: Vec<serde_json::Value>,
-    fragments: &[LessonExcerpt],
+    fragments: &'a [LessonExcerpt],
     ms: u128,
-    degraded: &[&'static str],
-) -> serde_json::Value {
+    degraded: &'a [&'static str],
+}
+
+/// 写留痕 + 同口径的紧凑 tracing 行（降级理由随行）。各短臂共用。
+fn journal_and_log(
+    data_dir: &Path,
+    input: &LessonSourceInput<'_>,
+    terms: &LessonSourceTerms,
+    journal: LessonSourceJournal<'_>,
+) {
+    let LessonSourceJournal {
+        status,
+        extra,
+        hits,
+        wiki,
+        pages,
+        fragments,
+        ms,
+        degraded,
+    } = journal;
+    // 读数在移交留痕行前取好（行拿走数组的所有权）。
+    let hits_count = hits.len();
+    let wiki_found = wiki
+        .iter()
+        .filter(|row| row.get("found").and_then(|found| found.as_bool()) == Some(true))
+        .count();
+    let pages_count = pages.len();
     let fragment_bytes: usize = fragments.iter().map(|fragment| fragment.text.len()).sum();
     let fragment_log: Vec<serde_json::Value> = fragments
         .iter()
@@ -812,34 +850,6 @@ fn journal_record(
             record[key.clone()] = value.clone();
         }
     }
-    record
-}
-
-/// 写留痕 + 同口径的紧凑 tracing 行（降级理由随行）。各短臂共用。
-fn journal_and_log(
-    data_dir: &Path,
-    input: &LessonSourceInput<'_>,
-    terms: &LessonSourceTerms,
-    status: &'static str,
-    extra: serde_json::Value,
-    hits: Vec<serde_json::Value>,
-    wiki: Vec<serde_json::Value>,
-    pages: Vec<serde_json::Value>,
-    fragments: &[LessonExcerpt],
-    ms: u128,
-    degraded: &[&'static str],
-) {
-    // 读数在移交留痕行前取好（行拿走数组的所有权）。
-    let hits_count = hits.len();
-    let wiki_found = wiki
-        .iter()
-        .filter(|row| row.get("found").and_then(|found| found.as_bool()) == Some(true))
-        .count();
-    let pages_count = pages.len();
-    let fragment_bytes: usize = fragments.iter().map(|fragment| fragment.text.len()).sum();
-    let record = journal_record(
-        input, terms, status, extra, hits, wiki, pages, fragments, ms, degraded,
-    );
     append_lesson_sources_line(data_dir, &record);
     tracing::info!(
         lesson_id = input.lesson_id,
@@ -885,14 +895,16 @@ pub async fn retrieve_lesson_reference_sources(
             data_dir,
             input,
             &terms,
-            "no-provider",
-            serde_json::Value::Null,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            &[],
-            started.elapsed().as_millis(),
-            &["no-provider"],
+            LessonSourceJournal {
+                status: "no-provider",
+                extra: serde_json::Value::Null,
+                hits: Vec::new(),
+                wiki: Vec::new(),
+                pages: Vec::new(),
+                fragments: &[],
+                ms: started.elapsed().as_millis(),
+                degraded: &["no-provider"],
+            },
         );
         return Vec::new();
     };
@@ -903,65 +915,111 @@ pub async fn retrieve_lesson_reference_sources(
             data_dir,
             input,
             &terms,
-            "error",
-            serde_json::json!({ "error": "empty query" }),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            &[],
-            started.elapsed().as_millis(),
-            &["empty_query"],
+            LessonSourceJournal {
+                status: "error",
+                extra: serde_json::json!({ "error": "empty query" }),
+                hits: Vec::new(),
+                wiki: Vec::new(),
+                pages: Vec::new(),
+                fragments: &[],
+                ms: started.elapsed().as_millis(),
+                degraded: &["empty_query"],
+            },
         );
         return Vec::new();
     }
 
-    // 整步预算（票面 ≤ 30 s）：clock 注入，各阶段到点降级。
+    // 整步预算（票面 Q52：≤ 30 s）：clock 注入，各阶段到点降级；每次网络
+    // 调用的超时按「min(自身上限, 剩余预算)」收口——整步不超预算一个调度片。
     let deadline = clock() + LESSON_SOURCE_STEP_BUDGET;
 
-    // 节流（票面 Q52）：冷却期内不搜；间隔未满时等得下就等、等不下放弃。
-    // 发送前与等待后各判一次（等待窗口的并发推进由第二次判定兜住）。
-    let mut pending_wait = {
-        let state = pacing().lock().expect("lesson source pacing lock poisoned");
-        resolve_search_gate(clock(), &state, deadline)
-    };
-    if let Ok(Some(wait)) = pending_wait {
-        tokio::time::sleep(wait).await;
-        pending_wait = {
-            let state = pacing().lock().expect("lesson source pacing lock poisoned");
-            resolve_search_gate(clock(), &state, deadline)
-        };
-    }
-    if let Err(reason) = pending_wait {
-        degraded.push(reason);
-        journal_and_log(
-            data_dir,
-            input,
-            &terms,
-            reason,
-            serde_json::Value::Null,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            &[],
-            started.elapsed().as_millis(),
-            &degraded,
-        );
-        return Vec::new();
-    }
-    // 占节流锚点（实际发送时刻；缓存命中不占——零网络）。
-    {
-        let mut state = pacing().lock().expect("lesson source pacing lock poisoned");
-        state.last_search_at = Some(clock());
-    }
-
-    // 搜索（缓存命中 = 零网络）。
+    // 搜索缓存先行（命中 = 零网络——节流不沾边：锚点只在真发搜索时占，
+    // 同一查询词的第二课不等、不 paced）。缓存损坏 fail-open 为错误臂
+    // （不回网、不占锚）。
     let cache_key = normalize_cache_key(&terms.search_query);
-    let search_out: Result<Vec<SearchHit>, WebError> =
-        match cache_get(data_dir, "search", &cache_key) {
-            Some(payload) => serde_json::from_value::<SearchResult>(payload)
-                .map(|result| result.hits)
-                .map_err(|error| WebError::Parse(format!("cached search payload: {error}"))),
-            None => match search
+    enum SearchOutcome {
+        FromCache(Vec<SearchHit>),
+        Broken(String),
+        NeedsNetwork,
+    }
+    let outcome = match cache_get(data_dir, "search", &cache_key) {
+        Some(payload) => match serde_json::from_value::<SearchResult>(payload) {
+            Ok(result) => SearchOutcome::FromCache(result.hits),
+            Err(error) => SearchOutcome::Broken(format!("cached search payload: {error}")),
+        },
+        None => SearchOutcome::NeedsNetwork,
+    };
+    let hits = match outcome {
+        SearchOutcome::FromCache(hits) => hits,
+        SearchOutcome::Broken(error) => {
+            degraded.push("search_error");
+            journal_and_log(
+                data_dir,
+                input,
+                &terms,
+                LessonSourceJournal {
+                    status: "error",
+                    extra: serde_json::json!({ "error": error }),
+                    hits: Vec::new(),
+                    wiki: Vec::new(),
+                    pages: Vec::new(),
+                    fragments: &[],
+                    ms: started.elapsed().as_millis(),
+                    degraded: &degraded,
+                },
+            );
+            return Vec::new();
+        }
+        SearchOutcome::NeedsNetwork => {
+            // 节流（票面 Q52）：冷却期内不搜；间隔未满时等得下就等、等不下
+            // 放弃。判定 + 占锚同一把锁内原子完成（预约即权利——两个并发
+            // 课时不可能都放行；锚只在真发搜索时占——缓存命中不进本臂）。
+            let mut gate_error: Option<&'static str> = None;
+            let mut waits = 0usize;
+            loop {
+                let action = {
+                    let mut state =
+                        pacing().lock().expect("lesson source pacing lock poisoned");
+                    reserve_send_slot(clock(), &mut state)
+                };
+                match action {
+                    SendGate::Proceed => break, // 锚已占——下面真发
+                    SendGate::Cooldown => {
+                        gate_error = Some("cooldown");
+                        break;
+                    }
+                    SendGate::Wait(wait) => {
+                        waits += 1;
+                        if waits > 2 || wait > deadline.saturating_duration_since(clock()) {
+                            // 等两轮还在被推进（并发窗口）或预算装不下：放弃。
+                            gate_error = Some("paced");
+                            break;
+                        }
+                        tokio::time::sleep(wait).await;
+                    }
+                }
+            }
+            if let Some(reason) = gate_error {
+                degraded.push(reason);
+                journal_and_log(
+                    data_dir,
+                    input,
+                    &terms,
+                    LessonSourceJournal {
+                        status: reason,
+                        extra: serde_json::Value::Null,
+                        hits: Vec::new(),
+                        wiki: Vec::new(),
+                        pages: Vec::new(),
+                        fragments: &[],
+                        ms: started.elapsed().as_millis(),
+                        degraded: &degraded,
+                    },
+                );
+                return Vec::new();
+            }
+            // 锚已占（缓存未命中已成立，锚必然被消费）：真发。
+            match search
                 .search(SearchQuery {
                     query: terms.search_query.clone(),
                     count: flowy_web::MAX_SEARCH_COUNT,
@@ -975,53 +1033,53 @@ pub async fn retrieve_lesson_reference_sources(
                         &cache_key,
                         serde_json::to_value(&result).unwrap_or(serde_json::Value::Null),
                     );
-                    Ok(result.hits)
+                    result.hits
                 }
-                Err(error) => Err(error),
-            },
-        };
-
-    let hits = match search_out {
-        Ok(hits) => hits,
-        // 挑战页 = 「搜索不可用」不是「零结果」：进冷却（进程级），本课
-        // 降级为无来源照常生成。
-        Err(WebError::Challenge(message)) => {
-            pacing()
-                .lock()
-                .expect("lesson source pacing lock poisoned")
-                .cooldown_until = Some(clock() + LESSON_SOURCE_COOLDOWN);
-            degraded.push("blocked");
-            journal_and_log(
-                data_dir,
-                input,
-                &terms,
-                "blocked",
-                serde_json::json!({ "blocked_reason": message }),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                &[],
-                started.elapsed().as_millis(),
-                &degraded,
-            );
-            return Vec::new();
-        }
-        Err(error) => {
-            degraded.push("search_error");
-            journal_and_log(
-                data_dir,
-                input,
-                &terms,
-                "error",
-                serde_json::json!({ "error": error.to_string() }),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                &[],
-                started.elapsed().as_millis(),
-                &degraded,
-            );
-            return Vec::new();
+                // 挑战页 = 「搜索不可用」不是「零结果」：进冷却（进程级），
+                // 本课降级为无来源照常生成。
+                Err(WebError::Challenge(message)) => {
+                    pacing()
+                        .lock()
+                        .expect("lesson source pacing lock poisoned")
+                        .cooldown_until = Some(clock() + LESSON_SOURCE_COOLDOWN);
+                    degraded.push("blocked");
+                    journal_and_log(
+                        data_dir,
+                        input,
+                        &terms,
+                        LessonSourceJournal {
+                            status: "blocked",
+                            extra: serde_json::json!({ "blocked_reason": message }),
+                            hits: Vec::new(),
+                            wiki: Vec::new(),
+                            pages: Vec::new(),
+                            fragments: &[],
+                            ms: started.elapsed().as_millis(),
+                            degraded: &degraded,
+                        },
+                    );
+                    return Vec::new();
+                }
+                Err(error) => {
+                    degraded.push("search_error");
+                    journal_and_log(
+                        data_dir,
+                        input,
+                        &terms,
+                        LessonSourceJournal {
+                            status: "error",
+                            extra: serde_json::json!({ "error": error.to_string() }),
+                            hits: Vec::new(),
+                            wiki: Vec::new(),
+                            pages: Vec::new(),
+                            fragments: &[],
+                            ms: started.elapsed().as_millis(),
+                            degraded: &degraded,
+                        },
+                    );
+                    return Vec::new();
+                }
+            }
         }
     };
 
@@ -1037,7 +1095,7 @@ pub async fn retrieve_lesson_reference_sources(
             (true, SourceTier::Encyclopedia) => (false, "wiki_via_direct_lookup"),
             // ③级一般网页第一版不注入（实测博客会背书同款错误）。
             (true, SourceTier::General) => (false, "tier_general"),
-            (true, tier) => (true, "kept"),
+            (true, _) => (true, "kept"),
         };
         hits_log.push(serde_json::json!({
             "rank": hit.rank,
@@ -1052,12 +1110,14 @@ pub async fn retrieve_lesson_reference_sources(
         }
     }
 
-    // ①级命中取全文（排名靠前的 1–3 页），按词条截段。
+    // ①级命中取全文（排名靠前的 1–3 页），按词条截段。每次抓取前重核剩余
+    // 预算，抓取超时按 min(8s, 剩余) 封顶——整步不超预算一个调度片。
     let mut official_fragments: Vec<LessonExcerpt> = Vec::new();
     let mut pages_log: Vec<serde_json::Value> = Vec::new();
     for hit in official_hits.iter().take(LESSON_SOURCE_PAGE_MAX_HITS) {
         // 步预算到点：不再开新页（已取到的片段照用）。
-        if clock() >= deadline {
+        let remaining = deadline.saturating_duration_since(clock());
+        if remaining.is_zero() {
             degraded.push("budget_exceeded");
             break;
         }
@@ -1087,23 +1147,26 @@ pub async fn retrieve_lesson_reference_sources(
                     truncated: false,
                 })
                 .map_err(|error| format!("cached page payload: {error}")),
-            None => match deps.pages.fetch_page(url).await {
-                Ok(page) => {
-                    cache_put(
-                        data_dir,
-                        "page",
-                        url,
-                        serde_json::to_value(&CachedPage {
-                            final_url: page.final_url.clone(),
-                            title: page.title.clone(),
-                            markdown: page.markdown.clone(),
-                        })
-                        .unwrap_or(serde_json::Value::Null),
-                    );
-                    Ok(page)
+            None => {
+                let fetcher = (deps.page_fetcher)(remaining.min(LESSON_SOURCE_PAGE_TIMEOUT));
+                match fetcher.fetch_page(url).await {
+                    Ok(page) => {
+                        cache_put(
+                            data_dir,
+                            "page",
+                            url,
+                            serde_json::to_value(&CachedPage {
+                                final_url: page.final_url.clone(),
+                                title: page.title.clone(),
+                                markdown: page.markdown.clone(),
+                            })
+                            .unwrap_or(serde_json::Value::Null),
+                        );
+                        Ok(page)
+                    }
+                    Err(error) => Err(error.to_string()),
                 }
-                Err(error) => Err(error.to_string()),
-            },
+            }
         };
         let page = match page {
             Ok(page) if page.truncated => {
@@ -1171,8 +1234,11 @@ pub async fn retrieve_lesson_reference_sources(
     let mut wiki_log: Vec<serde_json::Value> = Vec::new();
     if let Some(wiki) = deps.wiki {
         for term in &terms.wiki_terms {
-            // 步预算到点：不再发百科请求。
-            if clock() >= deadline {
+            // 步预算到点：不再发百科请求；每次网络调用的超时按
+            // min(8s, 剩余) 收口（搜索与取正文之间再核一次——两段各吃一份
+            // 剩余预算，整步不超预算一个调度片）。
+            let remaining = deadline.saturating_duration_since(clock());
+            if remaining.is_zero() {
                 degraded.push("budget_exceeded");
                 break;
             }
@@ -1192,7 +1258,7 @@ pub async fn retrieve_lesson_reference_sources(
                 match cache_get(data_dir, "wiki", &search_key) {
                     // 缓存损坏 fail-open 为空命中（不回网）——门判无关。
                     Some(payload) => serde_json::from_value(payload).unwrap_or_default(),
-                    None => match wiki.search(term).await {
+                    None => match wiki.search(term, remaining.min(LESSON_SOURCE_PAGE_TIMEOUT)).await {
                         Ok(hits) => {
                             cache_put(
                                 data_dir,
@@ -1227,45 +1293,43 @@ pub async fn retrieve_lesson_reference_sources(
             let extract_key = format!("wiki-extract:{}", normalize_cache_key(&title));
             let extract = match cache_get(data_dir, "wiki", &extract_key) {
                 Some(payload) => payload.as_str().map(str::to_owned),
-                None => match wiki.extract(&title).await {
-                    Ok(extract) => {
-                        cache_put(
-                            data_dir,
-                            "wiki",
-                            &extract_key,
-                            serde_json::to_value(&extract).unwrap_or(serde_json::Value::Null),
-                        );
-                        Some(extract)
+                None => {
+                    // 取正文前重核剩余预算（P2：搜索 + 取正文两段各吃一份）。
+                    let remaining = deadline.saturating_duration_since(clock());
+                    if remaining.is_zero() {
+                        degraded.push("budget_exceeded");
+                        break;
                     }
-                    Err(error) => {
-                        wiki_log.push(serde_json::json!({
-                            "term": term,
-                            "found": true,
-                            "title": title,
-                            "kept": false,
-                            "error": error,
-                        }));
-                        continue;
+                    match wiki.extract(&title, remaining.min(LESSON_SOURCE_PAGE_TIMEOUT)).await {
+                        Ok(extract) => {
+                            cache_put(
+                                data_dir,
+                                "wiki",
+                                &extract_key,
+                                serde_json::to_value(&extract).unwrap_or(serde_json::Value::Null),
+                            );
+                            Some(extract)
+                        }
+                        Err(error) => {
+                            wiki_log.push(serde_json::json!({
+                                "term": term,
+                                "found": true,
+                                "title": title,
+                                "kept": false,
+                                "error": error,
+                            }));
+                            continue;
+                        }
                     }
-                },
+                }
             };
             let Some(extract) = extract else {
                 continue;
             };
-            // 条目纯文本截到单片段预算（引言段是定义的可靠地板——按字节
-            // 边界裁，不再截段评分：直查命中即正身条目）。
+            // 条目纯文本：引言段是定义的可靠地板——截到单片段预算的事交给
+            // 尾部 [`enforce_reference_budget`]（同一把 8 KB 刀 + 截断标记，
+            // 不在这里重复裁）。
             let bytes = extract.len();
-            let text = if bytes > GROUNDING_SUPPLEMENT_MAX_BYTES {
-                format!(
-                    "{}{GROUNDING_TRUNCATION_MARKER}",
-                    nomifun_knowledge::source_url::truncate_to_bytes(
-                        &extract,
-                        GROUNDING_SUPPLEMENT_MAX_BYTES - GROUNDING_TRUNCATION_MARKER.len()
-                    )
-                )
-            } else {
-                extract
-            };
             wiki_log.push(serde_json::json!({
                 "term": term,
                 "found": true,
@@ -1278,25 +1342,28 @@ pub async fn retrieve_lesson_reference_sources(
                 wikipedia_article_url(&title),
                 SourceTier::Encyclopedia,
                 title,
-                text,
+                extract,
             ));
         }
     }
 
-    // 片段预算（单片段 8 KB、合计 40 KB——与传统课同一把预算）。
+    // 片段预算（单片段 8 KB、合计 40 KB——与传统课同一把预算；百科条目的
+    // 截断也在这里统一落刀）。
     let fragments = enforce_reference_budget(official_fragments);
     journal_and_log(
         data_dir,
         input,
         &terms,
-        "ok",
-        serde_json::Value::Null,
-        hits_log,
-        wiki_log,
-        pages_log,
-        &fragments,
-        started.elapsed().as_millis(),
-        &degraded,
+        LessonSourceJournal {
+            status: "ok",
+            extra: serde_json::Value::Null,
+            hits: hits_log,
+            wiki: wiki_log,
+            pages: pages_log,
+            fragments: &fragments,
+            ms: started.elapsed().as_millis(),
+            degraded: &degraded,
+        },
     );
     fragments
 }
@@ -1558,10 +1625,11 @@ mod tests {
             teaches_tiers: tiers,
             aliases,
         };
+        let pages = canned_pages_factory();
         let deps = LessonSourceDeps {
             search: Some(&search),
             wiki: Some(&IrrelevantWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages,
             data_dir: Some(dir.path()),
             clock: clock_at(now, Duration::ZERO),
         };
@@ -1746,50 +1814,48 @@ mod tests {
         }
     }
 
-    /// 节流判定纯函数面：间隔未满 = Wait（差多少给多少）；冷却期内 =
-    /// Cooldown；间隔已满 = Proceed；等不下预算 = paced 理由。
+    /// 搜索预约（P2-2 原子面）：判定 + 占锚同一函数内完成——间隔内的两次
+    /// 连续预约恰好一次 Proceed；冷却压制一切（含间隔已满），冷却过期后
+    /// 重新放行。锚点只在放行时写入（Wait/Cooldown 不占锚）。
     #[test]
     #[serial_test::serial]
-    fn pacing_decision_matrix() {
+    fn reserve_send_slot_is_atomic_one_proceed_per_interval() {
         reset_pacing_for_tests();
         let now = Instant::now();
-        let state = LessonSourcePacing {
-            last_search_at: Some(now - Duration::from_secs(5)),
-            cooldown_until: None,
-        };
+        let mut state = LessonSourcePacing::default();
+        // 首次预约：放行（锚点已占）。
+        assert_eq!(reserve_send_slot(now, &mut state), SendGate::Proceed);
+        assert_eq!(state.last_search_at, Some(now));
+        // 间隔内的第二次预约 = Wait（不是第二个 Proceed——门到发竞态消失）。
         assert_eq!(
-            pacing_decision(now, &state),
-            SearchGate::Wait(Duration::from_secs(15))
-        );
-        let state = LessonSourcePacing {
-            last_search_at: Some(now - Duration::from_secs(21)),
-            cooldown_until: None,
-        };
-        assert_eq!(pacing_decision(now, &state), SearchGate::Proceed);
-        let state = LessonSourcePacing {
-            last_search_at: None,
-            cooldown_until: Some(now + Duration::from_secs(60)),
-        };
-        assert_eq!(pacing_decision(now, &state), SearchGate::Cooldown);
-        // 冷却过期后放行（冷却不是永罚）。
-        let state = LessonSourcePacing {
-            last_search_at: None,
-            cooldown_until: Some(now - Duration::from_secs(1)),
-        };
-        assert_eq!(pacing_decision(now, &state), SearchGate::Proceed);
-        // 「等得下就等、等不下放弃」的预算归拢：间隔未满 19 s（待 1 s），
-        // 步预算只剩 0.5 s → paced；剩 2 s → 等得下。
-        let state = LessonSourcePacing {
-            last_search_at: Some(now - Duration::from_secs(19)),
-            cooldown_until: None,
-        };
-        assert_eq!(
-            resolve_search_gate(now, &state, now + Duration::from_millis(500)),
-            Err("paced")
+            reserve_send_slot(now + Duration::from_secs(1), &mut state),
+            SendGate::Wait(Duration::from_secs(19))
         );
         assert_eq!(
-            resolve_search_gate(now, &state, now + Duration::from_secs(2)),
-            Ok(Some(Duration::from_secs(1)))
+            reserve_send_slot(now + Duration::from_secs(19), &mut state),
+            SendGate::Wait(Duration::from_secs(1))
+        );
+        // Wait 臂不占锚（锚点保持首预约时刻）。
+        assert_eq!(state.last_search_at, Some(now));
+        // 间隔已满：重新放行（锚点推进）。
+        assert_eq!(
+            reserve_send_slot(now + Duration::from_secs(20), &mut state),
+            SendGate::Proceed
+        );
+        assert_eq!(state.last_search_at, Some(now + Duration::from_secs(20)));
+        // 冷却压制一切（含间隔已满）；期内 Cooldown、过期后 Proceed 再占锚。
+        let mut state = LessonSourcePacing {
+            last_search_at: Some(now),
+            cooldown_until: Some(now + LESSON_SOURCE_COOLDOWN),
+        };
+        assert_eq!(
+            reserve_send_slot(now + Duration::from_secs(30), &mut state),
+            SendGate::Cooldown
+        );
+        assert_eq!(state.last_search_at, Some(now), "Cooldown 臂不占锚");
+        assert_eq!(
+            reserve_send_slot(now + LESSON_SOURCE_COOLDOWN + Duration::from_secs(1), &mut state),
+            SendGate::Proceed
         );
     }
 
@@ -1908,12 +1974,22 @@ mod tests {
         }
     }
 
+    /// 罐头取页工厂（离线；忽略预算参数——罐头页瞬时返回）。
+    fn canned_pages_factory()
+    -> impl Fn(Duration) -> Box<dyn nomifun_knowledge::source_url::PageFetcher> + Send + Sync {
+        |_| Box::new(CannedPages)
+    }
+
     /// 罐头百科（离线）：search → 正身条目（标题即空格形态——分隔符归一化
     /// 门的回归面），extract → 纯文本。
     struct CannedWiki;
     #[async_trait::async_trait]
     impl EncyclopediaLookup for CannedWiki {
-        async fn search(&self, term: &str) -> Result<Vec<EncyclopediaSearchHit>, String> {
+        async fn search(
+            &self,
+            term: &str,
+            _timeout: Duration,
+        ) -> Result<Vec<EncyclopediaSearchHit>, String> {
             Ok((term == "first-updater-wins")
                 .then(|| {
                     vec![EncyclopediaSearchHit {
@@ -1923,7 +1999,7 @@ mod tests {
                 })
                 .unwrap_or_default())
         }
-        async fn extract(&self, _title: &str) -> Result<String, String> {
+        async fn extract(&self, _title: &str, _timeout: Duration) -> Result<String, String> {
             Ok("First-updater-wins is a concurrency control rule: the first \
                 transaction to update a given data item wins; later conflicting \
                 updates are rejected."
@@ -1936,7 +2012,11 @@ mod tests {
     struct IrrelevantWiki;
     #[async_trait::async_trait]
     impl EncyclopediaLookup for IrrelevantWiki {
-        async fn search(&self, _term: &str) -> Result<Vec<EncyclopediaSearchHit>, String> {
+        async fn search(
+            &self,
+            _term: &str,
+            _timeout: Duration,
+        ) -> Result<Vec<EncyclopediaSearchHit>, String> {
             Ok(vec![
                 EncyclopediaSearchHit {
                     title: "Windows 10".into(),
@@ -1952,7 +2032,7 @@ mod tests {
                 },
             ])
         }
-        async fn extract(&self, _title: &str) -> Result<String, String> {
+        async fn extract(&self, _title: &str, _timeout: Duration) -> Result<String, String> {
             panic!("无贴切命中时不得取条目正文");
         }
     }
@@ -1967,10 +2047,11 @@ mod tests {
         let data_dir = dir.path().to_path_buf();
         let now = Instant::now();
         let input = sample_input("lesson-cool");
+        let pages = canned_pages_factory();
         let deps = LessonSourceDeps {
             search: Some(&BlockedSearch),
             wiki: Some(&CannedWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages,
             data_dir: Some(&data_dir),
             clock: clock_at(now, Duration::ZERO),
         };
@@ -1984,10 +2065,11 @@ mod tests {
             assert!(cooldown_until >= now + LESSON_SOURCE_COOLDOWN - Duration::from_secs(1));
         }
         // 第二课（间隔已满也拒搜）：cooldown 臂，零网络。
+        let pages2 = canned_pages_factory();
         let deps2 = LessonSourceDeps {
             search: Some(&MustNotSearch),
             wiki: Some(&CannedWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages,
             data_dir: Some(&data_dir),
             clock: clock_at(now + LESSON_SOURCE_SEARCH_MIN_INTERVAL, Duration::ZERO),
         };
@@ -2013,10 +2095,11 @@ mod tests {
     async fn no_provider_writes_journal_line_and_returns_empty() {
         let dir = tempfile::tempdir().expect("tempdir");
         let input = sample_input("lesson-np");
+        let pages = canned_pages_factory();
         let deps = LessonSourceDeps {
             search: None,
             wiki: Some(&CannedWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages,
             data_dir: Some(dir.path()),
             clock: system_clock(),
         };
@@ -2039,10 +2122,11 @@ mod tests {
         let data_dir = dir.path().to_path_buf();
         let now = Instant::now();
         let input = sample_input("lesson-e2e");
+        let pages = canned_pages_factory();
         let deps = LessonSourceDeps {
             search: Some(&search),
             wiki: Some(&CannedWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages,
             data_dir: Some(&data_dir),
             clock: clock_at(now, Duration::ZERO),
         };
@@ -2088,10 +2172,11 @@ mod tests {
         let total: usize = fragments.iter().map(|fragment| fragment.text.len()).sum();
         assert!(total <= GROUNDING_TOTAL_MAX_BYTES, "{total}");
         // 第二课（间隔已满）：全缓存命中——搜索计数不再增长，片段逐字一致。
+        let pages2 = canned_pages_factory();
         let deps2 = LessonSourceDeps {
             search: Some(&search),
             wiki: Some(&CannedWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages2,
             data_dir: Some(&data_dir),
             clock: clock_at(now + LESSON_SOURCE_SEARCH_MIN_INTERVAL, Duration::ZERO),
         };
@@ -2179,10 +2264,11 @@ mod tests {
                 base + Duration::from_millis(step)
             })
         };
+        let pages = canned_pages_factory();
         let deps = LessonSourceDeps {
             search: Some(&MustNotSearch),
             wiki: Some(&CannedWiki),
-            pages: &CannedPages,
+            page_fetcher: &pages,
             data_dir: Some(dir.path()),
             clock,
         };
@@ -2191,12 +2277,318 @@ mod tests {
         let rows = journal_rows(dir.path());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["status"], "paced");
-        // 两次读数（deadline + 判定）：fetch_add 返回旧值，两次读后计数 =
-        // 50 000 —— 无等待、无第三次读数（零网络零睡眠）。
+        // 三次读数（deadline + 预约判定 + Wait 臂的预算重核）：fetch_add
+        // 返回旧值，三次读后计数 = 75 000 —— 零睡眠零网络。
         assert_eq!(
             reads.load(std::sync::atomic::Ordering::SeqCst),
-            50_000,
-            "paced 臂只读两次时钟（无等待无网络）"
+            75_000,
+            "paced 臂只读三次时钟（无等待无网络）"
+        );
+        reset_pacing_for_tests();
+    }
+
+    /// P2（缓存命中不占节流锚）：同一查询词的第二课（时钟仍在 20 s 间隔
+    /// 内）走缓存——零等待、零 paced、零网络，status=ok；锚点不被第二课
+    /// 推进（仍是第一课的真发时刻）。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cache_hit_does_not_consume_the_pacing_slot() {
+        reset_pacing_for_tests();
+        let search = CountingSearch(std::sync::atomic::AtomicUsize::new(0));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let now = Instant::now();
+        let input = sample_input("lesson-cache-slot");
+        let pages = canned_pages_factory();
+        // 第一课：真搜（锚点 = t0）。
+        let deps = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&CannedWiki),
+            page_fetcher: &pages,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now, Duration::ZERO),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        assert!(!fragments.is_empty());
+        assert_eq!(
+            search
+                .0
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(pacing().lock().unwrap().last_search_at, Some(now));
+        // 第二课：时钟只走 2 s（间隔内）——缓存命中 → 不进节流、零网络。
+        let pages2 = canned_pages_factory();
+        let deps2 = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&CannedWiki),
+            page_fetcher: &pages2,
+            data_dir: Some(&data_dir),
+            clock: clock_at(now + Duration::from_secs(2), Duration::ZERO),
+        };
+        let replay = retrieve_lesson_reference_sources(&input, &deps2).await;
+        assert_eq!(
+            search
+                .0
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "缓存命中 = 零网络"
+        );
+        let first: Vec<_> = fragments
+            .iter()
+            .map(|fragment| (fragment.path.clone(), fragment.text.clone()))
+            .collect();
+        let second: Vec<_> = replay
+            .iter()
+            .map(|fragment| (fragment.path.clone(), fragment.text.clone()))
+            .collect();
+        assert_eq!(first, second);
+        // 两行留痕都是 ok；第二行零降级（无 paced / cooldown）。
+        let rows = journal_rows(&data_dir);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["status"], "ok");
+        assert_eq!(rows[1]["degraded"], serde_json::json!([]));
+        // 锚点仍是第一课时刻（缓存臂不占锚）。
+        assert_eq!(pacing().lock().unwrap().last_search_at, Some(now));
+        reset_pacing_for_tests();
+    }
+
+    // ── P2（整步预算不软）：每次网络调用的超时按 min(8s, 剩余预算) 收口，
+    // mock 按被给的 timeout 睡眠（tokio paused 时钟下瞬时推进——证明
+    // 「被给的超时」被如实遵守；各段超时 ≤ 当时刻剩余 ⇒ 累计 ≤ 步预算）。
+
+    /// 记录每次调用的授予超时并按它睡眠的百科 mock。
+    struct RecordingWiki {
+        granted: Arc<Mutex<Vec<(&'static str, Duration)>>>,
+        relevant_title: bool,
+    }
+    #[async_trait::async_trait]
+    impl EncyclopediaLookup for RecordingWiki {
+        async fn search(
+            &self,
+            _term: &str,
+            timeout: Duration,
+        ) -> Result<Vec<EncyclopediaSearchHit>, String> {
+            self.granted
+                .lock()
+                .unwrap()
+                .push(("search", timeout));
+            tokio::time::sleep(timeout).await;
+            Ok(vec![EncyclopediaSearchHit {
+                title: if self.relevant_title {
+                    "First updater wins".into()
+                } else {
+                    "Windows 10".into()
+                },
+                snippet: String::new(),
+            }])
+        }
+        async fn extract(&self, _title: &str, timeout: Duration) -> Result<String, String> {
+            self.granted
+                .lock()
+                .unwrap()
+                .push(("extract", timeout));
+            tokio::time::sleep(timeout).await;
+            Ok("Body text of the article.".into())
+        }
+    }
+
+    /// 记录授予超时并按它睡眠的取页工厂（页面 = 罐头 transaction-iso 页）。
+    struct SleepingPages(Arc<Mutex<Vec<Duration>>>);
+    #[async_trait::async_trait]
+    impl nomifun_knowledge::source_url::PageFetcher for SleepingPages {
+        async fn fetch_page(
+            &self,
+            raw_url: &str,
+        ) -> Result<nomifun_knowledge::source_url::FetchedPage, nomifun_common::AppError> {
+            let granted = self
+                .0
+                .lock()
+                .unwrap()
+                .last()
+                .copied()
+                .unwrap_or(Duration::ZERO);
+            tokio::time::sleep(granted).await;
+            Ok(nomifun_knowledge::source_url::FetchedPage {
+                final_url: raw_url.to_owned(),
+                title: Some("Transaction Isolation".into()),
+                markdown: "PostgreSQL 隔离级别总览。\n\nfirst-updater-wins 的正段：\
+                           the first transaction to update a row wins under this rule."
+                    .into(),
+                truncated: false,
+            })
+        }
+    }
+
+    /// 记录授予超时的取页工厂。
+    fn recording_pages_factory(
+        granted: Arc<Mutex<Vec<Duration>>>,
+    ) -> impl Fn(Duration) -> Box<dyn nomifun_knowledge::source_url::PageFetcher> + Send + Sync
+    {
+        move |remaining: Duration| {
+            granted
+                .lock()
+                .unwrap()
+                .push(remaining);
+            Box::new(SleepingPages(Arc::clone(&granted)))
+        }
+    }
+
+    /// 搜索命中全部无关（零官方命中——页臂空转、门全拒）的罐头搜索。
+    struct UnrelatedSearch;
+    #[async_trait::async_trait]
+    impl SearchProvider for UnrelatedSearch {
+        fn name(&self) -> &str {
+            "unrelated"
+        }
+        async fn search(&self, _: SearchQuery) -> Result<SearchResult, WebError> {
+            Ok(SearchResult {
+                provider: "unrelated".into(),
+                hits: vec![SearchHit {
+                    title: "完全无关的博客".into(),
+                    url: "https://blog.example.com/x".into(),
+                    snippet: "no concept words here".into(),
+                    published_at: None,
+                    rank: 1,
+                }],
+            })
+        }
+    }
+
+    /// 跳步注入时钟：每次读数前进 `step`（fetch_add 返回旧值——首读取基点；
+    /// 确定性推进，预算窗口跨阶段的演算面）。
+    fn jump_clock(base: Instant, step: Duration) -> LessonSourceClock {
+        let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        Arc::new(move || {
+            let n = reads.fetch_add(step.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+            base + Duration::from_millis(n)
+        })
+    }
+
+    /// P2-3（页臂）：跳步时钟 +14 s——第 1 页的授予超时 = min(8s, 剩余 2s)
+    /// = 2s；mock 睡足授予值；第 2 页顶预算到点降级，不再开新页。
+    #[tokio::test(start_paused = true)]
+    #[serial_test::serial]
+    async fn step_budget_caps_page_fetch_timeouts() {
+        reset_pacing_for_tests();
+        let search = CountingSearch(std::sync::atomic::AtomicUsize::new(0));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let base = Instant::now();
+        let granted_pages = Arc::new(Mutex::new(Vec::new()));
+        let pages = recording_pages_factory(Arc::clone(&granted_pages));
+        let input = sample_input("lesson-budget-pages");
+        let deps = LessonSourceDeps {
+            search: Some(&search),
+            wiki: Some(&CannedWiki),
+            page_fetcher: &pages,
+            data_dir: Some(&data_dir),
+            clock: jump_clock(base, Duration::from_secs(14)),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        // 第 1 页拿到 min(8s, 剩余 2s) = 2s；第 2 页预算到点不再开。
+        assert_eq!(
+            *granted_pages.lock().unwrap(),
+            vec![Duration::from_secs(2)]
+        );
+        // 第 1 页片段在位；预算降级理由留痕。
+        assert!(
+            fragments
+                .iter()
+                .any(|fragment| fragment.source_tier == Some(SourceTier::Official))
+        );
+        let rows = journal_rows(&data_dir);
+        assert!(
+            rows[0]["degraded"]
+                .as_array()
+                .expect("degraded array")
+                .iter()
+                .any(|value| value == "budget_exceeded")
+        );
+        reset_pacing_for_tests();
+    }
+
+    /// P2-3（维基搜索段）：跳步 +14 s——搜索授予 = min(8s, 剩余 2s) = 2s；
+    /// mock 睡足授予值；搜索与取正文之间重核预算到点 → 不再取正文。
+    #[tokio::test(start_paused = true)]
+    #[serial_test::serial]
+    async fn step_budget_caps_wiki_search_timeout() {
+        reset_pacing_for_tests();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let base = Instant::now();
+        let granted = Arc::new(Mutex::new(Vec::new()));
+        let wiki = RecordingWiki {
+            granted: Arc::clone(&granted),
+            relevant_title: true,
+        };
+        let pages = canned_pages_factory();
+        let input = sample_input("lesson-budget-wiki");
+        let deps = LessonSourceDeps {
+            search: Some(&UnrelatedSearch),
+            wiki: Some(&wiki),
+            page_fetcher: &pages,
+            data_dir: Some(&data_dir),
+            clock: jump_clock(base, Duration::from_secs(14)),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        // 搜索段拿到 min(8s, 剩余 2s) = 2s；取正文段预算到点不发生。
+        assert_eq!(
+            *granted.lock().unwrap(),
+            vec![("search", Duration::from_secs(2))]
+        );
+        assert!(
+            fragments
+                .iter()
+                .all(|fragment| fragment.source_tier != Some(SourceTier::Encyclopedia))
+        );
+        let rows = journal_rows(&data_dir);
+        assert!(
+            rows[0]["degraded"]
+                .as_array()
+                .expect("degraded array")
+                .iter()
+                .any(|value| value == "budget_exceeded")
+        );
+        reset_pacing_for_tests();
+    }
+
+    /// P2-3（维基取正文段）：跳步 +8 s——搜索授予 min(8s, 剩余 14s) = 8s、
+    /// 取正文授予 min(8s, 剩余 6s) = 6s（两段之间重核）；正身条目片段在位。
+    #[tokio::test(start_paused = true)]
+    #[serial_test::serial]
+    async fn step_budget_caps_wiki_extract_timeout() {
+        reset_pacing_for_tests();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_path_buf();
+        let base = Instant::now();
+        let granted = Arc::new(Mutex::new(Vec::new()));
+        let wiki = RecordingWiki {
+            granted: Arc::clone(&granted),
+            relevant_title: true,
+        };
+        let pages = canned_pages_factory();
+        let input = sample_input("lesson-budget-wiki-extract");
+        let deps = LessonSourceDeps {
+            search: Some(&UnrelatedSearch),
+            wiki: Some(&wiki),
+            page_fetcher: &pages,
+            data_dir: Some(&data_dir),
+            clock: jump_clock(base, Duration::from_secs(8)),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        assert_eq!(
+            *granted.lock().unwrap(),
+            vec![
+                ("search", Duration::from_secs(8)),
+                ("extract", Duration::from_secs(6)),
+            ]
+        );
+        // 正身条目片段在位（预算装得下——降级只发生在装不下时）。
+        assert!(
+            fragments
+                .iter()
+                .any(|fragment| fragment.source_tier == Some(SourceTier::Encyclopedia))
         );
         reset_pacing_for_tests();
     }
@@ -2220,12 +2612,13 @@ mod tests {
                 return;
             }
         };
-        let wiki = WikipediaLookup::new().expect("wikipedia client");
+        let wiki = WikipediaLookup::new();
         let dir = tempfile::tempdir().expect("tempdir");
+        let pages = production_page_fetcher_factory();
         let deps = LessonSourceDeps {
             search: Some(&search),
             wiki: Some(&wiki),
-            pages: &*production_page_fetcher(),
+            page_fetcher: &pages,
             data_dir: Some(dir.path()),
             clock: system_clock(),
         };

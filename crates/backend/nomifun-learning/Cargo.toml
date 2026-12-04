@@ -39,7 +39,9 @@ url.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+# ac16 预算测试的 tokio paused 时钟（start_paused——mock 按被给的超时睡眠，
+# 瞬时推进不睡真墙钟）；workspace tokio 是 full，这里显式点名 test-util。
+tokio = { workspace = true, features = ["test-util"] }
 nomifun-realtime.workspace = true
 tempfile.workspace = true
 # p2 生成级 warn 留痕断言（评审修复）：fmt Subscriber + SharedBuf 捕获生成门

@@ -23758,20 +23758,20 @@ async fn graph_reference_sources_switch_off_is_noop_and_on_without_provider_jour
     service.set_data_dir(data_dir.path().to_path_buf());
     let lesson_id = LearningLessonId::new();
     let course_id = nomifun_common::LearningCourseId::new();
-    let args = (
-        &lesson_id,
-        &course_id,
-        "并发控制",
-        "首更新者获胜",
-        "理解事务隔离",
-    );
+    let args = crate::service::lesson_sources::LessonSourceInput {
+        lesson_id: lesson_id.as_str(),
+        course_id: course_id.as_str(),
+        course_title: "并发控制",
+        course_goal: "理解事务隔离",
+        lesson_title: "首更新者获胜",
+        teaches_tiers: &[],
+        aliases: &[],
+    };
 
     // off 臂（未设 = 缺省关）：零行为。
     {
         let _guard = crate::switch_env_guard(crate::LESSON_WEB_SOURCES_SWITCH_ENV, None);
-        let fragments = service
-            .graph_lesson_reference_sources(args.0, args.1, args.2, args.3, args.4, &[], &[])
-            .await;
+        let fragments = service.graph_lesson_reference_sources(&args).await;
         assert!(fragments.is_empty());
         assert!(
             !data_dir.path().join("learning-web-cache").exists(),
@@ -23786,9 +23786,7 @@ async fn graph_reference_sources_switch_off_is_noop_and_on_without_provider_jour
     let bare = LearningService::new(database.pool().clone());
     bare.set_data_dir(data_dir.path().to_path_buf());
     let _on = crate::switch_env_guard(crate::LESSON_WEB_SOURCES_SWITCH_ENV, Some("on"));
-    let fragments = bare
-        .graph_lesson_reference_sources(args.0, args.1, args.2, args.3, args.4, &[], &[])
-        .await;
+    let fragments = bare.graph_lesson_reference_sources(&args).await;
     assert!(fragments.is_empty(), "无提供方 = 跳过（fail-open）");
     // no-provider 留痕行照写（缺席可见）。
     let day = chrono::Local::now().format("%Y-%m-%d").to_string();

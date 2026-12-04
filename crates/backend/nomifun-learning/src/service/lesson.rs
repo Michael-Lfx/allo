@@ -1150,13 +1150,7 @@ impl LearningService {
     /// search_provider`] / [`Self::set_data_dir`]），缺任一 = 跳过并留痕。
     pub(super) async fn graph_lesson_reference_sources(
         &self,
-        lesson_id: &LearningLessonId,
-        course_id: &LearningCourseId,
-        course_title: &str,
-        lesson_title: &str,
-        course_goal: &str,
-        teaches_tiers: &[(String, String)],
-        aliases: &[(String, Vec<String>)],
+        input: &crate::service::lesson_sources::LessonSourceInput<'_>,
     ) -> Vec<LessonExcerpt> {
         if !crate::lesson_web_sources_enabled() {
             return Vec::new();
@@ -1171,27 +1165,18 @@ impl LearningService {
             .read()
             .expect("learning data dir lock poisoned")
             .clone();
-        // 生产外部能力：维基直查（构建失败 = 百科臂跳过）+ SSRF 护栏取页。
+        // 生产外部能力：维基直查（LazyLock 客户端，构建失败 = 百科臂跳过）
+        // + SSRF 护栏取页（LazyLock 基座，每次抓取按剩余预算重定超时）。
         let wiki = crate::service::lesson_sources::wikipedia_lookup();
-        let page_fetcher = crate::service::lesson_sources::production_page_fetcher();
+        let page_fetcher = crate::service::lesson_sources::production_page_fetcher_factory();
         let deps = crate::service::lesson_sources::LessonSourceDeps {
             search: search.as_deref(),
             wiki: wiki.as_deref(),
-            pages: page_fetcher.as_ref(),
+            page_fetcher: &page_fetcher,
             data_dir: data_dir.as_deref(),
             clock: crate::service::lesson_sources::system_clock(),
         };
-        let input = crate::service::lesson_sources::LessonSourceInput {
-            lesson_id: lesson_id.as_str(),
-            course_id: course_id.as_str(),
-            // 课程标题不进查询词（机械派生只用标题 + 概念英文词），只进留痕。
-            course_title,
-            course_goal,
-            lesson_title,
-            teaches_tiers,
-            aliases,
-        };
-        crate::service::lesson_sources::retrieve_lesson_reference_sources(&input, &deps).await
+        crate::service::lesson_sources::retrieve_lesson_reference_sources(input, &deps).await
     }
 
     /// 学习图课程节点的内容生成（beta）。学习图课程没有蓝图快照：上下文
@@ -1257,24 +1242,35 @@ impl LearningService {
         // 投影，j07）。
         let topology = self.graph_node_topology(course_id, lesson_id).await?;
 
+        // 引擎在位先于检索（P3 顺序）：图课只走 agent 引擎——缺引擎直接
+        // 结构化报错，不先烧一次联网检索。
+        let engine = self.lesson_engine().ok_or_else(|| {
+            conflict::conflict(
+                "learning-graph lesson content generation requires the agent engine",
+                conflict::CAPABILITY_NOT_CONFIGURED,
+            )
+        })?;
+
         // ac16 参考来源检索步（ADR-0021，动笔前预检索）：开关 off = 零行为
         // （逐字节基线）；on = 检索 + 留痕，任何失败降级为空片段集。片段挂
         // `excerpts`（`ExcerptRole::Reference`——图节点仍不读库，读的是联网
         // 来源；引擎与修复面经 lesson_user_text 同一块渲染）。
         let reference_sources = self
-            .graph_lesson_reference_sources(
-                lesson_id,
-                course_id,
-                &course_title,
-                &lesson_title,
-                &goal,
-                &topology.teaches_tiers,
-                topology
+            .graph_lesson_reference_sources(&crate::service::lesson_sources::LessonSourceInput {
+                lesson_id: lesson_id.as_str(),
+                course_id: course_id.as_str(),
+                // 课程标题不进查询词（机械派生只用标题 + 概念英文词），只进
+                // 留痕——复审按课程语境读数。
+                course_title: &course_title,
+                course_goal: &goal,
+                lesson_title: &lesson_title,
+                teaches_tiers: &topology.teaches_tiers,
+                aliases: topology
                     .concept_faces
                     .as_ref()
                     .map(|faces| faces.aliases.as_slice())
                     .unwrap_or(&[]),
-            )
+            })
             .await;
 
         let context = LessonGenerationContext {
@@ -1339,12 +1335,6 @@ impl LearningService {
             "title": context.lesson_title,
             "module": context.module_title,
         }));
-        let engine = self.lesson_engine().ok_or_else(|| {
-            conflict::conflict(
-                "learning-graph lesson content generation requires the agent engine",
-                conflict::CAPABILITY_NOT_CONFIGURED,
-            )
-        })?;
         let model_override = request.provider_id.as_ref().zip(request.model.as_deref());
         // e4：调用包门面重试环（两桶分类 + ≤3 次带反馈 + 显式超时 + 同错误
         // 熔断），瞬断在门面吸收，耗尽才结构化上抛。
