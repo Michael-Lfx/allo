@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "Kan geen snelle voorvertoning laden voor dit Office-bestand. Probeer het extern te openen.",
   "drawer.preview_pptx_slides_count": "{count} dia's",
   "drawer.preview_xlsx_sheet_fallback": "Blad {index}",
-  "drawer.preview_xlsx_truncated_hint": "Toont een beperkt deel van de werkbladen, rijen en kolommen; open extern voor de volledige werkmap."
+  "drawer.preview_xlsx_truncated_hint": "Toont een beperkt deel van de werkbladen, rijen en kolommen; open extern voor de volledige werkmap.",
+  "drawer.preview_office_empty": "Dit werkblad of document bevat geen inhoud voor voorvertoning."
 }

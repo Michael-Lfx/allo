@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "ไม่สามารถสร้างตัวอย่างแบบเร็วสำหรับไฟล์ Office นี้ได้ ลองเปิดด้วยแอปภายนอก",
   "drawer.preview_pptx_slides_count": "{count} สไลด์",
   "drawer.preview_xlsx_sheet_fallback": "แผ่นงาน {index}",
-  "drawer.preview_xlsx_truncated_hint": "แสดงเพียงบางส่วนของแผ่นงาน แถว และคอลัมน์ โปรดเปิดด้วยแอปภายนอกเพื่อดูเวิร์กบุ๊กทั้งหมด"
+  "drawer.preview_xlsx_truncated_hint": "แสดงเพียงบางส่วนของแผ่นงาน แถว และคอลัมน์ โปรดเปิดด้วยแอปภายนอกเพื่อดูเวิร์กบุ๊กทั้งหมด",
+  "drawer.preview_office_empty": "ไม่มีเนื้อหาที่สามารถแสดงตัวอย่างได้ในแผ่นงานหรือเอกสารนี้"
 }

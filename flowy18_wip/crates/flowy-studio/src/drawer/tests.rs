@@ -2759,9 +2759,10 @@ fn office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely()
                 outline_markdown.contains("Beta ships in May."),
                 "{outline_markdown}"
             );
+            assert!(outline_markdown.contains("## 2\n"), "{outline_markdown}");
             assert!(
-                outline_markdown.contains("## 2. Slide 2"),
-                "{outline_markdown}"
+                !outline_markdown.contains("Slide 2"),
+                "untitled slide must stay locale-neutral: {outline_markdown}"
             );
         }
         other => panic!("expected PresentationOutline, got {other:?}"),
@@ -2906,14 +2907,27 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
             panel.preview_state.active_sheet, 1,
             "Clicking sheet tab 2 must switch active_sheet to 1"
         );
-        if let Some(PreviewBody::Workbook { sheets, .. }) =
-            &panel.preview_state.body
-        {
-            assert_eq!(sheets[1].name, "Team Roster");
-            assert!(sheets[1].raw_tsv.contains("Lin\tDesign"));
-        } else {
-            panic!("expected Workbook body");
-        }
+        let body = panel
+            .preview_state
+            .body
+            .as_ref()
+            .expect("Workbook body loaded");
+        assert_eq!(
+            crate::drawer::file_preview::copyable_text(
+                body,
+                crate::drawer::PreviewMode::Rendered,
+                panel.preview_state.active_sheet,
+            ),
+            Some("Lead\tRole\nLin\tDesign")
+        );
+        assert_eq!(
+            crate::drawer::file_preview::copyable_text(
+                body,
+                crate::drawer::PreviewMode::Source,
+                panel.preview_state.active_sheet,
+            ),
+            Some("Lead\tRole\nLin\tDesign")
+        );
     });
     assert!(
         cx.debug_bounds("drawer-xlsx-active-sheet-1").is_some(),
@@ -2930,6 +2944,153 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     assert!(
         cx.debug_bounds("drawer-source-scroll").is_some(),
         "XLSX Source TSV mode must mount source viewer for active sheet 2"
+    );
+
+    // 2b. Refreshing an `.xlsx` with fewer sheets clamps `active_sheet` safely to 0.
+    let single_sheet_xlsx = build_stored_zip(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Only Sheet" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Status</t></is></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>Done</t></is></c></row>
+  </sheetData>
+</worksheet>"#,
+        ),
+    ]);
+    std::fs::write(&xlsx_path, single_sheet_xlsx)
+        .expect("overwrite 1-sheet xlsx");
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_state_mode(crate::drawer::PreviewMode::Rendered, cx);
+        panel.sync_drawer_files(cx);
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.preview_state.active_sheet, 0,
+            "Refreshing to a 1-sheet workbook must clamp active_sheet back to 0"
+        );
+        let body = panel
+            .preview_state
+            .body
+            .as_ref()
+            .expect("Reloaded Workbook body");
+        assert_eq!(
+            crate::drawer::file_preview::copyable_text(
+                body,
+                crate::drawer::PreviewMode::Rendered,
+                0,
+            ),
+            Some("Status\nDone")
+        );
+    });
+    assert!(
+        cx.debug_bounds("drawer-xlsx-active-sheet-0").is_some(),
+        "Clamped single sheet must render cleanly after refresh"
+    );
+
+    // 2c. Empty worksheet renders calm localized empty state and hides empty copy.
+    let empty_sheet_xlsx = build_stored_zip(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Blank" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData/>
+</worksheet>"#,
+        ),
+    ]);
+    let empty_xlsx_path = work_dir.join("blank.xlsx");
+    std::fs::write(&empty_xlsx_path, empty_sheet_xlsx)
+        .expect("write blank xlsx");
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_file(
+            Some(empty_xlsx_path.to_string_lossy().into_owned()),
+            cx,
+        );
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, _| {
+        let body = panel
+            .preview_state
+            .body
+            .as_ref()
+            .expect("Blank workbook loaded");
+        assert_eq!(
+            crate::drawer::file_preview::copyable_text(
+                body,
+                crate::drawer::PreviewMode::Rendered,
+                0,
+            ),
+            None,
+            "Empty sheet must hide empty Copy action"
+        );
+    });
+    assert!(
+        cx.debug_bounds("drawer-office-empty").is_some(),
+        "Empty worksheet must render quiet localized empty state instead of blank box"
     );
 
     // 3. PPTX resets `active_sheet`, renders outline + quick hint + fullscreen slide deck action.

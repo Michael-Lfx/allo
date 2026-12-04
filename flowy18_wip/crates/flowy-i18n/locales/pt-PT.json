@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "Não foi possível criar uma pré-visualização rápida deste ficheiro Office. Experimente abri-lo numa aplicação externa.",
   "drawer.preview_pptx_slides_count": "{count} diapositivos",
   "drawer.preview_xlsx_sheet_fallback": "Folha {index}",
-  "drawer.preview_xlsx_truncated_hint": "A mostrar um subconjunto limitado de folhas, linhas e colunas; abra externamente para ver o livro completo."
+  "drawer.preview_xlsx_truncated_hint": "A mostrar um subconjunto limitado de folhas, linhas e colunas; abra externamente para ver o livro completo.",
+  "drawer.preview_office_empty": "Não existe conteúdo pré-visualizável nesta folha ou neste documento."
 }

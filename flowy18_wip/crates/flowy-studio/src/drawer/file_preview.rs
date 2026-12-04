@@ -478,7 +478,7 @@ pub fn load_file_preview(path: &str) -> PreviewBody {
     load_file_preview_with_fingerprint(path).0
 }
 
-fn copyable_text(
+pub(in crate::drawer) fn copyable_text(
     body: &PreviewBody,
     mode: PreviewMode,
     active_sheet: usize,
@@ -494,7 +494,8 @@ fn copyable_text(
         PreviewBody::Table { raw, .. } => Some(raw.as_str()),
         PreviewBody::Workbook { sheets, .. } => sheets
             .get(active_sheet.min(sheets.len().saturating_sub(1)))
-            .map(|sheet| sheet.raw_tsv.as_str()),
+            .map(|sheet| sheet.raw_tsv.as_str())
+            .filter(|text| !text.is_empty()),
         PreviewBody::Code { formatted, raw, .. } => {
             Some(if mode == PreviewMode::Source {
                 raw.as_str()
@@ -1139,11 +1140,7 @@ impl StudioPanel {
                 bytes,
             } => {
                 let (content, display_truncated) = self
-                    .render_office_markdown_content(
-                        Some("docx"),
-                        markdown,
-                        mode,
-                    );
+                    .render_office_markdown_content(Some("md"), markdown, mode);
                 div()
                     .id("drawer-office-docx-body")
                     .debug_selector(|| "drawer-office-docx-body".to_owned())
@@ -1230,11 +1227,24 @@ impl StudioPanel {
                         ))
                 });
                 let sheet_body = if let Some(sheet) = sheets.get(active_idx) {
-                    let is_truncated = sheet.truncated_rows
-                        || sheet.truncated_cols
-                        || *truncated_sheets;
-                    let (content, source_truncated) =
-                        if mode == PreviewMode::Source {
+                    let is_empty =
+                        sheet.headers.is_empty() && sheet.rows.is_empty();
+                    if is_empty {
+                        div()
+                            .id("drawer-office-empty")
+                            .debug_selector(|| "drawer-office-empty".to_owned())
+                            .w_full()
+                            .child(self.preview_notice_banner(
+                                "drawer.preview_office_empty",
+                            ))
+                            .into_any_element()
+                    } else {
+                        let is_truncated = sheet.truncated_rows
+                            || sheet.truncated_cols
+                            || *truncated_sheets;
+                        let (content, source_truncated) = if mode
+                            == PreviewMode::Source
+                        {
                             self.render_source_card(
                                 Some("tsv"),
                                 None,
@@ -1255,24 +1265,32 @@ impl StudioPanel {
                                 false,
                             )
                         };
-                    div()
-                        .id(("drawer-xlsx-active-sheet", active_idx))
-                        .debug_selector(move || {
-                            format!("drawer-xlsx-active-sheet-{active_idx}")
-                        })
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(self.theme.space(8.))
-                        .child(content)
-                        .when(is_truncated || source_truncated, |col| {
-                            col.child(self.preview_notice_banner(
-                                "drawer.preview_xlsx_truncated_hint",
-                            ))
-                        })
-                        .into_any_element()
+                        div()
+                            .id(("drawer-xlsx-active-sheet", active_idx))
+                            .debug_selector(move || {
+                                format!("drawer-xlsx-active-sheet-{active_idx}")
+                            })
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(self.theme.space(8.))
+                            .child(content)
+                            .when(is_truncated || source_truncated, |col| {
+                                col.child(self.preview_notice_banner(
+                                    "drawer.preview_xlsx_truncated_hint",
+                                ))
+                            })
+                            .into_any_element()
+                    }
                 } else {
-                    self.preview_notice_banner("drawer.preview_office_invalid")
+                    div()
+                        .id("drawer-office-empty")
+                        .debug_selector(|| "drawer-office-empty".to_owned())
+                        .w_full()
+                        .child(self.preview_notice_banner(
+                            "drawer.preview_office_empty",
+                        ))
+                        .into_any_element()
                 };
                 div()
                     .id("drawer-office-xlsx-body")

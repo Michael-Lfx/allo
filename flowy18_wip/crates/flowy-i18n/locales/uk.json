@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "Не вдалося створити швидкий перегляд цього файлу Office. Спробуйте відкрити його у зовнішній програмі.",
   "drawer.preview_pptx_slides_count": "Слайдів: {count}",
   "drawer.preview_xlsx_sheet_fallback": "Аркуш {index}",
-  "drawer.preview_xlsx_truncated_hint": "Показано обмежену частину аркушів, рядків і стовпців; відкрийте файл зовні для перегляду всієї книги."
+  "drawer.preview_xlsx_truncated_hint": "Показано обмежену частину аркушів, рядків і стовпців; відкрийте файл зовні для перегляду всієї книги.",
+  "drawer.preview_office_empty": "На цьому аркуші або в документі немає вмісту для попереднього перегляду."
 }

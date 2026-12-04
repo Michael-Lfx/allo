@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "無法解析此 Office 檔案的快速預覽，請改用外部應用程式開啟。",
   "drawer.preview_pptx_slides_count": "共 {count} 張投影片",
   "drawer.preview_xlsx_sheet_fallback": "工作表 {index}",
-  "drawer.preview_xlsx_truncated_hint": "為維持流暢僅顯示部分工作表與列欄資料，請使用外部應用程式檢視完整活頁簿。"
+  "drawer.preview_xlsx_truncated_hint": "為維持流暢僅顯示部分工作表與列欄資料，請使用外部應用程式檢視完整活頁簿。",
+  "drawer.preview_office_empty": "此工作表或文件目前沒有可預覽內容。"
 }

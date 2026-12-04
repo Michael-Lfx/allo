@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "इस Office फ़ाइल का त्वरित पूर्वावलोकन तैयार नहीं किया जा सका। इसे किसी बाहरी ऐप में खोलकर देखें।",
   "drawer.preview_pptx_slides_count": "{count} स्लाइड",
   "drawer.preview_xlsx_sheet_fallback": "शीट {index}",
-  "drawer.preview_xlsx_truncated_hint": "शीट, पंक्तियों और कॉलम का सीमित भाग दिखाया जा रहा है; पूरी वर्कबुक के लिए बाहरी ऐप में खोलें।"
+  "drawer.preview_xlsx_truncated_hint": "शीट, पंक्तियों और कॉलम का सीमित भाग दिखाया जा रहा है; पूरी वर्कबुक के लिए बाहरी ऐप में खोलें।",
+  "drawer.preview_office_empty": "इस शीट या दस्तावेज़ में पूर्वावलोकन योग्य कोई सामग्री नहीं है।"
 }

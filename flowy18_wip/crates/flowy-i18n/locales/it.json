@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "Impossibile creare un'anteprima rapida per questo file Office. Prova ad aprirlo in un'app esterna.",
   "drawer.preview_pptx_slides_count": "{count} diapositive",
   "drawer.preview_xlsx_sheet_fallback": "Foglio {index}",
-  "drawer.preview_xlsx_truncated_hint": "Visualizzazione limitata di fogli, righe e colonne; apri esternamente per la cartella di lavoro completa."
+  "drawer.preview_xlsx_truncated_hint": "Visualizzazione limitata di fogli, righe e colonne; apri esternamente per la cartella di lavoro completa.",
+  "drawer.preview_office_empty": "Nessun contenuto visualizzabile in anteprima in questo foglio o documento."
 }

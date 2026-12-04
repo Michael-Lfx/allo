@@ -913,6 +913,7 @@ mod tests {
             "drawer.preview_office_quick_hint",
             "drawer.preview_office_truncated",
             "drawer.preview_office_invalid",
+            "drawer.preview_office_empty",
             "drawer.preview_pptx_slides_count",
             "drawer.preview_xlsx_sheet_fallback",
             "drawer.preview_xlsx_truncated_hint",
@@ -952,5 +953,10 @@ mod tests {
                 locale.code()
             );
         }
+        i18n.set_locale(Locale::ZhHk);
+        assert_eq!(
+            i18n.tf("drawer.preview_pptx_slides_count", &[("count", "12")]),
+            "共 12 張投影片"
+        );
     }
 }

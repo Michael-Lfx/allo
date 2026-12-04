@@ -41,6 +41,10 @@ const MAX_PREVIEW_SHEETS: usize = 16;
 const MAX_XLSX_PREVIEW_ROWS: usize = 200;
 /// Maximum columns extracted per worksheet in drawer workbook preview.
 const MAX_XLSX_PREVIEW_COLS: usize = 40;
+/// Maximum UTF-8 characters kept per worksheet cell in drawer preview.
+const MAX_XLSX_PREVIEW_CELL_CHARS: usize = 512;
+/// Cumulative UTF-8 character budget across all rendered cells of one worksheet.
+const MAX_XLSX_SHEET_TOTAL_CHARS: usize = 131_072;
 /// Maximum rows extracted per embedded slide table in PPTX outline preview.
 const MAX_PPTX_TABLE_ROWS: usize = 40;
 /// Maximum columns extracted per embedded slide table in PPTX outline preview.
@@ -539,6 +543,19 @@ fn extract_xlsx_preview(document: &undoc::Document) -> OfficePreviewDocument {
     }
 }
 
+fn bound_sheet_cell_text(raw: &str) -> (String, bool) {
+    let normalized = normalize_cell_text(raw);
+    let max_head = MAX_XLSX_PREVIEW_CELL_CHARS.saturating_sub(1);
+    let mut indices = normalized.char_indices();
+    let Some((head_cutoff, _)) = indices.nth(max_head) else {
+        return (normalized, false);
+    };
+    if indices.next().is_none() {
+        return (normalized, false);
+    }
+    (format!("{}\u{2026}", &normalized[..head_cutoff]), true)
+}
+
 fn extract_sheet_table(section: &undoc::Section) -> OfficeSheetTable {
     let name = section
         .name
@@ -548,10 +565,15 @@ fn extract_sheet_table(section: &undoc::Section) -> OfficeSheetTable {
         .map_or_default(str::to_owned);
     let max_total_rows = MAX_XLSX_PREVIEW_ROWS.saturating_add(1);
     let mut extracted_rows: Vec<Vec<String>> = Vec::new();
+    let mut sheet_chars = 0_usize;
+    let mut budget_exhausted = false;
     let mut truncated_rows = false;
     let mut truncated_cols = false;
 
     for block in &section.content {
+        if budget_exhausted {
+            break;
+        }
         match block {
             undoc::Block::Table(table) => {
                 let placements = table.cell_columns();
@@ -559,13 +581,17 @@ fn extract_sheet_table(section: &undoc::Section) -> OfficeSheetTable {
                     let mut grid_row: Vec<String> = Vec::new();
                     let mut row_has_overflow_value = false;
                     for (cell, &col) in row.cells.iter().zip(cols.iter()) {
-                        let value = normalize_cell_text(&cell.plain_text());
+                        let (value, cell_clipped) =
+                            bound_sheet_cell_text(&cell.plain_text());
                         if col >= MAX_XLSX_PREVIEW_COLS {
                             if !value.is_empty() {
                                 truncated_cols = true;
                                 row_has_overflow_value = true;
                             }
                             continue;
+                        }
+                        if cell_clipped {
+                            truncated_cols = true;
                         }
                         if grid_row.len() <= col {
                             grid_row.resize(col + 1, String::new());
@@ -575,33 +601,68 @@ fn extract_sheet_table(section: &undoc::Section) -> OfficeSheetTable {
                     while grid_row.last().is_some_and(String::is_empty) {
                         grid_row.pop();
                     }
-                    if extracted_rows.len() < max_total_rows {
-                        extracted_rows.push(grid_row);
-                    } else if !grid_row.is_empty() || row_has_overflow_value {
+                    let row_chars: usize =
+                        grid_row.iter().map(|cell| cell.chars().count()).sum();
+                    if extracted_rows.len() >= max_total_rows {
+                        if !grid_row.is_empty() || row_has_overflow_value {
+                            truncated_rows = true;
+                            budget_exhausted = true;
+                            break;
+                        }
+                    } else if !extracted_rows.is_empty()
+                        && sheet_chars.saturating_add(row_chars)
+                            > MAX_XLSX_SHEET_TOTAL_CHARS
+                    {
                         truncated_rows = true;
+                        budget_exhausted = true;
                         break;
+                    } else {
+                        sheet_chars = sheet_chars.saturating_add(row_chars);
+                        extracted_rows.push(grid_row);
                     }
                 }
             }
             undoc::Block::Paragraph(para) => {
-                let text = normalize_cell_text(&para.plain_text());
+                let (text, cell_clipped) =
+                    bound_sheet_cell_text(&para.plain_text());
                 if !text.is_empty() {
-                    if extracted_rows.len() < max_total_rows {
-                        extracted_rows.push(vec![text]);
-                    } else {
+                    if cell_clipped {
+                        truncated_cols = true;
+                    }
+                    let row_chars = text.chars().count();
+                    if extracted_rows.len() >= max_total_rows
+                        || (!extracted_rows.is_empty()
+                            && sheet_chars.saturating_add(row_chars)
+                                > MAX_XLSX_SHEET_TOTAL_CHARS)
+                    {
                         truncated_rows = true;
+                        budget_exhausted = true;
+                    } else {
+                        sheet_chars = sheet_chars.saturating_add(row_chars);
+                        extracted_rows.push(vec![text]);
                     }
                 }
             }
             undoc::Block::Note { content, .. } => {
                 for para in content {
-                    let text = normalize_cell_text(&para.plain_text());
+                    let (text, cell_clipped) =
+                        bound_sheet_cell_text(&para.plain_text());
                     if !text.is_empty() {
-                        if extracted_rows.len() < max_total_rows {
-                            extracted_rows.push(vec![text]);
-                        } else {
-                            truncated_rows = true;
+                        if cell_clipped {
+                            truncated_cols = true;
                         }
+                        let row_chars = text.chars().count();
+                        if extracted_rows.len() >= max_total_rows
+                            || (!extracted_rows.is_empty()
+                                && sheet_chars.saturating_add(row_chars)
+                                    > MAX_XLSX_SHEET_TOTAL_CHARS)
+                        {
+                            truncated_rows = true;
+                            budget_exhausted = true;
+                            break;
+                        }
+                        sheet_chars = sheet_chars.saturating_add(row_chars);
+                        extracted_rows.push(vec![text]);
                     }
                 }
             }
@@ -799,19 +860,21 @@ fn extract_pptx_preview(document: &undoc::Document) -> OfficePreviewDocument {
             }
         }
 
-        let heading_title =
-            slide_title
-                .or_else(|| {
-                    section.name.as_deref().map(collapse_single_line).filter(
-                        |name| !name.is_empty() && name != &default_name,
-                    )
-                })
-                .unwrap_or(default_name);
+        let heading_title = slide_title.or_else(|| {
+            section
+                .name
+                .as_deref()
+                .map(collapse_single_line)
+                .filter(|name| !name.is_empty() && name != &default_name)
+        });
 
         if !outline.is_empty() {
             append_outline_segment(&mut outline, &mut written_chars, "\n\n");
         }
-        let heading = format!("## {slide_num}. {heading_title}");
+        let heading = match heading_title {
+            Some(title) => format!("## {slide_num}. {title}"),
+            None => format!("## {slide_num}"),
+        };
         append_outline_segment(&mut outline, &mut written_chars, &heading);
 
         let mut prev_was_list = false;
@@ -1022,9 +1085,11 @@ mod tests {
         .await
     }
 
-    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
-        let file = std::fs::File::create(path).expect("zip file");
-        let mut writer = zip::ZipWriter::new(file);
+    fn write_zip_to<W: Write + std::io::Seek>(
+        dest: W,
+        entries: &[(&str, &[u8])],
+    ) {
+        let mut writer = zip::ZipWriter::new(dest);
         for (name, body) in entries {
             writer
                 .start_file(*name, SimpleFileOptions::default())
@@ -1032,6 +1097,11 @@ mod tests {
             writer.write_all(body).expect("zip body");
         }
         writer.finish().expect("zip finish");
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).expect("zip file");
+        write_zip_to(file, entries);
     }
 
     fn assert_office_reader(registry: &ToolRegistry) {
@@ -1471,32 +1541,18 @@ mod tests {
 
     fn build_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut cursor = std::io::Cursor::new(Vec::new());
-        let mut writer = zip::ZipWriter::new(&mut cursor);
-        for (name, body) in entries {
-            writer
-                .start_file(*name, SimpleFileOptions::default())
-                .expect("zip entry");
-            writer.write_all(body).expect("zip body");
-        }
-        writer.finish().expect("zip finish");
+        write_zip_to(&mut cursor, entries);
         cursor.into_inner()
     }
 
-    fn excel_column_letters(mut index_zero_based: usize) -> String {
-        let mut letters = Vec::new();
-        let mut n = index_zero_based + 1;
-        while n > 0 {
-            let rem = (n - 1) % 26;
-            letters.push(char::from(b'A' + (rem as u8)));
-            n = (n - 1) / 26;
-        }
-        let _ = &mut index_zero_based;
-        letters.into_iter().rev().collect()
-    }
-
-    #[test]
-    fn preview_parses_docx_markdown_and_clamps_utf8_safely() {
-        let docx_bytes = build_zip_bytes(&[
+    fn build_docx_bytes(body_xml: &str) -> Vec<u8> {
+        let document_xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
+<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">
+  <w:body>{body_xml}</w:body>
+</w:document>"
+        );
+        build_zip_bytes(&[
             (
                 "[Content_Types].xml",
                 br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1513,18 +1569,27 @@ mod tests {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"#,
             ),
-            (
-                "word/document.xml",
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
-<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">
-  <w:body>
-    <w:p><w:r><w:t>季度汇报</w:t></w:r></w:p>
-    <w:p><w:r><w:t>Key milestone reached.</w:t></w:r></w:p>
-  </w:body>
-</w:document>"
-                    .as_bytes(),
-            ),
-        ]);
+            ("word/document.xml", document_xml.as_bytes()),
+        ])
+    }
+
+    fn excel_column_letters(index_zero_based: usize) -> String {
+        let mut letters = Vec::new();
+        let mut n = index_zero_based + 1;
+        while n > 0 {
+            let rem = (n - 1) % 26;
+            letters.push(char::from(b'A' + (rem as u8)));
+            n = (n - 1) / 26;
+        }
+        letters.into_iter().rev().collect()
+    }
+
+    #[test]
+    fn preview_parses_docx_markdown_and_clamps_utf8_safely() {
+        let docx_bytes = build_docx_bytes(
+            "<w:p><w:r><w:t>季度汇报</w:t></w:r></w:p>\
+             <w:p><w:r><w:t>Key milestone reached.</w:t></w:r></w:p>",
+        );
 
         let parsed = super::parse_office_preview_bytes("DOCX", &docx_bytes)
             .expect("docx preview");
@@ -1546,31 +1611,9 @@ mod tests {
 
         // Oversized UTF-8 CJK text clamps cleanly at MAX_OFFICE_PREVIEW_CHARS.
         let repeated = "中".repeat(super::MAX_OFFICE_PREVIEW_CHARS + 500);
-        let long_doc_xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
-<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">
-  <w:body><w:p><w:r><w:t>{repeated}</w:t></w:r></w:p></w:body>
-</w:document>"
-        );
-        let long_docx = build_zip_bytes(&[
-            (
-                "[Content_Types].xml",
-                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>"#,
-            ),
-            (
-                "_rels/.rels",
-                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>"#,
-            ),
-            ("word/document.xml", long_doc_xml.as_bytes()),
-        ]);
+        let long_docx = build_docx_bytes(&format!(
+            "<w:p><w:r><w:t>{repeated}</w:t></w:r></w:p>"
+        ));
         match super::parse_office_preview_bytes("docx", &long_docx)
             .expect("long docx preview")
         {
@@ -1906,8 +1949,12 @@ mod tests {
                     "{outline_markdown}"
                 );
                 assert!(
-                    outline_markdown.contains("## 2. Slide 2"),
+                    outline_markdown.contains("## 2\n"),
                     "{outline_markdown}"
+                );
+                assert!(
+                    !outline_markdown.contains("Slide 2"),
+                    "untitled slides must not leak hardcoded English: {outline_markdown}"
                 );
                 assert!(
                     outline_markdown.contains("Next quarter hiring plan."),
@@ -1915,6 +1962,111 @@ mod tests {
                 );
             }
             other => panic!("expected Pptx preview, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preview_bounds_huge_shared_string_xlsx_cells_and_sheet_budget() {
+        let giant = "字".repeat(4_000);
+        let shared_strings_xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
+<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"1\" uniqueCount=\"1\">
+  <si><t>{giant}</t></si>
+</sst>"
+        );
+        let mut sheet_rows_xml = String::new();
+        for row_num in 1..=40 {
+            let _ = std::fmt::Write::write_fmt(
+                &mut sheet_rows_xml,
+                format_args!("<row r=\"{row_num}\">"),
+            );
+            for col in 0..10 {
+                let col_ref = excel_column_letters(col);
+                let _ = std::fmt::Write::write_fmt(
+                    &mut sheet_rows_xml,
+                    format_args!(
+                        "<c r=\"{col_ref}{row_num}\" t=\"s\"><v>0</v></c>"
+                    ),
+                );
+            }
+            sheet_rows_xml.push_str("</row>");
+        }
+        let sheet_xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
+<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">
+  <sheetData>{sheet_rows_xml}</sheetData>
+</worksheet>"
+        );
+        let bomb_xlsx = build_zip_bytes(&[
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+</Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Amplified" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+</Relationships>"#,
+            ),
+            ("xl/sharedStrings.xml", shared_strings_xml.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet_xml.as_bytes()),
+        ]);
+
+        match super::parse_office_preview_bytes("xlsx", &bomb_xlsx)
+            .expect("shared-string workbook clamps cleanly")
+        {
+            super::OfficePreviewDocument::Xlsx { sheets, .. } => {
+                assert_eq!(sheets.len(), 1);
+                let sheet = &sheets[0];
+                assert!(sheet.truncated_cols);
+                assert!(sheet.truncated_rows);
+                assert!(sheet.rows.len() < 39);
+                let mut total_chars = 0_usize;
+                for cell in sheet
+                    .headers
+                    .iter()
+                    .chain(sheet.rows.iter().flat_map(|r| r.iter()))
+                {
+                    let len = cell.chars().count();
+                    assert!(
+                        len <= super::MAX_XLSX_PREVIEW_CELL_CHARS,
+                        "cell exceeded per-cell cap: {len}"
+                    );
+                    assert!(
+                        cell.ends_with('\u{2026}'),
+                        "clipped cell must end with ellipsis"
+                    );
+                    total_chars += len;
+                }
+                assert!(
+                    total_chars <= super::MAX_XLSX_SHEET_TOTAL_CHARS,
+                    "total rendered sheet chars exceeded budget: {total_chars}"
+                );
+            }
+            other => panic!("expected bounded Xlsx preview, got {other:?}"),
         }
     }
 
@@ -1962,9 +2114,61 @@ mod tests {
             super::parse_office_preview_bytes("xlsx", &sparse_xlsx),
             Err(super::OfficePreviewError::InvalidArchive)
         );
-        // Spoofed extension must never bypass XLSX expansion guard or format check.
+
+        // Well-formed OOXML fixtures under mismatched extensions exercise `detected != expected`.
+        let valid_docx =
+            build_docx_bytes("<w:p><w:r><w:t>Hello</w:t></w:r></w:p>");
         assert_eq!(
-            super::parse_office_preview_bytes("docx", &sparse_xlsx),
+            super::parse_office_preview_bytes("xlsx", &valid_docx),
+            Err(super::OfficePreviewError::InvalidArchive)
+        );
+        assert_eq!(
+            super::parse_office_preview_bytes("pptx", &valid_docx),
+            Err(super::OfficePreviewError::InvalidArchive)
+        );
+
+        let valid_xlsx = build_zip_bytes(&[
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Only" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ok</t></is></c></row></sheetData>
+</worksheet>"#,
+            ),
+        ]);
+        assert_eq!(
+            super::parse_office_preview_bytes("docx", &valid_xlsx),
             Err(super::OfficePreviewError::InvalidArchive)
         );
     }

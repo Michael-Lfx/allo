@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "تعذّر إنشاء معاينة سريعة لملف Office هذا. جرّب فتحه في تطبيق خارجي.",
   "drawer.preview_pptx_slides_count": "{count} شرائح",
   "drawer.preview_xlsx_sheet_fallback": "ورقة {index}",
-  "drawer.preview_xlsx_truncated_hint": "يُعرض جزء محدود من الأوراق والصفوف والأعمدة؛ افتح الملف خارجياً للاطلاع على المصنف بالكامل."
+  "drawer.preview_xlsx_truncated_hint": "يُعرض جزء محدود من الأوراق والصفوف والأعمدة؛ افتح الملف خارجياً للاطلاع على المصنف بالكامل.",
+  "drawer.preview_office_empty": "لا يوجد محتوى قابل للمعاينة في هذه الورقة أو المستند."
 }

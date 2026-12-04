@@ -1314,7 +1314,8 @@
   "drawer.preview_office_quick_hint": "純文字快速預覽，完整版式請用外部應用程式開啟。",
   "drawer.preview_office_truncated": "為保持流暢已截斷文件預覽，請用外部應用程式查看完整內容。",
   "drawer.preview_office_invalid": "無法解析此 Office 檔案嘅快速預覽，請嘗試用外部應用程式開啟。",
-  "drawer.preview_pptx_slides_count": "共 {count} 張簡報",
+  "drawer.preview_pptx_slides_count": "共 {count} 張投影片",
   "drawer.preview_xlsx_sheet_fallback": "工作表 {index}",
-  "drawer.preview_xlsx_truncated_hint": "為保持流暢僅顯示部分工作表同欄列資料，請用外部應用程式查看完整活頁簿。"
+  "drawer.preview_xlsx_truncated_hint": "為保持流暢僅顯示部分工作表同欄列資料，請用外部應用程式查看完整活頁簿。",
+  "drawer.preview_office_empty": "此工作表或檔案暫時冇可預覽內容。"
 }

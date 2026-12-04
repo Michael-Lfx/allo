@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "Nepodařilo se načíst rychlý náhled tohoto souboru Office. Zkuste jej otevřít v externí aplikaci.",
   "drawer.preview_pptx_slides_count": "Snímky: {count}",
   "drawer.preview_xlsx_sheet_fallback": "List {index}",
-  "drawer.preview_xlsx_truncated_hint": "Zobrazuje se omezená část listů, řádků a sloupců; celý sešit otevřete externě."
+  "drawer.preview_xlsx_truncated_hint": "Zobrazuje se omezená část listů, řádků a sloupců; celý sešit otevřete externě.",
+  "drawer.preview_office_empty": "V tomto listu ani dokumentu není žádný obsah k náhledu."
 }

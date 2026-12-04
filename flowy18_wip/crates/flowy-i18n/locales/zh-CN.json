@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "无法解析此 Office 文档的快速预览，请尝试用外部应用打开。",
   "drawer.preview_pptx_slides_count": "共 {count} 页幻灯片",
   "drawer.preview_xlsx_sheet_fallback": "工作表 {index}",
-  "drawer.preview_xlsx_truncated_hint": "为保持流畅仅展示部分工作表、行列数据，请用外部应用查看完整表格。"
+  "drawer.preview_xlsx_truncated_hint": "为保持流畅仅展示部分工作表、行列数据，请用外部应用查看完整表格。",
+  "drawer.preview_office_empty": "此工作表或文档暂无可预览内容。"
 }

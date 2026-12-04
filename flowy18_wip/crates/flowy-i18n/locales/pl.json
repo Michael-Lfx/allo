@@ -1316,5 +1316,6 @@
   "drawer.preview_office_invalid": "Nie można utworzyć szybkiego podglądu tego pliku Office. Spróbuj otworzyć go w zewnętrznej aplikacji.",
   "drawer.preview_pptx_slides_count": "Slajdy: {count}",
   "drawer.preview_xlsx_sheet_fallback": "Arkusz {index}",
-  "drawer.preview_xlsx_truncated_hint": "Wyświetlany jest ograniczony zakres arkuszy, wierszy i kolumn; otwórz plik zewnętrznie, aby zobaczyć cały skoroszyt."
+  "drawer.preview_xlsx_truncated_hint": "Wyświetlany jest ograniczony zakres arkuszy, wierszy i kolumn; otwórz plik zewnętrznie, aby zobaczyć cały skoroszyt.",
+  "drawer.preview_office_empty": "Ten arkusz lub dokument nie zawiera treści do podglądu."
 }
