@@ -11,12 +11,13 @@ use std::path::PathBuf;
 use flowy_agent::ContextReference;
 use flowy_ui::{InlineToken, InputContent};
 
-use crate::composer::mention_search::{
+use crate::composer::completion::mention_search::{
     DeliverableMentionSeed, ThreadMentionSeed,
 };
-use crate::composer::token_catalog::{
-    ComposerTokenCatalog, ComposerTokenKind, ComposerTokenMetadata,
+use crate::composer::input::inline_tokens::{
+    ComposerTokenCatalog, ComposerTokenMetadata,
 };
+use crate::context_chips::ContextChipKind;
 
 /// Event timing controlling whether a candidate at the very end of the buffer
 /// without a trailing whitespace delimiter may be converted.
@@ -230,7 +231,7 @@ fn classify_link_candidate(
         let label = compact_url_label(candidate);
         let token_id = format!("url:{candidate}");
         let meta = ComposerTokenMetadata {
-            kind: ComposerTokenKind::ExternalUrl,
+            kind: ContextChipKind::ExternalUrl,
             display_label: label.clone(),
             canonical_text: candidate.to_owned(),
             skill: None,
@@ -246,7 +247,7 @@ fn classify_link_candidate(
         let label = path_basename_label(candidate);
         let token_id = format!("file:{candidate}");
         let meta = ComposerTokenMetadata {
-            kind: ComposerTokenKind::WorkspaceFile,
+            kind: ContextChipKind::WorkspaceFile,
             display_label: label.clone(),
             canonical_text: candidate.to_owned(),
             skill: None,
@@ -283,7 +284,7 @@ fn classify_internal_link(
         return Some((
             format!("thread:{id}"),
             ComposerTokenMetadata {
-                kind: ComposerTokenKind::ConversationThread,
+                kind: ContextChipKind::ConversationThread,
                 display_label: label,
                 canonical_text: candidate.to_owned(),
                 skill: None,
@@ -310,7 +311,7 @@ fn classify_internal_link(
         return Some((
             format!("artifact:{id}"),
             ComposerTokenMetadata {
-                kind: ComposerTokenKind::DeliverableArtifact,
+                kind: ContextChipKind::DeliverableArtifact,
                 display_label: display_name.clone(),
                 canonical_text: candidate.to_owned(),
                 skill: None,

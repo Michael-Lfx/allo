@@ -361,9 +361,19 @@ pub fn extract_agent_context_stats(
 
     for line in lines {
         match line {
-            ChatLine::User { text } => {
+            ChatLine::User {
+                text, submission, ..
+            } => {
                 stats.message_count += 1;
                 stats.user_chars += text.chars().count();
+                if let Some(sub) = submission {
+                    for skill in &sub.skills {
+                        let cleaned = skill.skill_id.trim();
+                        if !cleaned.is_empty() {
+                            skills.insert(cleaned.to_owned());
+                        }
+                    }
+                }
                 for token in text.split_whitespace() {
                     if let Some(raw) = token.strip_prefix("/skill:") {
                         let cleaned = raw
@@ -380,7 +390,7 @@ pub fn extract_agent_context_stats(
                     }
                 }
             }
-            ChatLine::Assistant { text }
+            ChatLine::Assistant { text, .. }
             | ChatLine::ArtifactText { text }
             | ChatLine::AutomationResult { text } => {
                 stats.message_count += 1;
@@ -895,7 +905,7 @@ pub(super) fn project_agent_live_activity(
     let has_assistant_text = lines.iter().any(|line| {
         matches!(
             line,
-            ChatLine::Assistant { text } | ChatLine::ArtifactText { text }
+            ChatLine::Assistant { text, .. } | ChatLine::ArtifactText { text }
                 if !text.trim().is_empty()
         )
     });
@@ -1039,7 +1049,7 @@ pub(super) fn project_agent_live_activity(
         }
     } else {
         turn_lines.iter().rev().find_map(|line| match line {
-            ChatLine::Assistant { text } if !text.trim().is_empty() => {
+            ChatLine::Assistant { text, .. } if !text.trim().is_empty() => {
                 sanitize_single_line_excerpt(text, 72)
             }
             _ => None,
@@ -1398,7 +1408,7 @@ const fn branch_sort_rank(phase: &BranchPhase) -> u8 {
 #[must_use]
 fn extract_assistant_summary(lines: &[ChatLine]) -> Option<String> {
     lines.iter().rev().find_map(|line| match line {
-        ChatLine::Assistant { text } => {
+        ChatLine::Assistant { text, .. } => {
             let stripped = flowy_agent::strip_markdown_inline(text);
             let trimmed = stripped.trim();
             if trimmed.is_empty() {
@@ -2178,7 +2188,7 @@ fn build_idle_branch(
         .iter()
         .rev()
         .find_map(|line| match line {
-            ChatLine::Assistant { text } | ChatLine::User { text } => {
+            ChatLine::Assistant { text, .. } | ChatLine::User { text, .. } => {
                 let stripped = flowy_agent::strip_markdown_inline(text);
                 let trimmed = stripped.trim();
                 (!trimmed.is_empty()).then(|| {
@@ -2829,8 +2839,13 @@ mod tests {
         let lines = vec![
             ChatLine::User {
                 text: "What is 1 + 1?".into(),
+                message_id: None,
+                submission: None,
             },
-            ChatLine::Assistant { text: "2".into() },
+            ChatLine::Assistant {
+                text: "2".into(),
+                message_id: None,
+            },
         ];
         let branches = project_session_branches(
             &summary,
@@ -3011,6 +3026,8 @@ mod tests {
         };
         let lines = vec![ChatLine::User {
             text: "Bearer tok_1234567890abcdef".into(),
+            message_id: None,
+            submission: None,
         }];
         let branches = project_session_branches(
             &summary,
@@ -4054,12 +4071,16 @@ mod tests {
         let parent_lines = vec![
             ChatLine::User {
                 text: "Prepare Q4 pack".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "old reply".into(),
+                message_id: None,
             },
             ChatLine::Assistant {
                 text: long_secret_reply,
+                message_id: None,
             },
         ];
 
@@ -4315,6 +4336,8 @@ mod tests {
         let thinking_lines = vec![
             ChatLine::User {
                 text: "Summarize revenue".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text: "Line one\nChecking Q3 figures sk-live-secret-999999"
@@ -4348,6 +4371,8 @@ mod tests {
         let tool_lines = vec![
             ChatLine::User {
                 text: "Search competitors".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::ToolCall {
                 name: "web_search".into(),
@@ -4379,9 +4404,14 @@ mod tests {
         let direct_qa = project_agent_live_activity(
             AgentPersonaRole::Lead,
             &[
-                ChatLine::User { text: "Hi".into() },
+                ChatLine::User {
+                    text: "Hi".into(),
+                    message_id: None,
+                    submission: None,
+                },
                 ChatLine::Assistant {
                     text: "Hello there!".into(),
+                    message_id: None,
                 },
             ],
             false,
@@ -4434,6 +4464,8 @@ mod tests {
         let reasoning_only_lines = vec![
             ChatLine::User {
                 text: "Dispatch background audit".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text:
@@ -4466,6 +4498,8 @@ mod tests {
         let with_assistant_lines = vec![
             ChatLine::User {
                 text: "Summarize status".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text: "Keep concise, no files created.".into(),
@@ -4474,6 +4508,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "  Final summary ready.\nAll checks passed.".into(),
+                message_id: None,
             },
         ];
         let done_with_reply = project_agent_live_activity(

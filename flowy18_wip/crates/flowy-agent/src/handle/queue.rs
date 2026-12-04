@@ -2351,7 +2351,7 @@ mod tests {
                 .iter()
                 .any(|line| matches!(
                     line,
-                    super::super::ChatLine::User { text }
+                    super::super::ChatLine::User { text, .. }
                         if text == "first legacy message"
                 )),
             "persisted Standard history must restore intact"
@@ -2385,7 +2385,7 @@ mod tests {
                 .iter()
                 .any(|line| matches!(
                     line,
-                    super::super::ChatLine::User { text }
+                    super::super::ChatLine::User { text, .. }
                         if text == "queued before crash"
                 )),
             "replayed legacy receipt must settle inside its original Standard session"

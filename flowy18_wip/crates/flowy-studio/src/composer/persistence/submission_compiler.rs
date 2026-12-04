@@ -11,8 +11,9 @@ use flowy_agent::{
 };
 use flowy_ui::InputContent;
 
-use crate::composer::banners::{ActiveQuote, compose_quoted_prompt};
-use crate::composer::token_catalog::{ComposerTokenCatalog, ComposerTokenKind};
+use crate::composer::input::inline_tokens::ComposerTokenCatalog;
+use crate::context_chips::ContextChipKind;
+use crate::quote::{ActiveQuote, compose_quoted_prompt};
 
 /// Compiles live editor [`InputContent`] and attached metadata into a
 /// structured [`PromptSubmission`] ready for `flowy-agent`.
@@ -47,7 +48,7 @@ pub fn compile_prompt_submission(
 
         let token = span.token();
         let meta = catalog.get(token.id().as_ref());
-        let is_skill = meta.is_some_and(|m| m.kind == ComposerTokenKind::Skill)
+        let is_skill = meta.is_some_and(|m| m.kind == ContextChipKind::Skill)
             || token.id().starts_with("skill:");
 
         if is_skill {
@@ -122,12 +123,17 @@ pub fn compile_prompt_submission(
         has_structured_tokens || !skills.is_empty(),
     );
 
+    let quote = active_quote
+        .filter(|q| !q.excerpt.trim().is_empty())
+        .map(ActiveQuote::to_prompt_quote);
+
     PromptSubmission {
         text,
         display_text,
         skills,
         references,
         attachments: merged_attachments,
+        quote,
     }
 }
 
@@ -282,15 +288,15 @@ fn clamp_char_boundary(text: &str, idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composer::banners::QuoteRole;
-    use crate::composer::token_catalog::ComposerTokenMetadata;
+    use crate::composer::input::inline_tokens::ComposerTokenMetadata;
+    use crate::quote::QuoteRole;
     use std::path::PathBuf;
 
     #[test]
     fn compiles_skills_references_attachments_quote_and_canonical_clipboard() {
         let mut catalog = ComposerTokenCatalog::new();
         let skill_meta = ComposerTokenMetadata {
-            kind: ComposerTokenKind::Skill,
+            kind: ContextChipKind::Skill,
             display_label: "Code Review".into(),
             canonical_text: "/skill:flowy/code-review".into(),
             skill: Some(SkillInvocationRef {
@@ -301,7 +307,7 @@ mod tests {
             attachment: None,
         };
         let file_meta = ComposerTokenMetadata {
-            kind: ComposerTokenKind::WorkspaceFile,
+            kind: ContextChipKind::WorkspaceFile,
             display_label: "spec.md".into(),
             canonical_text: "@docs/spec.md".into(),
             skill: None,
@@ -340,6 +346,9 @@ mod tests {
         let quote = ActiveQuote {
             role: QuoteRole::Assistant,
             excerpt: "Earlier point".into(),
+            source_message_id: Some("msg-earlier-1".into()),
+            attachment_summary: Some("1 image".into()),
+            preview_image: Some(PathBuf::from("C:/tmp/quoted-only.png")),
         };
         let attachment = AttachmentReference {
             path: PathBuf::from("C:/tmp/sample.png"),
@@ -358,7 +367,25 @@ mod tests {
         assert_eq!(submission.skills.len(), 1);
         assert_eq!(submission.skills[0].skill_id, "flowy/code-review");
         assert_eq!(submission.references.len(), 1);
+        // Locked Q3-A: quoting a message with images must NOT auto-reattach
+        // `quote.preview_image` into the follow-up turn's `attachments`.
         assert_eq!(submission.attachments, vec![attachment]);
+        let persisted_quote = submission
+            .quote
+            .as_ref()
+            .expect("structured quote persisted");
+        assert_eq!(
+            persisted_quote.source_message_id.as_deref(),
+            Some("msg-earlier-1")
+        );
+        assert_eq!(
+            persisted_quote.attachment_summary.as_deref(),
+            Some("1 image")
+        );
+        assert_eq!(
+            persisted_quote.preview_image.as_deref(),
+            Some(std::path::Path::new("C:/tmp/quoted-only.png"))
+        );
         assert!(
             submission
                 .text
@@ -401,7 +428,7 @@ mod tests {
             let end = raw.len();
             raw.push(' ');
             let meta = ComposerTokenMetadata {
-                kind: ComposerTokenKind::Skill,
+                kind: ContextChipKind::Skill,
                 display_label: format!("Skill {idx}"),
                 canonical_text: canonical,
                 skill: Some(SkillInvocationRef {

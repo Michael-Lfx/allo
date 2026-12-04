@@ -18,15 +18,16 @@ use crate::library::LibraryItem;
 mod bubbles;
 mod cards;
 mod indicator;
+mod navigation;
 mod process_blocks;
 mod settlement;
 #[cfg(test)]
 mod tests;
+mod user_bubble;
 
-#[cfg(test)]
-pub use bubbles::tool_result_display_label;
-pub use bubbles::{sanitize_user_facing_bubble, sanitize_user_facing_summary};
 pub use indicator::{WorkingIndicator, WorkingIndicatorEvent};
+#[cfg(test)]
+pub use process_blocks::tool_result_display_label;
 #[cfg(test)]
 use settlement::collect_latest_deliverables;
 pub use settlement::session_verification_summary;
@@ -54,6 +55,12 @@ pub struct ChatFeed {
     measured_heights: HashMap<u64, gpui::Entity<f32>>,
     pub(in crate::feed) copied_row: Option<(u64, u64)>,
     pub(in crate::feed) copy_epoch: u64,
+    pub(in crate::feed) highlighted_quote_row: Option<(u64, u64)>,
+    pub(in crate::feed) quote_highlight_epoch: u64,
+    pub(in crate::feed) quote_highlight_task: Option<gpui::Task<()>>,
+    pub(in crate::feed) thumbnails:
+        gpui::Entity<crate::media::ImageThumbnailCache>,
+    thumbnails_sub: Subscription,
     verification_settlement: HashMap<String, bool>,
     verification_badges: HashMap<String, DeliverableVerifyBadge>,
     cached_latest_deliverables: Option<Vec<flowy_agent::FileEntry>>,
@@ -112,15 +119,49 @@ pub struct OpenDeliverables(pub Vec<flowy_agent::FileEntry>);
 
 impl gpui::EventEmitter<OpenDeliverables> for ChatFeed {}
 
-/// Ask the panel to attach a single truncated quote from a chat bubble.
+/// Ask the panel to attach a structured quote from a chat bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuoteMessage {
-    pub role: crate::composer::QuoteRole,
+    pub role: crate::quote::QuoteRole,
     pub text: String,
+    pub source_message_id: Option<String>,
+    pub attachment_summary: Option<String>,
+    pub preview_image: Option<std::path::PathBuf>,
+}
+
+impl QuoteMessage {
+    #[must_use]
+    pub fn from_active_quote(quote: crate::quote::ActiveQuote) -> Self {
+        Self {
+            role: quote.role,
+            text: quote.excerpt,
+            source_message_id: quote.source_message_id,
+            attachment_summary: quote.attachment_summary,
+            preview_image: quote.preview_image,
+        }
+    }
 }
 
 impl gpui::EventEmitter<QuoteMessage> for ChatFeed {}
 impl gpui::EventEmitter<crate::ports::InspectRequest> for ChatFeed {}
+
+/// Ask the panel to execute a context chip action clicked inside a sent bubble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BubbleChipActivated(pub crate::context_chips::ContextChipAction);
+
+impl gpui::EventEmitter<BubbleChipActivated> for ChatFeed {}
+
+/// Ask the panel to open the shared local-file / image lightbox preview modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewLocalFile(pub String);
+
+impl gpui::EventEmitter<PreviewLocalFile> for ChatFeed {}
+
+/// Ask the panel to show a localized transient notice triggered by a feed click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedNotice(pub &'static str);
+
+impl gpui::EventEmitter<FeedNotice> for ChatFeed {}
 
 struct StoredFeed {
     lines: Vec<ChatLine>,
@@ -197,6 +238,10 @@ impl ChatFeed {
         // rows enter the viewport.
         let list = ListState::new(0, ListAlignment::Bottom, px(200.))
             .with_uniform_item_height(px(36.));
+        let thumbnails = cx.new(|_| crate::media::ImageThumbnailCache::new());
+        let thumbnails_sub = cx.observe(&thumbnails, |_, _, cx| {
+            cx.notify();
+        });
         Self {
             lines: Vec::new(),
             row_ids: Vec::new(),
@@ -212,6 +257,11 @@ impl ChatFeed {
             measured_heights: HashMap::new(),
             copied_row: None,
             copy_epoch: 0,
+            highlighted_quote_row: None,
+            quote_highlight_epoch: 0,
+            quote_highlight_task: None,
+            thumbnails,
+            thumbnails_sub,
             verification_settlement: HashMap::new(),
             verification_badges: HashMap::new(),
             cached_latest_deliverables: None,
@@ -235,6 +285,22 @@ impl ChatFeed {
             #[cfg(test)]
             rendered_rows: HashSet::new(),
         }
+    }
+
+    pub(crate) fn share_thumbnail_cache(
+        &mut self,
+        cache: gpui::Entity<crate::media::ImageThumbnailCache>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.thumbnails_sub = cx.observe(&cache, |_, _, cx| {
+            cx.notify();
+        });
+        self.thumbnails = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn highlighted_quote_row_id(&self) -> Option<u64> {
+        self.highlighted_quote_row.map(|(row_id, _)| row_id)
     }
 
     pub(crate) fn set_artifacts(
@@ -264,84 +330,6 @@ impl ChatFeed {
         self.artifacts
             .get(artifact_id)
             .map(|item| item.title.clone())
-    }
-
-    pub(crate) fn focus_artifact(
-        &mut self,
-        artifact_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        let Some(source) = self.history.rows.iter().position(|line| {
-            matches!(line, ChatLine::Artifact { artifact_id: id } if id == artifact_id)
-        }) else { return false; };
-        let Some(row) = self
-            .projection
-            .source_rows
-            .iter()
-            .position(|&row| row == source)
-        else {
-            return false;
-        };
-        let Some(&row_id) = self.row_ids.get(row) else {
-            return false;
-        };
-        self.list.scroll_to(gpui::ListOffset {
-            item_ix: row,
-            offset_in_item: px(0.),
-        });
-        self.pending_row_focus = Some(row_id);
-        cx.notify();
-        true
-    }
-
-    pub fn focus_verification_row(
-        &mut self,
-        report_id: &str,
-        artifact_path: &str,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        let row = if report_id.is_empty() {
-            None
-        } else {
-            self.lines.iter().rposition(|line| {
-                matches!(line, ChatLine::Verification { report_id: id, .. } if id == report_id)
-            })
-        }
-        .or_else(|| {
-            let target = crate::ports::canonical_path_key(artifact_path);
-            self.lines.iter().rposition(|line| {
-                matches!(
-                    line,
-                    ChatLine::Verification { artifact_path: p, .. }
-                        if crate::ports::canonical_path_key(p) == target
-                )
-            })
-        });
-        let Some(row) = row else {
-            return false;
-        };
-        let Some(&row_id) = self.row_ids.get(row) else {
-            return false;
-        };
-        self.expanded_rows.insert(row_id);
-        self.list.remeasure_items(row..row + 1);
-        self.list.scroll_to(gpui::ListOffset {
-            item_ix: row,
-            offset_in_item: px(0.),
-        });
-        self.pending_row_focus = Some(row_id);
-        cx.notify();
-        true
-    }
-
-    pub(crate) fn artifact_focus(
-        &self,
-        artifact_id: &str,
-    ) -> Option<gpui::FocusHandle> {
-        let row = self.lines.iter().position(|line| {
-            matches!(line, ChatLine::Artifact { artifact_id: id } if id == artifact_id)
-        })?;
-        self.row_focus.get(self.row_ids.get(row)?).cloned()
     }
 
     pub(crate) const fn set_suppress_trailing_stopped(
@@ -589,6 +577,125 @@ impl ChatFeed {
         }
     }
 
+    pub(in crate::feed) fn copy_row(
+        &mut self,
+        row_id: u64,
+        text: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.copy_epoch = self.copy_epoch.wrapping_add(1);
+        let epoch = self.copy_epoch;
+        self.copied_row = Some((row_id, epoch));
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(crate::motion::COPY_FEEDBACK)
+                .await;
+            let _ = weak.update(cx, |feed, cx| {
+                if feed.copied_row == Some((row_id, epoch)) {
+                    feed.copied_row = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::feed) fn origin_attention_pills(
+        &self,
+        index: usize,
+        row_id: u64,
+        cx: &Context<'_, Self>,
+    ) -> Vec<gpui::AnyElement> {
+        self.user_turn_ordinals
+            .get(&index)
+            .and_then(|turn| self.turn_attentions.get(turn))
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                let (fg, bg) =
+                    if item.severity == flowy_agent::AttentionSeverity::Error {
+                        (self.theme.danger(), self.theme.danger_bg())
+                    } else {
+                        (
+                            self.theme.status_attention(),
+                            self.theme.status_attention_bg(),
+                        )
+                    };
+                let state_key = match item.kind {
+                    flowy_agent::AttentionKind::PendingCard => {
+                        "board.state_needs_approval"
+                    }
+                    flowy_agent::AttentionKind::NeedsVerification => {
+                        "chat.status_needs_verification"
+                    }
+                    flowy_agent::AttentionKind::DeliveryFailed => {
+                        "chat.status_delivery_failed"
+                    }
+                    flowy_agent::AttentionKind::Partial => {
+                        "chat.status_partial"
+                    }
+                    flowy_agent::AttentionKind::LegacyCardlessWaiting => {
+                        "notice.legacy_waiting_no_card"
+                    }
+                    flowy_agent::AttentionKind::Failed
+                    | flowy_agent::AttentionKind::VerificationFailed => {
+                        "chat.status_error"
+                    }
+                };
+                let state = self.t(state_key);
+                let title = crate::ports::redact_trace_text(item.title.trim());
+                let summary = if title.is_empty() {
+                    state
+                } else {
+                    format!("{state} \u{00b7} {title}")
+                };
+                let a11y = self.i18n.tf(
+                    "a11y.origin_attention_target_titled",
+                    &[("title", summary.as_str())],
+                );
+                let nav =
+                    crate::work_actions::AttentionNavTarget::from_item(item);
+                flowy_ui::interactive(
+                    ("chat-origin-attn", row_id * 31 + ix as u64),
+                    a11y,
+                    &self.theme,
+                )
+                .debug_selector(|| "chat-origin-attention-pill".to_owned())
+                .max_w(px(560.))
+                .px(self.theme.space(10.))
+                .py(px(3.))
+                .rounded(self.theme.radius_pill())
+                .border_1()
+                .border_color(fg.opacity(0.45))
+                .bg(bg)
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .flex()
+                .items_center()
+                .gap(self.theme.space(6.))
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(fg))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .child(summary),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(OpenAttention(nav.clone()));
+                }))
+                .into_any_element()
+            })
+            .collect()
+    }
+
     pub(in crate::feed) fn question_status_badge(
         &self,
         index: usize,
@@ -768,6 +875,8 @@ impl ChatFeed {
             self.row_ids = stored.row_ids;
             self.list = stored.list;
             self.session = session;
+            self.highlighted_quote_row = None;
+            self.quote_highlight_task = None;
             // Saved sessions may have been measured with another theme/locale.
             self.list.remeasure_items(0..self.lines.len());
         }
@@ -1164,4 +1273,68 @@ impl Render for ChatFeed {
             .size_full(),
         )
     }
+}
+
+pub(in crate::feed) fn is_known_i18n_key(text: &str) -> bool {
+    text.starts_with("chat.")
+        || text.starts_with("notice.")
+        || text.starts_with("board.")
+}
+
+fn sanitize_line_if_key(
+    line: &str,
+    t: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let lt = line.trim();
+    if let Some(fname) = lt.strip_prefix("chat.full_text_truncated_open_file:")
+    {
+        Some(
+            t("chat.full_text_truncated_open_file")
+                .replace("{name}", fname.trim()),
+        )
+    } else if is_known_i18n_key(lt) && lt.split_whitespace().count() == 1 {
+        Some(t(lt))
+    } else {
+        None
+    }
+}
+
+/// Sanitize default user-facing assistant bubbles by localizing leaked i18n keys
+/// or suspension control tokens and stripping internal runtime jargon/IDs.
+pub fn sanitize_user_facing_bubble(
+    text: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+        return t("chat.status_waiting_for_user");
+    }
+    if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+        return t("board.state_needs_approval");
+    }
+    if let Some(single) = sanitize_line_if_key(trimmed, t) {
+        return single;
+    }
+    if text.lines().any(|l| sanitize_line_if_key(l, t).is_some()) {
+        return text
+            .lines()
+            .map(|l| {
+                sanitize_line_if_key(l, t).unwrap_or_else(|| {
+                    flowy_agent::sanitize_user_facing_text(l)
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    flowy_agent::sanitize_user_facing_text(text)
+}
+
+/// Sanitize and redact user-facing summary/preview text (Board cards and
+/// Dock preview) so leaked i18n keys, suspension tokens, runtime jargon, and
+/// secrets/long payloads never render raw.
+pub fn sanitize_user_facing_summary(
+    raw: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    crate::ports::redact_trace_text(&sanitize_user_facing_bubble(raw, t))
 }

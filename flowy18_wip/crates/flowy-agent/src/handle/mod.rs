@@ -1540,6 +1540,10 @@ impl AgentHandle {
             }
             Err(err) => {
                 let _ = engine.remove_session(&router_id);
+                let _ = crate::session_attachments::cleanup_session_attachments(
+                    &state.root,
+                    [router_id.as_str()],
+                );
                 lock(&state.live).remove(&router_id);
                 if lock(&state.active).as_deref() == Some(router_id.as_str()) {
                     *lock(&state.active) = None;
@@ -1933,7 +1937,13 @@ impl AgentHandle {
                 }
                 let rendered =
                     work_events::render_origin_group_text(summary, &group);
-                let line = ChatLine::Assistant { text: rendered };
+                let line = ChatLine::Assistant {
+                    text: rendered,
+                    message_id: Some(format!(
+                        "qsum:{}:v{max_rev}",
+                        cur_keys.join("+")
+                    )),
+                };
                 if let Some(t) = valid_turn {
                     turn_inserts[t].push((line, true));
                 } else {
@@ -1997,7 +2007,7 @@ impl AgentHandle {
                         rows[seg_start..seg_end].iter().position(|l| {
                             matches!(
                                 l,
-                                ChatLine::Assistant { text }
+                                ChatLine::Assistant { text, .. }
                                     if text == &rendered
                                         || (!needle.is_empty()
                                             && text.contains(needle))
@@ -2010,14 +2020,21 @@ impl AgentHandle {
                 }
                 let dup_pending = match valid_turn {
                     Some(t) => turn_inserts[t].iter().any(|(l, _)| {
-                        matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                        matches!(l, ChatLine::Assistant { text, .. } if text == &rendered)
                     }),
                     None => tail_inserts.iter().any(|(l, _)| {
-                        matches!(l, ChatLine::Assistant { text } if text == &rendered)
+                        matches!(l, ChatLine::Assistant { text, .. } if text == &rendered)
                     }),
                 };
                 if !dup_pending {
-                    let line = ChatLine::Assistant { text: rendered };
+                    let message_id =
+                        result.delivered_router_message_id.clone().or_else(
+                            || Some(format!("qres:{}", result.result_key)),
+                        );
+                    let line = ChatLine::Assistant {
+                        text: rendered,
+                        message_id,
+                    };
                     if let Some(t) = valid_turn {
                         turn_inserts[t].push((line, true));
                     } else {
@@ -2706,7 +2723,7 @@ impl AgentHandle {
         }
         let mut projected_counts: HashMap<String, usize> = HashMap::new();
         for line in rows.iter() {
-            if let ChatLine::User { text } = line {
+            if let ChatLine::User { text, .. } = line {
                 *projected_counts.entry(text.trim().to_owned()).or_insert(0) +=
                     1;
             }
@@ -2735,6 +2752,8 @@ impl AgentHandle {
             }
             rows.push(ChatLine::User {
                 text: item.text.clone(),
+                message_id: Some(item.submission_id.clone()),
+                submission: item.submission.clone().map(Box::new),
             });
         }
     }
@@ -3194,6 +3213,41 @@ impl Harness {
         for router_id in routers {
             work_events::schedule_router_inbox_flush(self, &router_id);
         }
+    }
+
+    pub(super) fn router_turn_submission_with_fallback(
+        &self,
+        router_id: &str,
+        key_id: &str,
+    ) -> RouterTurnSubmissionContext {
+        if let Some(cached) =
+            self.state.router_turn_submission(router_id, key_id)
+        {
+            return cached;
+        }
+        let Some(engine) = lock(&self.engine).clone() else {
+            return RouterTurnSubmissionContext::default();
+        };
+        engine
+            .with_session(router_id, |rec| {
+                rec.messages
+                    .iter()
+                    .rev()
+                    .find(|msg| {
+                        msg.role == Role::User
+                            && (msg.id == key_id
+                                || msg.dispatch_receipt_id.as_deref()
+                                    == Some(key_id))
+                    })
+                    .and_then(|msg| msg.submission.as_ref())
+                    .map(|sub| RouterTurnSubmissionContext {
+                        inherited_skills: sub.skills.clone(),
+                        context_references: sub.references.clone(),
+                        authorized_attachments: sub.attachments.clone(),
+                    })
+            })
+            .flatten()
+            .unwrap_or_default()
     }
 
     pub(super) fn is_initializing(&self) -> bool {
@@ -4087,6 +4141,29 @@ fn synthesize_submission_display(submission: &PromptSubmission) -> String {
             }
         }
     }
+    if parts.is_empty()
+        && let Some(quote) = submission.quote.as_ref()
+    {
+        let excerpt = quote.excerpt.trim();
+        if !excerpt.is_empty() {
+            parts.push(format!("> {excerpt}"));
+        } else if let Some(summary) = quote
+            .attachment_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("> {summary}"));
+        } else if let Some(preview_name) = quote
+            .preview_image
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+        {
+            parts.push(format!("> [{preview_name}]"));
+        }
+    }
     parts.join(" ")
 }
 
@@ -4265,12 +4342,10 @@ fn prepare_skill_prompt(
 fn append_submission_context_to_prompt(
     prompt: &mut PromptTurn,
     data_root: &Path,
+    owner_session_id: &str,
     submission: &PromptSubmission,
 ) {
     let mut lines = Vec::new();
-    let staged_root = crate::local_path::resolve_safe_local_dir(
-        &data_root.join("composer_staged"),
-    );
     for reference in &submission.references {
         match reference {
             ContextReference::WorkspaceFile {
@@ -4343,9 +4418,11 @@ fn append_submission_context_to_prompt(
                     .and_then(|p| p.to_str())
                     .and_then(crate::local_path::resolve_safe_local_file)
                     .filter(|safe| {
-                        staged_root
-                            .as_ref()
-                            .is_some_and(|root| guards::within(root, safe))
+                        crate::session_attachments::is_authorized_managed_attachment(
+                            data_root,
+                            owner_session_id,
+                            safe,
+                        )
                     });
                 let preview_note = preview
                     .as_deref()
@@ -4391,11 +4468,17 @@ fn append_submission_context_to_prompt(
         let Some(safe) = crate::local_path::resolve_safe_local_file(raw) else {
             continue;
         };
-        if attachment.staged
-            && !staged_root
-                .as_ref()
-                .is_some_and(|root| guards::within(root, &safe))
-        {
+        if attachment.staged {
+            if !crate::session_attachments::is_authorized_managed_attachment(
+                data_root,
+                owner_session_id,
+                &safe,
+            ) {
+                continue;
+            }
+        } else if crate::session_attachments::is_under_managed_attachment_dir(
+            data_root, &safe,
+        ) {
             continue;
         }
         lines.push(format!(

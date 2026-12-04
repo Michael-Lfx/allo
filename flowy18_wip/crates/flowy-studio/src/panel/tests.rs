@@ -616,7 +616,7 @@ fn background_initialized_event_keeps_home_and_preserves_unsent_draft(
         assert_eq!(visible_prompt(panel, cx), "keep this draft");
         let history = panel.agent.chat_history();
         assert_eq!(history.rows.len(), 2);
-        assert!(matches!(&history.rows[0], flowy_agent::ChatLine::User { text } if text == "original request"));
+        assert!(matches!(&history.rows[0], flowy_agent::ChatLine::User { text, .. } if text == "original request"));
     });
     drop(panel);
     drop(agent);
@@ -2136,7 +2136,7 @@ fn cold_start_existing_router_queues_instead_of_rejecting_library_loading(
         let lines = panel.agent.session_lines(&router_id.borrow());
         assert!(lines.iter().any(|l| matches!(
             l,
-            flowy_agent::ChatLine::User { text }
+            flowy_agent::ChatLine::User { text, .. }
                 if text == "existing router message while catalog loads"
         )));
     });
@@ -2202,17 +2202,17 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
 
         // Second quote replaces first quote cleanly (single-quote WeChat semantics).
         panel.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             "第一条长引用：先查环境诊断",
             cx,
         );
         panel.set_active_quote(
-            crate::composer::QuoteRole::User,
+            crate::quote::QuoteRole::User,
             &"第二条超长中文引用摘要：".repeat(16),
             cx,
         );
         let quote = panel.active_quote.as_ref().expect("latest quote kept");
-        assert_eq!(quote.role, crate::composer::QuoteRole::User);
+        assert_eq!(quote.role, crate::quote::QuoteRole::User);
         assert!(quote.excerpt.chars().count() <= 160);
         assert!(quote.excerpt.ends_with('\u{2026}'));
     });
@@ -2234,7 +2234,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
     // Switching sessions isolates quotes per conversation.
     panel.update(cx, |panel, cx| {
         panel.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             "会话 A 的关键结论",
             cx,
         );
@@ -2294,6 +2294,8 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
                     pending_user_rows: 0,
                     rows: vec![flowy_agent::ChatLine::User {
                         text: pending[0].text.clone(),
+                        message_id: None,
+                        submission: None,
                     }],
                     streaming: None,
                     status: flowy_agent::TurnStatus::Completed,
@@ -2365,7 +2367,7 @@ fn quote_session_sync_covers_home_project_and_artifact_transitions(
         *sid_b.borrow_mut() = b.clone();
         panel.open_session(&a, cx);
         panel.set_active_quote(
-            crate::composer::QuoteRole::Assistant,
+            crate::quote::QuoteRole::Assistant,
             "会话 A 的待保留引用",
             cx,
         );
@@ -2520,6 +2522,8 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_a.clone()],
@@ -2557,6 +2561,8 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_a.clone()],
@@ -2564,6 +2570,8 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                         verify_line("r1", &a_str, true),
                         flowy_agent::ChatLine::User {
                             text: "turn 2".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_b.clone()],
@@ -2607,6 +2615,8 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_a.clone()],
@@ -2614,6 +2624,8 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                         verify_line("r1", &a_str, true),
                         flowy_agent::ChatLine::User {
                             text: "turn 2".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_b.clone()],
@@ -2621,6 +2633,8 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
                         verify_line("r2", &b_str, true),
                         flowy_agent::ChatLine::User {
                             text: "turn 3".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         verify_line("r3", &a_variant, false),
                     ],
@@ -2721,6 +2735,8 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
                     rows: vec![
                         flowy_agent::ChatLine::User {
                             text: "turn 1".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_a],
@@ -2738,6 +2754,8 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
                         },
                         flowy_agent::ChatLine::User {
                             text: "turn 2".into(),
+                            message_id: None,
+                            submission: None,
                         },
                         flowy_agent::ChatLine::FileChanges {
                             files: vec![entry_b],
@@ -4191,7 +4209,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
             .agent
             .session_lines("r1")
             .into_iter()
-            .filter(|l| matches!(l, flowy_agent::ChatLine::User { text } if text == "查北京天气"))
+            .filter(|l| matches!(l, flowy_agent::ChatLine::User { text, .. } if text == "查北京天气"))
             .count();
         assert!(
             user_msgs_in_r1 <= 1,
@@ -4388,7 +4406,7 @@ fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
         assert!(
             lines.iter().any(|l| matches!(
                 l,
-                flowy_agent::ChatLine::User { text } if text == "查今天成都天气"
+                flowy_agent::ChatLine::User { text, .. } if text == "查今天成都天气"
             )),
             "independent B must be accepted and projected into session lines: {lines:?}"
         );
@@ -4708,7 +4726,7 @@ fn unfocused_prompt_accepts_replace_all_and_submits_via_send_button(
             panel.agent.chat_history().rows.iter().any(|row| {
                 matches!(
                     row,
-                    flowy_agent::ChatLine::User { text }
+                    flowy_agent::ChatLine::User { text, .. }
                         if text == "自动化消息 A\n第二行"
                 )
             }),
@@ -5522,7 +5540,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
         assert!(
             panel.agent.chat_history().rows.iter().any(|row| matches!(
                 row,
-                flowy_agent::ChatLine::User { text } if text == "独立请求 B 内容"
+                flowy_agent::ChatLine::User { text, .. } if text == "独立请求 B 内容"
             )),
             "independent request B must accept and record without blocking on pending card A (notice={:?})",
             panel.notice
@@ -6987,10 +7005,10 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
         );
         assert_eq!(panel.surface, StudioSurface::Chat);
         assert!(panel.agent.session_lines("legacy-std-1").iter().any(|l| {
-            matches!(l, flowy_agent::ChatLine::User { text } if text == "旧版历史提问")
+            matches!(l, flowy_agent::ChatLine::User { text, .. } if text == "旧版历史提问")
         }));
         assert!(panel.agent.session_lines("legacy-std-1").iter().any(|l| {
-            matches!(l, flowy_agent::ChatLine::Assistant { text } if text == "旧版历史回复")
+            matches!(l, flowy_agent::ChatLine::Assistant { text, .. } if text == "旧版历史回复")
         }));
 
         // (b) Pending confirmation card is visible and resolvable on legacy Standard.
@@ -7060,10 +7078,10 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
         // clears stale legacy draft_quotes (O-11), and is idempotent on double-click (R-13).
         panel.draft_quotes.insert(
             "legacy-std-1".to_owned(),
-            crate::composer::ActiveQuote {
-                role: crate::composer::QuoteRole::User,
-                excerpt: "stale quote".to_owned(),
-            },
+            crate::quote::ActiveQuote::plain(
+                crate::quote::QuoteRole::User,
+                "stale quote",
+            ),
         );
         let rid = panel
             .continue_legacy_in_new_chat(cx)
@@ -7101,7 +7119,7 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
     panel.update(cx, |panel, _| {
         assert!(
             panel.agent.session_lines(&new_router_id).iter().any(|l| {
-                matches!(l, flowy_agent::ChatLine::User { text } if text == "draft carried into new router chat")
+                matches!(l, flowy_agent::ChatLine::User { text, .. } if text == "draft carried into new router chat")
             }),
             "handed-off Router session must accept and run the preserved draft"
         );

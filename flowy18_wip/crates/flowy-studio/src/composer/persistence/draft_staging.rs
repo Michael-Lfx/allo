@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::composer::draft_store::{
+use crate::composer::persistence::draft_store::{
     path_is_link_or_reparse, validate_storage_root,
 };
 

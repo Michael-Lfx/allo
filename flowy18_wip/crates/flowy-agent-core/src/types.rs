@@ -136,6 +136,27 @@ pub struct AttachmentReference {
     pub staged: bool,
 }
 
+/// Role of the message cited by a [`PromptQuote`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptQuoteRole {
+    User,
+    Assistant,
+}
+
+/// Snapshot of a prior message cited when composing a follow-up turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptQuote {
+    pub role: PromptQuoteRole,
+    pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image: Option<PathBuf>,
+}
+
 /// Structured prompt submission produced by the Composer and persisted across
 /// durable queue receipts and Router-to-Worker handoffs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +170,8 @@ pub struct PromptSubmission {
     pub references: Vec<ContextReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<PromptQuote>,
 }
 
 impl PromptSubmission {
@@ -158,6 +181,7 @@ impl PromptSubmission {
             && self.skills.is_empty()
             && self.references.is_empty()
             && self.attachments.is_empty()
+            && self.quote.is_none()
     }
 }
 
@@ -342,6 +366,10 @@ pub struct Message {
     /// without guessing on legacy pre-tracking histories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    /// Structured Composer submission persisted on durable user turns so
+    /// session reloads and cold index rebuilds preserve chips and quotes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<PromptSubmission>,
 }
 
 impl Message {
@@ -363,6 +391,7 @@ pub struct PromptTurn {
     pub dispatch_receipt_id: Option<String>,
     pub attribution: Option<SubmissionAttribution>,
     pub turn_id: Option<String>,
+    pub submission: Option<PromptSubmission>,
 }
 
 impl PromptTurn {
@@ -375,6 +404,7 @@ impl PromptTurn {
             dispatch_receipt_id: None,
             attribution: None,
             turn_id: None,
+            submission: None,
         }
     }
 
@@ -390,6 +420,7 @@ impl PromptTurn {
             dispatch_receipt_id: None,
             attribution: None,
             turn_id: None,
+            submission: None,
         }
     }
 
@@ -405,6 +436,7 @@ impl PromptTurn {
             dispatch_receipt_id: None,
             attribution: None,
             turn_id: None,
+            submission: None,
         }
     }
 
@@ -422,6 +454,7 @@ impl PromptTurn {
             dispatch_receipt_id: None,
             attribution: None,
             turn_id: None,
+            submission: None,
         }
     }
 
@@ -441,6 +474,14 @@ impl PromptTurn {
         let trimmed = turn_id.into().trim().to_owned();
         if !trimmed.is_empty() {
             self.turn_id = Some(trimmed);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_submission(mut self, submission: PromptSubmission) -> Self {
+        if !submission.is_empty() {
+            self.submission = Some(submission);
         }
         self
     }

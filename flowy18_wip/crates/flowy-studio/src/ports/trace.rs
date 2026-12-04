@@ -61,7 +61,7 @@ pub fn collect_session_traces(
         let lines = agent.session_lines(session_id);
         for line in &lines {
             match line {
-                ChatLine::User { text } => {
+                ChatLine::User { text, .. } => {
                     push(TraceLevel::Info, "turn_start", clip_label(text, 120));
                 }
                 ChatLine::ToolCall {

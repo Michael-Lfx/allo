@@ -9,7 +9,7 @@ use gpui::{
     Window, div, prelude::*, px, radians,
 };
 
-use crate::composer::host::ComposerEvent;
+use crate::composer::state::ComposerEvent;
 use crate::composer::view::ComposerView;
 
 impl ComposerView {

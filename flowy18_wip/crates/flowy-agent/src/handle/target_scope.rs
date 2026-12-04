@@ -773,6 +773,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "m-old-call".into(),
@@ -790,6 +791,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "sub-new".into(),
@@ -799,6 +801,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "m-glob-call".into(),
@@ -816,6 +819,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "m-glob-res".into(),
@@ -837,6 +841,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ];
 

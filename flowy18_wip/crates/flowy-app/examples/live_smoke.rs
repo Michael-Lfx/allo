@@ -91,8 +91,8 @@ fn main() {
     println!("status = {status:?}");
     for (index, line) in handle.lines().iter().enumerate() {
         match line {
-            ChatLine::User { text } => println!("[{index}] user: {text}"),
-            ChatLine::Assistant { text } => {
+            ChatLine::User { text, .. } => println!("[{index}] user: {text}"),
+            ChatLine::Assistant { text, .. } => {
                 println!("[{index}] assistant: {text}");
             }
             ChatLine::Reasoning { text, .. } => {

@@ -149,9 +149,9 @@ pub fn collect_step_turns(
 
         for line in &lines[bounds[0]..bounds[1]] {
             match line {
-                ChatLine::User { text } => {
+                ChatLine::User { text, .. } => {
                     if user_prompt.is_empty() {
-                        user_prompt = crate::composer::truncate_quote_excerpt(
+                        user_prompt = crate::quote::truncate_quote_excerpt(
                             &crate::ports::redact_trace_text(text),
                             72,
                         );
@@ -751,7 +751,7 @@ impl StudioPanel {
                 };
                 let can_expand = !text.trim().is_empty();
                 let snippet = if can_expand && !expanded {
-                    crate::composer::truncate_quote_excerpt(
+                    crate::quote::truncate_quote_excerpt(
                         &crate::ports::redact_trace_text(&text),
                         STEP_SNIPPET_CHARS,
                     )
@@ -832,11 +832,10 @@ impl StudioPanel {
                                 Self::localize_step_text_with(output, &|key| {
                                     self.t(key)
                                 });
-                            let snippet =
-                                crate::composer::truncate_quote_excerpt(
-                                    &text,
-                                    STEP_SNIPPET_CHARS,
-                                );
+                            let snippet = crate::quote::truncate_quote_excerpt(
+                                &text,
+                                STEP_SNIPPET_CHARS,
+                            );
                             if snippet.is_empty() {
                                 self.t("chat.status_error")
                             } else {
@@ -848,7 +847,7 @@ impl StudioPanel {
                                 Self::localize_step_text_with(output, &|key| {
                                     self.t(key)
                                 });
-                            crate::composer::truncate_quote_excerpt(
+                            crate::quote::truncate_quote_excerpt(
                                 &text,
                                 STEP_SNIPPET_CHARS,
                             )
@@ -919,7 +918,7 @@ impl StudioPanel {
                     String::new()
                 } else {
                     localized.as_deref().map_or_else(String::new, |s| {
-                        crate::composer::truncate_quote_excerpt(
+                        crate::quote::truncate_quote_excerpt(
                             s,
                             STEP_SNIPPET_CHARS,
                         )

@@ -16,8 +16,8 @@
 use std::path::{Path, PathBuf};
 
 pub use flowy_agent::{
-    is_link_or_unsafe_reparse, resolve_safe_local_dir, resolve_safe_local_file,
-    resolve_safe_parent_dir,
+    has_unc_or_device_prefix, is_link_or_unsafe_reparse,
+    resolve_safe_local_dir, resolve_safe_local_file, resolve_safe_parent_dir,
 };
 
 /// Strips Windows extended-length path prefixes (`\\?\` / `\\?\UNC\`) for clean

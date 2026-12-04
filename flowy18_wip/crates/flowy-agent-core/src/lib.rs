@@ -60,8 +60,9 @@ pub use transport::{
 pub use types::{
     ArtifactReceipt, AttachmentReference, CancelToken, ContentBlock,
     ContextReference, MAX_SKILL_INVOCATIONS, Message, MessageId, MessageSource,
-    PromptSubmission, PromptTurn, Role, SkillInvocationRef, TodoItem, TodoSink,
-    TodoStatus, ToolCallArgs, ToolExecutionResult, ToolRunContext, ToolSchema,
+    PromptQuote, PromptQuoteRole, PromptSubmission, PromptTurn, Role,
+    SkillInvocationRef, TodoItem, TodoSink, TodoStatus, ToolCallArgs,
+    ToolExecutionResult, ToolRunContext, ToolSchema,
 };
 
 #[cfg(test)]
@@ -223,6 +224,7 @@ mod router_core_tests {
             }],
             references: Vec::new(),
             attachments: Vec::new(),
+            quote: None,
         };
         let item = PendingRouterFollowup {
             submission_id: sub_id,
@@ -459,6 +461,7 @@ mod router_core_tests {
                         }],
                         allow_multi: false,
                         dispatch_receipt_id: None,
+                        submission: None,
                     },
                     reason: "USER_CHOICE_REQUIRED".into(),
                 }

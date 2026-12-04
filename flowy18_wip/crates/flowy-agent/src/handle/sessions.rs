@@ -599,12 +599,12 @@ fn score_projected_lines(
     let mut best_snippet = None;
     for line in lines.iter().rev() {
         let raw_text = match line {
-            ChatLine::User { text }
+            ChatLine::User { text, .. }
                 if !observer::is_internal_control_line_text(text) =>
             {
                 text.as_str()
             }
-            ChatLine::Assistant { text }
+            ChatLine::Assistant { text, .. }
             | ChatLine::AutomationResult { text } => text.as_str(),
             _ => continue,
         };

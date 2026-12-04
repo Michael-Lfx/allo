@@ -11,10 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flowy_ui::{InlineToken, InputContent};
 use serde::{Deserialize, Serialize};
 
-use crate::composer::banners::ActiveQuote;
-use crate::composer::token_catalog::{
+use crate::composer::input::inline_tokens::{
     ComposerTokenCatalog, ComposerTokenMetadata,
 };
+use crate::quote::ActiveQuote;
 
 const FORMAT: &str = "flowy.composer_drafts";
 const VERSION: u32 = 1;
@@ -501,8 +501,8 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composer::banners::QuoteRole;
-    use crate::composer::token_catalog::ComposerTokenKind;
+    use crate::context_chips::ContextChipKind;
+    use crate::quote::QuoteRole;
     use flowy_agent::ContextReference;
 
     fn make_temp_dir(tag: &str) -> PathBuf {
@@ -527,7 +527,7 @@ mod tests {
         // 2. Normal write with inline token + quote + Home vs Chat entries.
         let mut catalog = ComposerTokenCatalog::new();
         let meta = ComposerTokenMetadata {
-            kind: ComposerTokenKind::WorkspaceFile,
+            kind: ContextChipKind::WorkspaceFile,
             display_label: "spec.md".into(),
             canonical_text: "@spec.md".into(),
             skill: None,
@@ -548,10 +548,8 @@ mod tests {
                 ),
             )
             .expect("valid token span");
-        let quote = ActiveQuote {
-            role: QuoteRole::Assistant,
-            excerpt: "Previous summary".into(),
-        };
+        let quote =
+            ActiveQuote::plain(QuoteRole::Assistant, "Previous summary");
         let chat_snap = ComposerDraftSnapshot::from_parts(
             &content,
             &catalog,

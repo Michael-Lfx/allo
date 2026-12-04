@@ -154,7 +154,7 @@ impl Projection {
                     role_at(row) == ChatLineRole::Legacy
                         && matches!(
                             &lines[row],
-                            ChatLine::Assistant { text } if !text.trim().is_empty()
+                            ChatLine::Assistant { text, .. } if !text.trim().is_empty()
                         )
                 })
             });
@@ -413,6 +413,8 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "first".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::ToolResult {
                 text: "ok".into(),
@@ -428,6 +430,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "previous result".into(),
+                message_id: None,
             },
             ChatLine::TaskReceipt {
                 task_id: "inventory-test".into(),
@@ -435,6 +438,8 @@ mod tests {
             },
             ChatLine::User {
                 text: "second".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text: "live".into(),
@@ -443,6 +448,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "incomplete".into(),
+                message_id: None,
             },
         ];
         let folded = Projection::build(&lines, Some(8), false, None);
@@ -469,6 +475,8 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "schedule a report".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::ToolResult {
                 text: "saved".into(),
@@ -476,6 +484,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "Scheduled.".into(),
+                message_id: None,
             },
             ChatLine::AutomationResult {
                 text: "test run succeeded".into(),
@@ -500,6 +509,8 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "make a report".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::ToolResult {
                 text: "generated".into(),
@@ -511,6 +522,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "Here is the report.".into(),
+                message_id: None,
             },
             ChatLine::Artifact {
                 artifact_id: "artifact-report".into(),
@@ -527,6 +539,8 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "build q3 deck".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text: "Planning 3 slides".into(),
@@ -573,6 +587,8 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "build landing page".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text: "I'll do a quick glob\n- Section A: unified".into(),
@@ -587,6 +603,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "我先了解一下现有项目结构。".into(),
+                message_id: None,
             },
         ];
         // Turn is still running (`latest_completed == false`), even though an
@@ -605,6 +622,8 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "查一下深圳天气".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Reasoning {
                 text: "需要先派发后台命令任务".into(),
@@ -613,6 +632,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "我派个后台任务帮你查一下深圳天气。".into(),
+                message_id: None,
             },
             ChatLine::ToolCall {
                 name: "dispatch_work".into(),
@@ -626,6 +646,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "已派发任务，我看一下执行结果：".into(),
+                message_id: None,
             },
             ChatLine::ToolCall {
                 name: "query_work_status".into(),
@@ -639,9 +660,11 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "先拿到一条过程状态，继续整理中…".into(),
+                message_id: None,
             },
             ChatLine::Assistant {
                 text: "深圳今天多云转晴，22°C–27°C。".into(),
+                message_id: None,
             },
         ];
 
@@ -682,9 +705,12 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "查一下天气".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "我先派后台去查一下。".into(),
+                message_id: None,
             },
             ChatLine::ToolCall {
                 name: "dispatch_work".into(),
@@ -698,15 +724,20 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "中间播报：拿到初步天气。".into(),
+                message_id: None,
             },
             ChatLine::Assistant {
                 text: "深圳晴，26°C。".into(),
+                message_id: None,
             },
             ChatLine::User {
                 text: "谢谢".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "不客气！".into(),
+                message_id: None,
             },
         ];
 
@@ -731,9 +762,12 @@ mod tests {
         let lines = [
             ChatLine::User {
                 text: "查一下今天新闻".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "好，我立即查今天的新闻要点。".into(),
+                message_id: None,
             },
             ChatLine::ToolCall {
                 name: "dispatch_work".into(),
@@ -757,9 +791,14 @@ mod tests {
     #[test]
     fn pending_followup_does_not_settle_the_active_public_reply() {
         let mut lines = vec![
-            ChatLine::User { text: "A".into() },
+            ChatLine::User {
+                text: "A".into(),
+                message_id: None,
+                submission: None,
+            },
             ChatLine::Assistant {
                 text: "I will check A.".into(),
+                message_id: None,
             },
             ChatLine::ToolCall {
                 name: "query_work_status".into(),
@@ -773,13 +812,22 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "temporary output".into(),
+                message_id: None,
             },
         ];
         let before = Projection::build_live(&lines, Some(4), false, 0, None);
         assert!(!before.source_rows.contains(&4));
         lines.extend([
-            ChatLine::User { text: "B".into() },
-            ChatLine::User { text: "C".into() },
+            ChatLine::User {
+                text: "B".into(),
+                message_id: None,
+                submission: None,
+            },
+            ChatLine::User {
+                text: "C".into(),
+                message_id: None,
+                submission: None,
+            },
         ]);
         // Check both while a delta is streaming and between tool/text events.
         for streaming in [Some(4), None] {
@@ -800,9 +848,12 @@ mod tests {
         let frame0 = [
             ChatLine::User {
                 text: "帮我查一下深圳天气".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "好的，我来为你查一下深圳天气。".into(),
+                message_id: None,
             },
         ];
         let f0 = Projection::build_live(&frame0, Some(1), false, 0, None);
@@ -837,6 +888,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "临时过程文字：正在整理数据源，马上就好".into(),
+                message_id: None,
             },
         ];
         let f2 = Projection::build_live(&frame2, Some(4), false, 0, None);
@@ -886,6 +938,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "深圳今天多云转晴，22°C–27°C。".into(),
+                message_id: None,
             },
         ];
         let f4 = Projection::build_live(&frame4, None, true, 0, None);
@@ -903,9 +956,12 @@ mod tests {
         let f0 = [
             ChatLine::User {
                 text: "帮我查一下深圳天气".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "深圳今天多云转晴，22 到 27 度，适合出门。".into(),
+                message_id: None,
             },
         ];
         let r0 = [ChatLineRole::User, ChatLineRole::Process];
@@ -948,6 +1004,7 @@ mod tests {
             },
             ChatLine::Assistant {
                 text: "已核实：深圳晴。".into(),
+                message_id: None,
             },
         ];
         let r_settled = [

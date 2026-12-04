@@ -73,6 +73,10 @@ pub trait TurnObserver: Send + Sync {
     /// A cancelled run finished unwinding and reaping child tools, persisted
     /// its 5-element [`StopHandoffManifest`], and transitioned to `Stopped`.
     fn stop_settled(&self, _session: &str, _manifest: &StopHandoffManifest) {}
+    /// A turn persisted new messages to `history.json` (user/assistant/tool).
+    /// Emitted after the engine lock is released and before completion/wait
+    /// notifications so live UI projections can bind committed message ids.
+    fn turn_messages_committed(&self, _session: &str, _messages: &[Message]) {}
     /// A turn suspended cleanly before executing a medium-risk tool call,
     /// persisted its [`PendingCard::ToolApproval`], released `RunFence`, and
     /// transitioned to `WaitingForUser`.
@@ -2511,6 +2515,7 @@ impl Engine {
                 display_text: prompt.display.clone(),
                 dispatch_receipt_id: prompt.dispatch_receipt_id.clone(),
                 turn_id: Some(turn_id.clone()),
+                submission: prompt.submission.clone(),
             });
             record.status = TurnState::Running;
             record.updated_at = now;
@@ -2649,6 +2654,7 @@ impl Engine {
             };
             let mut before = record.clone();
             record.updated_at = now_ms();
+            let mut committed_messages = Vec::new();
             let result = match result {
                 Ok(mut result) => {
                     let final_text = result
@@ -2723,6 +2729,7 @@ impl Engine {
                             msg.turn_id = Some(turn_id.clone());
                         }
                     }
+                    committed_messages.clone_from(&new_messages);
                     record.messages.extend(new_messages);
                     if let Some(commit) = &commit {
                         record.delivery_commits.retain(|previous| {
@@ -2868,7 +2875,7 @@ impl Engine {
                     // history save is the delivery's linearization point.
                     inner.finalizing.insert(session_id.to_owned());
                     drop(inner);
-                    (outcome, commit)
+                    (outcome, commit, committed_messages)
                 }
                 Ok((LoopOutcome::WaitingForUser, None, Some(card))) => {
                     let armed = ticket.is_current();
@@ -2883,6 +2890,12 @@ impl Engine {
                         &cancel_trace,
                         &ticket,
                         || {
+                            if !committed_messages.is_empty() {
+                                self.observer.turn_messages_committed(
+                                    session_id,
+                                    &committed_messages,
+                                );
+                            }
                             self.observer.waiting_for_user(session_id, &card);
                         },
                     ) {
@@ -2908,6 +2921,12 @@ impl Engine {
                         &cancel_trace,
                         &ticket,
                         || {
+                            if !committed_messages.is_empty() {
+                                self.observer.turn_messages_committed(
+                                    session_id,
+                                    &committed_messages,
+                                );
+                            }
                             self.observer.finished(session_id, outcome);
                         },
                     ) {
@@ -2938,12 +2957,16 @@ impl Engine {
                 }
             }
         };
-        let (pending_outcome, commit) = stored;
+        let (pending_outcome, commit, committed_messages) = stored;
         let mut finalizing_guard = FinalizingGuard {
             engine: self,
             session_id: session_id.to_owned(),
             armed: true,
         };
+        if ticket.is_current() && !committed_messages.is_empty() {
+            self.observer
+                .turn_messages_committed(session_id, &committed_messages);
+        }
         self.observer.saving_files(session_id);
         let committed = match delivery_committer {
             Some(committer) => committer.commit(&commit).await,

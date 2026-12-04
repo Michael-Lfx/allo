@@ -4,12 +4,18 @@
 use flowy_agent::AttachmentReference;
 use flowy_ui as theme;
 use gpui::{
-    AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
+    AnyElement, Context, ElementId, FontWeight, SharedString, Window, div,
+    prelude::*, px,
 };
 
-use crate::composer::draft_store::DraftAttachmentRecord;
+use crate::composer::persistence::draft_store::DraftAttachmentRecord;
+use crate::composer::state::ComposerEvent;
 use crate::composer::view::ComposerView;
-use crate::file_kind::{self, FileKind};
+use crate::file_kind::FileKind;
+use crate::media::{
+    ThumbnailFallbackTone, ThumbnailState, ThumbnailTileSpec,
+    is_image_attachment, render_thumbnail_tile, supports_raster_thumbnail,
+};
 
 const TRAY_CARD_PITCH_PX: f32 = 180.0;
 
@@ -161,16 +167,7 @@ impl AttachmentTrayState {
     }
 }
 
-#[must_use]
-pub fn format_attachment_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
+pub use crate::media::format_attachment_size;
 
 #[must_use]
 pub fn mime_from_path(path: &std::path::Path) -> String {
@@ -226,16 +223,89 @@ impl ComposerView {
             let item_id = item.id.clone();
             let remove_id = item.id.clone();
             let invalid = item.missing_or_unsafe;
-            let is_image = file_kind::from_path(&item.attachment.display_name)
-                == Some(FileKind::Image)
-                || item.attachment.mime.starts_with("image/");
-            let icon = if invalid {
+            let is_image = is_image_attachment(&item.attachment);
+            let thumb_state = if is_image && !invalid {
+                supports_raster_thumbnail(
+                    &item.attachment.path,
+                    &item.attachment.mime,
+                )
+                .then(|| {
+                    self.thumbnails.update(cx, |cache, cx| {
+                        cache.request_thumbnail(&item.attachment.path, cx)
+                    })
+                })
+            } else {
+                None
+            };
+            // Reserve red error styling strictly for `item.missing_or_unsafe`.
+            // Valid non-raster (`.svg`, `.avif`) or oversized images render a
+            // calm neutral image tile and keep the modal preview trigger active.
+            let leading_visual = if is_image && invalid {
+                render_thumbnail_tile(
+                    ThumbnailTileSpec {
+                        id: ElementId::from(("composer-att-thumb", idx as u64)),
+                        debug_selector: Some(format!(
+                            "composer-att-thumb-{idx}"
+                        )),
+                        width: px(36.),
+                        height: px(36.),
+                        radius: px(6.),
+                        aria_label: SharedString::from(
+                            item.attachment.display_name.clone(),
+                        ),
+                        fallback_label: SharedString::from(
+                            self.t("composer.attachment_invalid"),
+                        ),
+                        fallback_tone: ThumbnailFallbackTone::Danger,
+                        state: ThumbnailState::Unavailable,
+                    },
+                    self.theme,
+                    None,
+                )
+            } else if let Some(state) =
+                thumb_state.filter(|s| !s.is_unavailable())
+            {
+                render_thumbnail_tile(
+                    ThumbnailTileSpec {
+                        id: ElementId::from(("composer-att-thumb", idx as u64)),
+                        debug_selector: Some(format!(
+                            "composer-att-thumb-{idx}"
+                        )),
+                        width: px(36.),
+                        height: px(36.),
+                        radius: px(6.),
+                        aria_label: SharedString::from(
+                            item.attachment.display_name.clone(),
+                        ),
+                        fallback_label: SharedString::from(
+                            item.attachment.display_name.clone(),
+                        ),
+                        fallback_tone: ThumbnailFallbackTone::Calm,
+                        state,
+                    },
+                    self.theme,
+                    None,
+                )
+            } else if is_image {
+                div()
+                    .id(("composer-att-thumb", idx as u64))
+                    .debug_selector(move || format!("composer-att-thumb-{idx}"))
+                    .size(px(36.))
+                    .flex_none()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(self.theme.hairline())
+                    .bg(self.theme.card())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(FileKind::Image.icon().size(px(16.)))
+                    .into_any_element()
+            } else if invalid {
                 theme::icons::circle_alert()
                     .size(px(12.))
                     .text_color(self.theme.danger())
                     .into_any_element()
-            } else if is_image {
-                FileKind::Image.icon().size(px(14.)).into_any_element()
             } else {
                 theme::icons::file_text()
                     .size(px(12.))
@@ -311,13 +381,56 @@ impl ComposerView {
                 self.t("composer.attachment_remove"),
                 item.attachment.display_name
             ));
+            // Image attachments wrap `[thumbnail + label]` in a dedicated
+            // interactive preview button kept strictly as a sibling of the
+            // remove button (ZERO nested `Role::Button`).
+            let content_region = if is_image && !invalid {
+                let preview_path = item.attachment.path.clone();
+                let preview_label = SharedString::from(format!(
+                    "{}: {}",
+                    self.t("library.preview"),
+                    item.attachment.display_name
+                ));
+                theme::interactive(
+                    ("composer-att-preview", idx as u64),
+                    preview_label,
+                    &self.theme,
+                )
+                .debug_selector(move || format!("composer-att-preview-{idx}"))
+                .flex_1()
+                .min_w_0()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_bg))
+                .child(div().flex_none().child(leading_visual))
+                .child(label_area)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ComposerEvent::PreviewLocalFile(
+                        preview_path.clone(),
+                    ));
+                }))
+                .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_none().child(leading_visual))
+                    .child(label_area)
+                    .into_any_element()
+            };
             let card = div()
                 .id(("composer-att-card", idx as u64))
                 .debug_selector(move || format!("composer-att-card-{idx}"))
-                .min_w(px(136.))
-                .max_w(px(196.))
+                .min_w(px(if is_image { 164. } else { 136. }))
+                .max_w(px(if is_image { 224. } else { 196. }))
                 .px(self.theme.space(8.))
-                .py(px(5.))
+                .py(px(if is_image { 4. } else { 5. }))
                 .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if invalid {
@@ -334,8 +447,7 @@ impl ComposerView {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(div().flex_none().child(icon))
-                .child(label_area)
+                .child(content_region)
                 .child(
                     theme::interactive(
                         ("composer-att-remove", idx as u64),

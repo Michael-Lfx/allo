@@ -49,6 +49,7 @@ fn orphan_tool_call_gets_placeholder_and_orphan_results_are_dropped() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     let user = Message {
         id: "u1".into(),
@@ -58,6 +59,7 @@ fn orphan_tool_call_gets_placeholder_and_orphan_results_are_dropped() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     let mut history: Vec<AgentMessage> = Vec::new();
     for message in [&assistant, &user] {
@@ -90,6 +92,7 @@ fn unmatched_tool_result_is_dropped_from_provider_history() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     history.push(to_agent_message(&user).unwrap().unwrap());
     history.push(AgentMessage::ToolResult(Box::new(
@@ -127,6 +130,7 @@ fn invalid_tool_arguments_degrade_to_an_empty_object() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     let converted = to_agent_message(&assistant).unwrap().unwrap();
     let AgentMessage::Assistant(assistant) = converted else {
@@ -154,6 +158,7 @@ fn legacy_tool_result_without_tool_source_is_skipped() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     assert!(to_agent_message(&message).unwrap().is_none());
 }
@@ -169,6 +174,7 @@ fn tool_history_converts_both_ways_without_losing_pairing_or_arguments() {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "a1".into(),
@@ -185,6 +191,7 @@ fn tool_history_converts_both_ways_without_losing_pairing_or_arguments() {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "t1".into(),
@@ -201,6 +208,7 @@ fn tool_history_converts_both_ways_without_losing_pairing_or_arguments() {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
     ];
     for message in &history {
@@ -322,6 +330,7 @@ async fn orphaned_tool_call_is_repaired_before_the_provider_request() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     // Legacy row without MessageSource::Tool: converted to None, so the
     // assistant tool call would otherwise reach the provider unanswered.
@@ -338,6 +347,7 @@ async fn orphaned_tool_call_is_repaired_before_the_provider_request() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     };
     let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (emitter, _events) = CollectorEmitter::new();

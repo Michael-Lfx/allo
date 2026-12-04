@@ -81,6 +81,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
                     source: MessageSource::User,
                     content: vec![ContentBlock::Text { text: text.clone() }],
                     display_text: None,
+                    submission: None,
                     dispatch_receipt_id: None,
                     turn_id: None,
                 }],
@@ -92,6 +93,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
                     options: vec![],
                     allow_multi: false,
                     dispatch_receipt_id: None,
+                    submission: None,
                 }],
                 scoped_target_lock: Some(ScopedFileEditLock {
                     rel_path: "report.md".into(),

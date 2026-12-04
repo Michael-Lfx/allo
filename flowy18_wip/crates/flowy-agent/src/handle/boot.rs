@@ -391,16 +391,35 @@ impl AgentHandle {
             state.report_storage_error();
             false
         };
-        if index_persisted && let Some(store) = state.artifact_store.get() {
-            for session_id in &deleted_sessions {
-                if let Err(error) = store.complete_session_deletion(session_id)
-                {
-                    log_storage_io_error(
-                        "complete recovered session deletion",
-                        &state.root.join("artifacts"),
-                        &error,
-                    );
-                    state.report_storage_error();
+        if index_persisted {
+            if !deleted_sessions.is_empty()
+                && let Err(error) =
+                    crate::session_attachments::cleanup_session_attachments(
+                        &state.root,
+                        deleted_sessions.iter().map(String::as_str),
+                    )
+            {
+                log_storage_io_error(
+                    "clean up recovered session attachments",
+                    &state.root.join(
+                        crate::session_attachments::SESSION_ATTACHMENTS_DIR,
+                    ),
+                    &error,
+                );
+                state.report_storage_error();
+            }
+            if let Some(store) = state.artifact_store.get() {
+                for session_id in &deleted_sessions {
+                    if let Err(error) =
+                        store.complete_session_deletion(session_id)
+                    {
+                        log_storage_io_error(
+                            "complete recovered session deletion",
+                            &state.root.join("artifacts"),
+                            &error,
+                        );
+                        state.report_storage_error();
+                    }
                 }
             }
         }

@@ -2269,6 +2269,29 @@ fn receipt_text_for_submission(submission: &PromptSubmission) -> String {
             return format!("@{label}");
         }
     }
+    if let Some(quote) = submission.quote.as_ref() {
+        let excerpt = quote.excerpt.trim();
+        if !excerpt.is_empty() {
+            return format!("> {excerpt}");
+        }
+        if let Some(summary) = quote
+            .attachment_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("> {summary}");
+        }
+        if let Some(preview_name) = quote
+            .preview_image
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return format!("> [{preview_name}]");
+        }
+    }
     String::new()
 }
 

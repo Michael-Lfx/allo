@@ -141,7 +141,7 @@ mod background_init_tests {
         assert!(
             handle.chat_history().rows.iter().any(|row| matches!(
                 row,
-                crate::projection::ChatLine::User { text }
+                crate::projection::ChatLine::User { text, .. }
                     if text == "from the input"
             )),
             "the submitted prompt must match the accepted receipt"
@@ -477,6 +477,8 @@ mod background_init_tests {
                 updated_at: 1,
                 lines: vec![ChatLine::User {
                     text: "stale row".into(),
+                    message_id: None,
+                    submission: None,
                 }],
                 status: TurnStatus::Completed,
                 titled: true,
@@ -974,6 +976,7 @@ mod guard_tests {
             ],
             references: Vec::new(),
             attachments: Vec::new(),
+            quote: None,
         };
 
         let compiled =
@@ -1025,6 +1028,7 @@ mod guard_tests {
             }],
             references: Vec::new(),
             attachments: Vec::new(),
+            quote: None,
         };
         let compiled_skill_only =
             prepare_skill_prompt("/s1", Some(&skill_only_sub), &catalog)
@@ -1049,6 +1053,7 @@ mod guard_tests {
                 byte_len: 12,
                 staged: false,
             }],
+            quote: None,
         };
         let compiled_att_only =
             prepare_skill_prompt("notes.txt", Some(&att_only_sub), &catalog)
@@ -1076,6 +1081,7 @@ mod guard_tests {
                 display_label: Some("Spec".into()),
             }],
             attachments: Vec::new(),
+            quote: None,
         };
         assert_eq!(followup_display_text("", Some(&ref_only_sub)), "@Spec");
 
@@ -1095,6 +1101,7 @@ mod guard_tests {
             ],
             references: Vec::new(),
             attachments: Vec::new(),
+            quote: None,
         };
         let compiled_explicit = prepare_skill_prompt(
             &explicit_sub.text,
@@ -1230,6 +1237,7 @@ mod guard_tests {
 
         let whitelist = AuthorizedReadAttachments::from_submission(
             &data_root,
+            "sess-test",
             Some(&submission),
         );
         let active = Arc::new(Mutex::new(HashSet::new()));
@@ -1320,6 +1328,146 @@ mod guard_tests {
                 "must reject Unix device special file /dev/null"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cross_session_managed_attachments_are_rejected_for_staged_and_external_submissions()
+     {
+        use crate::handle::append_submission_context_to_prompt;
+        use flowy_agent_core::{
+            AttachmentReference, ContextReference, PromptSubmission, PromptTurn,
+        };
+
+        let base = std::env::temp_dir().join(format!(
+            "flowy-cross-session-att-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_root = base.join("data");
+        let staged_dir = data_root.join("composer_staged");
+        let sess_a_dir = data_root.join("session_attachments").join("sess-A");
+        let sess_b_dir = data_root.join("session_attachments").join("sess-B");
+        let cwd = base.join("workspace");
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        std::fs::create_dir_all(&sess_a_dir).unwrap();
+        std::fs::create_dir_all(&sess_b_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let sess_a_secret = sess_a_dir.join("a_secret.txt");
+        let sess_b_owned = sess_b_dir.join("b_owned.txt");
+        let draft_file = staged_dir.join("draft.txt");
+        std::fs::write(&sess_a_secret, "SESSION_A_SECRET").unwrap();
+        std::fs::write(&sess_b_owned, "SESSION_B_OWNED").unwrap();
+        std::fs::write(&draft_file, "COMPOSER_DRAFT").unwrap();
+
+        let active = Arc::new(Mutex::new(HashSet::new()));
+        let hostile_sub = PromptSubmission {
+            text: "inspect".into(),
+            references: vec![ContextReference::PastedSnippet {
+                staging_id: "cross-paste".into(),
+                staged_path: Some(sess_a_secret.clone()),
+                byte_len: 16,
+                line_count: 1,
+                preview: None,
+            }],
+            attachments: vec![
+                AttachmentReference {
+                    path: sess_a_secret.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "a_secret_staged.txt".into(),
+                    byte_len: 16,
+                    staged: true,
+                },
+                AttachmentReference {
+                    path: sess_a_secret.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "a_secret_ext.txt".into(),
+                    byte_len: 16,
+                    staged: false,
+                },
+                AttachmentReference {
+                    path: draft_file.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "draft_ext.txt".into(),
+                    byte_len: 14,
+                    staged: false,
+                },
+                AttachmentReference {
+                    path: sess_b_owned.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "b_owned_ext.txt".into(),
+                    byte_len: 15,
+                    staged: false,
+                },
+                AttachmentReference {
+                    path: sess_b_owned.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "b_owned_staged.txt".into(),
+                    byte_len: 15,
+                    staged: true,
+                },
+            ],
+            ..PromptSubmission::default()
+        };
+
+        let whitelist = AuthorizedReadAttachments::from_submission(
+            &data_root,
+            "sess-B",
+            Some(&hostile_sub),
+        );
+        for tool in ["read_file", "grep"] {
+            let deny_other = args(
+                tool,
+                json!({ "path": sess_a_secret.display().to_string() }),
+            );
+            assert!(
+                path_guard(&cwd, &[], &active, &whitelist, &deny_other)
+                    .is_some(),
+                "{tool} must reject sess-A attachment on sess-B (staged or staged=false)"
+            );
+            let deny_draft_as_ext =
+                args(tool, json!({ "path": draft_file.display().to_string() }));
+            assert!(
+                path_guard(&cwd, &[], &active, &whitelist, &deny_draft_as_ext)
+                    .is_some(),
+                "{tool} must reject composer_staged passed with staged=false"
+            );
+            let allow_owned = args(
+                tool,
+                json!({ "path": sess_b_owned.display().to_string() }),
+            );
+            assert_eq!(
+                path_guard(&cwd, &[], &active, &whitelist, &allow_owned),
+                None,
+                "{tool} must allow sess-B's own staged=true session_attachment"
+            );
+        }
+
+        let mut prompt = PromptTurn::plain("inspect");
+        append_submission_context_to_prompt(
+            &mut prompt,
+            &data_root,
+            "sess-B",
+            &hostile_sub,
+        );
+        assert!(
+            !prompt.model.contains("a_secret.txt")
+                && !prompt.model.contains("a_secret_staged.txt")
+                && !prompt.model.contains("a_secret_ext.txt")
+                && !prompt.model.contains("draft_ext.txt")
+                && !prompt.model.contains("b_owned_ext.txt"),
+            "SubmissionContext must exclude cross-session and non-staged managed files: {}",
+            prompt.model
+        );
+        assert!(
+            prompt.model.contains("b_owned_staged.txt"),
+            "SubmissionContext must retain sess-B's own staged attachment: {}",
+            prompt.model
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1524,6 +1672,8 @@ mod guard_tests {
         let mut lines = vec![
             ChatLine::User {
                 text: "Build Q3 deck".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Verification {
                 report_id: "report-fail".into(),
@@ -1556,6 +1706,7 @@ mod guard_tests {
         );
         lines.push(ChatLine::Assistant {
             text: "Summary table".into(),
+            message_id: None,
         });
         lines.push(ChatLine::Artifact {
             artifact_id: "art-1".into(),
@@ -1645,6 +1796,7 @@ mod guard_tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             }],
             origin: SessionOrigin::Home,
             ..SessionRecord::default()
@@ -1966,6 +2118,8 @@ mod guard_tests {
             let lines = vec![
                 ChatLine::User {
                     text: "Turn 1".into(),
+                    message_id: None,
+                    submission: None,
                 },
                 ChatLine::Verification {
                     report_id: "r1".into(),
@@ -1995,6 +2149,8 @@ mod guard_tests {
             let turn2 = [
                 ChatLine::User {
                     text: "Turn 2 fix".into(),
+                    message_id: None,
+                    submission: None,
                 },
                 ChatLine::Verification {
                     report_id: "r2".into(),
@@ -2834,12 +2990,14 @@ mod guard_tests {
                 ChatLine::Assistant {
                     text: "北京现在**只有 1.2 ℃**、体感偏冷，记得穿外套。"
                         .into(),
+                    message_id: None,
                 },
             );
             live.get_mut(&sid_deck).unwrap().projection.lines.push(
                 ChatLine::Assistant {
                     text: "已生成 [Q3 销售汇报](file:///deck.pptx) 共 12 页。"
                         .into(),
+                    message_id: None,
                 },
             );
         }
@@ -3457,7 +3615,7 @@ mod s4_concurrency_tests {
         assert_eq!(handle.active_claim_count(), 0);
         assert!(handle.session_lines(&sid_b).iter().any(|line| matches!(
             line,
-            ChatLine::Assistant { text } if text.contains("done:keep-slot-b")
+            ChatLine::Assistant { text, .. } if text.contains("done:keep-slot-b")
         )));
 
         drop(handle);
@@ -3701,7 +3859,7 @@ mod s4_concurrency_tests {
             // for `!is_busy()`.
             let started = Instant::now() + Duration::from_secs(5);
             while !handle.session_lines(&sid).iter().any(|line| {
-                matches!(line, ChatLine::User { text } if text == &queued_prompt)
+                matches!(line, ChatLine::User { text, .. } if text == &queued_prompt)
             }) && Instant::now() < started
             {
                 thread::sleep(Duration::from_millis(2));
@@ -4599,6 +4757,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append router msg");
@@ -4613,6 +4772,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: Some("turn-worker-001".into()),
+                        submission: None,
                     },
                 )
                 .expect("append worker msg");
@@ -4682,6 +4842,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: Some(turn_1.clone()),
+                        submission: None,
                     },
                 )
                 .expect("append router turn 1");
@@ -4696,6 +4857,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: Some(worker_turn.clone()),
+                        submission: None,
                     },
                 )
                 .expect("append worker turn");
@@ -4710,6 +4872,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: Some(turn_2.clone()),
+                        submission: None,
                     },
                 )
                 .expect("append router turn 2");
@@ -4757,6 +4920,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append u1");
@@ -4779,6 +4943,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append a1");
@@ -4802,6 +4967,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append tr1");
@@ -4816,6 +4982,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append u2");
@@ -4848,6 +5015,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append a2");
@@ -4871,6 +5039,7 @@ mod session_workspace_tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 )
                 .expect("append tr2");

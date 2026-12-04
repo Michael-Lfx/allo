@@ -37,11 +37,12 @@ pub(super) fn extract_session_preview(lines: &[ChatLine]) -> Option<String> {
             saw_later_process = true;
             None
         }
-        ChatLine::Assistant { text } | ChatLine::AutomationResult { text } => {
+        ChatLine::Assistant { text, .. }
+        | ChatLine::AutomationResult { text } => {
             let trimmed = text.trim();
             (!trimmed.is_empty() && !saw_later_process).then_some(trimmed)
         }
-        ChatLine::User { text } => {
+        ChatLine::User { text, .. } => {
             let trimmed = text.trim();
             saw_later_process = false;
             (!trimmed.is_empty() && !is_internal_control_line_text(trimmed))
@@ -232,11 +233,12 @@ impl TurnObserver for UiObserver {
             live.projection.flush();
             let duplicate = matches!(
                 live.projection.lines.last(),
-                Some(ChatLine::Assistant { text: last }) if last == text
+                Some(ChatLine::Assistant { text: last, .. }) if last == text
             );
             if !duplicate {
                 live.projection.lines.push(ChatLine::Assistant {
                     text: text.to_owned(),
+                    message_id: None,
                 });
             }
         }
@@ -655,6 +657,18 @@ impl TurnObserver for UiObserver {
             should_mark_stopped.then_some(TurnStatus::Stopped),
             true,
         );
+    }
+
+    fn turn_messages_committed(&self, session: &str, messages: &[Message]) {
+        if messages.is_empty() {
+            return;
+        }
+        if let Some(live) = lock(&self.state.live).get_mut(session)
+            && !live.active_turn_is_internal
+        {
+            live.projection
+                .bind_committed_assistant_message_ids(messages);
+        }
     }
 }
 
@@ -1429,12 +1443,22 @@ pub(super) fn import_engine_sessions(
             }
             let waiting_for_user = record.status == TurnState::WaitingForUser
                 || !record.pending_cards.is_empty();
+            let pending_disambig = record.pending_cards.clone();
+            let card_origins = record.card_origins.clone();
+            let history_msgs = record.messages.clone();
             restore_existing_history_with_replies(
                 existing,
                 record,
                 &allowed,
                 override_index.as_ref(),
                 &legacy_replies,
+            );
+            sync_pending_disambiguation_lines(
+                &mut existing.projection.lines,
+                &history_msgs,
+                &pending_disambig,
+                &card_origins,
+                false,
             );
             if let Some(index) = &override_index {
                 sync_verification_overrides_with_index(
@@ -1467,6 +1491,13 @@ pub(super) fn import_engine_sessions(
             None,
             Some(&legacy_replies),
         );
+        sync_pending_disambiguation_lines(
+            &mut projected.lines,
+            &record.messages,
+            &record.pending_cards,
+            &record.card_origins,
+            record.status == TurnState::WaitingForUser,
+        );
         append_missing_artifacts(&mut projected.lines, &override_artifacts);
         bind_override_artifact_receipts(
             &projected.lines,
@@ -1480,7 +1511,7 @@ pub(super) fn import_engine_sessions(
                 .lines
                 .iter()
                 .find_map(|line| match line {
-                    ChatLine::User { text }
+                    ChatLine::User { text, .. }
                         if !is_internal_control_line_text(text) =>
                     {
                         Some(title::fallback_title(text, TITLE_MAX_CHARS))
@@ -1620,13 +1651,19 @@ fn restore_existing_history_with_replies(
     legacy_replies: &BTreeSet<String>,
 ) {
     let lines = &mut existing.projection.lines;
-    let mut visible = lines.iter().enumerate().filter_map(|(index, line)| {
-        if let ChatLine::User { text } = line {
-            Some((index, text))
-        } else {
-            None
-        }
-    });
+    let visible_rows: Vec<(usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            if let ChatLine::User { text, .. } = line {
+                Some((index, text.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut visible_pos = 0;
+    let mut matched_turns: Vec<(usize, usize)> = Vec::new();
     let mut latest = None;
     for (index, message) in
         record.messages.iter().enumerate().filter(|(_, message)| {
@@ -1639,9 +1676,26 @@ fn restore_existing_history_with_replies(
             .display_text
             .clone()
             .unwrap_or_else(|| message.text());
-        match visible.next() {
+        match visible_rows.get(visible_pos) {
             Some((row, text)) if *text == display => {
-                latest = Some((row, index));
+                if let Some(ChatLine::User {
+                    message_id: line_msg_id,
+                    submission: line_submission,
+                    ..
+                }) = lines.get_mut(*row)
+                {
+                    if line_msg_id.is_none() {
+                        *line_msg_id = Some(message.id.clone());
+                    }
+                    if line_submission.is_none()
+                        && let Some(sub) = &message.submission
+                    {
+                        *line_submission = Some(Box::new(sub.clone()));
+                    }
+                }
+                matched_turns.push((*row, index));
+                visible_pos += 1;
+                latest = Some((*row, index));
             }
             None if message.id.starts_with("submission-") => {
                 let recovered = project_messages_with_legacy(
@@ -1659,15 +1713,23 @@ fn restore_existing_history_with_replies(
                 existing.updated_at = record.updated_at;
                 return;
             }
-            _ => return,
+            _ => {
+                backfill_matched_assistant_ids(
+                    lines,
+                    &record.messages,
+                    &matched_turns,
+                );
+                return;
+            }
         }
     }
+    backfill_matched_assistant_ids(lines, &record.messages, &matched_turns);
     // The completed turn can reach disk before the UI index. Match both
     // prompt sequences so an older reply cannot complete a later rerun.
     let Some((row, index)) = latest else {
         return;
     };
-    if visible.next().is_some()
+    if visible_pos < visible_rows.len()
         || !matches!(
             existing.status,
             TurnStatus::Stopped | TurnStatus::WaitingForUser
@@ -1726,6 +1788,104 @@ fn restore_existing_history_with_replies(
     existing.active_dispatch_receipt_id = recovered.active_dispatch_receipt_id;
     existing.status = TurnStatus::Completed;
     existing.updated_at = record.updated_at;
+}
+
+fn backfill_matched_assistant_ids(
+    lines: &mut [ChatLine],
+    messages: &[Message],
+    matched_turns: &[(usize, usize)],
+) {
+    for (i, &(r0, m0)) in matched_turns.iter().enumerate() {
+        let r1 = matched_turns.get(i + 1).map_or(lines.len(), |&(r, _)| r);
+        let m1 = matched_turns.get(i + 1).map_or(messages.len(), |&(_, m)| m);
+        if r0 + 1 < r1 && m0 + 1 < m1 {
+            crate::projection::bind_assistant_message_ids(
+                &mut lines[r0 + 1..r1],
+                &messages[m0 + 1..m1],
+                true,
+            );
+        }
+    }
+}
+
+fn sync_pending_disambiguation_lines(
+    lines: &mut Vec<ChatLine>,
+    messages: &[Message],
+    pending_cards: &[PendingCard],
+    card_origins: &BTreeMap<String, String>,
+    append_waiting_status: bool,
+) {
+    for card in pending_cards {
+        let PendingCard::Disambiguation {
+            card_id,
+            prompt,
+            submission,
+            ..
+        } = card
+        else {
+            continue;
+        };
+        let origin_id = card_origins
+            .get(card_id)
+            .cloned()
+            .or_else(|| card_id.strip_prefix("disambig-").map(str::to_owned));
+        let Some(origin_id) = origin_id else {
+            continue;
+        };
+        if messages.iter().any(|msg| msg.id == origin_id) {
+            continue;
+        }
+        let display = submission
+            .as_ref()
+            .and_then(|sub| sub.display_text.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(prompt.as_str())
+            .to_owned();
+        if display.is_empty() {
+            continue;
+        }
+        let mut matched = false;
+        for line in lines.iter_mut().rev() {
+            if let ChatLine::User {
+                text,
+                message_id,
+                submission: line_sub,
+            } = line
+                && (message_id.as_deref() == Some(origin_id.as_str())
+                    || (message_id.is_none() && *text == display))
+            {
+                if message_id.is_none() {
+                    *message_id = Some(origin_id.clone());
+                }
+                if line_sub.is_none()
+                    && let Some(sub) = submission
+                {
+                    *line_sub = Some(sub.clone());
+                }
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            lines.push(ChatLine::User {
+                text: display,
+                message_id: Some(origin_id),
+                submission: submission.clone(),
+            });
+            if append_waiting_status
+                && !matches!(
+                    lines.last(),
+                    Some(ChatLine::Status { text })
+                        if text == TurnStatus::WaitingForUser.key()
+                )
+            {
+                lines.push(ChatLine::Status {
+                    text: TurnStatus::WaitingForUser.key().into(),
+                });
+            }
+        }
+    }
 }
 
 pub(super) fn append_missing_artifacts(
@@ -2234,7 +2394,18 @@ fn project_messages_with_legacy(
                         .clone()
                         .unwrap_or_else(|| message.text());
                     if !text.is_empty() {
-                        lines.push(ChatLine::User { text });
+                        lines.push(ChatLine::User {
+                            text,
+                            message_id: Some(message.id.clone()),
+                            submission: if matches!(
+                                message.source,
+                                MessageSource::User
+                            ) {
+                                message.submission.clone().map(Box::new)
+                            } else {
+                                None
+                            },
+                        });
                     }
                 }
                 let tool_name = match &message.source {
@@ -2300,6 +2471,7 @@ fn project_messages_with_legacy(
                             if !text.is_empty() {
                                 lines.push(ChatLine::Assistant {
                                     text: text.clone(),
+                                    message_id: Some(message.id.clone()),
                                 });
                             }
                         }
@@ -2496,29 +2668,51 @@ pub(super) fn messages_from_lines(
     let mut messages = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         match line {
-            ChatLine::User { text } if !text.is_empty() => {
+            ChatLine::User {
+                text,
+                message_id,
+                submission,
+            } if !text.is_empty() => {
+                let model_text = submission
+                    .as_ref()
+                    .map(|sub| sub.text.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(text.as_str())
+                    .to_owned();
+                let display_text = submission
+                    .as_ref()
+                    .and_then(|sub| sub.display_text.clone())
+                    .or_else(|| (model_text != *text).then(|| text.clone()));
                 messages.push(Message {
-                    id: format!("legacy-u-{index}"),
+                    id: message_id
+                        .clone()
+                        .unwrap_or_else(|| format!("legacy-u-{index}")),
                     role: Role::User,
-                    content: vec![ContentBlock::text(text.clone())],
+                    content: vec![ContentBlock::text(model_text)],
                     source: MessageSource::User,
+                    display_text,
+                    dispatch_receipt_id: None,
+                    turn_id: None,
+                    submission: submission.clone().map(|sub| *sub),
+                });
+            }
+            ChatLine::Assistant { text, message_id } => {
+                messages.push(Message {
+                    id: message_id
+                        .clone()
+                        .unwrap_or_else(|| format!("legacy-a-{index}")),
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::text(text.clone())],
+                    source: MessageSource::Model {
+                        provider: config.provider.clone(),
+                        model: config.model.clone(),
+                    },
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: None,
+                    submission: None,
                 });
             }
-            ChatLine::Assistant { text } => messages.push(Message {
-                id: format!("legacy-a-{index}"),
-                role: Role::Assistant,
-                content: vec![ContentBlock::text(text.clone())],
-                source: MessageSource::Model {
-                    provider: config.provider.clone(),
-                    model: config.model.clone(),
-                },
-                display_text: None,
-                dispatch_receipt_id: None,
-                turn_id: None,
-            }),
             _ => {}
         }
     }

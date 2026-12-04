@@ -535,6 +535,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         }
     }
 
@@ -550,6 +551,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         }
     }
 
@@ -705,6 +707,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         });
         router.updated_at = 2_200;
         assert!(

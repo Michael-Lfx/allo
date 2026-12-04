@@ -75,16 +75,36 @@ impl StudioPanel {
 
     pub(crate) fn set_active_quote(
         &mut self,
-        role: crate::composer::QuoteRole,
+        role: crate::quote::QuoteRole,
         raw_text: &str,
         cx: &mut Context<'_, Self>,
     ) {
-        let excerpt = crate::composer::make_quote_excerpt(raw_text);
+        let excerpt = crate::quote::make_quote_excerpt(raw_text);
         if excerpt.is_empty() {
             return;
         }
         self.active_quote =
-            Some(crate::composer::ActiveQuote { role, excerpt });
+            Some(crate::quote::ActiveQuote::plain(role, excerpt));
+        self.quote_session = self.agent.active_session_id();
+        cx.notify();
+    }
+
+    pub(crate) fn set_active_quote_from_message(
+        &mut self,
+        msg: &crate::feed::QuoteMessage,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let excerpt = crate::quote::make_quote_excerpt(&msg.text);
+        if excerpt.is_empty() {
+            return;
+        }
+        self.active_quote = Some(crate::quote::ActiveQuote {
+            role: msg.role,
+            excerpt,
+            source_message_id: msg.source_message_id.clone(),
+            attachment_summary: msg.attachment_summary.clone(),
+            preview_image: msg.preview_image.clone(),
+        });
         self.quote_session = self.agent.active_session_id();
         cx.notify();
     }

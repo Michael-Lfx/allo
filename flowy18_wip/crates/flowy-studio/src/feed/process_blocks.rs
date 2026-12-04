@@ -8,6 +8,27 @@ use gpui::{
 
 use super::ChatFeed;
 
+pub fn tool_result_display_label(
+    text: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+        t("chat.status_waiting_for_user")
+    } else if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+        t("board.state_needs_approval")
+    } else if trimmed.starts_with("chat.")
+        || trimmed.starts_with("notice.")
+        || trimmed.starts_with("board.")
+    {
+        t(trimmed)
+    } else {
+        crate::ports::redact_trace_text(
+            &flowy_agent::sanitize_user_facing_text(text),
+        )
+    }
+}
+
 /// Compact single-line snippet of the opening line of a tool output.
 fn head_line_preview(text: &str, max_chars: usize) -> (String, bool) {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -597,5 +618,190 @@ impl ChatFeed {
             ));
         }
         block.into_any_element()
+    }
+
+    pub(super) fn turn_fold_capsule(
+        &self,
+        index: usize,
+        fold: crate::history::Fold,
+        line: &flowy_agent::ChatLine,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let row_id = self.row_ids[index];
+        let meta = self.projection.fold_meta.get(&index);
+        let key = if fold.expanded {
+            "history.hide_work"
+        } else {
+            "history.show_work"
+        };
+        let accessible_title = self.t(key);
+        let show = !fold.expanded;
+        let is_live = meta.is_some_and(|m| m.live);
+        let policy = self.effective_motion_policy(cx);
+
+        let summary_text = meta.map_or_else(
+            || accessible_title.clone(),
+            |m| {
+                let count = m.step_count.max(1).to_string();
+                if m.live {
+                    self.tf("chat.steps_live_summary", &[("count", &count)])
+                } else {
+                    self.tf("chat.steps_done_summary", &[("count", &count)])
+                }
+            },
+        );
+        let active_glimpse = meta
+            .filter(|_| !fold.expanded)
+            .and_then(|m| m.active_step.as_deref())
+            .and_then(|raw| {
+                crate::pending_card::sanitize_public_progress_segment(
+                    raw,
+                    &|k| self.t(k),
+                )
+            });
+
+        let leading_indicator = if is_live {
+            crate::motion::live_dot(
+                ("turn-fold-live-dot", row_id),
+                self.theme.status_active(),
+                policy,
+            )
+        } else {
+            theme::icons::check()
+                .size(px(12.))
+                .text_color(self.theme.status_verified())
+                .into_any_element()
+        };
+
+        // A plain button keeps the standard invoke path (pointer, keyboard and
+        // UIA click all land on the same handler); an expanded a11y state would
+        // turn the node into a menu button whose invoke is never delivered.
+        let capsule = theme::interactive(
+            ("turn-fold", row_id),
+            accessible_title,
+            &self.theme,
+        )
+        .debug_selector(|| "chat-turn-fold".to_owned())
+        .max_w_full()
+        .px(self.theme.space(10.))
+        .py(px(5.))
+        .rounded(self.theme.radius_pill())
+        .border_1()
+        .border_color(if is_live {
+            self.theme.status_active().opacity(0.35)
+        } else {
+            self.theme.control_border()
+        })
+        .bg(if is_live {
+            self.theme.status_active_bg()
+        } else {
+            self.theme.soft().opacity(0.55)
+        })
+        .flex()
+        .items_center()
+        .gap(self.theme.space(6.))
+        .cursor_pointer()
+        .hover(|style| style.bg(self.theme.soft()))
+        .child(leading_indicator)
+        .child(
+            div()
+                .flex_none()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_live {
+                    self.theme.ink()
+                } else {
+                    self.theme.muted()
+                })
+                .child(summary_text),
+        )
+        .when_some(active_glimpse, |row, glimpse| {
+            row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_xs()
+                    .text_color(self.theme.muted().opacity(0.8))
+                    .child(crate::selectable::label(format!(
+                        "\u{00b7} {glimpse}"
+                    ))),
+            )
+        })
+        .child(div().flex_none().text_color(self.theme.muted()).child(
+            if fold.expanded {
+                theme::icons::chevron_down().size(px(12.))
+            } else {
+                theme::icons::chevron_right().size(px(12.))
+            },
+        ))
+        .on_click(cx.listener(move |feed, _, _, cx| {
+            feed.set_turn_expanded(fold.key, show, cx);
+        }));
+
+        let turn_ix = self.turn_index_for_row(index);
+        let inspect_label = self.t("chat.inspect_in_drawer");
+        let inspect_btn = theme::interactive(
+            ("turn-fold-inspect", row_id),
+            inspect_label.clone(),
+            &self.theme,
+        )
+        .debug_selector(|| "chat-turn-fold-inspect".to_owned())
+        .flex_none()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(self.theme.radius_control())
+        .cursor_pointer()
+        .hover(|style| style.bg(self.theme.soft()).text_color(self.theme.ink()))
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .text_xs()
+        .text_color(self.theme.muted())
+        .child(inspect_label)
+        .child(theme::icons::chevron_right().size(px(11.)))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(crate::ports::InspectRequest::Diagnostics {
+                session_id: None,
+                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                filter: None,
+                focus: Some(crate::ports::InspectFocus::Turn(turn_ix)),
+            });
+        }));
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(self.theme.space(6.))
+            .child(
+                div()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(capsule)
+                    .child(inspect_btn),
+            )
+            .when(fold.expanded, |col| {
+                let body = div()
+                    .w_full()
+                    .ml(px(8.))
+                    .pl(self.theme.space(12.))
+                    .border_l_1()
+                    .border_color(self.theme.hairline())
+                    .child(self.chat_line(index, line, cx));
+                col.child(crate::motion::auto_height_reveal(
+                    ("turn-fold-reveal", row_id),
+                    0.0,
+                    policy,
+                    body,
+                ))
+            })
+            .into_any_element()
     }
 }

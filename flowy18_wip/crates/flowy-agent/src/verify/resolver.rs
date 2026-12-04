@@ -388,6 +388,7 @@ pub fn build_disambiguation_card(
         options,
         allow_multi: true,
         dispatch_receipt_id: None,
+        submission: None,
     }
 }
 

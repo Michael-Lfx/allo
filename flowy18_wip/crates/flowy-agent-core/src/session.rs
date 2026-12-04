@@ -195,6 +195,8 @@ pub enum PendingCard {
         allow_multi: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dispatch_receipt_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission: Option<Box<PromptSubmission>>,
     },
     ToolApproval {
         card_id: String,
@@ -1254,6 +1256,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "a1".into(),
@@ -1275,6 +1278,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "t1".into(),
@@ -1291,6 +1295,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "a2".into(),
@@ -1303,6 +1308,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ]
     }
@@ -1525,6 +1531,7 @@ mod tests {
                 }],
                 allow_multi: true,
                 dispatch_receipt_id: None,
+                submission: None,
             }],
             last_stop_handoff: Some(StopHandoffManifest {
                 input_revision: 3,
@@ -1554,6 +1561,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         };
         let encoded_none = serde_json::to_string(&legacy).unwrap();
         assert!(
@@ -1607,6 +1615,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: Some("turn-2".into()),
+            submission: None,
         });
         let mixed_idx = mixed.turn_usage_index();
         assert_eq!(mixed_idx.tracking, SessionTurnTracking::Partial);
@@ -1627,6 +1636,7 @@ mod tests {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: Some("turn-a".into()),
+                    submission: None,
                 },
                 Message {
                     id: "t1".into(),
@@ -1643,6 +1653,7 @@ mod tests {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: None,
+                    submission: None,
                 },
                 Message {
                     id: "u2".into(),
@@ -1652,6 +1663,7 @@ mod tests {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: Some("turn-b".into()),
+                    submission: None,
                 },
             ],
             ..SessionRecord::default()
@@ -1702,6 +1714,7 @@ mod tests {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: Some(t1.clone()),
+                    submission: None,
                 },
                 Message {
                     id: "u2".into(),
@@ -1711,6 +1724,7 @@ mod tests {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: Some(t2.clone()),
+                    submission: None,
                 },
             ],
             ..SessionRecord::default()
@@ -1728,6 +1742,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: Some(w1.clone()),
+                submission: None,
             }],
             ..SessionRecord::default()
         };
@@ -1748,6 +1763,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: Some("custom-worker-turn".into()),
+                submission: None,
             }],
             ..SessionRecord::default()
         };
@@ -1762,6 +1778,7 @@ mod tests {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: Some("custom-router-turn".into()),
+                submission: None,
             }],
             ..SessionRecord::default()
         };

@@ -8,41 +8,11 @@ use gpui::{
     px,
 };
 
-const QUOTE_PREFIX: &str = "> \u{275d} ";
-const MAX_QUOTE_CHARS: usize = 160;
-
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum QuoteRole {
-    User,
-    Assistant,
-}
-
-impl QuoteRole {
-    #[must_use]
-    pub const fn protocol_tag(self) -> &'static str {
-        match self {
-            Self::User => "User",
-            Self::Assistant => "Flowy",
-        }
-    }
-
-    fn parse_tag(tag: &str) -> Option<Self> {
-        match tag.trim() {
-            "User" | "You" => Some(Self::User),
-            "Flowy" | "Assistant" => Some(Self::Assistant),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ActiveQuote {
-    pub role: QuoteRole,
-    pub excerpt: String,
-}
+use crate::media::{
+    ThumbnailFallbackTone, ThumbnailState, ThumbnailTileSpec,
+    render_thumbnail_tile,
+};
+use crate::quote::ActiveQuote;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveRevisionTarget {
@@ -51,111 +21,13 @@ pub struct ActiveRevisionTarget {
     pub label: String,
 }
 
-/// Optional recovery banner descriptor reserved for Slice 4 Home restart
-/// draft recovery so `view.rs` stays free of ad-hoc conditionals.
+/// Optional recovery banner descriptor for Home restart draft recovery so
+/// `view.rs` stays free of ad-hoc conditionals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftRecoveryBannerSpec {
     pub preview_excerpt: String,
     pub restore_label: String,
     pub dismiss_label: String,
-}
-
-#[must_use]
-pub fn make_quote_excerpt(raw: &str) -> String {
-    truncate_quote_excerpt(raw, MAX_QUOTE_CHARS)
-}
-
-#[must_use]
-pub fn truncate_quote_excerpt(raw: &str, max_chars: usize) -> String {
-    let limit = max_chars.max(2);
-    let (_, source) = split_quoted_prompt(raw);
-    let compact: String =
-        source.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = compact.chars();
-    let head: String = chars.by_ref().take(limit).collect();
-    if chars.next().is_some() {
-        let clamped: String = head.chars().take(limit - 1).collect();
-        format!("{clamped}\u{2026}")
-    } else {
-        head
-    }
-}
-
-#[must_use]
-pub fn compose_quoted_prompt(
-    quote: Option<&ActiveQuote>,
-    prompt: &str,
-) -> String {
-    let trimmed = prompt.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let Some(quote) = quote.filter(|q| !q.excerpt.trim().is_empty()) else {
-        return prompt.to_owned();
-    };
-    let excerpt = make_quote_excerpt(&quote.excerpt);
-    let header =
-        format!("{QUOTE_PREFIX}{}: {excerpt}", quote.role.protocol_tag());
-    if trimmed.starts_with("/skill:") {
-        let (skill_cmd, rest) = match prompt.trim_start().split_once(' ') {
-            Some((head, tail)) => (head, tail.trim_start()),
-            None => (trimmed, ""),
-        };
-        if rest.is_empty() {
-            format!("{skill_cmd} {header}")
-        } else {
-            format!("{skill_cmd} {header}\n\n{rest}")
-        }
-    } else {
-        format!("{header}\n\n{prompt}")
-    }
-}
-
-#[must_use]
-pub fn split_quoted_prompt(text: &str) -> (Option<ActiveQuote>, String) {
-    let (skill_prefix, rest) = if let Some(after_slash) =
-        text.strip_prefix("/skill:")
-        && let Some((cmd, tail)) = after_slash.split_once(' ')
-        && !cmd.is_empty()
-        && tail.starts_with(QUOTE_PREFIX)
-    {
-        (Some(format!("/skill:{cmd}")), tail)
-    } else {
-        (None, text)
-    };
-    let Some(after_marker) = rest.strip_prefix(QUOTE_PREFIX) else {
-        return (None, text.to_owned());
-    };
-    let (header_line, body) =
-        if let Some((h, b)) = after_marker.split_once("\n\n") {
-            (h, b)
-        } else if skill_prefix.is_some() && !after_marker.contains('\n') {
-            (after_marker, "")
-        } else {
-            return (None, text.to_owned());
-        };
-    let Some((role_raw, excerpt_raw)) = header_line.split_once(": ") else {
-        return (None, text.to_owned());
-    };
-    let Some(role) = QuoteRole::parse_tag(role_raw) else {
-        return (None, text.to_owned());
-    };
-    let excerpt = excerpt_raw.trim();
-    if excerpt.is_empty() {
-        return (None, text.to_owned());
-    }
-    let display_body = match skill_prefix {
-        Some(skill) if body.trim().is_empty() => skill,
-        Some(skill) => format!("{skill} {body}"),
-        None => body.to_owned(),
-    };
-    (
-        Some(ActiveQuote {
-            role,
-            excerpt: excerpt.to_owned(),
-        }),
-        display_body,
-    )
 }
 
 pub fn legacy_handoff_banner(
@@ -223,12 +95,47 @@ pub fn legacy_handoff_banner(
 
 pub fn quote_banner(
     quote: &ActiveQuote,
+    preview_thumb: Option<ThumbnailState>,
     theme: theme::ResolvedTheme,
     i18n: &I18n,
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let hover_bg = theme.dock_hover();
     let ink = theme.ink();
+    let preview_el =
+        preview_thumb
+            .filter(|state| !state.is_unavailable())
+            .map(|state| {
+                render_thumbnail_tile(
+                    ThumbnailTileSpec {
+                        id: gpui::ElementId::Name(
+                            "composer-quote-preview-thumb".into(),
+                        ),
+                        debug_selector: Some(
+                            "composer-quote-preview-thumb".to_owned(),
+                        ),
+                        width: px(24.),
+                        height: px(24.),
+                        radius: px(5.),
+                        aria_label: gpui::SharedString::from(
+                            i18n.t("chat.quoted_label"),
+                        ),
+                        fallback_label: gpui::SharedString::from(
+                            i18n.t("chat.quoted_label"),
+                        ),
+                        fallback_tone: ThumbnailFallbackTone::Calm,
+                        state,
+                    },
+                    theme,
+                    None,
+                )
+            });
+    let summary_badge = quote
+        .attachment_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     div()
         .id("composer-quote-banner")
         .debug_selector(|| "composer-quote-banner".to_owned())
@@ -265,6 +172,7 @@ pub fn quote_banner(
                                 .text_color(theme.status_active()),
                         ),
                 )
+                .children(preview_el)
                 .child(
                     div()
                         .flex_none()
@@ -288,7 +196,26 @@ pub fn quote_banner(
                         .text_size(theme.helper_size())
                         .text_color(theme.ink())
                         .child(crate::selectable::label(quote.excerpt.clone())),
-                ),
+                )
+                .when_some(summary_badge, |row, summary| {
+                    row.child(
+                        div()
+                            .debug_selector(|| {
+                                "composer-quote-attachment-summary".to_owned()
+                            })
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(theme.radius_pill())
+                            .border_1()
+                            .border_color(theme.hairline())
+                            .bg(theme.card())
+                            .font(theme::ui_font())
+                            .text_size(theme.caption_size())
+                            .text_color(theme.muted())
+                            .child(summary),
+                    )
+                }),
         )
         .child(
             theme::interactive(

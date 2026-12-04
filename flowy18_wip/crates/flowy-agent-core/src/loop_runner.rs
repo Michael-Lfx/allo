@@ -1572,6 +1572,7 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: None,
+                    submission: None,
                 });
             }
             AgentMessage::Assistant(assistant) => {
@@ -1608,6 +1609,7 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: None,
+                    submission: None,
                 });
             }
             AgentMessage::ToolResult(result) => {
@@ -1641,6 +1643,7 @@ fn to_host_messages(new_messages: &[AgentMessage]) -> Vec<Message> {
                     display_text: None,
                     dispatch_receipt_id: None,
                     turn_id: None,
+                    submission: None,
                 });
             }
             AgentMessage::Custom(_) => {}

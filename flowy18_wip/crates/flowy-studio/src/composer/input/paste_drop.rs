@@ -13,15 +13,16 @@ use gpui::{
 };
 
 use crate::composer::attachment_tray::mime_from_path;
-use crate::composer::host::ComposerEvent;
-use crate::composer::staged_storage::{
+use crate::composer::input::inline_tokens::{
+    ComposerTokenCatalog, ComposerTokenMetadata,
+};
+use crate::composer::persistence::draft_staging::{
     read_staged_text, should_fold_long_paste, stage_clipboard_image,
     stage_pasted_text,
 };
-use crate::composer::token_catalog::{
-    ComposerTokenCatalog, ComposerTokenKind, ComposerTokenMetadata,
-};
+use crate::composer::state::ComposerEvent;
 use crate::composer::view::ComposerView;
+use crate::context_chips::ContextChipKind;
 use crate::file_kind::{self, FileKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +104,7 @@ impl ComposerView {
                     );
                 let token_id = format!("file:{safe_key}");
                 let token_meta = ComposerTokenMetadata {
-                    kind: ComposerTokenKind::WorkspaceFile,
+                    kind: ContextChipKind::WorkspaceFile,
                     display_label: rel_label.clone(),
                     canonical_text: format!("@{rel_label}"),
                     skill: None,
@@ -158,7 +159,7 @@ impl ComposerView {
         }
     }
 
-    pub(super) fn remove_attachment(
+    pub(in crate::composer) fn remove_attachment(
         &mut self,
         id: &str,
         cx: &mut Context<'_, Self>,
@@ -175,7 +176,7 @@ impl ComposerView {
     /// Handles normal Paste: routes clipboard images into `<data_dir>/composer_staged/`,
     /// external file paths through smart drop routing, and long text (`>=32KB`
     /// or `>=400 lines`) into a folded `PastedSnippet` inline pill.
-    pub(super) fn handle_composer_paste(
+    pub(in crate::composer) fn handle_composer_paste(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -235,7 +236,7 @@ impl ComposerView {
 
     /// Handles `Ctrl+Shift+V` raw paste: inserts clipboard text verbatim
     /// bypassing long-paste folding.
-    pub(super) fn handle_composer_paste_raw(
+    pub(in crate::composer) fn handle_composer_paste_raw(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -273,7 +274,7 @@ impl ComposerView {
             format!("{} ({line_count})", self.t("composer.pasted_label"));
         let token_id = format!("pasted:{staging_id}");
         let meta = ComposerTokenMetadata {
-            kind: ComposerTokenKind::PastedSnippet,
+            kind: ContextChipKind::PastedSnippet,
             display_label,
             canonical_text: format!("[pasted:{staging_id}]"),
             skill: None,
@@ -309,7 +310,7 @@ impl ComposerView {
         }
     }
 
-    pub(super) fn open_pasted_snippet_preview(
+    pub(in crate::composer) fn open_pasted_snippet_preview(
         &mut self,
         staging_id: &str,
         cx: &mut Context<'_, Self>,
@@ -349,7 +350,7 @@ impl ComposerView {
         cx.notify();
     }
 
-    pub(super) fn pasted_snippet_preview_popover(
+    pub(in crate::composer) fn pasted_snippet_preview_popover(
         &self,
         snippet: &SnippetPreviewState,
         cx: &Context<'_, Self>,
@@ -526,7 +527,7 @@ impl ComposerView {
             .iter()
             .find(|s| s.token().id().as_ref() == token_id)
         {
-            crate::composer::host::ComposerHost::remove_token_range(
+            crate::composer::state::ComposerHost::remove_token_range(
                 &self.prompt,
                 span.range(),
                 window,

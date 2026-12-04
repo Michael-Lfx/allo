@@ -428,6 +428,7 @@ fn round2_review_disambiguation_preserves_other_results_in_the_batch() {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         });
     }
     engine.insert_session(record).unwrap();
@@ -1396,7 +1397,7 @@ fn router_dispatches_write_worker_takes_second_message_durably_and_reconciles_ac
         Duration::from_secs(5),
         || {
             handle.session_lines(&router_id).iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("second-answered-fast"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("second-answered-fast"))
             })
         },
         "second router turn answered while worker holds project lock",
@@ -1442,7 +1443,7 @@ fn router_dispatches_write_worker_takes_second_message_durably_and_reconciles_ac
         || {
             reopened.pending_router_followups(&router_id).is_empty()
                 && reopened.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("fourth-reconciled"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("fourth-reconciled"))
                 })
         },
         "fourth durable message reconciled after restart",
@@ -2478,11 +2479,11 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
     // Assert zero `[WorkEventBatch]` user bubble in UI lines!
     let lines = handle.session_lines(&router_id);
     assert!(
-        !lines.iter().any(|l| matches!(l, ChatLine::User { text } if text.contains("[WorkEventBatch]"))),
+        !lines.iter().any(|l| matches!(l, ChatLine::User { text, .. } if text.contains("[WorkEventBatch]"))),
         "WorkEventBatch must never project as ChatLine::User: {lines:?}"
     );
     assert!(lines.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("worker-finished-announcement"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("worker-finished-announcement"))
     }));
 
     // Assert persisted `history.json` uses `MessageSource::SystemEvent { event_kind: "work_event_batch" }`!
@@ -2506,7 +2507,7 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
     let reopened =
         AgentHandle::with_config(root.to_path_buf(), server.config());
     assert!(
-        !reopened.session_lines(&router_id).iter().any(|l| matches!(l, ChatLine::User { text } if text.contains("[WorkEventBatch]")))
+        !reopened.session_lines(&router_id).iter().any(|l| matches!(l, ChatLine::User { text, .. } if text.contains("[WorkEventBatch]")))
     );
     reopened
         .submit_router_message(&router_id, 9003, "after-restart-chat")
@@ -3478,7 +3479,7 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
         || {
             !handle.session_status(&router_id).is_busy()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("35 万"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("35 万"))
                 })
         },
         "step 2 interjection answered",
@@ -4145,7 +4146,7 @@ fn pr2b_identical_followup_texts_survive_restart_and_queue_capacity_enforces_16(
         .session_lines(&router_id)
         .iter()
         .filter(|line| {
-            matches!(line, ChatLine::User { text } if text == "identical-followup-cmd")
+            matches!(line, ChatLine::User { text, .. } if text == "identical-followup-cmd")
         })
         .count();
     assert_eq!(
@@ -4547,14 +4548,14 @@ fn router_cold_start_draft_restarts_into_project_router_and_cancels_deleted_rout
         SessionRole::Router
     );
     assert!(reopened.session_lines(&proj_a_router.id).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("router-cold-reply"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("router-cold-reply"))
     }));
     assert!(
         sessions.iter().any(|s| {
             s.project_id.is_none()
                 && reopened.session_role(&s.id) == SessionRole::Router
                 && reopened.session_lines(&s.id).iter().any(|l| {
-                    matches!(l, ChatLine::User { text } if text == "resume existing router")
+                    matches!(l, ChatLine::User { text, .. } if text == "resume existing router")
                 })
         }),
         "kept Router received its persisted cold-start message without spawning extra Home sessions"
@@ -4749,7 +4750,7 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
         Duration::from_secs(5),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("chat-only-reply"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("chat-only-reply"))
             })
         },
         "turn 2 chat reply landed",
@@ -4757,7 +4758,7 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
 
     let find_user = |rows: &[ChatLine], needle: &str| -> usize {
         rows.iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text.contains(needle)))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains(needle)))
             .unwrap_or_else(|| panic!("missing user turn {needle}"))
     };
     let find_verif = |rows: &[ChatLine], suffix: &str| -> usize {
@@ -4980,6 +4981,7 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             })
             .collect()
     };
@@ -5063,9 +5065,12 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
     let mut router_lines = vec![
         ChatLine::User {
             text: "Run parallel tasks".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::Assistant {
             text: "Dispatched two active workers.".into(),
+            message_id: None,
         },
     ];
     for worker in 1..=2_usize {
@@ -5097,6 +5102,7 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
             for s in 0..20_usize {
                 w_lines.push(ChatLine::Assistant {
                     text: format!("stream chunk {s} for {wid}"),
+                    message_id: None,
                 });
             }
             w_lines.push(ChatLine::Verification {
@@ -5288,7 +5294,7 @@ fn pr2b_live_cloud_router_two_messages_non_blocking_e2e() {
     while Instant::now() < msg2_deadline {
         let rows = handle.session_lines(&router_id);
         if let Some(reply) = rows.iter().rev().find_map(|line| match line {
-            ChatLine::Assistant { text } if text.contains("391") => {
+            ChatLine::Assistant { text, .. } if text.contains("391") => {
                 Some(text.clone())
             }
             _ => None,
@@ -5353,6 +5359,8 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
         // Turn 0: cancelled mid-call leaving an orphaned `dispatch_work` tool call.
         ChatLine::User {
             text: "aborted turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "dispatch_work".into(),
@@ -5363,6 +5371,8 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
         // Turn 1: batched `dispatch_work` + `query_work_status`, where result 0 omits `receipt_id`.
         ChatLine::User {
             text: "batch turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "dispatch_work".into(),
@@ -5387,6 +5397,8 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
         // Turn 2: non-dispatch tool must not inherit Turn 0's orphaned `dispatch_work`.
         ChatLine::User {
             text: "unrelated turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "read_file".into(),
@@ -5401,6 +5413,8 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
         // Turn 3: `control_work(revise)` on w-revise with rcpt-2.
         ChatLine::User {
             text: "revise turn".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "dispatch_work".into(),
@@ -5415,6 +5429,8 @@ fn collect_work_dispatch_turns_pairs_batched_tools_and_resets_across_turns() {
         // Turn 4: idempotent deduplicated replay of rcpt-1 + a fresh revise rcpt-2.
         ChatLine::User {
             text: "replay and revise".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::ToolCall {
             name: "dispatch_work".into(),
@@ -5461,9 +5477,12 @@ fn extract_session_preview_skips_mid_turn_tool_preambles() {
     let during_tools = vec![
         ChatLine::User {
             text: "查一下深圳天气".into(),
+            message_id: None,
+            submission: None,
         },
         ChatLine::Assistant {
             text: "我先试一下：".into(),
+            message_id: None,
         },
         ChatLine::ToolCall {
             name: "dispatch_work".into(),
@@ -5484,6 +5503,7 @@ fn extract_session_preview_skips_mid_turn_tool_preambles() {
     let mut settled = during_tools;
     settled.push(ChatLine::Assistant {
         text: "深圳今天多云，26°C。".into(),
+        message_id: None,
     });
     assert_eq!(
         observer::extract_session_preview(&settled).as_deref(),
@@ -5686,6 +5706,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: Some("rcpt-1".into()),
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "t1".into(),
@@ -5706,6 +5727,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "resume-1".into(),
@@ -5715,6 +5737,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "t2".into(),
@@ -5747,6 +5770,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "u2".into(),
@@ -5756,6 +5780,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: Some("rcpt-2".into()),
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "sys-1".into(),
@@ -5767,6 +5792,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: Some(String::new()),
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "internal-empty-1".into(),
@@ -5776,6 +5802,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: Some(String::new()),
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "t3".into(),
@@ -5796,6 +5823,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "u3-unclaimed".into(),
@@ -5805,6 +5833,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
         Message {
             id: "t4".into(),
@@ -5825,6 +5854,7 @@ fn project_messages_with_index_preserves_receipt_across_card_resume_and_isolates
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         },
     ];
 
@@ -5920,6 +5950,8 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
     let make_live = |receipt: Option<&str>, status: TurnStatus| Live {
         projection: ChatProjection::from_lines(vec![ChatLine::User {
             text: "turn 1".into(),
+            message_id: None,
+            submission: None,
         }]),
         title: "Worker".into(),
         titled: true,
@@ -5960,6 +5992,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: Some("rcpt-1".into()),
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "submission-2".into(),
@@ -5969,6 +6002,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "tool-2".into(),
@@ -5988,6 +6022,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..SessionRecord::default()
@@ -6022,6 +6057,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: Some("rcpt-2".into()),
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "tool-b1".into(),
@@ -6041,6 +6077,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..SessionRecord::default()
@@ -6078,6 +6115,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "tool-b2".into(),
@@ -6097,6 +6135,7 @@ fn restore_existing_history_replaces_and_clears_active_dispatch_receipt_id() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..SessionRecord::default()
@@ -6426,7 +6465,7 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
         Duration::from_secs(5),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("chat-mid-reply"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("chat-mid-reply"))
             })
         },
         "turn 4 chat landed",
@@ -6474,7 +6513,7 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
         let rows = h.chat_history().rows;
         let find_user = |needle: &str| {
             rows.iter()
-                .position(|l| matches!(l, ChatLine::User { text } if text.contains(needle)))
+                .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains(needle)))
                 .unwrap_or_else(|| panic!("missing user turn {needle}"))
         };
         let find_verif = |suffix: &str| {
@@ -6679,7 +6718,7 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
         Duration::from_secs(5),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("chat-break-reply"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("chat-break-reply"))
             })
         },
         "chat break landed",
@@ -6710,7 +6749,7 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
         let rows = h.chat_history().rows;
         let find_user = |needle: &str| {
             rows.iter()
-                .position(|l| matches!(l, ChatLine::User { text } if text.contains(needle)))
+                .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains(needle)))
                 .unwrap_or_else(|| panic!("missing user turn {needle}"))
         };
         let t1 = find_user("deliver v1");
@@ -6831,7 +6870,7 @@ fn router_announcement_failure_requeues_batch_and_retries() {
         &handle,
         &router_id,
         "failed announcement must be retried with the same batch",
-        |l| matches!(l, ChatLine::Assistant { text } if text.contains("retried-announcement")),
+        |l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("retried-announcement")),
     );
     assert_eq!(attempts.load(AtomicOrdering::SeqCst), 2, "{lines:?}");
     assert!(
@@ -6887,7 +6926,7 @@ fn router_announcement_retries_exhausted_post_worker_result_directly() {
         &handle,
         &router_id,
         "exhausted announcements must post the Worker result without a model turn",
-        |l| matches!(l, ChatLine::Assistant { text } if text.contains("worker-final-report")),
+        |l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("worker-final-report")),
     );
 }
 
@@ -7364,7 +7403,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
     );
     let opening_count = live_lines
         .iter()
-        .filter(|l| matches!(l, ChatLine::Assistant { text } if text == ask_opening))
+        .filter(|l| matches!(l, ChatLine::Assistant { text, .. } if text == ask_opening))
         .count();
     assert_eq!(
         opening_count, 1,
@@ -7459,7 +7498,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
     assert_eq!(
         rebuilt_lines
             .iter()
-            .filter(|l| matches!(l, ChatLine::Assistant { text } if text == ask_opening))
+            .filter(|l| matches!(l, ChatLine::Assistant { text, .. } if text == ask_opening))
             .count(),
         1
     );
@@ -7498,7 +7537,7 @@ fn stage2_card_suspension_red_error_suppression_single_batch_dedup_and_crash_res
     let final_lines = recovered.session_lines(&router_id);
     let same_text_bubbles = final_lines
         .iter()
-        .filter(|l| matches!(l, ChatLine::Assistant { text } if text == "好的，没问题"))
+        .filter(|l| matches!(l, ChatLine::Assistant { text, .. } if text == "好的，没问题"))
         .count();
     assert_eq!(
         same_text_bubbles, 2,
@@ -7908,6 +7947,7 @@ fn stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_deliver
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         });
         rec.delivery_commits.push(flowy_agent_core::DeliveryCommit {
             session_id: sid.clone(),
@@ -8268,7 +8308,7 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
         Duration::from_secs(5),
         || {
             handle.session_lines(&router_id).iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("新闻结论：今日科技三条快讯"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("新闻结论：今日科技三条快讯"))
             }) && !handle.session_status(&router_id).is_busy()
         },
         "Q2 news completed first",
@@ -8281,7 +8321,7 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("26℃"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("26℃"))
                 })
         },
         "Q1 zero-file weather arrived in router chat",
@@ -8293,7 +8333,7 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
         .find(|w| {
             let lines = handle.session_lines(&w.work_id);
             lines.iter().any(|l| {
-                matches!(l, ChatLine::User { text } | ChatLine::Assistant { text } if text.contains("26℃") || text.contains("weather-query-v1"))
+                matches!(l, ChatLine::User { text, .. } | ChatLine::Assistant { text, .. } if text.contains("26℃") || text.contains("weather-query-v1"))
             })
         })
         .map(|w| w.work_id)
@@ -8303,17 +8343,17 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
         |lines: &[ChatLine], needle: &str, ctx: &str| {
             let q1 = lines
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == "查深圳天气"))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text == "查深圳天气"))
             .expect("Q1 user line");
             let q2 = lines
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == "看今日科技新闻"))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text == "看今日科技新闻"))
             .expect("Q2 user line");
             let weather_hits: Vec<usize> = lines
             .iter()
             .enumerate()
             .filter_map(|(idx, l)| {
-                matches!(l, ChatLine::Assistant { text } if text.contains(needle))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains(needle))
                     .then_some(idx)
             })
             .collect();
@@ -8366,7 +8406,7 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("24℃"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("24℃"))
                 })
         },
         "revised weather v2 settled",
@@ -8377,7 +8417,7 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
     assert!(
         !after_rev
             .iter()
-            .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("26℃"))),
+            .any(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("26℃"))),
         "revised v2 must replace stale 26℃ in-place under Q1: {after_rev:?}"
     );
 
@@ -8394,7 +8434,7 @@ fn stage4_out_of_order_and_revised_worker_anchor_results_strictly_once() {
     assert!(
         !after_stale
             .iter()
-            .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("26℃"))),
+            .any(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("26℃"))),
         "stale rev=1 event must not overwrite v2: {after_stale:?}"
     );
     // Duplicate rev=2 replay must not duplicate the updated Q1 result either.
@@ -8514,7 +8554,7 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
         .iter()
         .find(|w| {
             handle.session_lines(&w.work_id).iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("25℃"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("25℃"))
             })
         })
         .expect("weather worker")
@@ -8673,20 +8713,20 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
     let q1 = lines
         .iter()
         .position(
-            |l| matches!(l, ChatLine::User { text } if text == "查深圳天气"),
+            |l| matches!(l, ChatLine::User { text, .. } if text == "查深圳天气"),
         )
         .expect("Q1 survives index rebuild");
     let q2 = lines
         .iter()
         .position(
-            |l| matches!(l, ChatLine::User { text } if text == "看今日新闻"),
+            |l| matches!(l, ChatLine::User { text, .. } if text == "看今日新闻"),
         )
         .expect("Q2 survives index rebuild");
     let weather_hits: Vec<usize> = lines
         .iter()
         .enumerate()
         .filter_map(|(idx, l)| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("25℃"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("25℃"))
                 .then_some(idx)
         })
         .collect();
@@ -8722,6 +8762,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
         }],
         allow_multi: false,
         dispatch_receipt_id: None,
+        submission: None,
     };
 
     let router_rec = flowy_agent_core::SessionRecord {
@@ -8739,6 +8780,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "submission-00000000000000000000000000000002".into(),
@@ -8748,6 +8790,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         question_results: vec![flowy_agent_core::QuestionResultRecord {
@@ -8818,17 +8861,21 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
     let lines = handle.session_lines("r-leg");
     let q1 = lines
         .iter()
-        .position(|l| matches!(l, ChatLine::User { text } if text == "问题一"))
+        .position(
+            |l| matches!(l, ChatLine::User { text, .. } if text == "问题一"),
+        )
         .expect("Q1 line");
     let q2 = lines
         .iter()
-        .position(|l| matches!(l, ChatLine::User { text } if text == "问题二"))
+        .position(
+            |l| matches!(l, ChatLine::User { text, .. } if text == "问题二"),
+        )
         .expect("Q2 line");
     let leg_hits: Vec<usize> = lines
         .iter()
         .enumerate()
         .filter_map(|(idx, l)| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("旧归属历史结论"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("旧归属历史结论"))
                 .then_some(idx)
         })
         .collect();
@@ -9070,7 +9117,7 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
                 && handle.session_lines(&router_id).iter().any(|l| {
                     matches!(
                         l,
-                        ChatLine::Assistant { text }
+                        ChatLine::Assistant { text, .. }
                             if text.contains("https://finance.example.com/a-share")
                                 && text.contains("北向资金盘中实时明细")
                     )
@@ -9092,12 +9139,12 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     let router_lines = handle.session_lines(&router_id);
     let ashare_user_pos = router_lines
         .iter()
-        .position(|l| matches!(l, ChatLine::User { text } if text.contains("今日A股报告")))
+        .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains("今日A股报告")))
         .expect("ashare user line");
     let ashare_assistant_bubbles: Vec<&str> = router_lines[ashare_user_pos..]
         .iter()
         .filter_map(|l| match l {
-            ChatLine::Assistant { text } if !text.trim().is_empty() => {
+            ChatLine::Assistant { text, .. } if !text.trim().is_empty() => {
                 Some(text.as_str())
             }
             _ => None,
@@ -9255,9 +9302,9 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
         Duration::from_secs(5),
         || {
             handle.session_lines(&router).iter().any(|line| {
-            matches!(line, ChatLine::Assistant { text } if text.contains("N-3721"))
+            matches!(line, ChatLine::Assistant { text, .. } if text.contains("N-3721"))
         }) && handle.session_lines(&router).iter().any(|line| {
-            matches!(line, ChatLine::Assistant { text } if text.contains("M-8812"))
+            matches!(line, ChatLine::Assistant { text, .. } if text.contains("M-8812"))
         })
         },
         "empty announcement preserves saved Worker results",
@@ -9267,7 +9314,7 @@ fn stage5_empty_announcement_keeps_authoritative_result_with_prior_ack() {
         lines
             .iter()
             .filter(|line| matches!(line,
-        ChatLine::Assistant { text } if text.contains("N-3721")))
+        ChatLine::Assistant { text, .. } if text.contains("N-3721")))
             .count(),
         1
     );
@@ -9522,7 +9569,7 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("21℃"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("21℃"))
                 })
         },
         "same-conversation independent weather completes while disambiguation card waits",
@@ -9535,7 +9582,7 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
         Duration::from_secs(5),
         || {
             handle.session_lines(&weather_router).iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("21℃"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("21℃"))
             })
         },
         "independent weather session completes while disambiguation card waits",
@@ -10274,7 +10321,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("42.5"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("42.5"))
                 })
         },
         "slow-ok request returns grounded result",
@@ -10289,7 +10336,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("未能取到") || text.contains("超时"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("未能取到") || text.contains("超时"))
                 })
         },
         "stalled HTTP hits short timeout and answers gracefully",
@@ -10601,7 +10648,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
         || {
             weather_execs.load(Ordering::SeqCst) == 1
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("20℃"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("20℃"))
                 })
         },
         "independent B completed once",
@@ -10649,7 +10696,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
             report_v3_writes.load(Ordering::SeqCst) >= 1
                 && !reopened.has_busy_session()
                 && reopened.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("11月") || text.contains("11 月"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("11月") || text.contains("11 月"))
                 })
         },
         "11月 revision recovered and settled after restart",
@@ -10675,7 +10722,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
     thread::sleep(Duration::from_millis(80));
     let lines = reopened.session_lines(&router_id);
     assert!(
-        lines.iter().any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("11月") || text.contains("11 月"))),
+        lines.iter().any(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("11月") || text.contains("11 月"))),
         "late v1/v2 must never replace 11月: {lines:?}"
     );
 
@@ -10705,6 +10752,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-legacy-ok".into(),
@@ -10719,6 +10767,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         receipt_attributions: BTreeMap::from([(
@@ -10749,7 +10798,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
     );
     assert!(
         legacy_reopened.session_lines(&router_id).iter().any(
-            |l| matches!(l, ChatLine::User { text } if text.contains("8 月"))
+            |l| matches!(l, ChatLine::User { text, .. } if text.contains("8 月"))
         ),
         "legacy compatibility recovery must keep original question intact"
     );
@@ -10874,7 +10923,7 @@ fn round2_t01_f2_host_accepts_claims_and_completes_independent_b_while_card_wait
         Duration::from_secs(6),
         || {
             handle.session_lines(&router_id).iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("21℃"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("21℃"))
             })
         },
         "independent B executes and returns answer while A awaits choice card",
@@ -11008,6 +11057,7 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     });
     r_rec.messages.push(flowy_agent_core::Message {
         id: o2.clone(),
@@ -11017,6 +11067,7 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     });
     for c in [&c_r_docs, &c_r_arch, &c_b_docs, &c_b_arch] {
         r_rec
@@ -11047,6 +11098,7 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
             ],
             allow_multi: false,
             dispatch_receipt_id: None,
+            submission: None,
         },
         PendingCard::Disambiguation {
             card_id: "card-f2-2".into(),
@@ -11069,6 +11121,7 @@ fn round2_t01_f2_two_cards_out_of_order_duplicate_and_stale_restart() {
             ],
             allow_multi: false,
             dispatch_receipt_id: None,
+            submission: None,
         },
     ];
     idx.save(&root).unwrap();
@@ -11535,7 +11588,7 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
         Duration::from_secs(5),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("正在安排 A"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("正在安排 A"))
             })
         },
         "Router Turn A initial stream delta arrived live",
@@ -11550,7 +11603,7 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
     let mid_lines = handle.chat_history().rows;
     let mid_b_count = mid_lines
         .iter()
-        .filter(|l| matches!(l, ChatLine::User { text } if text == msg_b))
+        .filter(|l| matches!(l, ChatLine::User { text, .. } if text == msg_b))
         .count();
     assert_eq!(
         mid_b_count, 1,
@@ -11563,7 +11616,7 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
         Duration::from_secs(6),
         || {
             handle.session_lines(&router_id).iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("INPUT_B_OK"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("INPUT_B_OK"))
             }) && !handle.session_status(&router_id).is_busy()
         },
         "Turn A ack/dispatch settled AND Turn B replied INPUT_B_OK",
@@ -11572,7 +11625,9 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
     let assert_ownership = |lines: &[ChatLine], phase: &str| {
         let pos_a = lines
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == msg_a))
+            .position(
+                |l| matches!(l, ChatLine::User { text, .. } if text == msg_a),
+            )
             .unwrap_or_else(|| {
                 panic!("{phase}: missing Question A in {lines:?}")
             });
@@ -11580,7 +11635,7 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
             .iter()
             .enumerate()
             .filter_map(|(i, l)| {
-                matches!(l, ChatLine::User { text } if text == msg_b)
+                matches!(l, ChatLine::User { text, .. } if text == msg_b)
                     .then_some(i)
             })
             .collect();
@@ -11594,7 +11649,7 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
 
         let ack_pos = lines
             .iter()
-            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("已安排后台执行")))
+            .position(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("已安排后台执行")))
             .unwrap_or_else(|| panic!("{phase}: missing A ack in {lines:?}"));
         let step_pos = lines
             .iter()
@@ -11619,7 +11674,7 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("INPUT_A_OK"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("INPUT_A_OK"))
                 })
         },
         "Worker A final INPUT_A_OK anchored",
@@ -11628,11 +11683,11 @@ fn round2_t01_f0_live_streaming_submit_b_keeps_a_ack_and_steps_under_a() {
     assert_ownership(&final_lines, "after Worker A arrived");
     let pos_b = final_lines
         .iter()
-        .position(|l| matches!(l, ChatLine::User { text } if text == msg_b))
+        .position(|l| matches!(l, ChatLine::User { text, .. } if text == msg_b))
         .unwrap();
     let a_ok_pos = final_lines
         .iter()
-        .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("INPUT_A_OK")))
+        .position(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("INPUT_A_OK")))
         .unwrap();
     assert!(
         a_ok_pos < pos_b,
@@ -12211,7 +12266,7 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
         Duration::from_secs(5),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("正在安排 A"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("正在安排 A"))
             })
         },
         "T06 streaming delta live",
@@ -12228,7 +12283,7 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
     assert!(
         matches!(
             mid_hist.rows.last(),
-            Some(ChatLine::User { text }) if text == "T06: 独立追问 B"
+            Some(ChatLine::User { text, .. }) if text == "T06: 独立追问 B"
         ),
         "queued B must project cleanly at the tail after streaming A: {mid_hist:?}"
     );
@@ -12239,7 +12294,7 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
             !handle.has_busy_session()
                 && handle.child_works(&router_id).iter().any(|w| w.state == "delivered")
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("T06_B_DIRECT_OK"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("T06_B_DIRECT_OK"))
                 })
         },
         "T06 v1 delivered and B replied",
@@ -12371,12 +12426,12 @@ fn s2_t0_repro_committed_result_invisible_while_announcement_pending() {
     let visible_before_announce = handle
         .session_lines(&router_id)
         .iter()
-        .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("7.1850")));
+        .any(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("7.1850")));
     let chat_visible_before_announce = handle
         .chat_history()
         .rows
         .iter()
-        .any(|l| matches!(l, ChatLine::Assistant { text } if text.contains("7.1850")));
+        .any(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("7.1850")));
     let announces = announce_calls.load(Ordering::SeqCst);
 
     gate.release("t0-announce-hold");
@@ -12509,9 +12564,9 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         || {
             let h = handle.chat_history();
             h.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("ALPHA-11"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("ALPHA-11"))
             }) && h.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("ALPHA-22"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("ALPHA-22"))
             })
         },
         "A raw results visible while optional summary is hung",
@@ -12525,7 +12580,7 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         Duration::from_secs(6),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("BETA-SIMPLE"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("BETA-SIMPLE"))
             })
         },
         "B result immediately visible under B while A summary still hung",
@@ -12534,17 +12589,17 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
     let idx_user_b = h_mid
         .rows
         .iter()
-        .position(|l| matches!(l, ChatLine::User { text } if text == "问题B独立简单查询"))
+        .position(|l| matches!(l, ChatLine::User { text, .. } if text == "问题B独立简单查询"))
         .expect("user B row");
     assert!(
         h_mid.rows[..idx_user_b].iter().any(|l| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("ALPHA-11"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("ALPHA-11"))
         }),
         "A results must sit strictly before User B"
     );
     assert!(
         h_mid.rows[idx_user_b..].iter().any(|l| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("BETA-SIMPLE") && text.contains("https://example.test/b"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("BETA-SIMPLE") && text.contains("https://example.test/b"))
         }),
         "B result & source must sit under User B"
     );
@@ -12562,7 +12617,7 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
             handle.chat_history().rows.iter().any(|l| {
                 matches!(
                     l,
-                    ChatLine::Assistant { text }
+                    ChatLine::Assistant { text, .. }
                         if text.contains("汇总结论：A 的两路子任务")
                             && text.contains("https://example.test/a1")
                             && text.contains("https://example.test/a2")
@@ -12602,7 +12657,7 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         .chat_history()
         .rows
         .iter()
-        .filter(|l| matches!(l, ChatLine::Assistant { text } if text.contains("BETA-SIMPLE")))
+        .filter(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("BETA-SIMPLE")))
         .count();
     assert_eq!(
         beta_count, 1,
@@ -12654,10 +12709,10 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
     );
     let h_v2 = handle.chat_history();
     assert!(h_v2.rows.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("BETA-V2"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("BETA-V2"))
     }));
     assert!(!h_v2.rows.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("过期v1总结"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("过期v1总结"))
     }));
 
     // Counterexample 4: Two identical-text sequential requests produce separate anchored results.
@@ -12668,7 +12723,7 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         Duration::from_secs(6),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("销量=100"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("销量=100"))
             })
         },
         "first identical prompt settles",
@@ -12680,7 +12735,7 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         Duration::from_secs(6),
         || {
             handle.chat_history().rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("销量=200"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("销量=200"))
             })
         },
         "second identical prompt settles independently",
@@ -12734,16 +12789,16 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         .iter()
         .enumerate()
         .filter_map(|(i, l)| {
-            matches!(l, ChatLine::User { text } if text == "请核对今天销量")
+            matches!(l, ChatLine::User { text, .. } if text == "请核对今天销量")
                 .then_some(i)
         })
         .collect();
     assert_eq!(dup_turns.len(), 2);
     assert!(h_final.rows[dup_turns[0]..dup_turns[1]].iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("销量=100"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("销量=100"))
     }));
     assert!(h_final.rows[dup_turns[1]..].iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("销量=200"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("销量=200"))
     }));
 
     // Cold reopen preserves exact summary, v2 result, and both identical turns without re-execution!
@@ -12757,18 +12812,18 @@ fn s2_t2_counterexamples_isolation_dedup_stale_version_and_identical_prompts() {
         h_reopen
             .rows
             .iter()
-            .filter(|l| matches!(l, ChatLine::Assistant { text } if text.contains("BETA-V2")))
+            .filter(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("BETA-V2")))
             .count(),
         1
     );
     assert!(!h_reopen.rows.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("过期v1总结"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("过期v1总结"))
     }));
     assert!(h_reopen.rows.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("销量=100"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("销量=100"))
     }));
     assert!(h_reopen.rows.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("销量=200"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("销量=200"))
     }));
 }
 
@@ -12904,7 +12959,7 @@ fn s2_t2_ux03_disambig_confirm_stop_and_reopen_no_rerun() {
             || {
                 !handle.has_busy_session()
                     && handle.chat_history().rows.iter().any(|l| {
-                        matches!(l, ChatLine::Assistant { text } if text.contains("杭州今日小雨"))
+                        matches!(l, ChatLine::Assistant { text, .. } if text.contains("杭州今日小雨"))
                     })
             },
             "B completes before A settles",
@@ -12937,7 +12992,7 @@ fn s2_t2_ux03_disambig_confirm_stop_and_reopen_no_rerun() {
                 || {
                     !handle.has_busy_session()
                         && handle.chat_history().rows.iter().any(|l| {
-                            matches!(l, ChatLine::Assistant { text } if text.contains("已更新 docs/report.md"))
+                            matches!(l, ChatLine::Assistant { text, .. } if text.contains("已更新 docs/report.md"))
                         })
                 },
                 "confirmed A finishes under A",
@@ -12992,7 +13047,7 @@ fn s2_t2_ux03_disambig_confirm_stop_and_reopen_no_rerun() {
         assert_eq!(edit_execs.load(Ordering::SeqCst), runs_before);
         let h_reopen = reopened.chat_history();
         assert!(h_reopen.rows.iter().any(|l| {
-            matches!(l, ChatLine::Assistant { text } if text.contains("杭州今日小雨"))
+            matches!(l, ChatLine::Assistant { text, .. } if text.contains("杭州今日小雨"))
         }));
     }
 }
@@ -13076,7 +13131,7 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
         let b_idx = h_queued
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == "等A总结时才提交的问题B"))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text == "等A总结时才提交的问题B"))
             .expect("queued user B must remain visible immediately");
         assert!(
             h_queued.question_statuses.iter().any(|s| {
@@ -13102,7 +13157,7 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
                 handle.pending_router_followups(&router_id).is_empty()
                     && !handle.has_busy_session()
                     && handle.chat_history().rows.iter().any(|l| {
-                        matches!(l, ChatLine::Assistant { text } if text.contains("来自B的直答结果"))
+                        matches!(l, ChatLine::Assistant { text, .. } if text.contains("来自B的直答结果"))
                     })
             },
             "queued B consumed after A summary settles or fails",
@@ -13111,23 +13166,23 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
         let h_done = handle.chat_history();
         assert!(
             h_done.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("来自B的直答结果"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("来自B的直答结果"))
             }),
             "B answer must appear after drain"
         );
         if summary_fails {
             assert!(
                 h_done.rows.iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("A1 原始证据"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("A1 原始证据"))
                 }) && h_done.rows.iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("A2 原始证据"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("A2 原始证据"))
                 }),
                 "when optional summary fails, raw A evidence must remain visible: {:?}",
                 h_done.rows
             );
         } else {
             assert!(h_done.rows.iter().any(|l| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("汇总完成：A1 与 A2"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("汇总完成：A1 与 A2"))
             }));
         }
     }
@@ -13416,10 +13471,10 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::User { text } if text == "现在进展怎么样了？")
+                    matches!(l, ChatLine::User { text, .. } if text == "现在进展怎么样了？")
                 })
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("_scratch_note.txt"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("_scratch_note.txt"))
                 })
         },
         "Follow-up 1 progress reply",
@@ -13877,7 +13932,8 @@ fn s2_t2b_state_1_scratch_only_and_pretool_prose_never_claim_delivered_and_skip_
     let lines = handle.session_lines(&router_id);
     assert!(
         !lines.iter().any(|l| match l {
-            ChatLine::Assistant { text } => text.contains("我先去查一下资料"),
+            ChatLine::Assistant { text, .. } =>
+                text.contains("我先去查一下资料"),
             _ => false,
         }),
         "pre-tool prose must not leak as public reply: {lines:?}"
@@ -14541,7 +14597,7 @@ fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summ
     );
     let lines = handle.session_lines(&router_id);
     assert!(lines.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text.contains("部分 A 结论"))
+        matches!(l, ChatLine::Assistant { text, .. } if text.contains("部分 A 结论"))
     }));
 
     // Part B2: Valid longer synthesis creates locatable raw fold (`ChatLine::Reasoning`) under origin
@@ -14553,7 +14609,7 @@ fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summ
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("综合简报总结"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("综合简报总结"))
                 })
         },
         "longer synthesis projected",
@@ -14740,7 +14796,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
         || {
             !handle.has_busy_session()
                 && handle.session_lines(&router_id).iter().any(|l| {
-                    matches!(l, ChatLine::Assistant { text } if text.contains("已生成并交付"))
+                    matches!(l, ChatLine::Assistant { text, .. } if text.contains("已生成并交付"))
                 })
         },
         "Turn 2 progress reply",
@@ -14774,7 +14830,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
     let t3_user_idx = history
         .rows
         .iter()
-        .position(|l| matches!(l, ChatLine::User { text } if text == "把刚才简报全文贴出来"))
+        .position(|l| matches!(l, ChatLine::User { text, .. } if text == "把刚才简报全文贴出来"))
         .unwrap();
     let t3_public: Vec<&str> = history.rows[t3_user_idx + 1..]
         .iter()
@@ -15107,7 +15163,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
     assert_eq!(empty_json["delivery_mode"], "none");
     assert_eq!(empty_json["localized_key"], "chat.no_full_text_available");
     assert!(handle.session_lines(&rid_empty).iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text == "chat.no_full_text_available")
+        matches!(l, ChatLine::Assistant { text, .. } if text == "chat.no_full_text_available")
     }));
 
     // 3. Oversize >64 KiB .md -> "open_original_card" + ChatLine::Artifact card
@@ -15150,7 +15206,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
     assert_eq!(huge_json["delivery_mode"], "open_original_card");
     assert_eq!(huge_json["artifact"]["display_name"], "huge.md");
     assert!(handle.chat_history().rows.iter().any(|l| {
-        matches!(l, ChatLine::Assistant { text } if text == "chat.full_text_truncated_open_file:huge.md")
+        matches!(l, ChatLine::Assistant { text, .. } if text == "chat.full_text_truncated_open_file:huge.md")
     }));
 
     // 4. Non-text PDF deliverable -> "open_original_card"
@@ -15537,6 +15593,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-a-q1-ack".into(),
@@ -15551,6 +15608,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: q2_id.into(),
@@ -15562,6 +15620,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-a-q2-reply".into(),
@@ -15576,6 +15635,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..Default::default()
@@ -15601,6 +15661,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-w-ok-ans".into(),
@@ -15615,6 +15676,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..Default::default()
@@ -15639,6 +15701,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         }],
         ..Default::default()
     };
@@ -15745,13 +15808,13 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
         let q2_pos = hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text.contains("17 乘以 23")))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains("17 乘以 23")))
             .expect("Q2 user row");
         let turn2_rows = &hist.rows[q2_pos + 1..];
         assert!(
             turn2_rows.iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text } if text.contains("391")
+                ChatLine::Assistant { text, .. } if text.contains("391")
             )),
             "{stage}: Turn 2 must keep its own reply: {turn2_rows:?}"
         );
@@ -15770,13 +15833,13 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
             "{stage}: Turn 2 must have strictly 1 PublicReply: {turn2_public:?}"
         );
         assert!(
-            matches!(turn2_public[0], ChatLine::Assistant { text } if text.contains("391")),
+            matches!(turn2_public[0], ChatLine::Assistant { text, .. } if text.contains("391")),
             "{stage}: Turn 2 PublicReply must be its own reply: {turn2_public:?}"
         );
         assert!(
             !hist.rows.iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text }
+                ChatLine::Assistant { text, .. }
                     if text.contains("上海今日晴 29℃")
                         || text.contains("恶意未归因总结")
             )),
@@ -15798,7 +15861,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
         assert!(
             !sess_lines.iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text }
+                ChatLine::Assistant { text, .. }
                     if text.contains("上海今日晴 29℃")
                         || text.contains("恶意未归因总结")
             )),
@@ -15808,7 +15871,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
         assert!(
             h.session_lines(worker_ok).iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text } if text.contains("上海今日晴 29℃")
+                ChatLine::Assistant { text, .. } if text.contains("上海今日晴 29℃")
             )),
             "{stage}: worker detail lines must still expose committed answer"
         );
@@ -15911,6 +15974,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-b-q1-ack".into(),
@@ -15925,6 +15989,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: q2_id.into(),
@@ -15936,6 +16001,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-b-q2-reply".into(),
@@ -15950,6 +16016,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..Default::default()
@@ -15987,6 +16054,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-b-w1-ans".into(),
@@ -16001,6 +16069,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..Default::default()
@@ -16026,6 +16095,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         }],
         ..Default::default()
     };
@@ -16135,7 +16205,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
         let q2_pos = hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text.contains("今天星期几")))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains("今天星期几")))
             .expect("Q2 user row");
         let turn2_rows = &hist.rows[q2_pos + 1..];
         let turn2_public: Vec<&ChatLine> = turn2_rows
@@ -16153,13 +16223,13 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
             "{stage}: Turn 2 must have strictly 1 PublicReply: {turn2_public:?}"
         );
         assert!(
-            matches!(turn2_public[0], ChatLine::Assistant { text } if text.contains("星期三")),
+            matches!(turn2_public[0], ChatLine::Assistant { text, .. } if text.contains("星期三")),
             "{stage}: Turn 2 PublicReply must remain its own reply: {turn2_public:?}"
         );
         assert!(
             !hist.rows.iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text }
+                ChatLine::Assistant { text, .. }
                     if text.contains("周报幽灵结论")
                         || text.contains("不应投影的幽灵摘要")
             )),
@@ -16181,7 +16251,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
         assert!(
             !sess_lines.iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text }
+                ChatLine::Assistant { text, .. }
                     if text.contains("周报幽灵结论")
                         || text.contains("不应投影的幽灵摘要")
             )),
@@ -16190,7 +16260,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
         assert!(
             h.session_lines(worker_1).iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text } if text.contains("周报幽灵结论-1")
+                ChatLine::Assistant { text, .. } if text.contains("周报幽灵结论-1")
             )),
             "{stage}: worker details must remain inspectable"
         );
@@ -16286,6 +16356,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-tool".into(),
@@ -16302,6 +16373,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-tr".into(),
@@ -16320,6 +16392,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-ack".into(),
@@ -16334,6 +16407,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-batch".into(),
@@ -16347,6 +16421,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: Some(String::new()),
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-query".into(),
@@ -16363,6 +16438,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-query-result".into(),
@@ -16381,6 +16457,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-old-final".into(),
@@ -16395,6 +16472,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "submission-00000000000000000000000000000cff".into(),
@@ -16406,6 +16484,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-modern-direct".into(),
@@ -16420,6 +16499,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         question_results: vec![flowy_agent_core::QuestionResultRecord {
@@ -16478,6 +16558,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-new-tool".into(),
@@ -16494,6 +16575,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-new-tr".into(),
@@ -16512,6 +16594,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-new-ack".into(),
@@ -16526,6 +16609,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         ..Default::default()
@@ -16562,6 +16646,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "submission-00000000000000000000000000000c12".into(),
@@ -16573,6 +16658,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-direct-after-legacy-error".into(),
@@ -16587,6 +16673,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         question_results: vec![
@@ -16631,7 +16718,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         let old_final_pos = old_hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("旧会话正式最终回复")))
+            .position(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("旧会话正式最终回复")))
             .expect("pre-S2 final reply row");
         assert_eq!(
             old_hist.roles.get(old_final_pos).copied(),
@@ -16641,7 +16728,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         let old_ack_pos = old_hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("已派发旧任务")))
+            .position(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("已派发旧任务")))
             .expect("pre-S2 ack row");
         assert_eq!(
             old_hist.roles.get(old_ack_pos).copied(),
@@ -16652,14 +16739,14 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         let modern_direct = old_hist
             .rows
             .iter()
-            .position(|line| matches!(line, ChatLine::Assistant { text } if text == "New direct answer"))
+            .position(|line| matches!(line, ChatLine::Assistant { text, .. } if text == "New direct answer"))
             .expect("direct answer after upgrade");
         assert_eq!(
             old_hist.roles[modern_direct],
             crate::ChatLineRole::PublicReply
         );
         assert!(old_hist.rows.iter().all(|line| {
-            !matches!(line, ChatLine::Assistant { text } if text.contains("private worker result after upgrade"))
+            !matches!(line, ChatLine::Assistant { text, .. } if text.contains("private worker result after upgrade"))
         }));
 
         // (2) New S2 turn with empty `question_results` must NOT promote Router ack.
@@ -16668,7 +16755,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         let new_ack_pos = new_hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::Assistant { text } if text.contains("已派发新任务")))
+            .position(|l| matches!(l, ChatLine::Assistant { text, .. } if text.contains("已派发新任务")))
             .expect("new S2 ack row");
         assert_eq!(
             new_hist.roles.get(new_ack_pos).copied(),
@@ -16681,7 +16768,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         handle.select_session(r_leg).unwrap();
         let legacy_history = handle.chat_history();
         let direct = legacy_history.rows.iter().position(|line| {
-            matches!(line, ChatLine::Assistant { text } if text == "Direct answer after old failure")
+            matches!(line, ChatLine::Assistant { text, .. } if text == "Direct answer after old failure")
         }).expect("legacy session must retain its new direct answer");
         assert_eq!(
             legacy_history.roles[direct],
@@ -16707,13 +16794,13 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         let leg_lines = handle.session_lines(r_leg);
         let q2_pos = leg_lines
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text == "历史提问二"))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text == "历史提问二"))
             .expect("legacy Q2 row");
         let hits: Vec<usize> = leg_lines
             .iter()
             .enumerate()
             .filter_map(|(i, l)| {
-                matches!(l, ChatLine::Assistant { text } if text.contains("存量历史回退结论"))
+                matches!(l, ChatLine::Assistant { text, .. } if text.contains("存量历史回退结论"))
                     .then_some(i)
             })
             .collect();
@@ -16785,6 +16872,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-tc".into(),
@@ -16808,6 +16896,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-tr1".into(),
@@ -16826,6 +16915,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-tr2".into(),
@@ -16844,6 +16934,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q1-ack".into(),
@@ -16858,6 +16949,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             // Turn 2: direct-answer turn (zero workers; NOT in `covered`).
             flowy_agent_core::Message {
@@ -16870,6 +16962,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-q2-reply".into(),
@@ -16882,6 +16975,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             // Turn 1's post-S2 stage-synthesis `[WorkEventBatch]` finishes
             // chronologically AFTER Turn 2 (`delivered_via_router_message: false`).
@@ -16897,6 +16991,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: Some(String::new()),
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-late-batch-reply".into(),
@@ -16911,6 +17006,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         question_results: vec![
@@ -16979,12 +17075,12 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
         let q1_pos = hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text.contains("并发汇总")))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains("并发汇总")))
             .expect("Q1 row");
         let q2_pos = hist
             .rows
             .iter()
-            .position(|l| matches!(l, ChatLine::User { text } if text.contains("17 乘以 23")))
+            .position(|l| matches!(l, ChatLine::User { text, .. } if text.contains("17 乘以 23")))
             .expect("Q2 row");
 
         // Turn 1 keeps its anchored summary under Q1.
@@ -17003,7 +17099,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
             "{round}: Turn 1 must keep its single anchored summary: {turn1_public:?}"
         );
         assert!(
-            matches!(turn1_public[0], ChatLine::Assistant { text } if text.contains("问题一两路综合结论")),
+            matches!(turn1_public[0], ChatLine::Assistant { text, .. } if text.contains("问题一两路综合结论")),
             "{round}: Turn 1 PublicReply mismatch: {turn1_public:?}"
         );
 
@@ -17026,13 +17122,13 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
             &hist.roles[q2_pos + 1..]
         );
         assert!(
-            matches!(turn2_public[0], ChatLine::Assistant { text } if text == "391"),
+            matches!(turn2_public[0], ChatLine::Assistant { text, .. } if text == "391"),
             "{round}: Turn 2 PublicReply must remain `391`: {turn2_public:?}"
         );
         assert!(
             !hist.rows.iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text } if text.contains("绝不能覆盖 391")
+                ChatLine::Assistant { text, .. } if text.contains("绝不能覆盖 391")
             )),
             "{round}: late post-S2 WorkEventBatch reply must not leak into chat rows: {:?}",
             hist.rows
@@ -17040,7 +17136,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
         assert!(
             !handle.session_lines(router_id).iter().any(|l| matches!(
                 l,
-                ChatLine::Assistant { text } if text.contains("绝不能覆盖 391")
+                ChatLine::Assistant { text, .. } if text.contains("绝不能覆盖 391")
             )),
             "{round}: late post-S2 WorkEventBatch reply must not leak into session_lines"
         );
@@ -17110,6 +17206,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             // Turn 2 intentionally carries edit intent matching `report.md` to
             // prove ReadOnly disambiguation never falls back to latest user turn.
@@ -17123,6 +17220,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             flowy_agent_core::Message {
                 id: "msg-e-q2-reply".into(),
@@ -17137,6 +17235,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         question_results: vec![flowy_agent_core::QuestionResultRecord {
@@ -17209,6 +17308,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         }],
         ..Default::default()
     };
@@ -17412,13 +17512,13 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
         .rows
         .iter()
         .position(
-            |l| matches!(l, ChatLine::User { text } if text.contains("12 月")),
+            |l| matches!(l, ChatLine::User { text, .. } if text.contains("12 月")),
         )
         .expect("reopened Q2");
     assert!(
         reopened_hist.rows[q2_pos + 1..].iter().any(|l| matches!(
             l,
-            ChatLine::Assistant { text } if text == "问题二独立直答"
+            ChatLine::Assistant { text, .. } if text == "问题二独立直答"
         )),
         "after restart: Turn 2 keeps its own reply intact"
     );
@@ -18021,9 +18121,30 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
     let w2_prompt_c = Arc::clone(&worker2_prompt);
     let auth_path_str = authorized_note.display().to_string();
     let staged_path_str = staged_paste.display().to_string();
+    let promoted_paste_path = Arc::new(Mutex::new(String::new()));
+    let promoted_paste_w1 = Arc::clone(&promoted_paste_path);
+    let promoted_paste_w2 = Arc::clone(&promoted_paste_path);
     let unwhitelisted_staged_str = unwhitelisted_staged.display().to_string();
     let forbidden_path_str = forbidden_note.display().to_string();
     let escaped_path_str = escaped_note.display().to_string();
+
+    let extract_context_path = |prompt: &str, marker: &str| -> String {
+        prompt
+            .lines()
+            .find(|line| line.contains(marker))
+            .and_then(|line| {
+                let after = line.split("path=").nth(1)?;
+                Some(
+                    after
+                        .split(" preview=")
+                        .next()
+                        .unwrap_or(after)
+                        .trim()
+                        .to_owned(),
+                )
+            })
+            .unwrap_or_default()
+    };
 
     let gate = PromptGate::new();
     let server = RouterMockServer::start(
@@ -18068,6 +18189,11 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
                     w1_results_c.lock().unwrap().push(res.clone());
                 } else {
                     *w1_prompt_c.lock().unwrap() = req.last_user.clone();
+                    let extracted = extract_context_path(
+                        &req.last_user,
+                        "pasted_snippet (read_only):",
+                    );
+                    *promoted_paste_w1.lock().unwrap() = extracted;
                 }
                 let step = w1_step_c.fetch_add(1, Ordering::SeqCst);
                 return match step {
@@ -18076,11 +18202,14 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
                         "read_file".into(),
                         json!({ "path": auth_path_str }),
                     )]),
-                    1 => MockReply::ToolCalls(vec![(
-                        "t-read-staged".into(),
-                        "read_file".into(),
-                        json!({ "path": staged_path_str }),
-                    )]),
+                    1 => {
+                        let target = promoted_paste_w1.lock().unwrap().clone();
+                        MockReply::ToolCalls(vec![(
+                            "t-read-staged".into(),
+                            "read_file".into(),
+                            json!({ "path": target }),
+                        )])
+                    }
                     2 => MockReply::ToolCalls(vec![(
                         "t-read-unwhitelisted-staged".into(),
                         "read_file".into(),
@@ -18120,10 +18249,16 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
                     return MockReply::Text("worker-2-complete".into());
                 }
                 *w2_prompt_c.lock().unwrap() = req.last_user.clone();
+                let promoted_target = promoted_paste_w2.lock().unwrap().clone();
+                let target = if promoted_target.is_empty() {
+                    staged_path_str.clone()
+                } else {
+                    promoted_target
+                };
                 return MockReply::ToolCalls(vec![(
                     "t-leak-probe".into(),
                     "read_file".into(),
-                    json!({ "path": staged_path_str }),
+                    json!({ "path": target }),
                 )]);
             }
 
@@ -18131,7 +18266,7 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
         }),
     );
 
-    let handle = AgentHandle::with_config(data_root, server.config());
+    let handle = AgentHandle::with_config(data_root.clone(), server.config());
     handle.replace_skill_catalog(skills);
     handle.set_autonomous_drain(true);
 
@@ -18160,7 +18295,7 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
             },
             ContextReference::PastedSnippet {
                 staging_id: "paste-e2e".into(),
-                staged_path: Some(staged_paste),
+                staged_path: Some(staged_paste.clone()),
                 byte_len: 21,
                 line_count: 1,
                 preview: Some("STAGED_PASTE_TOKEN_77".into()),
@@ -18173,6 +18308,7 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
             byte_len: 26,
             staged: false,
         }],
+        quote: None,
     };
 
     let router_id = handle
@@ -18187,6 +18323,27 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
     let worker_1 = works_1[0].work_id.clone();
     gate.wait_for_key("worker-1-done", Duration::from_secs(15));
     wait_idle(&handle, &worker_1, "worker 1 finished all checks");
+
+    // Verify staged paste was promoted into session_attachments/<router_id>/.
+    assert!(
+        !staged_paste.exists(),
+        "staged paste must be moved out of composer_staged"
+    );
+    assert!(
+        data_root
+            .join("session_attachments")
+            .join(&router_id)
+            .join("paste-e2e.txt")
+            .is_file(),
+        "promoted paste must live under session_attachments/<router_id>"
+    );
+    assert!(
+        promoted_paste_path
+            .lock()
+            .unwrap()
+            .contains("session_attachments"),
+        "Worker must receive promoted session_attachments path"
+    );
 
     // Verify Router saw structured turn context and projected readable display_text.
     let r1_sys = router_turn1_system.lock().unwrap().clone();
@@ -18203,7 +18360,7 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
             .iter()
             .any(|line| matches!(
                 line,
-                ChatLine::User { text } if text == "/alpha /beta inspect attached notes"
+                ChatLine::User { text, .. } if text == "/alpha /beta inspect attached notes"
             )),
         "live projection must render readable display_text"
     );
@@ -18225,7 +18382,7 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
     );
     assert!(
         results[1].contains("STAGED_PASTE_TOKEN_77"),
-        "Worker must read authorized composer_staged file: {}",
+        "Worker must read authorized session_attachments file: {}",
         results[1]
     );
     assert!(
@@ -18354,6 +18511,7 @@ fn deferred_draft_and_router_submissions_survive_restart_and_drain_to_worker() {
                         byte_len: 22,
                         staged: false,
                     }],
+                    quote: None,
                 },
                 SessionOrigin::Home,
                 None,
@@ -18381,6 +18539,7 @@ fn deferred_draft_and_router_submissions_survive_restart_and_drain_to_worker() {
                         byte_len: 23,
                         staged: false,
                     }],
+                    quote: None,
                 },
             )
             .expect("accept deferred router submission");
@@ -18522,7 +18681,9 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
     std::fs::create_dir_all(&alpha_root).unwrap();
 
     let secret_file = staged_dir.join("turn1_secret.txt");
+    let turn3_secret_file = staged_dir.join("turn3_secret.txt");
     std::fs::write(&secret_file, "TURN1_SECRET_VALUE").unwrap();
+    std::fs::write(&turn3_secret_file, "TURN3_SECRET_VALUE").unwrap();
     std::fs::write(
         alpha_root.join("SKILL.md"),
         "---\nname: alpha\n---\nAlpha turn-1 secret skill.",
@@ -18575,6 +18736,17 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
     let w1_revise_step = Arc::new(AtomicUsize::new(0));
     let w2_revise_step = Arc::new(AtomicUsize::new(0));
     let secret_path_str = secret_file.display().to_string();
+    let promoted_t1_secret = Arc::new(Mutex::new(String::new()));
+    let p_t1_w1 = Arc::clone(&promoted_t1_secret);
+    let p_t1_res = Arc::clone(&promoted_t1_secret);
+    let p_t1_rev = Arc::clone(&promoted_t1_secret);
+    let extract_att_path = |prompt: &str| -> Option<String> {
+        prompt
+            .lines()
+            .find(|line| line.contains("- attachment (read_only):"))
+            .and_then(|line| line.split("path=").nth(1))
+            .map(|p| p.trim().to_owned())
+    };
 
     let gate = PromptGate::new();
     let server = RouterMockServer::start(
@@ -18631,10 +18803,13 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
             if req.last_user.contains("worker-turn1-structured") {
                 if w1_t1_step.fetch_add(1, Ordering::SeqCst) == 0 {
                     *turn1_prompt_c.lock().unwrap() = req.last_user.clone();
+                    let target = extract_att_path(&req.last_user)
+                        .unwrap_or_else(|| secret_path_str.clone());
+                    *p_t1_w1.lock().unwrap() = target.clone();
                     return MockReply::ToolCalls(vec![(
                         "tw-t1-read".into(),
                         "read_file".into(),
-                        json!({ "path": secret_path_str }),
+                        json!({ "path": target }),
                     )]);
                 }
                 *turn1_read_c.lock().unwrap() =
@@ -18658,10 +18833,18 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
                 if w1_resume_step.fetch_add(1, Ordering::SeqCst) == 0 {
                     *turn2_resume_prompt_c.lock().unwrap() =
                         req.last_user.clone();
+                    let probe = {
+                        let recorded = p_t1_res.lock().unwrap().clone();
+                        if recorded.is_empty() {
+                            secret_path_str.clone()
+                        } else {
+                            recorded
+                        }
+                    };
                     return MockReply::ToolCalls(vec![(
                         "tw-t2-probe".into(),
                         "read_file".into(),
-                        json!({ "path": secret_path_str }),
+                        json!({ "path": probe }),
                     )]);
                 }
                 *turn2_resume_read_c.lock().unwrap() =
@@ -18674,10 +18857,18 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
                 if w1_revise_step.fetch_add(1, Ordering::SeqCst) == 0 {
                     *turn2_revise_prompt_c.lock().unwrap() =
                         req.last_user.clone();
+                    let probe = {
+                        let recorded = p_t1_rev.lock().unwrap().clone();
+                        if recorded.is_empty() {
+                            secret_path_str.clone()
+                        } else {
+                            recorded
+                        }
+                    };
                     return MockReply::ToolCalls(vec![(
                         "tw-t2-rev-probe".into(),
                         "read_file".into(),
-                        json!({ "path": secret_path_str }),
+                        json!({ "path": probe }),
                     )]);
                 }
                 *turn2_revise_read_c.lock().unwrap() =
@@ -18695,10 +18886,12 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
                 if w2_revise_step.fetch_add(1, Ordering::SeqCst) == 0 {
                     *turn3_revise_prompt_c.lock().unwrap() =
                         req.last_user.clone();
+                    let target = extract_att_path(&req.last_user)
+                        .unwrap_or_else(|| secret_path_str.clone());
                     return MockReply::ToolCalls(vec![(
                         "tw-t3-rev-read".into(),
                         "read_file".into(),
-                        json!({ "path": secret_path_str }),
+                        json!({ "path": target }),
                     )]);
                 }
                 *turn3_revise_read_c.lock().unwrap() =
@@ -18729,12 +18922,13 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
                 }],
                 references: Vec::new(),
                 attachments: vec![AttachmentReference {
-                    path: secret_file.clone(),
+                    path: secret_file,
                     mime: "text/plain".into(),
                     display_name: "turn1_secret.txt".into(),
                     byte_len: 18,
                     staged: true,
                 }],
+                quote: None,
             },
             None,
             gen1,
@@ -18846,12 +19040,13 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
                 }],
                 references: Vec::new(),
                 attachments: vec![AttachmentReference {
-                    path: secret_file,
+                    path: turn3_secret_file,
                     mime: "text/plain".into(),
-                    display_name: "turn1_secret.txt".into(),
+                    display_name: "turn3_secret.txt".into(),
                     byte_len: 18,
                     staged: true,
                 }],
+                quote: None,
             },
             Some(&router_id),
             gen3,
@@ -18892,7 +19087,7 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
         "cold revise_work must preserve active structured skill: {cold_rev_prompt}"
     );
     assert!(
-        cold_rev_read.contains("TURN1_SECRET_VALUE"),
+        cold_rev_read.contains("TURN3_SECRET_VALUE"),
         "cold revise_work must preserve active structured attachment before cancel: {cold_rev_read}"
     );
 }
@@ -19001,6 +19196,7 @@ fn multi_version_skill_catalog_propagates_exact_version_from_router_to_worker()
                 }],
                 references: Vec::new(),
                 attachments: Vec::new(),
+                quote: None,
             },
             None,
             generation,
@@ -19138,6 +19334,7 @@ fn busy_router_structured_followups_survive_restart_and_drain_cleanly() {
                     }],
                     references: Vec::new(),
                     attachments: Vec::new(),
+                    quote: None,
                 },
                 Some(&router_id),
                 g1,
@@ -19161,6 +19358,7 @@ fn busy_router_structured_followups_survive_restart_and_drain_cleanly() {
                         byte_len: 18,
                         staged: false,
                     }],
+                    quote: None,
                 },
                 Some(&router_id),
                 g2,
@@ -19220,15 +19418,15 @@ fn busy_router_structured_followups_survive_restart_and_drain_cleanly() {
     );
     let lines = reopened.session_lines(&router_id);
     assert!(
-        lines
-            .iter()
-            .any(|l| matches!(l, ChatLine::User { text } if text == "/demo")),
+        lines.iter().any(
+            |l| matches!(l, ChatLine::User { text, .. } if text == "/demo")
+        ),
         "skill-only follow-up must render clean `/demo` line: {lines:?}"
     );
     assert!(
         lines
             .iter()
-            .all(|l| !matches!(l, ChatLine::User { text } if text.contains("/demo /demo"))),
+            .all(|l| !matches!(l, ChatLine::User { text, .. } if text.contains("/demo /demo"))),
         "skill-only follow-up must not duplicate badge: {lines:?}"
     );
 
@@ -19298,6 +19496,7 @@ fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_p
                     }],
                     references: Vec::new(),
                     attachments: Vec::new(),
+                    quote: None,
                 },
             )
             .expect("accept skill-only deferred");
@@ -19318,6 +19517,7 @@ fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_p
                         byte_len: 17,
                         staged: false,
                     }],
+                    quote: None,
                 },
             )
             .expect("accept attachment-only deferred");
@@ -19335,6 +19535,7 @@ fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_p
                         display_label: Some("RefDoc".into()),
                     }],
                     attachments: Vec::new(),
+                    quote: None,
                 },
             )
             .expect("accept reference-only deferred");
@@ -19410,27 +19611,561 @@ fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_p
 
     let lines = reopened.session_lines(&router_id);
     assert!(
-        lines
-            .iter()
-            .any(|l| matches!(l, ChatLine::User { text } if text == "/demo")),
+        lines.iter().any(
+            |l| matches!(l, ChatLine::User { text, .. } if text == "/demo")
+        ),
         "deferred skill-only drain must project `/demo`: {lines:?}"
     );
     assert!(
         lines
             .iter()
-            .all(|l| !matches!(l, ChatLine::User { text } if text.contains("/demo /demo"))),
+            .all(|l| !matches!(l, ChatLine::User { text, .. } if text.contains("/demo /demo"))),
         "deferred skill-only drain must NOT project duplicate `/demo /demo`: {lines:?}"
     );
     assert!(
         lines
             .iter()
-            .any(|l| matches!(l, ChatLine::User { text } if text == "[deferred_att.txt]")),
+            .any(|l| matches!(l, ChatLine::User { text, .. } if text == "[deferred_att.txt]")),
         "deferred attachment-only drain must project `[deferred_att.txt]`: {lines:?}"
     );
     assert!(
-        lines
-            .iter()
-            .any(|l| matches!(l, ChatLine::User { text } if text == "@RefDoc")),
+        lines.iter().any(
+            |l| matches!(l, ChatLine::User { text, .. } if text == "@RefDoc")
+        ),
         "deferred reference-only drain must project `@RefDoc`: {lines:?}"
+    );
+}
+
+struct Phase2Harness {
+    root: PathBuf,
+    data: PathBuf,
+    hold: Arc<(Mutex<bool>, Condvar)>,
+    rel: Arc<(Mutex<bool>, Condvar)>,
+    srv: RouterMockServer,
+}
+
+impl Phase2Harness {
+    fn new(tag: &str, hold_on: Option<&'static str>) -> Self {
+        let root =
+            crate::local_path::resolve_safe_local_dir(&temp_dir(tag)).unwrap();
+        let data = root.join("data");
+        std::fs::create_dir_all(
+            data.join(crate::session_attachments::COMPOSER_STAGED_DIR),
+        )
+        .unwrap();
+        let hold = Arc::new((Mutex::new(false), Condvar::new()));
+        let rel = Arc::new((Mutex::new(false), Condvar::new()));
+        let (hc, rc) = (Arc::clone(&hold), Arc::clone(&rel));
+        let srv = RouterMockServer::start(
+            PromptGate::new(),
+            Arc::new(move |req, _| {
+                if hold_on.is_some_and(|m| req.last_user.contains(m)) {
+                    *hc.0.lock().unwrap() = true;
+                    hc.1.notify_all();
+                    drop(
+                        rc.1.wait_while(rc.0.lock().unwrap(), |r| !*r).unwrap(),
+                    );
+                }
+                MockReply::Text("ok".into())
+            }),
+        );
+        Self {
+            root,
+            data,
+            hold,
+            rel,
+            srv,
+        }
+    }
+
+    fn open(&self, online: bool) -> AgentHandle {
+        let h = if online {
+            AgentHandle::with_config(self.data.clone(), self.srv.config())
+        } else {
+            AgentHandle::new(self.data.clone())
+        };
+        while h.is_initializing() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        h
+    }
+
+    fn wait_hold(&self) {
+        let g = self.hold.0.lock().unwrap();
+        drop(self.hold.1.wait_while(g, |e| !*e).unwrap());
+    }
+
+    fn release(&self) {
+        *self.rel.0.lock().unwrap() = true;
+        self.rel.1.notify_all();
+    }
+
+    fn stage(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = self
+            .data
+            .join(crate::session_attachments::COMPOSER_STAGED_DIR)
+            .join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    fn att_dir(&self, sid: &str) -> PathBuf {
+        self.data
+            .join(crate::session_attachments::SESSION_ATTACHMENTS_DIR)
+            .join(sid)
+    }
+
+    fn eng(h: &AgentHandle) -> Arc<flowy_agent_core::Engine> {
+        h.inner.engine.lock().unwrap().clone().unwrap()
+    }
+
+    fn sub(
+        h: &AgentHandle,
+        id: u128,
+        sid: Option<&str>,
+        s: PromptSubmission,
+    ) -> Result<String, &'static str> {
+        let g = h.context_generation();
+        h.submit_router_submission_if_active(id, s, sid, g, None)
+    }
+
+    fn chat(h: &AgentHandle, id: u128, sid: &str, t: &str) {
+        let g = h.context_generation();
+        h.submit_router_chat_if_active(id, t, Some(sid), g, None)
+            .unwrap();
+    }
+
+    fn drain(h: &AgentHandle, sid: &str, min: usize) {
+        wait_until(
+            Duration::from_secs(15),
+            || {
+                let ok =
+                    h.inner.engine.lock().unwrap().clone().is_some_and(|e| {
+                        e.session(sid).is_some_and(|r| {
+                            !r.status.is_busy()
+                                && r.pending_router_followups.is_empty()
+                                && r.messages.len() >= min
+                        })
+                    });
+                ok && !h.session_status(sid).is_busy()
+            },
+            "session drained",
+        );
+    }
+}
+
+fn p2_att(p: &Path, name: &str, staged: bool) -> AttachmentReference {
+    let mime = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        "image/png"
+    } else {
+        "text/plain"
+    };
+    AttachmentReference {
+        path: p.into(),
+        mime: mime.into(),
+        display_name: name.into(),
+        byte_len: 10,
+        staged,
+    }
+}
+
+fn p2_paste(id: &str, p: &Path, prev: Option<&str>) -> ContextReference {
+    ContextReference::PastedSnippet {
+        staging_id: id.into(),
+        staged_path: Some(p.into()),
+        byte_len: 19,
+        line_count: 1,
+        preview: prev.map(str::to_owned),
+    }
+}
+
+fn p2_quote(
+    role: flowy_agent_core::PromptQuoteRole,
+    ex: &str,
+    id: Option<&str>,
+    img: Option<PathBuf>,
+) -> flowy_agent_core::PromptQuote {
+    flowy_agent_core::PromptQuote {
+        role,
+        excerpt: ex.into(),
+        source_message_id: id.map(str::to_owned),
+        attachment_summary: img.as_ref().map(|_| "1 staged image".into()),
+        preview_image: img,
+    }
+}
+
+fn assert_p2_pair(
+    lines: &[ChatLine],
+    uid: &str,
+    sub: &PromptSubmission,
+    aid: &str,
+) {
+    let u = lines.iter().any(|l| matches!(l, ChatLine::User { message_id: Some(m), submission: Some(s), .. } if m == uid && s.as_ref() == sub));
+    let a = lines.iter().any(|l| matches!(l, ChatLine::Assistant { message_id: Some(m), .. } if m == aid));
+    assert!(
+        u && a,
+        "missing user/assistant persisted metadata: {lines:?}"
+    );
+}
+
+#[test]
+fn submission_and_message_ids_persist_across_live_reload_and_cold_rebuild() {
+    use flowy_agent_core::PromptQuoteRole::Assistant;
+    let h = Phase2Harness::new("phase2-4paths", None);
+    let ext = h.root.join("ext");
+    std::fs::create_dir_all(&ext).unwrap();
+    let png = h.stage("quote_shot.png", b"\x89PNG\r\n\x1a\nimg");
+    let paste = h.stage("paste-p2.txt", b"PROMOTED_PASTE_BODY");
+    let (doc, prev) = (ext.join("user_brief.txt"), ext.join("prev.png"));
+    std::fs::write(&doc, "EXTERNAL_USER_DOC").unwrap();
+    std::fs::write(&prev, b"\x89PNG\r\n\x1a\nprev").unwrap();
+
+    let sub = PromptSubmission {
+        text: "check quoted".into(),
+        display_text: Some("check quoted".into()),
+        references: vec![p2_paste("p2", &paste, Some("PROMOTED_PASTE_BODY"))],
+        attachments: vec![
+            p2_att(&png, "quote_shot.png", true),
+            p2_att(&doc, "user_brief.txt", false),
+        ],
+        quote: Some(p2_quote(Assistant, "prev", Some("a-prev-99"), Some(prev))),
+        ..Default::default()
+    };
+
+    // Path 1: Live submit + promotion + persisted submission & ids.
+    let (rid, uid, aid, ps) = {
+        let ha = h.open(true);
+        let rid = ha.create_router_session().unwrap();
+        Phase2Harness::sub(&ha, 91001, Some(&rid), sub).unwrap();
+        wait_idle(&ha, &rid, "turn 1");
+        let sd = h.att_dir(&rid);
+        let (pp, pt) = (sd.join("quote_shot.png"), sd.join("paste-p2.txt"));
+        assert!(
+            pp.is_file() && pt.is_file() && !png.exists() && !paste.exists()
+        );
+        assert!(doc.is_file() && !sd.join("user_brief.txt").exists());
+        let rec = Phase2Harness::eng(&ha).session(&rid).unwrap();
+        assert_eq!(rec.messages.len(), 2);
+        let ps = rec.messages[0].submission.clone().unwrap();
+        assert!(
+            ps.attachments[0].path == pp
+                && ps.attachments[1].path == doc
+                && ps.quote.is_some()
+        );
+        assert_eq!(
+            ps.references[0],
+            p2_paste("p2", &pt, Some("PROMOTED_PASTE_BODY"))
+        );
+        let (u, a) = (rec.messages[0].id.clone(), rec.messages[1].id.clone());
+        assert_p2_pair(&ha.session_lines(&rid), &u, &ps, &a);
+        (rid, u, a, ps)
+    };
+
+    // Path 3: Reload backfill from history.json when index.json lacks metadata.
+    let mut idx = crate::index::SessionIndex::load(&h.data).unwrap();
+    for l in idx.sessions.iter_mut().flat_map(|s| s.lines.iter_mut()) {
+        match l {
+            ChatLine::User {
+                message_id: m,
+                submission: s,
+                ..
+            } => (*m, *s) = (None, None),
+            ChatLine::Assistant { message_id: m, .. } => *m = None,
+            _ => {}
+        }
+    }
+    idx.save(&h.data).unwrap();
+    assert_p2_pair(&h.open(true).session_lines(&rid), &uid, &ps, &aid);
+
+    // Path 4: Cold rebuild when index.json is deleted.
+    std::fs::remove_file(crate::index::SessionIndex::path(&h.data)).unwrap();
+    assert_p2_pair(&h.open(true).session_lines(&rid), &uid, &ps, &aid);
+
+    // Legacy history.json + index.json without new fields load cleanly as None.
+    let lroot = h.root.join("legacy");
+    let lhist = flowy_agent_core::SessionIndex::path(&lroot);
+    std::fs::create_dir_all(lhist.parent().unwrap()).unwrap();
+    std::fs::write(&lhist, r#"{"version":1,"active":"s-leg","sessions":[{"id":"s-leg","title":"Legacy","titled":true,"updated_at":50,"status":{"kind":"completed"},"messages":[{"id":"lu1","role":"user","content":[{"type":"text","text":"old q"}],"source":{"kind":"user"}},{"id":"la1","role":"assistant","content":[{"type":"text","text":"old a"}],"source":{"kind":"model","provider":"flowy","model":"m"}}]}]}"#).unwrap();
+    std::fs::write(crate::index::SessionIndex::path(&lroot), r#"{"active":"s-leg","sessions":[{"id":"s-leg","title":"Legacy","updated_at":50,"lines":[{"kind":"user","text":"old q"},{"kind":"assistant","text":"old a"}]}]}"#).unwrap();
+    let leg = AgentHandle::with_config(lroot, h.srv.config());
+    while leg.is_initializing() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        Phase2Harness::eng(&leg).session("s-leg").unwrap().messages[0]
+            .submission,
+        None
+    );
+    let l0 = &leg.session_lines("s-leg")[0];
+    assert!(
+        matches!(l0, ChatLine::User { message_id: Some(m), submission: None, .. } if m == "lu1")
+    );
+}
+
+#[test]
+fn submission_persists_across_disambiguation_pending_followup_and_acceptance_queue()
+ {
+    use flowy_agent_core::PromptQuoteRole::{Assistant, User};
+    let h = Phase2Harness::new("phase2-suspend-resume", Some("hold turn 1"));
+    let has_msg = |ha: &AgentHandle, sid: &str, txt: &str| {
+        let rec = Phase2Harness::eng(ha).session(sid).unwrap();
+        rec.messages.iter().any(|m| {
+            m.submission
+                .as_ref()
+                .is_some_and(|s| s.text == txt && s.quote.is_some())
+        })
+    };
+    let has_u = |ha: &AgentHandle, sid: &str, want: &str| {
+        ha.session_lines(sid).iter().any(|l| matches!(l, ChatLine::User { text, message_id: Some(_), submission: Some(s) } if text == want && s.quote.is_some()))
+    };
+
+    // Path 2A: PendingCard::Disambiguation park -> cold rebuild -> resolve.
+    let dpng = h.stage("disambig.png", b"PNG-DISAMBIG");
+    let (hid, oid, cid) = {
+        let ha = h.open(true);
+        let hid = ha.create_home_session().unwrap();
+        ha.submit_chat(7701, "create report.docx and deck.pptx")
+            .unwrap();
+        wait_idle(&ha, &hid, "home turn 1");
+        let rec = Phase2Harness::eng(&ha).session(&hid).unwrap();
+        let oid = rec.work_contract.as_ref().unwrap().objects[0]
+            .object_id
+            .clone();
+        let dsub = PromptSubmission {
+            text: "adjust scope".into(),
+            display_text: Some("adjust scope".into()),
+            attachments: vec![p2_att(&dpng, "disambig.png", true)],
+            quote: Some(p2_quote(User, "quoted scope", None, None)),
+            ..Default::default()
+        };
+        let req = submit::TargetedSubmitRequest {
+            explicit_session_id: Some(&hid),
+            text: "adjust scope",
+            structured_submission: Some(dsub),
+            submission: Some(7702),
+            reply_to_object_id: Some("nonexistent-object-id"),
+            ..Default::default()
+        };
+        ha.inner.submit_request_locked(req).unwrap();
+        let pro = h.att_dir(&hid).join("disambig.png");
+        assert!(!dpng.exists() && pro.is_file());
+        let cards = ha.session_pending_cards(&hid);
+        let PendingCard::Disambiguation {
+            card_id,
+            submission: Some(sb),
+            ..
+        } = &cards[0]
+        else {
+            panic!("{cards:?}");
+        };
+        assert!(sb.attachments[0].path == pro && sb.quote.is_some());
+        (hid, oid, card_id.clone())
+    };
+    std::fs::remove_file(crate::index::SessionIndex::path(&h.data)).unwrap();
+    {
+        let re = h.open(true);
+        let cards = re.session_pending_cards(&hid);
+        assert!(matches!(
+            cards.as_slice(),
+            [PendingCard::Disambiguation {
+                submission: Some(_),
+                ..
+            }]
+        ));
+        assert!(has_u(&re, &hid, "adjust scope"));
+        re.apply_card_action(CardAction::ResolveCard {
+            session_id: hid.clone(),
+            card_id: cid,
+            selection: CardSelection::Disambiguate {
+                object_ids: vec![oid],
+            },
+        })
+        .unwrap();
+        wait_idle(&re, &hid, "disambig resolved");
+        assert!(has_msg(&re, &hid, "adjust scope"));
+    }
+
+    // Path 2B: PendingRouterFollowup queue while Router is busy -> drain.
+    let fpng = h.stage("followup.png", b"PNG-FOLLOWUP");
+    {
+        let ha = h.open(true);
+        let rid = ha.create_router_session().unwrap();
+        Phase2Harness::chat(&ha, 7801, &rid, "hold turn 1");
+        h.wait_hold();
+        let fsub = PromptSubmission {
+            text: "queued followup".into(),
+            display_text: Some("queued followup".into()),
+            attachments: vec![p2_att(&fpng, "followup.png", true)],
+            quote: Some(p2_quote(Assistant, "queued quote", None, None)),
+            ..Default::default()
+        };
+        Phase2Harness::sub(&ha, 7802, Some(&rid), fsub).unwrap();
+        assert!(!fpng.exists());
+        let q = Phase2Harness::eng(&ha).pending_router_followups(&rid);
+        let qsub = q[0].submission.as_ref().unwrap();
+        assert!(
+            q.len() == 1
+                && qsub.quote.is_some()
+                && qsub.attachments[0].path.starts_with(h.att_dir(&rid))
+        );
+        h.release();
+        Phase2Harness::drain(&ha, &rid, 4);
+        assert!(
+            has_msg(&ha, &rid, "queued followup")
+                && has_u(&ha, &rid, "queued followup")
+        );
+    }
+
+    // Path 2C: AcceptanceQueue offline accept_deferred_router_submission -> drain.
+    let drid = {
+        let off = h.open(false);
+        let rid = off.create_router_session().unwrap();
+        let qsub = PromptSubmission {
+            quote: Some(p2_quote(
+                Assistant,
+                "deferred quote-only",
+                Some("a-def"),
+                None,
+            )),
+            ..Default::default()
+        };
+        let r = off.accept_deferred_router_submission(&rid, qsub).unwrap();
+        assert!(r.text == "> deferred quote-only" && r.submission.is_some());
+        rid
+    };
+    let on = h.open(false);
+    on.set_autonomous_drain(true);
+    on.apply_config(h.srv.config()).unwrap();
+    Phase2Harness::drain(&on, &drid, 2);
+    let m0 = Phase2Harness::eng(&on).session(&drid).unwrap().messages[0]
+        .submission
+        .clone()
+        .unwrap();
+    assert_eq!(m0.quote.unwrap().excerpt, "deferred quote-only");
+    assert!(has_u(&on, &drid, "> deferred quote-only"));
+    assert!(on.session_lines(&drid).iter().any(|l| matches!(
+        l,
+        ChatLine::Assistant {
+            message_id: Some(_),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn delete_session_attachment_cleanup_positive_and_hostile() {
+    let h = Phase2Harness::new("phase2-delete-cleanup", Some("hold busy"));
+    let ext = h.root.join("external_keep.txt");
+    std::fs::write(&ext, "KEEP_ME").unwrap();
+    let ha = h.open(true);
+    let mk = |sid: &str, name: &str| {
+        let d = h.att_dir(sid);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join(name);
+        std::fs::write(&f, "bytes").unwrap();
+        f
+    };
+    let disp = |rid: &str, brief: &str, req: &str| {
+        let r = super::router::DispatchWorkRequest {
+            brief: brief.into(),
+            requested_mode: Some(WorkAccessMode::ReadOnly),
+            request_id: Some(req.into()),
+            completes_request: true,
+            ..Default::default()
+        };
+        ha.inner.dispatch_work_from_router(rid, r).unwrap()
+    };
+
+    let (r_ok, other) = (
+        ha.create_router_session().unwrap(),
+        ha.create_router_session().unwrap(),
+    );
+    let w_ok = disp(&r_ok, "child", "del-ok-1");
+    let (pr, pc, po) = (
+        mk(&r_ok, "p.png"),
+        mk(&w_ok.work_id, "c.png"),
+        mk(&other, "o.png"),
+    );
+    ha.delete_session(&r_ok).unwrap();
+    assert!(
+        !pr.parent().unwrap().exists()
+            && !pc.parent().unwrap().exists()
+            && po.is_file()
+            && ext.is_file()
+    );
+
+    let rf = ha.create_router_session().unwrap();
+    let (w1, w2) = (disp(&rf, "c1", "del-f-1"), disp(&rf, "c2", "del-f-2"));
+    let (prf, pw1, pw2) = (
+        mk(&rf, "p.png"),
+        mk(&w1.work_id, "w1.png"),
+        mk(&w2.work_id, "w2.png"),
+    );
+    ha.set_after_first_child_deleted_hook(Some(Arc::new(|_, _| {
+        Err("notice.session_storage_failed")
+    })));
+    assert_eq!(ha.delete_session(&rf), Err("notice.session_storage_failed"));
+    ha.set_after_first_child_deleted_hook(None);
+    assert!(prf.is_file() && pw1.is_file() && pw2.is_file());
+
+    let rb = ha.create_router_session().unwrap();
+    let pb = mk(&rb, "busy.png");
+    Phase2Harness::chat(&ha, 7901, &rb, "hold busy");
+    h.wait_hold();
+    assert!(ha.delete_session(&rb).is_err() && pb.is_file());
+    h.release();
+    wait_idle(&ha, &rb, "busy router released");
+}
+
+#[test]
+fn failed_submit_and_new_session_rollback_preserve_composer_staged_drafts() {
+    let h = Phase2Harness::new("phase2-submit-rollback", Some("hold full"));
+    let png = h.stage("rollback.png", b"PNG-KEEP-ME");
+    let paste = h.stage("paste-rb.txt", b"PASTE-KEEP-ME");
+    let missing = h
+        .data
+        .join(crate::session_attachments::COMPOSER_STAGED_DIR)
+        .join("missing.png");
+    let ha = h.open(true);
+
+    let bad = PromptSubmission {
+        text: "partial".into(),
+        attachments: vec![
+            p2_att(&png, "rollback.png", true),
+            p2_att(&missing, "missing.png", true),
+        ],
+        ..Default::default()
+    };
+    assert!(Phase2Harness::sub(&ha, 92001, None, bad).is_err());
+    assert!(ha.list_sessions().is_empty() && png.is_file());
+
+    let rid = ha.create_router_session().unwrap();
+    Phase2Harness::chat(&ha, 92002, &rid, "hold full");
+    h.wait_hold();
+    for i in 0..super::work_events::MAX_ROUTER_FOLLOWUPS {
+        Phase2Harness::chat(&ha, 92010 + i as u128, &rid, &format!("fill {i}"));
+    }
+    let retry = PromptSubmission {
+        text: "retryable".into(),
+        references: vec![p2_paste("paste-rb", &paste, None)],
+        attachments: vec![p2_att(&png, "rollback.png", true)],
+        ..Default::default()
+    };
+    assert_eq!(
+        Phase2Harness::sub(&ha, 92099, Some(&rid), retry.clone()),
+        Err("notice.router_queue_full")
+    );
+    let adir = h.att_dir(&rid);
+    assert!(png.is_file() && paste.is_file() && !adir.exists());
+
+    h.release();
+    Phase2Harness::drain(&ha, &rid, 0);
+    Phase2Harness::sub(&ha, 92100, Some(&rid), retry).unwrap();
+    wait_idle(&ha, &rid, "retried turn settled");
+    assert!(
+        !png.exists()
+            && !paste.exists()
+            && adir.join("rollback.png").is_file()
+            && adir.join("paste-rb.txt").is_file()
     );
 }
