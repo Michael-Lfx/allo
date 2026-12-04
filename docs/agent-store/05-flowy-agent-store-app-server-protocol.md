@@ -1,6 +1,6 @@
 # allo App Server Protocol 核心架构与公共契约方案（App Server Protocol Specification）
 
-> 状态：现行规范（统一协议 v1，指纹 `fp-21`，双端映射 56 / 仅 WebSocket 27，合计 83 协议方法）  \
+> 状态：现行规范（统一协议 v1，指纹 `fp-22`，双端映射 57 / 仅 WebSocket 27，合计 84 协议方法）  \
 > 适用范围：TypeScript SDK、Python SDK、CLI、WebUI、Flowy 宿主及所有外部智能体集成面  
 > 关联设计：[`00-architecture-decision.md`](file:///c:/workspace/allo/docs/agent-store/00-architecture-decision.md)、[`01-domain-model.md`](file:///c:/workspace/allo/docs/agent-store/01-domain-model.md)、[`04-flowy-agent-store-runtime-adapter.md`](file:///c:/workspace/allo/docs/agent-store/04-flowy-agent-store-runtime-adapter.md)、[`07-typescript-sdk.md`](file:///c:/workspace/allo/docs/agent-store/07-typescript-sdk.md)、[`10-public-contracts.md`](file:///c:/workspace/allo/docs/agent-store/10-public-contracts.md)  
 > 核心原则：**App Server Protocol 是唯一的公共契约层；抹除一切内部数据库物理主键与私有凭据；所有上层消费端必须通过标准握手、不透明 ID 与单调游标事件流与内核解耦交互。**
@@ -183,6 +183,12 @@ flowchart TD
 # allo App Server Protocol 规格
 
 > 状态：**现行正文（未正式发版，可改；改动同步更新）**——协议在发版前只有一个版本，统一称 v1，不设 v1/v1.1/v2 之分（`16-sdk-webui-site-priority-plan.zh.md` §7 决策 4）。单 Agent 模式已实现并通过聚焦验证（Workspace Resolver、持久化幂等、WebSocket 实时事件推送）；Skill/Connector 目录能力（skill/*、connector/*、OAuth 状态透传）已启用并接入 agent/run 运行时接线；**Team 能力已启用**（`team/run` 走 Leader Conversation + `nomi_delegate(strategy=planned)`，见 §5.2 与 `16` §7 决策 3）；跨进程崩溃的严格 exactly-once 与端到端联调待发布前验证
+> 指纹：**`fp-22`**（2026-11-18）新增 **`store/resources`** 只读方法（doc `53` §3.3）：
+> 返回已安装快照的本地资源清单 `AppServerResourceManifest`（`root` 绝对路径 + 其余相对
+> 路径；personas / skills / assets / connectors），不含字节、不写盘。配套 HTTP 绑定
+> `GET /api/app-server/installs/{snapshot_id}/resources`。**新增 1 个双端映射方法**，计数
+> `56 / 83` → `57 / 84`；无既有方法或字段的语义变更。
+
 > 指纹：**`fp-21`**（2026-10-30）给 **`AppServerStoreItem` 增 `required_connectors`**
 > （doc `52`）：`index` 市场在技能条目上声明它依赖的连接器**条目名**（连接器包内嵌的
 > 技能脱离连接器不可用）。宿主据此派生 `blocked_reason`（条目仍列出、但不可单独安装），
@@ -1055,7 +1061,14 @@ GET  /api/app-server/installs/{snapshot_id}        # install/status（逐组件�
 POST /api/app-server/installs/{snapshot_id}/disable   # install/disable（组件 id 列表）
 POST /api/app-server/installs/{snapshot_id}/enable    # install/enable
 POST /api/app-server/installs/{snapshot_id}/uninstall # install/uninstall（快照行保留）
+GET  /api/app-server/installs/{snapshot_id}/resources # store/resources（安装后的本地资源清单，doc 53）
 ```
+
+`store/resources`（WS 同名方法）是**只读**面：返回已安装快照的本地视图
+（`AppServerResourceManifest`）——`root` 是唯一的绝对路径（不可变快照目录），其余均为相对
+`root` 的 POSIX 路径；不含任何文件字节。未导入或未安装 → `not_found`。它存在的目的，是让
+自带 agent 的调用方直接原地读取已安装资源，避免再经 `skill/files` 下载第二份副本（doc `53`
+§3.3）。
 
 请求体（`install/run`）：
 
