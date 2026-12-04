@@ -509,8 +509,16 @@ fn stage_override_for_stale_ok_report_logs_blocked_and_override_audit() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn lock_delivery_cache_test() -> std::sync::MutexGuard<'static, ()> {
+    static CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 #[test]
 fn reports_tail_cache_hits_tails_and_fails_closed_on_truncation_or_rewrite() {
+    let _cache_guard = lock_delivery_cache_test();
     let root = scratch("reports-tail-cache");
     let store = DeliveryStore::new(root.join("delivery"));
     let pad = "a".repeat(256);
@@ -635,6 +643,7 @@ fn reports_tail_cache_hits_tails_and_fails_closed_on_truncation_or_rewrite() {
 
 #[test]
 fn events_tail_cache_hits_appends_and_invalidates_on_write_and_truncation() {
+    let _cache_guard = lock_delivery_cache_test();
     let root = scratch("events-tail-cache");
     let store = DeliveryStore::new(root.join("delivery"));
     let pad = "e".repeat(256);
@@ -715,6 +724,7 @@ fn events_tail_cache_hits_appends_and_invalidates_on_write_and_truncation() {
 
 #[test]
 fn delivery_tail_cache_stays_bounded_under_max_entries() {
+    let _cache_guard = lock_delivery_cache_test();
     let mut roots = Vec::new();
     for i in 0..80_usize {
         let root = scratch(&format!("cache-bound-{i}"));
@@ -735,4 +745,51 @@ fn delivery_tail_cache_stays_bounded_under_max_entries() {
     for root in roots {
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn cache_get_preserves_hot_entry_against_lru_eviction() {
+    let _cache_guard = lock_delivery_cache_test();
+    let empty_entry = || JsonlCacheEntry {
+        meta: BoundaryMeta {
+            parsed_len: 0,
+            head: Vec::new(),
+            tail: Vec::new(),
+            modified: None,
+            has_unparseable: false,
+        },
+        kind: CachedKind::Events { events: Vec::new() },
+        last_used_seq: 0,
+    };
+
+    let hot_key = PathBuf::from("__flowy_test_lru_hot__");
+    let newer_key = PathBuf::from("__flowy_test_lru_newer__");
+    cache_insert(hot_key.clone(), empty_entry());
+    cache_insert(newer_key.clone(), empty_entry());
+
+    let (before_touch_hot, newer_seq) = {
+        let map = cache_registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (
+            map.get(&hot_key).expect("hot entry present").last_used_seq,
+            map.get(&newer_key)
+                .expect("newer entry present")
+                .last_used_seq,
+        )
+    };
+    assert!(before_touch_hot < newer_seq);
+
+    // Touching `hot_key` via `cache_get` must advance its `last_used_seq`
+    // past the latest `cache_insert` sequence on the shared monotonic clock.
+    let touched = cache_get(&hot_key).expect("hot entry read");
+    assert!(
+        touched.last_used_seq > newer_seq,
+        "cache_get sequence {} must exceed prior cache_insert sequence {}",
+        touched.last_used_seq,
+        newer_seq
+    );
+
+    cache_invalidate(&hot_key);
+    cache_invalidate(&newer_key);
 }
