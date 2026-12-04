@@ -540,9 +540,19 @@ pub(crate) fn derive_naming_list(
     known: &[String],
     course: &CourseLexicon,
 ) -> Vec<NameFragment> {
+    let compact = crate::switches::review_fragment_compact_enabled();
     let mut naming: Vec<NameFragment> = Vec::new();
-    let mut collect = |text: &str, source: FragmentSource, naming: &mut Vec<NameFragment>| {
-        for frag in super::definition_audit::grounding_runs(text, known) {
+    let collect = |text: &str, source: FragmentSource, naming: &mut Vec<NameFragment>| {
+        let runs = if compact {
+            super::definition_audit::grounding_runs_compact(
+                text,
+                known,
+                source != FragmentSource::Definition,
+            )
+        } else {
+            super::definition_audit::grounding_runs(text, known)
+        };
+        for frag in runs {
             if source != FragmentSource::Definition && frag.chars().count() == 1 {
                 continue;
             }
@@ -936,6 +946,9 @@ mod tests {
     // ── 点名清单派生 ─────────────────────────────────────────────────────
 
     #[test]
+    // env 全局态：ac6-2 起 derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT，
+    // 必须与设置该 env 的 serial 测试互斥（仓库铁律：#[serial] + 守卫）。
+    #[serial_test::serial]
     fn derivation_exposes_uncovered_runs_and_applies_ignores() {
         // 已知面给了「三角形/由/三/条/的」等；「线段/内角」无着落 → 点名。
         let batch = batch_with(&["由三条线段围成的图形，内角和是 180 度。"]);
@@ -962,6 +975,8 @@ mod tests {
     }
 
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn derivation_covers_mints_and_aliases_and_dedups() {
         let mut batch = batch_with(&["线段首尾相接的封闭图形。"]);
         batch.new_aliases.push(ConceptNewAlias {
@@ -994,6 +1009,8 @@ mod tests {
     /// **跨源同词保留多行**（范围外核「按词判任一边界在场行」的数据基础）；
     /// 课程豁免对全源生效。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn derivation_collects_four_sources_with_source_tags() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief(
@@ -1041,6 +1058,8 @@ mod tests {
     /// 跨源同词保留多行：「方程」同现于 intent 与 scope 时清单两行都在——
     /// 范围外核按词判任一边界来源在场（跨源多行合法）的数据基础。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn same_term_across_sources_keeps_multiple_rows() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief("列出数量关系式", "为后续方程建模备料", "不做展开与化简，不引入方程")],
@@ -1094,6 +1113,8 @@ mod tests {
     /// 切词残渣；definition 源保持宁滥勿缺不动（单字照收）。课程豁免
     /// （apply_ignores）位置不动，另有既有测试钉。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    #[serial_test::serial]
     fn single_char_fragments_filtered_from_declaration_sources_only() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief("途", "萃", "教")],
@@ -1172,6 +1193,10 @@ mod tests {
     /// derive+合并渲染后的行数 = unique terms 数（声明面单字剔除后）——
     /// 「单字过滤（raw 层收缩）+ 同词合并（渲染层收缩）」两刀叠加的钉。
     #[test]
+    // env 全局态：derive_naming_list 读 NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT（ac6-2）。
+    // 真机病历：并行调度下与 on 臂回放测试叠跑曾被 env 残留翻成压缩臂（换算
+    // 被粘连表掩码 → 5 行 ≠ 6 行）——序列化后两臂互斥。
+    #[serial_test::serial]
     fn derived_list_merged_row_count_equals_unique_terms() {
         let batch = ProposedBatch {
             nodes: vec![node_with_brief("波动率蜡算", "蜡算、熵", "蜡算、")],
@@ -1633,5 +1658,334 @@ mod tests {
         let error = validate_fragments(&verdicts, true, &problems, &naming, &ProposedBatch::default())
             .unwrap_err();
         assert!(error.contains("判「名词」却放行"), "{error}");
+    }
+
+    // ── ac6-2 真实评审点名清单回放夹具（零 LLM，红测试先行）────────────────
+
+    const AC6_FIXTURE_BASELINE: &str = include_str!("fixtures/ac6-replay-baseline.json");
+    const AC6_FIXTURE_A2: &str = include_str!("fixtures/ac6-replay-a2.json");
+    const AC6_FIXTURE_A3: &str = include_str!("fixtures/ac6-replay-a3.json");
+
+    #[derive(Debug, Deserialize)]
+    struct Ac6RenderedRow {
+        term: String,
+        sources: Vec<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Ac6ReplayFixture {
+        arm: String,
+        context_words: Vec<String>,
+        registry_names: Vec<String>,
+        batch: ProposedBatch,
+        archived_merged_terms: Vec<String>,
+        #[serde(default)]
+        archived_rendered_rows: Vec<Ac6RenderedRow>,
+        archived_row_count: usize,
+        known_dirty_fragments: Vec<String>,
+    }
+
+    impl Ac6ReplayFixture {
+        fn load(raw: &str) -> Self {
+            serde_json::from_str(raw).expect("ac6-2 回放夹具 JSON 应合法")
+        }
+
+        /// 与生产 `LearningService::derive_naming_list` 同源组装 known 集：
+        /// `lexicon::base.yaml` ∪ `registry_names` ∪ 本批铸名/别名 ∪ `context_words`。
+        fn known_words(&self) -> Vec<String> {
+            let base = lexicon::parse_base().expect("base.yaml 应可解析");
+            let mut known = lexicon::grounded_words(&base, &CourseLexicon::default());
+            known.extend(self.registry_names.iter().cloned());
+            for mint in &self.batch.mints {
+                known.push(mint.canonical.trim().to_lowercase());
+                for alias in &mint.aliases {
+                    let alias = alias.trim();
+                    if !alias.is_empty() {
+                        known.push(alias.to_lowercase());
+                    }
+                }
+            }
+            for alias in &self.batch.new_aliases {
+                let name = alias.name.trim();
+                if !name.is_empty() {
+                    known.push(name.to_lowercase());
+                }
+            }
+            known.extend(self.context_words.iter().cloned());
+            known
+        }
+    }
+
+    /// ac6-2 基线钉（off 臂 + 缺省未设臂）：三份真实归档夹具（基线 130 行、
+    /// A2 84 行、A3 136 行）经 `derive_naming_list` 派生后与归档渲染清单逐行
+    /// 逐序相等（A2/A3 连来源标签亦逐项相等），且已知跨词脏片（「流动压算出」
+    /// 「辨认纹影图中」等）在 off 臂如实在列。
+    #[test]
+    #[serial_test::serial]
+    fn ac6_replay_off_arm_pins_exact_archived_fragment_lists_and_known_dirty_fragments() {
+        for switch_val in [None, Some("off")] {
+            let _guard = crate::switch_env_guard(
+                crate::switches::REVIEW_FRAGMENT_COMPACT_SWITCH_ENV,
+                switch_val,
+            );
+            for (raw, expected_count) in [
+                (AC6_FIXTURE_BASELINE, 130usize),
+                (AC6_FIXTURE_A2, 84usize),
+                (AC6_FIXTURE_A3, 136usize),
+            ] {
+                let fixture = Ac6ReplayFixture::load(raw);
+                let known = fixture.known_words();
+                let naming = derive_naming_list(&fixture.batch, &known, &CourseLexicon::default());
+                let terms: Vec<String> =
+                    merged_unique_terms(&naming).into_iter().map(str::to_owned).collect();
+                assert_eq!(
+                    terms.len(),
+                    expected_count,
+                    "{} ({switch_val:?}): 合并行数应等于归档值",
+                    fixture.arm
+                );
+                assert_eq!(
+                    fixture.archived_row_count, expected_count,
+                    "{}: fixture archived_row_count",
+                    fixture.arm
+                );
+                assert_eq!(
+                    terms, fixture.archived_merged_terms,
+                    "{} ({switch_val:?}): 派生清单应与归档逐字逐序一致",
+                    fixture.arm
+                );
+                if !fixture.archived_rendered_rows.is_empty() {
+                    let rendered: Vec<(String, Vec<String>)> = merged_naming_rows(&naming)
+                        .into_iter()
+                        .map(|(t, srcs)| {
+                            (
+                                t.to_owned(),
+                                srcs.into_iter().map(|s| s.as_str().to_owned()).collect(),
+                            )
+                        })
+                        .collect();
+                    let archived: Vec<(String, Vec<String>)> = fixture
+                        .archived_rendered_rows
+                        .iter()
+                        .map(|r| (r.term.clone(), r.sources.clone()))
+                        .collect();
+                    assert_eq!(
+                        rendered, archived,
+                        "{} ({switch_val:?}): 来源标签应与归档逐字一致",
+                        fixture.arm
+                    );
+                }
+                for dirty in &fixture.known_dirty_fragments {
+                    assert!(
+                        terms.iter().any(|t| t == dirty),
+                        "{} ({switch_val:?}): 已知脏片「{dirty}」应在基线/off 臂在场",
+                        fixture.arm
+                    );
+                }
+            }
+        }
+    }
+
+    /// ac6-2 目标钉（on 臂，`NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT=on`）：
+    /// ①三份夹具的已知跨词脏片全部归零（「流动压算出」「辨认纹影图中」等
+    /// 彻底消失，且内核真词「来流动压」「纹影图」干净露出）；
+    /// ②每份夹具人工挑选的 20 个真实领域术语（共 60 个）零丢失；
+    /// ③合并行数较基线严格压缩（具体压缩读数与压缩比写入断言注释）。
+    #[test]
+    #[serial_test::serial]
+    fn ac6_replay_on_arm_eliminates_dirty_fragments_preserves_curated_terms_and_compresses() {
+        let _guard = crate::switch_env_guard(
+            crate::switches::REVIEW_FRAGMENT_COMPACT_SWITCH_ENV,
+            Some("on"),
+        );
+
+        let cases: &[(&str, &[&str], &[&str], &[&str], usize)] = &[
+            (
+                AC6_FIXTURE_BASELINE,
+                // 20 个真实领域术语（基线零基础 SWBLI 批未掩码真词，零丢失）
+                &[
+                    "滑移",
+                    "微弱压强扰动",
+                    "介质压缩性",
+                    "惯性",
+                    "理想气体",
+                    "绝热",
+                    "密度",
+                    "温度",
+                    "比热比",
+                    "静压",
+                    "位移厚度",
+                    "分离判据",
+                    "层流",
+                    "湍流",
+                    "逆压梯度",
+                    "马赫数",
+                    "激波",
+                    "膨胀波",
+                    "滞止",
+                    "压力敏感漆",
+                ],
+                // 必须干净露出的内核词（旧版被脏切/剥「来」切毁）
+                &["来流动压", "来流静压", "来流", "测压孔", "转捩判据", "风洞"],
+                // 已知必须消失的跨词脏片
+                &[
+                    "流动压算出",
+                    "流动压构成",
+                    "比决定",
+                    "缺少明确参",
+                    "教层流",
+                    "教马赫数",
+                    "教转捩判据",
+                    "教测压孔",
+                    "做风洞",
+                    "壁面压强折算成",
+                    "压缩性修",
+                ],
+                130,
+            ),
+            (
+                AC6_FIXTURE_A2,
+                // 20 个真实领域术语（A2 本科 SWBLI 批未掩码真词，零丢失）
+                &[
+                    "气体压力",
+                    "密度",
+                    "温度",
+                    "流速",
+                    "分布曲线",
+                    "壁面静压",
+                    "激波",
+                    "理想气体微观模型",
+                    "总压总温",
+                    "马赫锥",
+                    "位移厚度",
+                    "动量厚度",
+                    "分离判据",
+                    "湍流剖面模型",
+                    "纹影图",
+                    "密度梯度带",
+                    "剪切层",
+                    "纹影光路搭建",
+                    "压力峰值",
+                    "激波强度",
+                ],
+                &["纹影图", "纹影图像", "分离点", "压力平台成因", "定量密度反演"],
+                &[
+                    "辨认纹影图中",
+                    "根据纹影图像灰度变化辨认流场中密度梯度带",
+                    "教位移厚度",
+                    "教纹影光路搭建",
+                    "教压力平台成因",
+                    "教理想气体微观模型",
+                    "判分离点",
+                    "断分离",
+                    "分离判据提供",
+                    "温度换算成密度",
+                    "流速比当",
+                ],
+                84,
+            ),
+            (
+                AC6_FIXTURE_A3,
+                // 20 个真实领域术语（A3 研究生 SWBLI 批未掩码真词，零丢失）
+                &[
+                    "壁面",
+                    "近壁速度梯度",
+                    "黏性系数",
+                    "应力",
+                    "速度剖面",
+                    "光线",
+                    "密度梯度",
+                    "壁面静压",
+                    "氧分压",
+                    "分离泡",
+                    "逆压梯度",
+                    // 「判据量」:声明面「判据量指定」目标里的复合真词——「判」前缀
+                    // 剥除必须被 guard 挡住(回归钉:曾被剁成「据量」,真词丢失)。
+                    "判据量",
+                    "激波跃变",
+                    "剪切层",
+                    "亮度阶跃",
+                    "刀口调焦",
+                    "测点布置",
+                    "采样率",
+                    "激波振荡",
+                    "壁面热流峰值",
+                    "压力脉动幅值",
+                ],
+                &["频谱", "标定", "主频", "分离区长度", "涂层配方", "喷涂工艺", "谱分析"],
+                &[
+                    "黏性系数共同决定",
+                    "开始脱离壁面",
+                    "壁面数据上定位分离",
+                    "密度梯度区发生偏折",
+                    "教分离泡",
+                    "教逆压梯度",
+                    "教光路搭建",
+                    "教传感器标定",
+                    "教涂层配方",
+                    "做谱分析",
+                    "采样率选",
+                    "评估副",
+                    "流场密度梯度显",
+                    "实验流动显",
+                    "张流动显",
+                    // 「判据量」被「判」前缀剥除剁出的真词残腿(回归钉)。
+                    "据量",
+                ],
+                136,
+            ),
+        ];
+
+        for (raw, curated_terms, clean_cores, forbidden_dirty, baseline_count) in cases {
+            let fixture = Ac6ReplayFixture::load(raw);
+            let known = fixture.known_words();
+            let naming = derive_naming_list(&fixture.batch, &known, &CourseLexicon::default());
+            let terms: Vec<String> =
+                merged_unique_terms(&naming).into_iter().map(str::to_owned).collect();
+
+            for dirty in *forbidden_dirty {
+                assert!(
+                    !terms.iter().any(|t| t == dirty),
+                    "{}: on 臂不得再产出跨词脏片「{dirty}」; 全部片段={terms:?}",
+                    fixture.arm
+                );
+            }
+            for dirty in &fixture.known_dirty_fragments {
+                assert!(
+                    !terms.iter().any(|t| t == dirty),
+                    "{}: on 臂不得再产出夹具脏片「{dirty}」",
+                    fixture.arm
+                );
+            }
+            for term in *curated_terms {
+                assert!(
+                    terms.iter().any(|f| f == term || f.contains(term)),
+                    "{}: 真术语「{term}」在 on 臂丢失! 全部片段={terms:?}",
+                    fixture.arm
+                );
+            }
+            for core in *clean_cores {
+                assert!(
+                    terms.iter().any(|f| f == core || f.contains(core)),
+                    "{}: 内核词「{core}」在 on 臂应干净露出! 全部片段={terms:?}",
+                    fixture.arm
+                );
+            }
+            println!(
+                "AC6_FRAGMENTS arm={} off={} on={} ratio=-{:.1}% terms={:?}",
+                fixture.arm,
+                baseline_count,
+                terms.len(),
+                100.0 * (*baseline_count as f64 - terms.len() as f64) / (*baseline_count as f64),
+                terms
+            );
+            assert!(
+                terms.len() < *baseline_count,
+                "{}: on 臂碎片数 {} 应严格低于基线 {}",
+                fixture.arm,
+                terms.len(),
+                baseline_count
+            );
+        }
     }
 }

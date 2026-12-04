@@ -1,0 +1,1374 @@
+{
+  "goal": "数据库事务隔离级别与 MVCC：从快照隔离到可串行化——写偏斜、首更新者获胜与可串行化快照隔离的机理与工程取舍",
+  "goal_type": "capability",
+  "proficiency_statement": "能在 PostgreSQL 或 MySQL InnoDB 上独立复现写偏斜、首更新者获胜与唯一冲突三类并发异常，对给定的事务交错判定其是否可串行化并给出等价串行顺序或指出不存在，并能为一条业务事务选定隔离级别（含可串行化快照隔离）并说明其机理与工程代价。",
+  "domain_type": "engineering",
+  "form_reference": "Flowy 学习结构模板 v1",
+  "source_tier": "chapter",
+  "generated_by": "claude-sonnet-4-5",
+  "disclaimer": "本结构依据公开数据库文档与通用并发控制教材整理，出处档位为章节级；未覆盖各厂商版本差异、分布式数据库实现细节，主干间连通以 assumes 为主，个别横向对照仅标注未展开。",
+  "domain": {
+    "core_definition": "研究多版本并发控制下事务隔离级别的机理与工程取舍：版本可见性如何决定事务看到的数据，以及从快照隔离到可串行化如何消除写偏斜一类异常。",
+    "includes": [
+      "事务边界与隔离级别的语义",
+      "行版本存储与版本可见性判定",
+      "快照隔离的读规则与写规则",
+      "写偏斜异常的识别与判定",
+      "首更新者获胜与唯一冲突处理",
+      "可串行化判定与可串行化快照隔离",
+      "锁机制与异常消除手段的分类取舍"
+    ],
+    "excludes": [
+      "分布式共识协议与跨节点事务提交",
+      "查询优化器与执行计划选择",
+      "存储引擎的物理页布局与磁盘格式",
+      "备份恢复与复制拓扑运维",
+      "应用层的 ORM 框架选型"
+    ],
+    "prerequisite_doors": [
+      "G1",
+      "G2",
+      "G3",
+      "G4",
+      "G5",
+      "G6"
+    ],
+    "audience": "已能开启并发会话操作数据库、需要搞清隔离级别机理并做并发正确性判断的后端工程师与数据库学习者。",
+    "scenarios": [
+      "线上出现库存或余额对不上，怀疑写偏斜或丢失更新，需要定位异常类型",
+      "为一条业务事务在可重复读与可串行化之间做选型，并评估重试成本",
+      "代码评审中判定一段两事务交错是否满足可串行化，指出缺哪条约束或校验"
+    ],
+    "granularity": "块粒度压到可独立讲解或独立操作的单点主题，一个块只承担一种异常、一条规则或一个机制环节。"
+  },
+  "spines": [
+    {
+      "name": "事务隔离级别基础",
+      "definition": "事务的边界语义与各隔离级别对可见数据的承诺。",
+      "key_points": [
+        "BEGIN 到 COMMIT 或 ROLLBACK 之间构成一个事务单元",
+        "隔离级别决定语句读到哪个版本的已提交数据",
+        "同一交错在不同隔离级别下表现出不同异常"
+      ],
+      "instance": "能在两个并发会话中手工构造出读已提交与可重复读两种情形并说明可见数据差异。"
+    },
+    {
+      "name": "多版本存储",
+      "definition": "一行记录的多个版本如何存放，以及某个版本对某个事务是否可见的判定。",
+      "key_points": [
+        "插入与删除分别由两个系统列标记",
+        "可见性由事务标识与版本标记共同决定",
+        "旧版本保留在回滚段中供并发读使用"
+      ],
+      "instance": "能指出某行记录的当前版本与历史版本痕迹，并说明哪个字段决定可见性。"
+    },
+    {
+      "name": "快照隔离机制",
+      "definition": "以事务级一致快照支撑并发读写，并用写规则约束并发写。",
+      "key_points": [
+        "快照按事务或按语句建立",
+        "读永不阻塞写、写永不阻塞读",
+        "并发写同一行时后到者失败"
+      ],
+      "instance": "能说明同一查询在语句级快照与事务级快照下两次执行结果不同的原因。"
+    },
+    {
+      "name": "写偏斜异常",
+      "definition": "两事务读集相交、写集不交、各自校验通过却共同破坏约束的异常。",
+      "key_points": [
+        "读集与写集的交叠关系是判定依据",
+        "各行级校验全部通过也无法拦住该异常",
+        "快照隔离允许该异常发生"
+      ],
+      "instance": "能在给定交错样例中判定是否存在写偏斜并指出被破坏的不变式。"
+    },
+    {
+      "name": "首更新者获胜",
+      "definition": "并发写同一行或同一唯一键时，先到者胜出、后到者失败回滚的规则。",
+      "key_points": [
+        "写写冲突在行级被检测出来",
+        "唯一索引把冲突提前到插入或更新语句",
+        "失败方必须回滚后重试"
+      ],
+      "instance": "能在含唯一索引的表上并发发起两笔相同键的写入并解释冲突方为何回滚。"
+    },
+    {
+      "name": "可串行化判定",
+      "definition": "以等价串行执行顺序为标尺，判定一个事务交错是否可接受。",
+      "key_points": [
+        "逐句标注每条语句读写的行集",
+        "找等价串行顺序或证明不存在",
+        "冲突关系可用优先图表达"
+      ],
+      "instance": "能对一个两事务交错逐句标注读写行集并给出等价串行顺序或指出不存在。"
+    },
+    {
+      "name": "可串行化快照隔离",
+      "definition": "在快照隔离之上用依赖追踪与提交时校验拦住写偏斜一类异常。",
+      "key_points": [
+        "读写依赖是危险结构的构件",
+        "提交时校验依赖关系而非加锁",
+        "假阳性带来额外重试成本"
+      ],
+      "instance": "能说明一个写偏斜交错在可串行化快照隔离下为何被中止并要求重试。"
+    },
+    {
+      "name": "并发控制锁机制",
+      "definition": "以行级锁、表级锁与范围锁阻塞冲突操作的传统并发控制手段。",
+      "key_points": [
+        "锁粒度决定并发度与阻塞范围",
+        "范围锁用于压住幻读类异常",
+        "阻塞与死锁是锁方案的固有代价"
+      ],
+      "instance": "能说明两条更新同一行的语句为何一条被阻塞而不是读到旧版本覆盖。"
+    },
+    {
+      "name": "异常分类判据",
+      "definition": "按消除手段把并发异常分成加锁可消除与需快照可见性或串行化校验才能消除两类。",
+      "key_points": [
+        "脏读与丢失更新可由阻塞消除",
+        "写偏斜无法由行级阻塞消除",
+        "分类判据决定隔离级别选型方向"
+      ],
+      "instance": "能在给定交错集合中把异常正确归入加锁可消除与校验可消除两类。"
+    },
+    {
+      "name": "工程选型取舍",
+      "definition": "在正确性、吞吐与重试成本之间为业务事务挑选隔离级别与补偿手段。",
+      "key_points": [
+        "隔离级别越高并发冲突与重试越多",
+        "重试必须配合幂等保证",
+        "长事务会拖住旧版本回收"
+      ],
+      "instance": "能为一条业务事务写出隔离级别选择理由与失败重试方案。"
+    }
+  ],
+  "blocks": [
+    {
+      "name": "事务边界语句",
+      "slug": "transaction-boundary-statements",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "BEGIN、COMMIT、ROLLBACK 划定事务起止。",
+      "door_refs": [
+        "G1"
+      ]
+    },
+    {
+      "name": "隔离级别配置语法",
+      "slug": "isolation-level-config-syntax",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "用 SET TRANSACTION ISOLATION LEVEL 在当前事务上切换隔离级别。",
+      "door_refs": [
+        "G1"
+      ]
+    },
+    {
+      "name": "读已提交隔离级别",
+      "slug": "read-committed-level",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "每条语句取一条新快照，只看已提交数据。",
+      "door_refs": [
+        "G1"
+      ]
+    },
+    {
+      "name": "可重复读隔离级别",
+      "slug": "repeatable-read-level",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "整个事务共用一条快照，重复查询结果稳定。",
+      "door_refs": [
+        "G1"
+      ]
+    },
+    {
+      "name": "脏读现象",
+      "slug": "dirty-read-phenomenon",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "读到别的事务尚未提交的中间值。"
+    },
+    {
+      "name": "不可重复读现象",
+      "slug": "non-repeatable-read-phenomenon",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "同一事务两次查询同一行得到不同结果。"
+    },
+    {
+      "name": "幻读现象",
+      "slug": "phantom-read-phenomenon",
+      "spine": "事务隔离级别基础",
+      "stage": "basic",
+      "note": "同一范围查询两次返回的行集合发生变化。"
+    },
+    {
+      "name": "系统列 xmin 标记",
+      "slug": "xmin-system-column",
+      "spine": "多版本存储",
+      "stage": "basic",
+      "note": "记录创建该行版本的事务标识。",
+      "door_refs": [
+        "G2"
+      ]
+    },
+    {
+      "name": "系统列 xmax 标记",
+      "slug": "xmax-system-column",
+      "spine": "多版本存储",
+      "stage": "basic",
+      "note": "记录删除或更新该行版本的事务标识。",
+      "door_refs": [
+        "G2"
+      ]
+    },
+    {
+      "name": "隐藏事务列",
+      "slug": "innodb-hidden-transaction-column",
+      "spine": "多版本存储",
+      "stage": "basic",
+      "note": "InnoDB 行上不可见的事务标识列承担同类职责。",
+      "door_refs": [
+        "G2"
+      ]
+    },
+    {
+      "name": "版本可见性判定",
+      "slug": "version-visibility-judgment",
+      "spine": "多版本存储",
+      "stage": "basic",
+      "note": "按事务标识与版本标记判断该版本能否被当前事务看到。",
+      "door_refs": [
+        "G2"
+      ]
+    },
+    {
+      "name": "事务快照标识",
+      "slug": "transaction-snapshot-identity",
+      "spine": "多版本存储",
+      "stage": "basic",
+      "note": "快照由活跃事务集合与边界标识共同刻画。"
+    },
+    {
+      "name": "回滚段版本链",
+      "slug": "undo-version-chain",
+      "spine": "多版本存储",
+      "stage": "advanced",
+      "note": "旧版本沿回滚指针串成链条供并发读回溯。"
+    },
+    {
+      "name": "版本链遍历",
+      "slug": "version-chain-traversal",
+      "spine": "多版本存储",
+      "stage": "advanced",
+      "note": "沿版本链向前找到对当前快照可见的那一版。"
+    },
+    {
+      "name": "垃圾版本回收",
+      "slug": "garbage-version-cleanup",
+      "spine": "多版本存储",
+      "stage": "advanced",
+      "note": "没有事务再需要的旧版本被清理以释放空间。"
+    },
+    {
+      "name": "快照隔离定义",
+      "slug": "snapshot-isolation-definition",
+      "spine": "快照隔离机制",
+      "stage": "basic",
+      "note": "读走事务开始时的快照，写走行级冲突检测。"
+    },
+    {
+      "name": "事务级快照",
+      "slug": "transaction-level-snapshot",
+      "spine": "快照隔离机制",
+      "stage": "basic",
+      "note": "整个事务固定使用同一快照，查询结果稳定。"
+    },
+    {
+      "name": "语句级快照",
+      "slug": "statement-level-snapshot",
+      "spine": "快照隔离机制",
+      "stage": "basic",
+      "note": "每条语句重建快照，同一事务内可见数据会变。"
+    },
+    {
+      "name": "多版本并发读",
+      "slug": "multiversion-concurrent-read",
+      "spine": "快照隔离机制",
+      "stage": "advanced",
+      "note": "读操作取旧版本从而不必等待写事务释放锁。"
+    },
+    {
+      "name": "快照隔离写规则",
+      "slug": "snapshot-isolation-write-rule",
+      "spine": "快照隔离机制",
+      "stage": "advanced",
+      "note": "写目标版本已被并发事务改动则本事务失败。"
+    },
+    {
+      "name": "快照隔离的异常",
+      "slug": "snapshot-isolation-anomalies",
+      "spine": "快照隔离机制",
+      "stage": "advanced",
+      "note": "快照隔离仍放行写偏斜等跨行不变式破坏。"
+    },
+    {
+      "name": "读集识别",
+      "slug": "read-set-identification",
+      "spine": "写偏斜异常",
+      "stage": "basic",
+      "note": "列出一个事务实际读取的行或范围。",
+      "door_refs": [
+        "G5"
+      ]
+    },
+    {
+      "name": "写集识别",
+      "slug": "write-set-identification",
+      "spine": "写偏斜异常",
+      "stage": "basic",
+      "note": "列出一个事务实际写入的行或范围。",
+      "door_refs": [
+        "G5"
+      ]
+    },
+    {
+      "name": "写偏斜定义",
+      "slug": "write-skew-definition",
+      "spine": "写偏斜异常",
+      "stage": "basic",
+      "note": "读集相交、写集不交且各自校验通过的异常形态。",
+      "door_refs": [
+        "G5"
+      ]
+    },
+    {
+      "name": "写偏斜判定法",
+      "slug": "write-skew-detection-method",
+      "spine": "写偏斜异常",
+      "stage": "basic",
+      "note": "按读集与写集的交叠关系逐例判定是否写偏斜。",
+      "door_refs": [
+        "G5"
+      ]
+    },
+    {
+      "name": "写偏斜医生值班实例",
+      "slug": "write-skew-doctor-oncall-example",
+      "spine": "写偏斜异常",
+      "stage": "advanced",
+      "note": "两名医生同时下班导致值班人数约束被击穿的经典例子。"
+    },
+    {
+      "name": "写偏斜校验通过陷阱",
+      "slug": "write-skew-validation-trap",
+      "spine": "写偏斜异常",
+      "stage": "advanced",
+      "note": "行级校验语句本身看到的是快照，因此全部通过。"
+    },
+    {
+      "name": "写偏斜的加锁消除",
+      "slug": "write-skew-locking-prevention",
+      "spine": "写偏斜异常",
+      "stage": "advanced",
+      "note": "用显式范围锁或物化冲突行把读集也纳入互斥。"
+    },
+    {
+      "name": "首更新者获胜规则",
+      "slug": "first-updater-wins-rule",
+      "spine": "首更新者获胜",
+      "stage": "basic",
+      "note": "并发改同一行时先提交者生效，后到者检测到冲突。",
+      "door_refs": [
+        "G4"
+      ]
+    },
+    {
+      "name": "唯一索引冲突",
+      "slug": "unique-index-conflict",
+      "spine": "首更新者获胜",
+      "stage": "basic",
+      "note": "相同键的并发插入或更新在唯一索引上直接报错。",
+      "door_refs": [
+        "G4"
+      ]
+    },
+    {
+      "name": "冲突方回滚重试",
+      "slug": "conflict-side-rollback-retry",
+      "spine": "首更新者获胜",
+      "stage": "basic",
+      "note": "失败事务必须回滚整笔再按新快照重做。",
+      "door_refs": [
+        "G4"
+      ]
+    },
+    {
+      "name": "丢失更新现象",
+      "slug": "lost-update-phenomenon",
+      "spine": "首更新者获胜",
+      "stage": "basic",
+      "note": "后写者基于旧值覆盖，前一笔增量被抹掉。"
+    },
+    {
+      "name": "写写冲突检测",
+      "slug": "write-write-conflict-detection",
+      "spine": "首更新者获胜",
+      "stage": "advanced",
+      "note": "比较目标版本的写标记来判断是否已被并发改动。"
+    },
+    {
+      "name": "等待超时处理",
+      "slug": "lock-wait-timeout-handling",
+      "spine": "首更新者获胜",
+      "stage": "advanced",
+      "note": "被阻塞方超时后报错回滚，业务侧需要重试入口。"
+    },
+    {
+      "name": "串行执行顺序",
+      "slug": "serial-execution-order",
+      "spine": "可串行化判定",
+      "stage": "basic",
+      "note": "把事务排成一前一后依次执行得到的参考结果。",
+      "door_refs": [
+        "G3"
+      ]
+    },
+    {
+      "name": "交错执行标注",
+      "slug": "interleaving-annotation",
+      "spine": "可串行化判定",
+      "stage": "basic",
+      "note": "逐句标注每条语句读取或写入的行集。",
+      "door_refs": [
+        "G3"
+      ]
+    },
+    {
+      "name": "可串行化判定",
+      "slug": "serializability-judgment",
+      "spine": "可串行化判定",
+      "stage": "basic",
+      "note": "找出等价串行顺序或判定不存在而拒绝该交错。",
+      "door_refs": [
+        "G3"
+      ]
+    },
+    {
+      "name": "冲突可串行化",
+      "slug": "conflict-serializability",
+      "spine": "可串行化判定",
+      "stage": "advanced",
+      "note": "以读写冲突对的顺序约束来判断等价性。"
+    },
+    {
+      "name": "视图可串行化",
+      "slug": "view-serializability",
+      "spine": "可串行化判定",
+      "stage": "advanced",
+      "note": "以结果等价而非冲突对顺序来判断等价性。"
+    },
+    {
+      "name": "优先图构造",
+      "slug": "precedence-graph-construction",
+      "spine": "可串行化判定",
+      "stage": "advanced",
+      "note": "把冲突对画成有向图，无环即冲突可串行化。"
+    },
+    {
+      "name": "串行化异常谱系",
+      "slug": "serialization-anomaly-spectrum",
+      "spine": "可串行化判定",
+      "stage": "advanced",
+      "note": "从脏读到写偏斜的各异常按强弱次序排列。"
+    },
+    {
+      "name": "串行化快照隔离定义",
+      "slug": "serializable-snapshot-isolation-definition",
+      "spine": "可串行化快照隔离",
+      "stage": "advanced",
+      "note": "在快照隔离之上通过依赖追踪达到可串行化。"
+    },
+    {
+      "name": "读写依赖",
+      "slug": "read-write-dependency",
+      "spine": "可串行化快照隔离",
+      "stage": "advanced",
+      "note": "一个事务读了另一个并发事务将要改的版本所形成的有向依赖。"
+    },
+    {
+      "name": "危险结构",
+      "slug": "dangerous-structure",
+      "spine": "可串行化快照隔离",
+      "stage": "advanced",
+      "note": "两条相邻读写依赖构成的图形是异常的前兆。"
+    },
+    {
+      "name": "提交时校验",
+      "slug": "commit-time-validation",
+      "spine": "可串行化快照隔离",
+      "stage": "advanced",
+      "note": "提交前核对依赖关系，发现危险结构即中止事务。"
+    },
+    {
+      "name": "串行化失败重试",
+      "slug": "serialization-failure-retry",
+      "spine": "可串行化快照隔离",
+      "stage": "advanced",
+      "note": "被校验中止的事务由上层重新执行整笔逻辑。"
+    },
+    {
+      "name": "只读事务安全快照",
+      "slug": "read-only-safe-snapshot",
+      "spine": "可串行化快照隔离",
+      "stage": "expert",
+      "note": "只读事务可申请延迟建立的快照以避免被中止。"
+    },
+    {
+      "name": "串行化快照隔离假阳性",
+      "slug": "ssi-false-positive",
+      "spine": "可串行化快照隔离",
+      "stage": "expert",
+      "note": "校验偏保守导致本可串行化的交错被中止。"
+    },
+    {
+      "name": "行级锁",
+      "slug": "row-level-lock",
+      "spine": "并发控制锁机制",
+      "stage": "basic",
+      "note": "对单行加的排他或共享锁，冲突方被阻塞。"
+    },
+    {
+      "name": "表级锁",
+      "slug": "table-level-lock",
+      "spine": "并发控制锁机制",
+      "stage": "basic",
+      "note": "对整个表加锁，阻塞范围大但管理简单。"
+    },
+    {
+      "name": "意向锁",
+      "slug": "intention-lock",
+      "spine": "并发控制锁机制",
+      "stage": "advanced",
+      "note": "在表上标记内部已有行级锁，避免逐行扫描判断冲突。"
+    },
+    {
+      "name": "两阶段锁",
+      "slug": "two-phase-locking",
+      "spine": "并发控制锁机制",
+      "stage": "advanced",
+      "note": "加锁阶段只加锁、解锁阶段只解锁以换取可串行化。"
+    },
+    {
+      "name": "间隙锁",
+      "slug": "gap-lock",
+      "spine": "并发控制锁机制",
+      "stage": "advanced",
+      "note": "锁住索引记录之间的空隙以压住范围插入。"
+    },
+    {
+      "name": "临键锁",
+      "slug": "next-key-lock",
+      "spine": "并发控制锁机制",
+      "stage": "advanced",
+      "note": "记录锁与间隙锁合用的范围封锁形式。"
+    },
+    {
+      "name": "锁阻塞异常消除",
+      "slug": "lock-based-anomaly-prevention",
+      "spine": "并发控制锁机制",
+      "stage": "advanced",
+      "note": "通过互斥阻塞把读写冲突的异常挡在门外。"
+    },
+    {
+      "name": "死锁检测",
+      "slug": "deadlock-detection",
+      "spine": "并发控制锁机制",
+      "stage": "advanced",
+      "note": "发现等待环路后牺牲其中一个事务以打破环路。"
+    },
+    {
+      "name": "异常分类表",
+      "slug": "anomaly-taxonomy-table",
+      "spine": "异常分类判据",
+      "stage": "basic",
+      "note": "把常见并发异常按形态与消除手段列表归类。",
+      "door_refs": [
+        "G6"
+      ]
+    },
+    {
+      "name": "锁可消除异常",
+      "slug": "lock-solvable-anomaly",
+      "spine": "异常分类判据",
+      "stage": "basic",
+      "note": "靠阻塞互斥即可拦住的那一类异常。",
+      "door_refs": [
+        "G6"
+      ]
+    },
+    {
+      "name": "快照可见性异常",
+      "slug": "snapshot-visibility-anomaly",
+      "spine": "异常分类判据",
+      "stage": "basic",
+      "note": "必须靠快照可见性判定才能解释的那一类异常。",
+      "door_refs": [
+        "G6"
+      ]
+    },
+    {
+      "name": "串行化校验异常",
+      "slug": "serialization-check-anomaly",
+      "spine": "异常分类判据",
+      "stage": "basic",
+      "note": "必须靠提交时串行化校验才能拦住的那一类异常。",
+      "door_refs": [
+        "G6"
+      ]
+    },
+    {
+      "name": "异常强度层级",
+      "slug": "anomaly-strength-hierarchy",
+      "spine": "异常分类判据",
+      "stage": "advanced",
+      "note": "按允许与禁止关系给异常排出强弱次序。"
+    },
+    {
+      "name": "隔离级别选型",
+      "slug": "isolation-level-selection",
+      "spine": "工程选型取舍",
+      "stage": "advanced",
+      "note": "按事务读写形态与冲突概率挑选隔离级别。"
+    },
+    {
+      "name": "重试封装",
+      "slug": "retry-wrapper",
+      "spine": "工程选型取舍",
+      "stage": "advanced",
+      "note": "把序列化失败与锁冲突统一收敛到可重试入口。"
+    },
+    {
+      "name": "热点行竞争",
+      "slug": "hot-row-contention",
+      "spine": "工程选型取舍",
+      "stage": "advanced",
+      "note": "同一行高频并发写造成阻塞与失败的集中点。"
+    },
+    {
+      "name": "长事务代价",
+      "slug": "long-transaction-cost",
+      "spine": "工程选型取舍",
+      "stage": "advanced",
+      "note": "长事务拖住旧版本回收并放大冲突窗口。"
+    },
+    {
+      "name": "只读副本一致性",
+      "slug": "read-replica-consistency",
+      "spine": "工程选型取舍",
+      "stage": "expert",
+      "note": "把只读查询挪到副本后读到的快照可能更旧。"
+    },
+    {
+      "name": "业务幂等重试",
+      "slug": "idempotent-retry",
+      "spine": "工程选型取舍",
+      "stage": "expert",
+      "note": "重做整笔事务前用幂等键避免重复副作用。"
+    }
+  ],
+  "edges": [
+    {
+      "source": "读已提交隔离级别",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "know",
+      "note": "隔离级别生效的前提是事务边界已建立。"
+    },
+    {
+      "source": "可重复读隔离级别",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "know",
+      "note": "事务内固定快照依赖事务起止点。"
+    },
+    {
+      "source": "隔离级别配置语法",
+      "target": "事务边界语句",
+      "type": "composes",
+      "tier": "apply",
+      "note": "配置语法组装在事务边界语句之上使用。"
+    },
+    {
+      "source": "脏读现象",
+      "target": "读已提交隔离级别",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "说清脏读要从读已提交的提交可见性讲起。"
+    },
+    {
+      "source": "不可重复读现象",
+      "target": "读已提交隔离级别",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "不可重复读正是读已提交放宽可见性的后果。"
+    },
+    {
+      "source": "幻读现象",
+      "target": "可重复读隔离级别",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "幻读要在事务级快照的语境下才能准确定义。"
+    },
+    {
+      "source": "读已提交隔离级别",
+      "target": "可重复读隔离级别",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "两种级别的快照粒度对照。"
+    },
+    {
+      "source": "系统列 xmin 标记",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "观察系统列要在事务内取值才有意义。"
+    },
+    {
+      "source": "版本可见性判定",
+      "target": "系统列 xmin 标记",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "判定第一个依据是版本创建者标识。"
+    },
+    {
+      "source": "版本可见性判定",
+      "target": "系统列 xmax 标记",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "判定第二个依据是版本删除者标识。"
+    },
+    {
+      "source": "隐藏事务列",
+      "target": "系统列 xmin 标记",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "两个引擎用不同形态表达同一类事务标识。"
+    },
+    {
+      "source": "回滚段版本链",
+      "target": "隐藏事务列",
+      "type": "assumes",
+      "tier": "know",
+      "note": "版本链的拼接依赖行上的事务标识列。"
+    },
+    {
+      "source": "版本链遍历",
+      "target": "回滚段版本链",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "遍历的对象就是版本链本身。"
+    },
+    {
+      "source": "垃圾版本回收",
+      "target": "版本链遍历",
+      "type": "assumes",
+      "tier": "know",
+      "note": "先要知道链上哪些版本还有人要读，才能判断可回收。"
+    },
+    {
+      "source": "事务快照标识",
+      "target": "版本可见性判定",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "快照标识是可见性判定的输入参数。"
+    },
+    {
+      "source": "多版本并发读",
+      "target": "回滚段版本链",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "读取旧版本要靠版本链回溯。"
+    },
+    {
+      "source": "多版本并发读",
+      "target": "事务级快照",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "读哪个版本由事务快照给出边界。"
+    },
+    {
+      "source": "快照隔离定义",
+      "target": "版本可见性判定",
+      "type": "assumes",
+      "tier": "know",
+      "note": "快照隔离就是一套可见性规则。"
+    },
+    {
+      "source": "快照隔离定义",
+      "target": "事务级快照",
+      "type": "composes",
+      "tier": "know",
+      "note": "快照隔离由事务级快照承载读出侧。"
+    },
+    {
+      "source": "快照隔离定义",
+      "target": "语句级快照",
+      "type": "composes",
+      "tier": "know",
+      "note": "弱一级的实现由语句级快照承载。"
+    },
+    {
+      "source": "事务级快照",
+      "target": "事务快照标识",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "事务级快照由事务快照标识刻画。"
+    },
+    {
+      "source": "语句级快照",
+      "target": "事务快照标识",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "语句级快照每句重建一次同类标识。"
+    },
+    {
+      "source": "事务级快照",
+      "target": "语句级快照",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "快照复用与快照重建的对照。"
+    },
+    {
+      "source": "快照隔离写规则",
+      "target": "事务级快照",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "写规则要拿本事务快照去比对目标版本。"
+    },
+    {
+      "source": "快照隔离的异常",
+      "target": "快照隔离写规则",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "写规则只查被写行的版本，由此漏掉跨行不变式。"
+    },
+    {
+      "source": "可重复读隔离级别",
+      "target": "事务级快照",
+      "type": "composes",
+      "tier": "apply",
+      "note": "可重复读的实现由事务级快照组件构成。"
+    },
+    {
+      "source": "读已提交隔离级别",
+      "target": "语句级快照",
+      "type": "composes",
+      "tier": "apply",
+      "note": "读已提交的实现由语句级快照组件构成。"
+    },
+    {
+      "source": "读集识别",
+      "target": "交错执行标注",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "读集从逐句标注里抽出来。"
+    },
+    {
+      "source": "写集识别",
+      "target": "交错执行标注",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "写集从逐句标注里抽出来。"
+    },
+    {
+      "source": "写偏斜定义",
+      "target": "读集识别",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "定义里读集相交这一半要求会识别读集。"
+    },
+    {
+      "source": "写偏斜定义",
+      "target": "写集识别",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "定义里写集不交这一半要求会识别写集。"
+    },
+    {
+      "source": "写偏斜判定法",
+      "target": "写偏斜定义",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "判定法直接由定义展开。"
+    },
+    {
+      "source": "写偏斜医生值班实例",
+      "target": "写偏斜判定法",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "实例要靠判定法才能看出异常。"
+    },
+    {
+      "source": "写偏斜校验通过陷阱",
+      "target": "写偏斜医生值班实例",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "陷阱在实例中表现为校验语句全部通过。"
+    },
+    {
+      "source": "写偏斜的加锁消除",
+      "target": "写偏斜定义",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "消除手段要针对定义里的读集相交下手。"
+    },
+    {
+      "source": "快照隔离的异常",
+      "target": "写偏斜定义",
+      "type": "assumes",
+      "tier": "know",
+      "note": "写偏斜是快照隔离放行的代表性异常。"
+    },
+    {
+      "source": "首更新者获胜规则",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "冲突判定发生在事务执行与提交之间。"
+    },
+    {
+      "source": "唯一索引冲突",
+      "target": "首更新者获胜规则",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "唯一索引把首更新者获胜提前到语句级报错。"
+    },
+    {
+      "source": "冲突方回滚重试",
+      "target": "唯一索引冲突",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "冲突报错后必须有回滚重试路径。"
+    },
+    {
+      "source": "丢失更新现象",
+      "target": "首更新者获胜规则",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "没有首更新者获胜保护时就会出现丢失更新。"
+    },
+    {
+      "source": "写写冲突检测",
+      "target": "首更新者获胜规则",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "检测机制是实现该规则的手段。"
+    },
+    {
+      "source": "等待超时处理",
+      "target": "写写冲突检测",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "先要知道冲突如何被检测，才谈超时后的处理。"
+    },
+    {
+      "source": "快照隔离写规则",
+      "target": "首更新者获胜规则",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "快照写规则与唯一键冲突的两种冲突暴露时机对照。"
+    },
+    {
+      "source": "交错执行标注",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "标注的单位是事务内的语句。"
+    },
+    {
+      "source": "串行执行顺序",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "串行参照也由事务单元拼成。"
+    },
+    {
+      "source": "可串行化判定",
+      "target": "交错执行标注",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "判定建立在逐句读写标注之上。"
+    },
+    {
+      "source": "可串行化判定",
+      "target": "串行执行顺序",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "判定要有等价串行结果作标尺。"
+    },
+    {
+      "source": "冲突可串行化",
+      "target": "可串行化判定",
+      "type": "assumes",
+      "tier": "know",
+      "note": "冲突可串行化是判定的一种判据。"
+    },
+    {
+      "source": "视图可串行化",
+      "target": "可串行化判定",
+      "type": "assumes",
+      "tier": "know",
+      "note": "视图可串行化是判定的另一种判据。"
+    },
+    {
+      "source": "冲突可串行化",
+      "target": "视图可串行化",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "两种等价性判据的严格程度对照。"
+    },
+    {
+      "source": "优先图构造",
+      "target": "冲突可串行化",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "图上的边就是冲突对。"
+    },
+    {
+      "source": "串行化异常谱系",
+      "target": "可串行化判定",
+      "type": "assumes",
+      "tier": "know",
+      "note": "谱系按可串行化门槛给异常排序。"
+    },
+    {
+      "source": "可串行化判定",
+      "target": "优先图构造",
+      "type": "composes",
+      "tier": "apply",
+      "note": "判定可借助优先图这一工具组装完成。"
+    },
+    {
+      "source": "串行化快照隔离定义",
+      "target": "快照隔离写规则",
+      "type": "assumes",
+      "tier": "know",
+      "note": "串行化快照隔离是在快照写规则上加校验。"
+    },
+    {
+      "source": "串行化快照隔离定义",
+      "target": "可串行化判定",
+      "type": "assumes",
+      "tier": "know",
+      "note": "要达到的目标由可串行化判定给出。"
+    },
+    {
+      "source": "读写依赖",
+      "target": "串行化快照隔离定义",
+      "type": "assumes",
+      "tier": "know",
+      "note": "依赖类型是串行化快照隔离的记账单位。"
+    },
+    {
+      "source": "危险结构",
+      "target": "读写依赖",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "危险结构由两条读写依赖拼成。"
+    },
+    {
+      "source": "提交时校验",
+      "target": "危险结构",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "校验要找的就是危险结构。"
+    },
+    {
+      "source": "串行化失败重试",
+      "target": "提交时校验",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "重试发生在校验中止之后。"
+    },
+    {
+      "source": "只读事务安全快照",
+      "target": "提交时校验",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "安全快照是校验机制给出的只读优化。"
+    },
+    {
+      "source": "串行化快照隔离假阳性",
+      "target": "危险结构",
+      "type": "assumes",
+      "tier": "know",
+      "note": "假阳性来自对危险结构的保守判定。"
+    },
+    {
+      "source": "串行化快照隔离定义",
+      "target": "危险结构",
+      "type": "composes",
+      "tier": "know",
+      "note": "串行化快照隔离由依赖追踪与危险结构构件组成。"
+    },
+    {
+      "source": "行级锁",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "锁的生命周期挂在事务上。"
+    },
+    {
+      "source": "表级锁",
+      "target": "事务边界语句",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "表锁同样随事务提交释放。"
+    },
+    {
+      "source": "意向锁",
+      "target": "行级锁",
+      "type": "assumes",
+      "tier": "know",
+      "note": "意向锁的语义是表上标记内部已有行锁。"
+    },
+    {
+      "source": "意向锁",
+      "target": "表级锁",
+      "type": "assumes",
+      "tier": "know",
+      "note": "意向锁与表级锁共用同一套锁位。"
+    },
+    {
+      "source": "两阶段锁",
+      "target": "行级锁",
+      "type": "assumes",
+      "tier": "know",
+      "note": "两阶段锁是对行级锁的持有纪律。"
+    },
+    {
+      "source": "间隙锁",
+      "target": "行级锁",
+      "type": "assumes",
+      "tier": "know",
+      "note": "间隙锁在行级锁基础上扩展到区间。"
+    },
+    {
+      "source": "临键锁",
+      "target": "间隙锁",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "临键锁由记录锁与间隙锁合成。"
+    },
+    {
+      "source": "锁阻塞异常消除",
+      "target": "两阶段锁",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "消除异常靠的是两阶段持有纪律。"
+    },
+    {
+      "source": "死锁检测",
+      "target": "行级锁",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "死锁来自行级锁的等待环路。"
+    },
+    {
+      "source": "两阶段锁",
+      "target": "串行化快照隔离定义",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "阻塞式与校验式两条可串行化路线的对照。"
+    },
+    {
+      "source": "异常分类表",
+      "target": "脏读现象",
+      "type": "assumes",
+      "tier": "know",
+      "note": "分类表从单个异常现象归纳而来。"
+    },
+    {
+      "source": "锁可消除异常",
+      "target": "异常分类表",
+      "type": "assumes",
+      "tier": "know",
+      "note": "该类别来自分类表的一栏。"
+    },
+    {
+      "source": "快照可见性异常",
+      "target": "异常分类表",
+      "type": "assumes",
+      "tier": "know",
+      "note": "该类别来自分类表的另一栏。"
+    },
+    {
+      "source": "串行化校验异常",
+      "target": "异常分类表",
+      "type": "assumes",
+      "tier": "know",
+      "note": "该类别来自分类表的第三栏。"
+    },
+    {
+      "source": "锁阻塞异常消除",
+      "target": "锁可消除异常",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "先归好类才知道该用阻塞手段消除。"
+    },
+    {
+      "source": "快照可见性异常",
+      "target": "版本可见性判定",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "解释该类别要用到可见性判定规则。"
+    },
+    {
+      "source": "提交时校验",
+      "target": "串行化校验异常",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "校验机制正是针对这一类异常设计的。"
+    },
+    {
+      "source": "异常强度层级",
+      "target": "异常分类表",
+      "type": "assumes",
+      "tier": "know",
+      "note": "强弱排序建立在分类表之上。"
+    },
+    {
+      "source": "异常强度层级",
+      "target": "可串行化判定",
+      "type": "assumes",
+      "tier": "know",
+      "note": "层级的上界由可串行化门槛定义。"
+    },
+    {
+      "source": "隔离级别选型",
+      "target": "异常分类表",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "选型要知道自己怕哪一类异常。"
+    },
+    {
+      "source": "隔离级别选型",
+      "target": "串行化快照隔离定义",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "选到最高档就要懂它的机理与代价。"
+    },
+    {
+      "source": "隔离级别选型",
+      "target": "可重复读隔离级别",
+      "type": "composes",
+      "tier": "apply",
+      "note": "选型结果落到具体隔离级别的组合上。"
+    },
+    {
+      "source": "重试封装",
+      "target": "串行化失败重试",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "封装的对象是校验失败这一类重试。"
+    },
+    {
+      "source": "重试封装",
+      "target": "冲突方回滚重试",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "唯一冲突与锁冲突走同一入口重试。"
+    },
+    {
+      "source": "热点行竞争",
+      "target": "行级锁",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "热点竞争表现为行级锁上的排队。"
+    },
+    {
+      "source": "长事务代价",
+      "target": "垃圾版本回收",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "长事务的代价要借旧版本回收机制说明。"
+    },
+    {
+      "source": "只读副本一致性",
+      "target": "快照隔离定义",
+      "type": "assumes",
+      "tier": "know",
+      "note": "副本读到的旧快照要用快照语义解释。"
+    },
+    {
+      "source": "业务幂等重试",
+      "target": "重试封装",
+      "type": "assumes",
+      "tier": "apply",
+      "note": "幂等保证挂在重试入口之上。"
+    },
+    {
+      "source": "写偏斜的加锁消除",
+      "target": "串行化快照隔离定义",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "同一异常的两条消除路线对照。"
+    },
+    {
+      "source": "锁可消除异常",
+      "target": "快照可见性异常",
+      "type": "contrasts",
+      "tier": "know",
+      "note": "两类异常的判据边界对照。"
+    }
+  ],
+  "gaps": [
+    {
+      "item": "分布式数据库的全局快照与跨节点可串行化机制未展开",
+      "direction": "补充授时服务与跨节点提交协议，对照单机多版本实现"
+    },
+    {
+      "item": "MySQL InnoDB 可重复读下各语句的完整加锁区间推导未逐条覆盖",
+      "direction": "依据官方文档补齐等值查询、范围查询与无索引更新三类情形的加锁范围"
+    },
+    {
+      "item": "可串行化快照隔离在热点负载下的实测吞吐与中止率缺位",
+      "direction": "在本地实例上做可重复读与可串行化的并发压测对照并记录中止率"
+    },
+    {
+      "item": "SQL 标准异常矩阵与各厂商实现的差异未逐项核对",
+      "direction": "按厂商文档逐条核对标准声明的隔离级别实际放行的异常"
+    }
+  ],
+  "quality": [
+    {
+      "check": "主干数在 6–12 档",
+      "status": "met",
+      "reason": "共 10 条主干，落在区间内。"
+    },
+    {
+      "check": "块名一物一名",
+      "status": "met",
+      "reason": "块名均为单一主题，未使用并列连词或并列分隔符。"
+    },
+    {
+      "check": "边端点全部可解析",
+      "status": "met",
+      "reason": "全部边的 source 与 target 均逐字取自块表 name。"
+    },
+    {
+      "check": "无顺序承诺",
+      "status": "met",
+      "reason": "仅使用 basic/advanced/expert 的难度标注与 assumes 逻辑依赖，不含任何时间或排期语义。"
+    },
+    {
+      "check": "盲区已标注",
+      "status": "met",
+      "reason": "gaps 给出四条未覆盖方向，disclaimer 说明出处档位与局限。"
+    }
+  ]
+}

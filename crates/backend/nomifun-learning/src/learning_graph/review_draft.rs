@@ -877,7 +877,10 @@ mod tests {
 
     /// la1 R-a：起草态全裸——无行、无裁决、无结论、版本 0；kernel 装配面
     /// 与回放缝同源（known ⊇ 调用面、点名清单派生同源、开场 user 生产形状）。
+    /// env 全局态：ac6-2 起 kernel 的 derive_naming_list 读
+    /// NOMI_LEARNING_REVIEW_FRAGMENT_COMPACT——与设 env 的 serial 测试互斥。
     #[test]
+    #[serial_test::serial]
     fn draft_starts_bare_and_kernel_assembles_the_replay_seam_inputs() {
         let kernel = probe_kernel();
         let draft = ReviewDraft::new(&probe_batch());

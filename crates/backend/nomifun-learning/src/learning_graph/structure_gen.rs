@@ -335,8 +335,15 @@ async fn attempt_once(
     let slug_dedupes = structure_contract::dedupe_block_slugs(&mut structure);
 
     // 契约门：双产物逐条款执法 + 门口对账（g2：structure 的门口只准引用
-    // 地形门口）。警告级只透出，不触发重试。
-    let mut violations = structure_contract::validate_structure(&structure);
+    // 地形门口）。警告级只透出，不触发重试。豁免源并课程声明的基础声明
+    // （ac13，grill Q39 定案 A）：声明里的领域词（进度条 / 执行计划…）与
+    // 目标原句豁免同构地逐 marker 并入豁免源；未声明 → 空表，与旧门行为
+    // 逐字节一致。
+    let basis_exemptions: &[&str] = match input.learner_basis.as_deref().map(str::trim) {
+        Some(basis) if !basis.is_empty() => &[basis],
+        _ => &[],
+    };
+    let mut violations = structure_contract::validate_structure_with_exemptions(&structure, basis_exemptions);
     violations.extend(dropped_keys);
     violations.extend(slug_dedupes);
     violations.extend(structure_contract::validate_terrain(&terrain));
