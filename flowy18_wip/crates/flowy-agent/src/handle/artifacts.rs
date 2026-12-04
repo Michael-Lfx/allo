@@ -318,20 +318,41 @@ impl AgentHandle {
                 &error,
             );
             self.inner.state.report_storage_error();
-        } else if let Err(error) = store.cleanup_session_deletion(session_id) {
-            log_storage_io_error(
-                "clean up session deletion",
-                &self.inner.state.root.join("artifacts"),
-                &error,
-            );
-            self.inner.state.report_storage_error();
-        } else if let Err(error) = store.complete_session_deletion(session_id) {
-            log_storage_io_error(
-                "complete session deletion",
-                &self.inner.state.root.join("artifacts"),
-                &error,
-            );
-            self.inner.state.report_storage_error();
+        } else {
+            let attachment_targets = std::iter::once(session_id)
+                .chain(child_ids.iter().map(String::as_str));
+            if let Err(error) =
+                crate::session_attachments::cleanup_session_attachments(
+                    &self.inner.state.root,
+                    attachment_targets,
+                )
+            {
+                log_storage_io_error(
+                    "clean up session attachments",
+                    &self.inner.state.root.join(
+                        crate::session_attachments::SESSION_ATTACHMENTS_DIR,
+                    ),
+                    &error,
+                );
+                self.inner.state.report_storage_error();
+            }
+            if let Err(error) = store.cleanup_session_deletion(session_id) {
+                log_storage_io_error(
+                    "clean up session deletion",
+                    &self.inner.state.root.join("artifacts"),
+                    &error,
+                );
+                self.inner.state.report_storage_error();
+            } else if let Err(error) =
+                store.complete_session_deletion(session_id)
+            {
+                log_storage_io_error(
+                    "complete session deletion",
+                    &self.inner.state.root.join("artifacts"),
+                    &error,
+                );
+                self.inner.state.report_storage_error();
+            }
         }
         self.inner.state.push_update(AgentUpdate::Sessions);
         self.inner.state.push_update(AgentUpdate::Artifacts);

@@ -786,6 +786,7 @@ fn automation_result(id: &str, text: &str) -> crate::types::Message {
         display_text: None,
         dispatch_receipt_id: None,
         turn_id: None,
+        submission: None,
     }
 }
 
@@ -2217,4 +2218,112 @@ async fn legacy_history_without_turn_id_loads_cleanly_and_new_turns_roundtrip_tu
     assert_eq!(idx.total_turns, 2);
     assert_eq!(idx.untracked_turn_count, 1);
     assert_eq!(idx.tracked_turn_ids, vec![new_turn_id]);
+}
+
+#[tokio::test]
+async fn submission_and_committed_messages_survive_callback_and_reopen() {
+    use crate::session::PendingCard;
+    use crate::types::{
+        PromptQuote, PromptQuoteRole, PromptSubmission, PromptTurn, Role,
+    };
+
+    #[derive(Default)]
+    struct CommittedObserver {
+        batches: Mutex<Vec<(String, Vec<crate::types::Message>)>>,
+    }
+
+    impl TurnObserver for CommittedObserver {
+        fn turn_messages_committed(
+            &self,
+            session: &str,
+            messages: &[crate::types::Message],
+        ) {
+            self.batches
+                .lock()
+                .unwrap()
+                .push((session.to_owned(), messages.to_vec()));
+        }
+    }
+
+    let scratch = Scratch::new("submission-roundtrip");
+    let observer = Arc::new(CommittedObserver::default());
+    let engine = Arc::new(
+        Engine::open(scratch.0.clone(), config(), observer.clone()).unwrap(),
+    );
+    engine.create_session("s-sub".into(), 1).unwrap();
+
+    let sub = PromptSubmission {
+        text: "analyze quote".into(),
+        display_text: Some("analyze quote".into()),
+        skills: Vec::new(),
+        references: Vec::new(),
+        attachments: Vec::new(),
+        quote: Some(PromptQuote {
+            role: PromptQuoteRole::Assistant,
+            excerpt: "prior msg".into(),
+            source_message_id: Some("a-0".into()),
+            attachment_summary: Some("1 note".into()),
+            preview_image: Some(PathBuf::from("clip.png")),
+        }),
+    };
+    let turn = PromptTurn::plain("analyze quote").with_submission(sub.clone());
+    let outcome = engine
+        .start_with_config(
+            "s-sub".into(),
+            turn,
+            config(),
+            Some(crate::transport::echo_stream_fn("answer".into())),
+            Some(99),
+        )
+        .expect("start turn")
+        .await
+        .expect("run turn");
+    assert_eq!(outcome, LoopOutcome::Completed);
+
+    let batches = observer.batches.lock().unwrap().clone();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].0, "s-sub");
+    assert_eq!(batches[0].1.len(), 1);
+    assert_eq!(batches[0].1[0].role, Role::Assistant);
+    let committed_asst_id = batches[0].1[0].id.clone();
+    assert_ne!(committed_asst_id, "");
+
+    engine
+        .park_pending_card_with_origin(
+            "s-sub",
+            PendingCard::Disambiguation {
+                card_id: "c-dis".into(),
+                prompt: "which target?".into(),
+                impact_boundary: "selected file".into(),
+                options: Vec::new(),
+                allow_multi: false,
+                created_at_ms: 1,
+                dispatch_receipt_id: None,
+                submission: Some(Box::new(sub.clone())),
+            },
+            None,
+            Some("u-card".into()),
+        )
+        .expect("park disambiguation");
+
+    drop(engine);
+    let reopened = Engine::open(
+        scratch.0.clone(),
+        config(),
+        Arc::new(Recorder::default()),
+    )
+    .unwrap();
+    let rec = reopened.session("s-sub").expect("reloaded session");
+    assert_eq!(rec.messages.len(), 2);
+    assert_eq!(rec.messages[0].submission, Some(sub.clone()));
+    assert_eq!(rec.messages[1].id, committed_asst_id);
+    assert_eq!(rec.messages[1].submission, None);
+    assert!(matches!(
+        rec.pending_cards.as_slice(),
+        [PendingCard::Disambiguation {
+            card_id,
+            submission: Some(persisted_sub),
+            ..
+        }] if card_id == "c-dis" && persisted_sub.as_ref() == &sub
+    ));
 }

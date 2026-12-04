@@ -793,6 +793,7 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "response-error".into(),
@@ -807,6 +808,7 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         origin: SessionOrigin::Home,
@@ -837,6 +839,7 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "resp-failed-first".into(),
@@ -849,6 +852,7 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "submission-second-ok".into(),
@@ -858,6 +862,7 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "resp-second-ok".into(),
@@ -870,6 +875,7 @@ fn kernel_review_failed_turn_on_restart_stays_retryable_not_completed() {
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         submission_outcomes: outcomes,
@@ -1324,6 +1330,7 @@ fn forced_breakpoint_3_history_commit_without_marker_recovers_marker_and_audit_w
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
             Message {
                 id: "assistant-bp3".into(),
@@ -1336,6 +1343,7 @@ fn forced_breakpoint_3_history_commit_without_marker_recovers_marker_and_audit_w
                 display_text: None,
                 dispatch_receipt_id: None,
                 turn_id: None,
+                submission: None,
             },
         ],
         delivery_commits: vec![DeliveryCommit {
@@ -2313,7 +2321,7 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
         assert!(
             !lines.iter().any(|line| matches!(
                 line,
-                ChatLine::User { text }
+                ChatLine::User { text, .. }
                     if text.contains("[ToolApproved]")
                         || text.contains("[UserDenied]")
             )),
@@ -2331,7 +2339,7 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
         assert!(
             !lines.iter().any(|line| matches!(
                 line,
-                ChatLine::User { text }
+                ChatLine::User { text, .. }
                     if text.contains("[ToolApproved]")
                         || text.contains("[UserDenied]")
             )),

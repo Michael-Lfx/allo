@@ -1468,6 +1468,7 @@ fn sample_structured_submission() -> crate::PromptSubmission {
                 staged: true,
             },
         ],
+        quote: None,
     }
 }
 
@@ -1659,6 +1660,7 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
         }],
         references: Vec::new(),
         attachments: Vec::new(),
+        quote: None,
     };
     let post_entry = JournalEntry::Accepted {
         id: "post-corrupt-structured".to_owned(),
@@ -1722,6 +1724,7 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
             display_label: Some("Spec".to_owned()),
         }],
         attachments: Vec::new(),
+        quote: None,
     };
     let ref_receipt = cold_queue
         .accept_with_submission(Some("router-1"), ref_only, false, None, 2_500)
@@ -1738,6 +1741,7 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
         }],
         references: Vec::new(),
         attachments: Vec::new(),
+        quote: None,
     };
     let skill_receipt = cold_queue
         .accept_with_submission(
@@ -1752,4 +1756,93 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
     assert!(skill_receipt.submission.is_some());
 
     fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn prompt_quote_serde_uses_snake_case_role_and_legacy_json_defaults_to_none() {
+    use crate::session::PendingCard;
+    use crate::types::{
+        Message, PromptQuote, PromptQuoteRole, PromptSubmission,
+    };
+    use std::path::PathBuf;
+
+    assert_eq!(
+        serde_json::to_string(&PromptQuoteRole::User).unwrap(),
+        r#""user""#
+    );
+    assert_eq!(
+        serde_json::to_string(&PromptQuoteRole::Assistant).unwrap(),
+        r#""assistant""#
+    );
+
+    let minimal_quote = PromptQuote {
+        role: PromptQuoteRole::User,
+        excerpt: "minimal excerpt".into(),
+        source_message_id: None,
+        attachment_summary: None,
+        preview_image: None,
+    };
+    let minimal_json = serde_json::to_string(&minimal_quote).unwrap();
+    assert!(!minimal_json.contains("source_message_id"));
+    assert!(!minimal_json.contains("attachment_summary"));
+    assert!(!minimal_json.contains("preview_image"));
+
+    let quote_only = PromptSubmission {
+        text: String::new(),
+        display_text: None,
+        skills: Vec::new(),
+        references: Vec::new(),
+        attachments: Vec::new(),
+        quote: Some(PromptQuote {
+            role: PromptQuoteRole::Assistant,
+            excerpt: "quoted summary".into(),
+            source_message_id: Some("a-prev".into()),
+            attachment_summary: Some("1 attachment".into()),
+            preview_image: Some(PathBuf::from("clip.png")),
+        }),
+    };
+    assert!(!quote_only.is_empty());
+
+    let no_quote = PromptSubmission {
+        quote: None,
+        ..PromptSubmission::default()
+    };
+    assert!(!serde_json::to_string(&no_quote).unwrap().contains("quote"));
+
+    let root = std::env::temp_dir()
+        .join(format!("flowy-quote-receipt-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let queue = AcceptanceQueue::new(root.clone());
+    let receipt = queue
+        .accept_with_submission(None, quote_only.clone(), false, None, 100)
+        .expect("accept quote-only submission");
+    assert_eq!(receipt.text, "> quoted summary");
+    assert_eq!(receipt.submission, Some(quote_only));
+
+    let legacy_sub: PromptSubmission = serde_json::from_str(
+        r#"{"text":"legacy","skills":[],"references":[],"attachments":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_sub.quote, None);
+
+    let legacy_msg: Message = serde_json::from_str(
+        r#"{"id":"u1","role":"user","content":[{"type":"text","text":"hi"}],"source":{"kind":"user"}}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy_msg.submission, None);
+
+    let legacy_card: PendingCard = serde_json::from_str(
+        r#"{"kind":"disambiguation","card_id":"c1","prompt":"pick","impact_boundary":"scope","options":[],"created_at_ms":1}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        legacy_card,
+        PendingCard::Disambiguation {
+            submission: None,
+            ..
+        }
+    ));
+
+    let _ = fs::remove_dir_all(root);
 }

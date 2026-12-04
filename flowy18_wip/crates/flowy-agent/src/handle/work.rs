@@ -97,6 +97,7 @@ fn build_disambig_resume_plan(
         options,
         allow_multi,
         dispatch_receipt_id,
+        submission: card_submission,
         ..
     } = card
     else {
@@ -252,6 +253,7 @@ fn build_disambig_resume_plan(
         resumed: ResumedSubmission {
             contract: Some(updated_brief),
             model_prompt_suffix: Some(suffix),
+            structured_submission: card_submission.clone().map(|sub| *sub),
             skip_push_user_line: true,
             // Preserve `MessageSource::User` on Worker/Standard disambiguation
             // resumes so `history.json` revision anchoring (`disambig_rcpt`)
@@ -2334,8 +2336,11 @@ impl Harness {
             } else {
                 origin_message_id
                     .as_deref()
-                    .and_then(|oid| {
-                        self.state.router_turn_submission(root_session_id, oid)
+                    .map(|oid| {
+                        self.router_turn_submission_with_fallback(
+                            root_session_id,
+                            oid,
+                        )
                     })
                     .filter(|ctx| !ctx.is_empty())
                     .map(|ctx| PromptSubmission {
@@ -2344,6 +2349,7 @@ impl Harness {
                         skills: ctx.inherited_skills,
                         references: ctx.context_references,
                         attachments: ctx.authorized_attachments,
+                        quote: None,
                     })
                     .or_else(|| {
                         prior_worker_submission.map(|mut sub| {

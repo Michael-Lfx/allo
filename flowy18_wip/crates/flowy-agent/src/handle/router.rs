@@ -736,6 +736,7 @@ pub(super) fn build_router_pre_tool_hook(
             options,
             allow_multi,
             dispatch_receipt_id: None,
+            submission: None,
         };
         PreToolDecision::SuspendWithCard {
             card,
@@ -937,13 +938,12 @@ pub(super) fn dispatch_work_tool(
                 };
                 let call_id = (!args.call_id.trim().is_empty())
                     .then(|| args.call_id.trim().to_owned());
-                let turn_submission = ctx
-                    .submission_id
-                    .as_deref()
-                    .and_then(|sub| {
-                        harness.state.router_turn_submission(&router_id, sub)
-                    })
-                    .unwrap_or_default();
+                let turn_submission =
+                    ctx.submission_id.as_deref().map_or_default(|sub| {
+                        harness.router_turn_submission_with_fallback(
+                            &router_id, sub,
+                        )
+                    });
                 let req = DispatchWorkRequest {
                     brief,
                     requested_mode,
@@ -2407,12 +2407,17 @@ impl Harness {
             {
                 origin_message_id
                     .as_deref()
-                    .and_then(|oid| {
-                        self.state.router_turn_submission(router_id, oid)
+                    .map(|oid| {
+                        self.router_turn_submission_with_fallback(
+                            router_id, oid,
+                        )
                     })
+                    .filter(|ctx| !ctx.is_empty())
                     .or_else(|| {
-                        req.caller_submission_id.as_deref().and_then(|sub| {
-                            self.state.router_turn_submission(router_id, sub)
+                        req.caller_submission_id.as_deref().map(|sub| {
+                            self.router_turn_submission_with_fallback(
+                                router_id, sub,
+                            )
                         })
                     })
                     .unwrap_or_default()
@@ -2839,6 +2844,7 @@ impl Harness {
                     skills: propagated_context.inherited_skills,
                     references: propagated_context.context_references,
                     attachments: propagated_context.authorized_attachments,
+                    quote: None,
                 });
             let receipt_result = match worker_submission {
                 Some(structured) => queue.accept_strict_with_submission(

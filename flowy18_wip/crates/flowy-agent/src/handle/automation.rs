@@ -249,6 +249,7 @@ impl Harness {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         };
         if !engine.append_message(conversation, message)? {
             return Ok(true);

@@ -11,9 +11,15 @@ use serde::{Deserialize, Serialize};
 pub enum ChatLine {
     User {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission: Option<Box<crate::PromptSubmission>>,
     },
     Assistant {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     /// Original document text read and verified by the host.
     ArtifactText {
@@ -277,8 +283,22 @@ impl ChatProjection {
         }
     }
 
+    #[cfg(test)]
     pub fn push_user(&mut self, text: impl Into<String>) {
-        self.lines.push(ChatLine::User { text: text.into() });
+        self.push_user_with_submission(text, None, None);
+    }
+
+    pub fn push_user_with_submission(
+        &mut self,
+        text: impl Into<String>,
+        message_id: Option<String>,
+        submission: Option<crate::PromptSubmission>,
+    ) {
+        self.lines.push(ChatLine::User {
+            text: text.into(),
+            message_id,
+            submission: submission.map(Box::new),
+        });
     }
 
     /// Accumulate streamed assistant text; ends the reasoning clock on the
@@ -297,7 +317,7 @@ impl ChatProjection {
         let mut texts: Vec<&str> = self.lines[start..]
             .iter()
             .filter_map(|line| match line {
-                ChatLine::Assistant { text } if !text.trim().is_empty() => {
+                ChatLine::Assistant { text, .. } if !text.trim().is_empty() => {
                     Some(text.as_str())
                 }
                 _ => None,
@@ -342,7 +362,25 @@ impl ChatProjection {
             return;
         }
         let text = std::mem::take(&mut self.pending);
-        self.lines.push(ChatLine::Assistant { text });
+        self.lines.push(ChatLine::Assistant {
+            text,
+            message_id: None,
+        });
+    }
+
+    /// Binds persisted assistant [`flowy_agent_core::MessageId`] values onto the
+    /// current turn's `ChatLine::Assistant` rows after `history.json` commits.
+    pub(crate) fn bind_committed_assistant_message_ids(
+        &mut self,
+        messages: &[flowy_agent_core::Message],
+    ) {
+        self.flush();
+        let start = self
+            .lines
+            .iter()
+            .rposition(|line| matches!(line, ChatLine::User { .. }))
+            .map_or(0, |idx| idx + 1);
+        bind_assistant_message_ids(&mut self.lines[start..], messages, false);
     }
 
     /// Rows the UI should render now, including in-flight rows.
@@ -362,6 +400,7 @@ impl ChatProjection {
         if !self.pending.is_empty() {
             lines.push(ChatLine::Assistant {
                 text: self.pending.clone(),
+                message_id: None,
             });
         }
         lines
@@ -462,6 +501,63 @@ impl ChatProjection {
     }
 }
 
+pub fn bind_assistant_message_ids(
+    lines: &mut [ChatLine],
+    messages: &[flowy_agent_core::Message],
+    match_by_text: bool,
+) {
+    let entries: Vec<(&str, &str)> = messages
+        .iter()
+        .filter(|m| m.role == flowy_agent_core::Role::Assistant)
+        .flat_map(|m| {
+            m.content.iter().filter_map(move |b| match b {
+                flowy_agent_core::ContentBlock::Text { text }
+                    if !text.is_empty() =>
+                {
+                    Some((m.id.as_str(), text.as_str()))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    let unbound: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| match l {
+            ChatLine::Assistant {
+                message_id: None, ..
+            } => Some(i),
+            _ => None,
+        })
+        .collect();
+    if !match_by_text || unbound.len() == entries.len() {
+        let skip = unbound.len().saturating_sub(entries.len());
+        for (idx, (id, _)) in unbound.into_iter().skip(skip).zip(entries) {
+            if let ChatLine::Assistant { message_id, .. } = &mut lines[idx] {
+                *message_id = Some(id.to_owned());
+            }
+        }
+        return;
+    }
+    let mut cursor = 0;
+    for idx in unbound {
+        let Some(ChatLine::Assistant { text, .. }) = lines.get(idx) else {
+            continue;
+        };
+        if let Some(pos) = entries[cursor..].iter().position(|(_, t)| t == text)
+        {
+            let id = entries[cursor + pos].0;
+            cursor += pos + 1;
+            if let ChatLine::Assistant { message_id, .. } = &mut lines[idx] {
+                *message_id = Some(id.to_owned());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod streaming_tests {
     use super::{ChatLine, ChatProjection};
@@ -479,11 +575,11 @@ mod streaming_tests {
         assert_eq!(projection.streaming_row(), Some(4));
         let rows = projection.visible_lines();
         assert!(
-            matches!(&rows[1], ChatLine::Assistant { text } if text == "before")
+            matches!(&rows[1], ChatLine::Assistant { text, .. } if text == "before")
         );
         assert!(matches!(&rows[2], ChatLine::ToolCall { .. }));
         assert!(
-            matches!(&rows[4], ChatLine::Assistant { text } if text == "after")
+            matches!(&rows[4], ChatLine::Assistant { text, .. } if text == "after")
         );
     }
 }
@@ -570,9 +666,14 @@ mod tests {
         assert_eq!(
             projection.visible_lines(),
             vec![
-                ChatLine::User { text: "hi".into() },
+                ChatLine::User {
+                    text: "hi".into(),
+                    message_id: None,
+                    submission: None,
+                },
                 ChatLine::Assistant {
-                    text: "hello".into()
+                    text: "hello".into(),
+                    message_id: None,
                 }
             ]
         );
@@ -582,7 +683,8 @@ mod tests {
         assert_eq!(
             projection.lines[1],
             ChatLine::Assistant {
-                text: "hello".into()
+                text: "hello".into(),
+                message_id: None,
             }
         );
     }
@@ -616,7 +718,8 @@ mod tests {
         assert_eq!(
             projection.visible_lines().last(),
             Some(&ChatLine::Assistant {
-                text: "answer".into()
+                text: "answer".into(),
+                message_id: None,
             })
         );
     }
@@ -649,6 +752,26 @@ mod tests {
                 text: "legacy".into()
             }
         );
+        let legacy_user: ChatLine =
+            serde_json::from_str(r#"{"kind":"user","text":"hello"}"#).unwrap();
+        assert_eq!(
+            legacy_user,
+            ChatLine::User {
+                text: "hello".into(),
+                message_id: None,
+                submission: None,
+            }
+        );
+        let legacy_assistant: ChatLine =
+            serde_json::from_str(r#"{"kind":"assistant","text":"world"}"#)
+                .unwrap();
+        assert_eq!(
+            legacy_assistant,
+            ChatLine::Assistant {
+                text: "world".into(),
+                message_id: None,
+            }
+        );
         let status: TurnStatus =
             serde_json::from_str(r#"{"kind":"error","message":"boom"}"#)
                 .unwrap();
@@ -657,6 +780,141 @@ mod tests {
             TurnStatus::Error {
                 message: "boom".into()
             }
+        );
+    }
+
+    #[test]
+    fn bind_committed_assistant_message_ids_binds_multi_step_turn_and_skips_prior_turns()
+     {
+        use flowy_agent_core::{
+            ContentBlock, Message, MessageSource, PromptQuote, PromptQuoteRole,
+            PromptSubmission, Role,
+        };
+        let asst_msg = |id: &str, content: Vec<ContentBlock>| Message {
+            id: id.into(),
+            role: Role::Assistant,
+            content,
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        };
+        let tool_block = |id: &str, args: &str| ContentBlock::ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: args.into(),
+        };
+        let sub2 = PromptSubmission {
+            text: "second turn".into(),
+            quote: Some(PromptQuote {
+                role: PromptQuoteRole::Assistant,
+                excerpt: "first reply".into(),
+                source_message_id: Some("a-1".into()),
+                attachment_summary: None,
+                preview_image: None,
+            }),
+            ..Default::default()
+        };
+
+        let mut p = ChatProjection::new();
+        p.push_user_with_submission(
+            "first turn",
+            Some("u-1".into()),
+            Some(PromptSubmission {
+                text: "first turn".into(),
+                ..Default::default()
+            }),
+        );
+        p.apply_text("first reply");
+        p.flush();
+        if let Some(ChatLine::Assistant { message_id, .. }) = p.lines.last_mut()
+        {
+            *message_id = Some("a-1".into());
+        }
+
+        p.push_user_with_submission(
+            "second turn",
+            Some("u-2".into()),
+            Some(sub2.clone()),
+        );
+        p.push_tool_call("read_file", "a.txt", "call-1");
+        p.finish_tool_call("call-1", "ok", false);
+        for seg in ["checking file", "second final reply"] {
+            p.apply_text(seg);
+            p.flush();
+        }
+        p.bind_committed_assistant_message_ids(&[
+            asst_msg(
+                "a-2-tool-only",
+                vec![tool_block("call-1", r#"{"path":"a.txt"}"#)],
+            ),
+            asst_msg("a-2-step1", vec![ContentBlock::text("checking file")]),
+            asst_msg(
+                "a-2-final",
+                vec![ContentBlock::text("second final reply")],
+            ),
+        ]);
+        assert_eq!(
+            p.lines[1],
+            ChatLine::Assistant {
+                text: "first reply".into(),
+                message_id: Some("a-1".into()),
+            }
+        );
+        assert_eq!(
+            p.lines[2],
+            ChatLine::User {
+                text: "second turn".into(),
+                message_id: Some("u-2".into()),
+                submission: Some(Box::new(sub2)),
+            }
+        );
+        assert_eq!(
+            &p.lines[5..=6],
+            &[
+                ChatLine::Assistant {
+                    text: "checking file".into(),
+                    message_id: Some("a-2-step1".into()),
+                },
+                ChatLine::Assistant {
+                    text: "second final reply".into(),
+                    message_id: Some("a-2-final".into()),
+                },
+            ]
+        );
+        let decoded: Vec<ChatLine> =
+            serde_json::from_str(&serde_json::to_string(&p.lines).unwrap())
+                .unwrap();
+        assert_eq!(decoded, p.lines);
+
+        // Multi-block single Assistant Message binds every flushed text line cleanly.
+        p.push_user_with_submission("turn 3", Some("u-3".into()), None);
+        for seg in ["seg 1", "seg 2"] {
+            p.apply_text(seg);
+            p.flush();
+        }
+        p.bind_committed_assistant_message_ids(&[asst_msg(
+            "a-3-multi",
+            vec![
+                ContentBlock::text("seg 1"),
+                tool_block("call-3", "{}"),
+                ContentBlock::text("seg 2"),
+            ],
+        )]);
+        let len = p.lines.len();
+        assert_eq!(
+            &p.lines[len - 2..],
+            &[
+                ChatLine::Assistant {
+                    text: "seg 1".into(),
+                    message_id: Some("a-3-multi".into()),
+                },
+                ChatLine::Assistant {
+                    text: "seg 2".into(),
+                    message_id: Some("a-3-multi".into()),
+                },
+            ]
         );
     }
 }

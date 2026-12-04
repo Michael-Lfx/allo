@@ -86,9 +86,16 @@ fn offline_agent_baseline() {
                 let lines = (0..size)
                     .map(|index| {
                         if index % 2 == 0 {
-                            ChatLine::User { text: TEXT.into() }
+                            ChatLine::User {
+                                text: TEXT.into(),
+                                message_id: None,
+                                submission: None,
+                            }
                         } else {
-                            ChatLine::Assistant { text: TEXT.into() }
+                            ChatLine::Assistant {
+                                text: TEXT.into(),
+                                message_id: None,
+                            }
                         }
                     })
                     .collect();
@@ -124,9 +131,16 @@ fn offline_agent_baseline() {
             assert_eq!(lines.len(), size, "fixture gained or lost messages");
             for (index, line) in lines.iter().take(size).enumerate() {
                 let expected = if index % 2 == 0 {
-                    ChatLine::User { text: TEXT.into() }
+                    ChatLine::User {
+                        text: TEXT.into(),
+                        message_id: None,
+                        submission: None,
+                    }
                 } else {
-                    ChatLine::Assistant { text: TEXT.into() }
+                    ChatLine::Assistant {
+                        text: TEXT.into(),
+                        message_id: None,
+                    }
                 };
                 assert_eq!(*line, expected, "fixture changed at line {index}");
             }

@@ -276,7 +276,7 @@ fn post_announcement_fallback(
 
 pub(super) fn last_assistant_text(lines: &[ChatLine]) -> Option<String> {
     lines.iter().rev().find_map(|line| match line {
-        ChatLine::Assistant { text } if !text.trim().is_empty() => {
+        ChatLine::Assistant { text, .. } if !text.trim().is_empty() => {
             Some(text.clone())
         }
         _ => None,
@@ -2764,6 +2764,7 @@ pub(super) fn try_park_readonly_disambiguation_for_worker(
         options,
         allow_multi: false,
         dispatch_receipt_id: None,
+        submission: None,
     };
     if engine
         .park_pending_card_with_origin(router_id, card, None, origin_id)

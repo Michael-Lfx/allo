@@ -23,6 +23,7 @@ mod pptx;
 mod projection;
 mod publish_tool;
 mod semantic_verify;
+mod session_attachments;
 mod title;
 mod verify;
 pub mod web_tools;
@@ -42,10 +43,10 @@ pub use flowy_agent_core::{
     EffectOutcome, EffectVerification, ExternalEffectVerifier, FactEntry,
     FactStatus, FailureClass, Lease, MAX_SKILL_INVOCATIONS, MessageSource,
     ObjectVerifyState, PendingCard, PendingExternalEffect,
-    PendingRouterFollowup, PreToolDecision, PromptSubmission,
-    QuestionResultRecord, ReceiptState, RequiredDeliverable, RetryBlockNote,
-    RetrySafetyDecision, ScopedFileEditLock, SessionOrigin, SessionRole,
-    SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
+    PendingRouterFollowup, PreToolDecision, PromptQuote, PromptQuoteRole,
+    PromptSubmission, QuestionResultRecord, ReceiptState, RequiredDeliverable,
+    RetryBlockNote, RetrySafetyDecision, ScopedFileEditLock, SessionOrigin,
+    SessionRole, SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
     SkillInvocationRef, StopHandoffManifest, SubmissionAttribution,
     SubmissionOutcome, TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition,
     ToolExecutionResult, ToolExposure, ToolPolicyContext, ToolProvider,
@@ -71,9 +72,9 @@ pub use handle::{
 };
 pub use index::validate_session_index;
 pub use local_path::{
-    LocalReparseKind, classify_local_reparse, is_link_or_unsafe_reparse,
-    resolve_safe_local_dir, resolve_safe_local_file, resolve_safe_parent_dir,
-    strip_verbatim_prefix, strip_verbatim_prefix_str,
+    LocalReparseKind, classify_local_reparse, has_unc_or_device_prefix,
+    is_link_or_unsafe_reparse, resolve_safe_local_dir, resolve_safe_local_file,
+    resolve_safe_parent_dir, strip_verbatim_prefix, strip_verbatim_prefix_str,
 };
 pub use model::{Model, Plan};
 pub use model_directory::{
@@ -255,12 +256,12 @@ mod tests {
         }
         let lines = handle.lines();
         assert!(
-            lines.iter().any(|line| matches!(line, ChatLine::User { text } if text == "hello harness")),
+            lines.iter().any(|line| matches!(line, ChatLine::User { text, .. } if text == "hello harness")),
             "{lines:?}"
         );
         assert!(
             lines.iter().any(|line| {
-                matches!(line, ChatLine::Assistant { text } if text == "hello harness")
+                matches!(line, ChatLine::Assistant { text, .. } if text == "hello harness")
             }),
             "{lines:?}"
         );
@@ -387,10 +388,13 @@ mod tests {
                 if i % 2 == 0 {
                     ChatLine::User {
                         text: format!("user {i}"),
+                        message_id: None,
+                        submission: None,
                     }
                 } else {
                     ChatLine::Assistant {
                         text: format!("assistant {i}"),
+                        message_id: None,
                     }
                 }
             })
@@ -427,6 +431,8 @@ mod tests {
         for i in 0..200 {
             lines.push(ChatLine::User {
                 text: format!("question {i}"),
+                message_id: None,
+                submission: None,
             });
             lines.push(ChatLine::Reasoning {
                 text: format!("reasoning {i}"),
@@ -445,6 +451,7 @@ mod tests {
             });
             lines.push(ChatLine::Assistant {
                 text: format!("answer {i}"),
+                message_id: None,
             });
         }
         crate::index::SessionIndex {
@@ -484,9 +491,12 @@ mod tests {
         let id = "restored-session";
         let prompt = ChatLine::User {
             text: "repeated question".into(),
+            message_id: None,
+            submission: None,
         };
         let earlier = ChatLine::Assistant {
             text: "earlier answer".into(),
+            message_id: None,
         };
         let reasoning = ChatLine::Reasoning {
             text: "verified details".into(),
@@ -505,7 +515,7 @@ mod tests {
                 updated_at: 1,
                 lines: vec![
                     prompt.clone(),
-                    earlier.clone(),
+                    earlier,
                     prompt.clone(),
                     reasoning.clone(),
                     receipt.clone(),
@@ -530,6 +540,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         };
         let assistant_message = |id: &str, content| Message {
             id: id.into(),
@@ -542,6 +553,7 @@ mod tests {
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
+            submission: None,
         };
         History {
             active: None,
@@ -573,12 +585,26 @@ mod tests {
         .unwrap();
 
         let expected = [
-            prompt.clone(),
-            earlier,
-            prompt.clone(),
+            ChatLine::User {
+                text: "repeated question".into(),
+                message_id: Some("u-1".into()),
+                submission: None,
+            },
+            ChatLine::Assistant {
+                text: "earlier answer".into(),
+                message_id: Some("a-1".into()),
+            },
+            ChatLine::User {
+                text: "repeated question".into(),
+                message_id: Some(
+                    "submission-00000000000000000000000000000001".into(),
+                ),
+                submission: None,
+            },
             reasoning,
             ChatLine::Assistant {
                 text: "durably saved answer".into(),
+                message_id: Some("a-2".into()),
             },
             receipt,
         ];
@@ -610,6 +636,8 @@ mod tests {
                 lines: vec![
                     ChatLine::User {
                         text: "Earlier prompt".into(),
+                        message_id: None,
+                        submission: None,
                     },
                     ChatLine::Reasoning {
                         text: "thinking".into(),
@@ -652,7 +680,7 @@ mod tests {
             line,
             ChatLine::ToolCall { running: false, .. }
         )));
-        assert!(handle.lines().iter().any(|line| matches!(line, ChatLine::User { text } if text == "Earlier prompt")));
+        assert!(handle.lines().iter().any(|line| matches!(line, ChatLine::User { text, .. } if text == "Earlier prompt")));
         assert!(handle.send("Continue").is_ok());
         for _ in 0..50 {
             if !matches!(handle.turn_status(), TurnStatus::Running) {
@@ -712,6 +740,7 @@ mod tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                     flowy_agent_core::Message {
                         id: "m2".into(),
@@ -726,6 +755,7 @@ mod tests {
                         display_text: None,
                         dispatch_receipt_id: None,
                         turn_id: None,
+                        submission: None,
                     },
                 ],
                 todos: Vec::new(),
@@ -745,9 +775,14 @@ mod tests {
             handle.lines(),
             vec![
                 ChatLine::User {
-                    text: "hello".into()
+                    text: "hello".into(),
+                    message_id: Some("m1".into()),
+                    submission: None,
                 },
-                ChatLine::Assistant { text: "hi".into() }
+                ChatLine::Assistant {
+                    text: "hi".into(),
+                    message_id: Some("m2".into()),
+                }
             ]
         );
     }
@@ -784,9 +819,12 @@ mod tests {
         let lines = vec![
             ChatLine::User {
                 text: "Earlier prompt".into(),
+                message_id: None,
+                submission: None,
             },
             ChatLine::Assistant {
                 text: "Earlier answer".into(),
+                message_id: None,
             },
         ];
         crate::index::SessionIndex {
@@ -856,7 +894,7 @@ mod tests {
         assert!(!handle.has_active_claim());
         assert_eq!(handle.pending_acceptances().len(), 0);
         assert!(handle.session_lines(&run.session_id).iter().any(|line| {
-            matches!(line, ChatLine::User { text } if text == "run the receipt")
+            matches!(line, ChatLine::User { text, .. } if text == "run the receipt")
         }));
         let _ = std::fs::remove_dir_all(&root);
     }

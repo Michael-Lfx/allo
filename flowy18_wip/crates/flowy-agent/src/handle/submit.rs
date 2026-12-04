@@ -369,8 +369,44 @@ impl Harness {
                 u128::from_le_bytes(bytes)
             };
             let sub_id = format!("submission-{sub_u128:032x}");
-            let followup_text =
-                followup_display_text(text, effective_submission.as_ref());
+            if core_session
+                .pending_router_followups
+                .iter()
+                .any(|item| item.submission_id == sub_id)
+            {
+                return Ok(id);
+            }
+            if core_session.pending_router_followups.len()
+                >= work_events::MAX_ROUTER_FOLLOWUPS
+            {
+                return Err("notice.router_queue_full");
+            }
+            let prepared_followup = effective_submission
+                .map(|sub| {
+                    crate::session_attachments::prepare_submission_attachments(
+                        &state.root,
+                        &id,
+                        sub,
+                    )
+                    .map_err(|error| {
+                        log_storage_io_error(
+                            "promote router followup attachments",
+                            &state.root.join(
+                                crate::session_attachments::SESSION_ATTACHMENTS_DIR,
+                            ),
+                            &error,
+                        );
+                        state.report_storage_error();
+                        "notice.session_storage_failed"
+                    })
+                })
+                .transpose()?;
+            let followup_text = followup_display_text(
+                text,
+                prepared_followup
+                    .as_ref()
+                    .map(crate::session_attachments::PreparedAttachmentPromotion::submission),
+            );
             let outcome = engine
                 .enqueue_router_followup(
                     &id,
@@ -380,7 +416,9 @@ impl Harness {
                         reply_to_object_id: reply_to_object_id
                             .map(str::to_owned),
                         created_at_ms: now_ms(),
-                        submission: effective_submission,
+                        submission: prepared_followup
+                            .as_ref()
+                            .map(|p| p.submission().clone()),
                     },
                     work_events::MAX_ROUTER_FOLLOWUPS,
                 )
@@ -402,6 +440,9 @@ impl Harness {
                     return Err("notice.router_queue_full");
                 }
                 EnqueueOutcome::Enqueued => {
+                    if let Some(promo) = prepared_followup {
+                        promo.commit();
+                    }
                     {
                         let mut live = lock(&state.live);
                         if let Some(session) = live.get_mut(&id) {
@@ -427,6 +468,31 @@ impl Harness {
         let skills = self.skill_catalog();
         let compiled_skill =
             prepare_skill_prompt(text, effective_submission.as_ref(), &skills)?;
+        let attachment_owner =
+            core_session.root_session_id.as_deref().unwrap_or(&id);
+        let prepared_attachments = effective_submission
+            .map(|sub| {
+                crate::session_attachments::prepare_submission_attachments(
+                    &state.root,
+                    attachment_owner,
+                    sub,
+                )
+                .map_err(|error| {
+                    log_storage_io_error(
+                        "promote submission attachments",
+                        &state.root.join(
+                            crate::session_attachments::SESSION_ATTACHMENTS_DIR,
+                        ),
+                        &error,
+                    );
+                    state.report_storage_error();
+                    "notice.session_storage_failed"
+                })
+            })
+            .transpose()?;
+        let effective_submission = prepared_attachments
+            .as_ref()
+            .map(|prepared| prepared.submission().clone());
         let mut prompt = compiled_skill.prompt;
         let active_skills = compiled_skill.active_skills;
         let inherited_skills = compiled_skill.inherited_skills;
@@ -436,10 +502,16 @@ impl Harness {
             .is_some();
         if !has_override_prompt && let Some(sub) = effective_submission.as_ref()
         {
-            append_submission_context_to_prompt(&mut prompt, &state.root, sub);
+            append_submission_context_to_prompt(
+                &mut prompt,
+                &state.root,
+                attachment_owner,
+                sub,
+            );
         }
         let authorized_attachments = AuthorizedReadAttachments::from_submission(
             &state.root,
+            attachment_owner,
             effective_submission.as_ref(),
         );
         let prompt_source = resumed
@@ -482,6 +554,7 @@ impl Harness {
                     dispatch_receipt_id: None,
                     attribution: None,
                     turn_id: None,
+                    submission: None,
                 },
             };
         } else {
@@ -527,6 +600,13 @@ impl Harness {
         prompt = prompt
             .with_attribution(turn_attribution.clone())
             .with_turn_id(&turn_id);
+        if !matches!(
+            prompt.source,
+            MessageSource::SystemEvent { .. } | MessageSource::CardResume
+        ) && let Some(sub) = effective_submission.as_ref()
+        {
+            prompt = prompt.with_submission(sub.clone());
+        }
         let is_background_announcement = is_router_announcement
             || matches!(prompt.source, MessageSource::SystemEvent { .. });
         let is_internal_event_turn = is_background_announcement
@@ -549,7 +629,7 @@ impl Harness {
                     .and_then(|session| {
                         session.projection.lines.iter().find_map(|line| {
                             match line {
-                        ChatLine::User { text }
+                        ChatLine::User { text, .. }
                             if !text.trim().is_empty()
                                 && !observer::is_internal_control_line_text(
                                     text,
@@ -712,6 +792,7 @@ impl Harness {
                             if let PendingCard::Disambiguation {
                                 card_id,
                                 dispatch_receipt_id,
+                                submission: card_submission,
                                 ..
                             } = &mut card
                             {
@@ -720,6 +801,8 @@ impl Harness {
                                 );
                                 dispatch_receipt_id
                                     .clone_from(&turn_dispatch_receipt_id);
+                                *card_submission =
+                                    effective_submission.clone().map(Box::new);
                             }
                             let card_origin = turn_attribution
                                 .origin_message_id
@@ -729,15 +812,19 @@ impl Harness {
                                         format!("submission-{submission:032x}")
                                     })
                                 });
-                            return self.park_disambiguation_locked(
+                            let parked = self.park_disambiguation_locked(
                                 &engine,
                                 &id,
                                 card,
-                                text,
+                                &user_display_text,
                                 skip_push_user_line,
                                 card_origin,
                                 pending_claim,
-                            );
+                            )?;
+                            if let Some(promo) = prepared_attachments {
+                                promo.commit();
+                            }
+                            return Ok(parked);
                         }
                         crate::verify::ResolveOutcome::Resolved {
                             contract,
@@ -1097,6 +1184,37 @@ impl Harness {
                     _ => "notice.agent_failed",
                 }
             })?;
+        if let Some(promo) = prepared_attachments {
+            promo.commit();
+        }
+        let user_message_id = if skip_push_user_line {
+            None
+        } else if let Some(sub_val) = submission {
+            Some(format!("submission-{sub_val:032x}"))
+        } else {
+            engine
+                .with_session(&id, |rec| {
+                    rec.messages
+                        .iter()
+                        .rev()
+                        .find(|msg| {
+                            msg.role == Role::User
+                                && matches!(msg.source, MessageSource::User)
+                                && !observer::is_internal_resume_message(msg)
+                        })
+                        .map(|msg| msg.id.clone())
+                })
+                .flatten()
+        };
+        let persisted_user_submission = if !skip_push_user_line
+            && !matches!(
+                prompt.source,
+                MessageSource::SystemEvent { .. } | MessageSource::CardResume
+            ) {
+            effective_submission.clone()
+        } else {
+            None
+        };
         if let Some(rev) = worker_fallback_revision
             && let Some(sub_val) = submission
         {
@@ -1144,7 +1262,11 @@ impl Harness {
                 awaiting_evidence: true,
             });
             if !skip_push_user_line {
-                session.projection.push_user(&user_display_text);
+                session.projection.push_user_with_submission(
+                    &user_display_text,
+                    user_message_id,
+                    persisted_user_submission,
+                );
             }
             let title = if skip_auto_title {
                 (None, None)
@@ -1739,13 +1861,18 @@ impl Harness {
     ) -> Result<String, &'static str> {
         let state = &self.state;
         let now = now_ms();
-        let dispatch_receipt_id = match &card {
+        let (dispatch_receipt_id, card_submission) = match &card {
             PendingCard::Disambiguation {
                 dispatch_receipt_id,
+                submission,
                 ..
-            } => dispatch_receipt_id.clone(),
-            PendingCard::ToolApproval { .. } => None,
+            } => (
+                dispatch_receipt_id.clone(),
+                submission.clone().map(|sub| *sub),
+            ),
+            PendingCard::ToolApproval { .. } => (None, None),
         };
+        let card_user_msg_id = origin_message_id.clone();
         engine
             .park_pending_card_with_origin(id, card, None, origin_message_id)
             .map_err(|error| {
@@ -1780,7 +1907,11 @@ impl Harness {
                 awaiting_evidence: true,
             });
             if !skip_push_user_line {
-                session.projection.push_user(text);
+                session.projection.push_user_with_submission(
+                    text,
+                    card_user_msg_id,
+                    card_submission,
+                );
             }
             session.projection.lines.push(ChatLine::Status {
                 text: TurnStatus::WaitingForUser.key().into(),

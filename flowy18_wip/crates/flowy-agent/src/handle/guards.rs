@@ -686,6 +686,7 @@ fn normalize_safe_file_key(path: &Path) -> String {
 impl AuthorizedReadAttachments {
     pub(super) fn from_submission(
         data_root: &Path,
+        owner_session_id: &str,
         submission: Option<&PromptSubmission>,
     ) -> Self {
         let Some(submission) = submission else {
@@ -693,6 +694,7 @@ impl AuthorizedReadAttachments {
         };
         Self::from_parts(
             data_root,
+            owner_session_id,
             &submission.attachments,
             &submission.references,
         )
@@ -700,27 +702,11 @@ impl AuthorizedReadAttachments {
 
     fn from_parts(
         data_root: &Path,
+        owner_session_id: &str,
         attachments: &[AttachmentReference],
         references: &[ContextReference],
     ) -> Self {
         let mut canonical_keys = HashSet::new();
-        let needs_staged_root = attachments.iter().any(|item| item.staged)
-            || references.iter().any(|reference| {
-                matches!(
-                    reference,
-                    ContextReference::PastedSnippet {
-                        staged_path: Some(_),
-                        ..
-                    }
-                )
-            });
-        let staged_root = needs_staged_root
-            .then(|| {
-                crate::local_path::resolve_safe_local_dir(
-                    &data_root.join("composer_staged"),
-                )
-            })
-            .flatten();
         let mut admit = |path: &Path, require_staged: bool| {
             let Some(raw) = path.to_str() else {
                 return;
@@ -735,14 +721,30 @@ impl AuthorizedReadAttachments {
                 );
                 return;
             };
-            if require_staged
-                && !staged_root.as_ref().is_some_and(|root| within(root, &safe))
-            {
+            if require_staged {
+                if !crate::session_attachments::is_authorized_managed_attachment(
+                    data_root,
+                    owner_session_id,
+                    &safe,
+                ) {
+                    tracing::warn!(
+                        target: "flowy.sandbox",
+                        path = %path.display(),
+                        resolved = %safe.display(),
+                        owner = %owner_session_id,
+                        "rejected staged attachment escaping composer_staged or owner session_attachments"
+                    );
+                    return;
+                }
+            } else if crate::session_attachments::is_under_managed_attachment_dir(
+                data_root, &safe,
+            ) {
                 tracing::warn!(
                     target: "flowy.sandbox",
                     path = %path.display(),
                     resolved = %safe.display(),
-                    "rejected staged attachment escaping composer_staged directory"
+                    owner = %owner_session_id,
+                    "rejected non-staged attachment targeting managed attachment storage"
                 );
                 return;
             }
@@ -977,24 +979,24 @@ pub(super) fn path_guard(
     None
 }
 
-/// An absolute local regular file outside any private `composer_staged`
-/// directory, after UNC, device, and symlink checks.
+/// An absolute local regular file outside any private `composer_staged` or
+/// `session_attachments` directory, after UNC, device, and symlink checks.
 fn host_file_read_allowed(raw: &str) -> bool {
-    if is_under_composer_staged(Path::new(raw)) {
+    if is_under_managed_attachment_dir(Path::new(raw)) {
         return false;
     }
     let Some(safe) = crate::local_path::resolve_safe_local_file(raw) else {
         return false;
     };
-    !is_under_composer_staged(&safe)
+    !is_under_managed_attachment_dir(&safe)
 }
 
-fn is_under_composer_staged(path: &Path) -> bool {
+fn is_under_managed_attachment_dir(path: &Path) -> bool {
     path.components().any(|component| {
         matches!(
             component,
             std::path::Component::Normal(name)
-                if name.eq_ignore_ascii_case("composer_staged")
+                if crate::session_attachments::is_managed_attachment_dir_component(name)
         )
     })
 }
@@ -1181,19 +1183,7 @@ pub(super) fn resolve_deepest_ancestor(path: &Path) -> PathBuf {
 }
 
 pub(super) fn within(root: &Path, candidate: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let root = root.to_string_lossy().replace('/', "\\").to_lowercase();
-        let candidate = candidate
-            .to_string_lossy()
-            .replace('/', "\\")
-            .to_lowercase();
-        candidate == root || candidate.starts_with(&format!("{root}\\"))
-    }
-    #[cfg(not(windows))]
-    {
-        candidate.starts_with(root)
-    }
+    crate::local_path::is_within_local_dir(root, candidate)
 }
 
 pub(super) fn tool_target(args: &serde_json::Value) -> String {

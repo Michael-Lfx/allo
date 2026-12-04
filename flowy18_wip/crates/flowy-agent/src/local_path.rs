@@ -400,6 +400,26 @@ pub fn resolve_safe_parent_dir(file_path: &str) -> Option<PathBuf> {
     resolve_safe_local_dir(parent)
 }
 
+pub fn is_lexical_unsafe_path(path: &Path) -> bool {
+    is_unsafe_local_path(path)
+}
+
+pub fn is_within_local_dir(root: &Path, candidate: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let root = root.to_string_lossy().replace('/', "\\").to_lowercase();
+        let candidate = candidate
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_lowercase();
+        candidate == root || candidate.starts_with(&format!("{root}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(root)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
