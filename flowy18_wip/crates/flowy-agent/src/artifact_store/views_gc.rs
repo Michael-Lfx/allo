@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use flowy_agent_core::DeliveryCommit;
 
-use super::io_helpers::{
+use super::storage_io::{
     atomic_write, can_open_with_default_app, invalid, is_windows_reparse_point,
     now_ms, random_id, read_limited_json, read_manifest, reject_link,
     remove_file_if_exists, sha256_hex, snapshot_file, validate_identifier,

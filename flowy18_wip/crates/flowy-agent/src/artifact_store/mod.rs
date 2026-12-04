@@ -31,12 +31,12 @@ pub(in crate::artifact_store) const VIEW_COPY_RETENTION_MS: u64 =
 pub(in crate::artifact_store) const MAX_RETAINED_VIEW_COPIES: usize = 5;
 
 mod deletion_plan;
-mod io_helpers;
+mod storage_io;
 mod views_gc;
 
 pub use deletion_plan::SessionDeletionState;
-pub use io_helpers::can_open_with_default_app;
-use io_helpers::{
+pub use storage_io::can_open_with_default_app;
+use storage_io::{
     atomic_write, copy_and_hash, hex, invalid, is_windows_reparse_point,
     media_type, now_ms, origin_may_own_artifacts, random_id, read_limited_json,
     read_manifest, reject_link, safe_display_name, sha256_hex, snapshot_file,

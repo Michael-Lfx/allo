@@ -1,4 +1,4 @@
-//! Stateless file I/O, hashing, atomic persistence, and path/name validation helpers.
+//! Stateless file I/O, hashing, atomic persistence, and path/name validation.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};

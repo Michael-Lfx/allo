@@ -1,9 +1,9 @@
 //! Search providers behind the unified `web_search` tool.
 
-mod common;
 pub mod exa;
 pub mod host;
 pub mod parallel;
+mod remote_adapter;
 pub mod router;
 #[cfg(test)]
 mod testing;

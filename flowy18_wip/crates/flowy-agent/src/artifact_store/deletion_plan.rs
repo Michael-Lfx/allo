@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::io_helpers::{
+use super::storage_io::{
     invalid, now_ms, read_limited_json, read_manifest, reject_link,
     remove_file_if_exists, validate_identifier,
 };

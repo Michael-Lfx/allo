@@ -1,4 +1,4 @@
-//! Small pieces shared by the remote search adapters.
+//! Readiness TTL cache and reply classification shared by remote search adapters.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};

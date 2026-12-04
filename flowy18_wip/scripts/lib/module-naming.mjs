@@ -23,20 +23,12 @@ const BANNED_EXACT_SEGMENTS = new Set([
 
 const BANNED_SUFFIX_RE = /(?:_(?:util|utils|helper|helpers|misc|common|extra)|(?:^|_)part_?\d+)$/;
 
-// Shrink-only allowlist of legacy generic module files predating this contract.
-// Never add new entries; remove each entry when the file is renamed or split.
-const legacyGenericModuleNames = new Set([
-  "flowy-agent/src/artifact_store/io_helpers.rs",
-  "flowy-agent/src/web_tools/search/common.rs",
-]);
-
 /**
  * Inspect a crate-relative Rust production source path (e.g. `flowy-ui/src/components/misc.rs`)
  * for forbidden generic catch-all module or directory names.
  */
 export function inspectModuleNaming(relPath) {
   const normalized = relPath.replaceAll("\\", "/");
-  if (legacyGenericModuleNames.has(normalized)) return [];
   const srcMarker = "/src/";
   const srcIndex = normalized.indexOf(srcMarker);
   if (srcIndex < 0) return [];
@@ -69,8 +61,8 @@ export function inspectModuleNaming(relPath) {
 export function selfTestModuleNaming(check) {
   for (const validPath of [
     "flowy-ui/src/components/form_controls.rs",
-    "flowy-agent/src/artifact_store/io_helpers.rs",
-    "flowy-agent/src/web_tools/search/common.rs",
+    "flowy-agent/src/artifact_store/storage_io.rs",
+    "flowy-agent/src/web_tools/search/remote_adapter.rs",
     "flowy-agent-core/src/types.rs",
     "flowy-studio/src/metadata.rs",
     "flowy-studio/src/format_data.rs",
@@ -78,7 +70,7 @@ export function selfTestModuleNaming(check) {
     "flowy-studio/src/extra_args.rs",
     "flowy-studio/src/multipart.rs",
   ]) {
-    check(() => assert.deepEqual(inspectModuleNaming(validPath), [], `valid or allowlisted path passes: ${validPath}`));
+    check(() => assert.deepEqual(inspectModuleNaming(validPath), [], `valid path passes: ${validPath}`));
   }
 
   check(() => assert.match(
@@ -136,9 +128,14 @@ export function selfTestModuleNaming(check) {
     1,
     "repeated banned directory segments deduplicate identical messages",
   ));
-  check(() => assert.equal(
-    inspectModuleNaming("flowy-app/src/artifact_store/io_helpers.rs").length,
-    1,
-    "legacy allowlist is scoped to exact crate path",
+  check(() => assert.match(
+    inspectModuleNaming("flowy-agent/src/artifact_store/io_helpers.rs")[0] ?? "",
+    /forbidden generic module file name 'io_helpers\.rs'/,
+    "retired artifact_store/io_helpers.rs is now rejected",
+  ));
+  check(() => assert.match(
+    inspectModuleNaming("flowy-agent/src/web_tools/search/common.rs")[0] ?? "",
+    /forbidden generic module file name 'common\.rs'/,
+    "retired web_tools/search/common.rs is now rejected",
   ));
 }
