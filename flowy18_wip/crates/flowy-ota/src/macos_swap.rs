@@ -57,14 +57,6 @@ pub fn replace_app(
     Ok(app_bundle)
 }
 
-pub fn relaunch_and_exit(app_bundle: &Path) -> Result<(), UpdateError> {
-    Command::new("open")
-        .arg(app_bundle)
-        .spawn()
-        .map_err(|error| UpdateError::Install(error.to_string()))?;
-    std::process::exit(0);
-}
-
 fn find_single_app(root: &Path) -> Result<PathBuf, UpdateError> {
     let mut found = Vec::new();
     let entries = fs::read_dir(root)

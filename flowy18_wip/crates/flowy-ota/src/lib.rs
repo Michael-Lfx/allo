@@ -20,6 +20,8 @@ mod manifest;
 mod mirrors;
 mod package;
 mod rollout;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix_relaunch;
 mod updater;
 mod verify;
 #[cfg(target_os = "windows")]
@@ -31,4 +33,6 @@ pub use cache::{
 };
 pub use channel::ChannelConfig;
 pub use error::UpdateError;
-pub use updater::{AvailableUpdate, DownloadProgress, ReadyPackage, Updater};
+pub use updater::{
+    AvailableUpdate, DownloadProgress, PreparedInstall, ReadyPackage, Updater,
+};

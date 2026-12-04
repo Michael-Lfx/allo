@@ -49,6 +49,23 @@ impl ReadyPackage {
     pub fn retained_len(&self) -> u64 {
         fs::metadata(&self.path).map_or(0, |meta| meta.len())
     }
+
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn for_host_test(version: impl Into<String>, path: PathBuf) -> Self {
+        let kind = if cfg!(target_os = "windows") {
+            PackageKind::WindowsSetup
+        } else if cfg!(target_os = "macos") {
+            PackageKind::MacAppArchive
+        } else {
+            PackageKind::LinuxAppImage
+        };
+        Self {
+            version: version.into(),
+            path,
+            kind,
+        }
+    }
 }
 
 pub struct Updater {
@@ -65,6 +82,71 @@ impl std::fmt::Debug for Updater {
             .field("current_version", &self.config.current_version)
             .field("data_dir", &self.data_dir)
             .finish_non_exhaustive()
+    }
+}
+
+/// Verified update ready for detached post-exit handoff from the main thread.
+///
+/// Stage 1 ([`Updater::prepare_install`]) performs disk preparation and
+/// validation on a background thread without terminating the process. Stage 2
+/// ([`PreparedInstall::spawn_after_exit`]) spawns a detached PID-waiting helper
+/// right before the UI main thread calls `cx.quit()`, guaranteeing graceful
+/// shutdown (`on_app_quit`, tray removal, automation/agent flush, and
+/// `instance.lock` release) completes before the new version or installer runs.
+#[derive(Debug, Clone)]
+pub struct PreparedInstall {
+    #[cfg(target_os = "macos")]
+    app_bundle: PathBuf,
+    #[cfg(target_os = "linux")]
+    target: PathBuf,
+    #[cfg(target_os = "windows")]
+    installer: PathBuf,
+    #[cfg(target_os = "windows")]
+    kind: crate::windows_install::WindowsInstallerKind,
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    )))]
+    _unsupported: (),
+}
+
+impl PreparedInstall {
+    /// Spawn a detached platform waiter that blocks until `parent_pid` exits
+    /// and then launches the replaced bundle/AppImage or silent Windows
+    /// installer. Never terminates the current process.
+    pub fn spawn_after_exit(&self, parent_pid: u32) -> Result<(), UpdateError> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::unix_relaunch::spawn_macos_relaunch_after_exit(
+                &self.app_bundle,
+                parent_pid,
+            )
+        }
+        #[cfg(target_os = "linux")]
+        {
+            crate::unix_relaunch::spawn_linux_relaunch_after_exit(
+                &self.target,
+                parent_pid,
+            )
+        }
+        #[cfg(target_os = "windows")]
+        {
+            crate::windows_install::spawn_windows_installer_after_exit(
+                &self.installer,
+                self.kind,
+                parent_pid,
+            )
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )))]
+        {
+            let _ = parent_pid;
+            Err(UpdateError::PlatformUnsupported)
+        }
     }
 }
 
@@ -147,9 +229,39 @@ impl Updater {
         })
     }
 
-    pub fn install(&self, package: &ReadyPackage) -> Result<(), UpdateError> {
-        if !package.path.is_file() {
-            return Err(UpdateError::NotReady);
+    /// Stage 1 of update installation: validate the package and perform any
+    /// on-disk bundle/AppImage swap on a worker thread without exiting the
+    /// process. Call [`PreparedInstall::spawn_after_exit`] and then request
+    /// graceful main-thread quit (`cx.quit()`).
+    pub fn prepare_install(
+        &self,
+        package: &ReadyPackage,
+    ) -> Result<PreparedInstall, UpdateError> {
+        let metadata = match fs::symlink_metadata(&package.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(UpdateError::NotReady);
+            }
+            Err(error) => return Err(UpdateError::Install(error.to_string())),
+        };
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file()
+        {
+            return Err(UpdateError::Install(
+                "update package must be a regular file".into(),
+            ));
+        }
+        if let Some(parent) = package.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let parent_meta = fs::symlink_metadata(parent)
+                .map_err(|error| UpdateError::Install(error.to_string()))?;
+            if parent_meta.file_type().is_symlink()
+                || !parent_meta.file_type().is_dir()
+            {
+                return Err(UpdateError::Install(
+                    "update package directory must not be a symlink".into(),
+                ));
+            }
         }
         if !package.kind.matches_host() {
             return Err(UpdateError::PlatformUnsupported);
@@ -159,11 +271,11 @@ impl Updater {
                 #[cfg(target_os = "macos")]
                 {
                     let context = install_gate::install_context();
-                    let app = crate::macos_swap::replace_app(
+                    let app_bundle = crate::macos_swap::replace_app(
                         &package.path,
                         &context,
                     )?;
-                    crate::macos_swap::relaunch_and_exit(&app)
+                    Ok(PreparedInstall { app_bundle })
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -173,10 +285,12 @@ impl Updater {
             PackageKind::WindowsSetup | PackageKind::WindowsMsi => {
                 #[cfg(target_os = "windows")]
                 {
-                    crate::windows_install::install_and_exit(
-                        &package.path,
-                        package.kind,
-                    )
+                    let (installer, kind) =
+                        crate::windows_install::prepare_windows_install(
+                            &package.path,
+                            package.kind,
+                        )?;
+                    Ok(PreparedInstall { installer, kind })
                 }
                 #[cfg(not(target_os = "windows"))]
                 {
@@ -186,9 +300,9 @@ impl Updater {
             PackageKind::LinuxAppImage => {
                 #[cfg(target_os = "linux")]
                 {
-                    crate::linux_install::install_appimage_and_exit(
-                        &package.path,
-                    )
+                    let target =
+                        crate::linux_install::replace_appimage(&package.path)?;
+                    Ok(PreparedInstall { target })
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -414,5 +528,79 @@ mod tests {
                 .package_path("1.9.0", PackageKind::WindowsSetup)
                 .ends_with("updates/package-1.9.0.exe")
         );
+    }
+
+    #[test]
+    fn no_production_process_exit_in_flowy_ota() {
+        fn visit(dir: &Path) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path);
+                    continue;
+                }
+                if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                    continue;
+                }
+                let content = fs::read_to_string(&path).unwrap();
+                let mut in_test_mod = false;
+                for (line_no, raw_line) in content.lines().enumerate() {
+                    let trimmed = raw_line.trim();
+                    if trimmed == "#[cfg(test)]" {
+                        in_test_mod = true;
+                    }
+                    if in_test_mod {
+                        continue;
+                    }
+                    let code = trimmed.split("//").next().unwrap_or("").trim();
+                    assert!(
+                        !code.contains("process::exit(")
+                            && !code.contains("::exit("),
+                        "production source {}:{} must not call process::exit directly",
+                        path.display(),
+                        line_no + 1
+                    );
+                }
+            }
+        }
+        visit(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    }
+
+    #[test]
+    fn prepare_install_rejects_missing_and_directory_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let updater = Updater {
+            config: ChannelConfig::allo("1.8.0"),
+            data_dir: dir.path().to_path_buf(),
+            http: Client::new(),
+            locale: None,
+        };
+        let host_kind = if cfg!(target_os = "windows") {
+            PackageKind::WindowsSetup
+        } else if cfg!(target_os = "macos") {
+            PackageKind::MacAppArchive
+        } else {
+            PackageKind::LinuxAppImage
+        };
+
+        let missing = ReadyPackage {
+            version: "1.9.0".into(),
+            path: dir.path().join("missing.pkg"),
+            kind: host_kind,
+        };
+        assert!(matches!(
+            updater.prepare_install(&missing),
+            Err(UpdateError::NotReady)
+        ));
+
+        let directory = ReadyPackage {
+            version: "1.9.0".into(),
+            path: dir.path().to_path_buf(),
+            kind: host_kind,
+        };
+        assert!(matches!(
+            updater.prepare_install(&directory),
+            Err(UpdateError::Install(_))
+        ));
     }
 }
