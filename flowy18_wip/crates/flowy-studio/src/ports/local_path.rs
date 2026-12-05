@@ -203,14 +203,7 @@ mod tests {
     #[test]
     fn windows_top_down_junction_allows_direct_parent_and_chained_local_and_blocks_leaf()
      {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let unique = format!(
-            "flowy-reparse-test-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let base = std::env::temp_dir().join(unique);
+        let base = crate::test_support::temp_test_path("reparse-test");
         let real_root = base.join("real_root");
         let nested = real_root.join("nested");
         let direct_file = real_root.join("direct.txt");
@@ -341,15 +334,8 @@ mod tests {
     #[test]
     fn open_safe_local_regular_file_validates_reparse_and_non_files() {
         use std::io::Read;
-        use std::sync::atomic::{AtomicU64, Ordering};
 
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let unique = format!(
-            "flowy-safe-open-test-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let base = std::env::temp_dir().join(unique);
+        let base = crate::test_support::temp_test_path("safe-open-test");
         let real_dir = base.join("real");
         let file_path = real_dir.join("note.md");
         std::fs::create_dir_all(&real_dir).expect("create test dir");

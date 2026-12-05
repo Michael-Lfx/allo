@@ -355,19 +355,13 @@ mod tests {
     };
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(tag: &str) -> Self {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
-                "flowy-recent-ws-{tag}-{}-{stamp}",
-                std::process::id()
+            let dir = crate::test_support::temp_test_path(&format!(
+                "recent-ws-{tag}"
             ));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)

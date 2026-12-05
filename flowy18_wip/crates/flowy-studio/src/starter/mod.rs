@@ -206,14 +206,8 @@ mod tests {
         cx: &mut TestAppContext,
         name: &str,
     ) -> (Entity<StudioPanel>, PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "flowy-studio-starter-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        let root =
+            crate::test_support::temp_test_path(&format!("starter-{name}"));
         std::fs::create_dir_all(&root).expect("temp dir");
         let (panel, _) = cx.add_window_view(|window, cx| {
             let ui =

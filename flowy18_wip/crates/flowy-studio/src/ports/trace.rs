@@ -627,14 +627,7 @@ mod tests {
 
     #[test]
     fn collect_session_traces_surfaces_unassigned_queue_receipts() {
-        let root = std::env::temp_dir().join(format!(
-            "flowy-studio-trace-unassigned-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::test_support::temp_test_path("trace-unassigned");
         std::fs::create_dir_all(&root).unwrap();
         let queue = flowy_agent::AcceptanceQueue::new(root.clone());
         let unowned = queue

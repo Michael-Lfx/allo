@@ -1243,8 +1243,7 @@ impl Render for BoardModalHost {
 }
 
 fn create_board_modal_root(tag: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-studio-board-{tag}-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path(&format!("board-{tag}"));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
     root

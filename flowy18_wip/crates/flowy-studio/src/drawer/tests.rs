@@ -63,14 +63,8 @@ fn build_harness<'a>(
     PathBuf,
     &'a mut gpui::VisualTestContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-deliverables-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos(),
-    ));
+    let root =
+        crate::test_support::temp_test_path(&format!("deliverables-{tag}"));
     let store_root = root.clone();
     let (harness, cx) = cx.add_window_view(move |window, cx| {
         let ui = flowy_ui::UiContext::new(

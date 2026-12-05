@@ -60,7 +60,7 @@ export function inspectModuleNaming(relPath) {
 /** Unit fixtures executed by `check-ui-contracts.mjs --self-test`. */
 export function selfTestModuleNaming(check) {
   for (const validPath of [
-    "flowy-ui/src/components/form_controls.rs",
+    "flowy-ui/src/components/form_controls/text_fields.rs",
     "flowy-agent/src/artifact_store/storage_io.rs",
     "flowy-agent/src/web_tools/search/remote_adapter.rs",
     "flowy-agent-core/src/types.rs",

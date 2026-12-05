@@ -141,14 +141,7 @@ fn work_contract_progress_projects_partial_missing_and_dead_receipts_as_blockers
 }
 
 fn temp_board_root(tag: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-studio-board-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path(&format!("board-{tag}"));
     std::fs::create_dir_all(&root).unwrap();
     root
 }
