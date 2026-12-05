@@ -26,7 +26,10 @@ use crate::multimodal::{
 };
 use crate::session::PendingCard;
 use crate::tools::ActivatedToolSet;
-use crate::types::{CancelToken, ContentBlock, Message, MessageSource, Role};
+use crate::types::{
+    AutomationRunOutcome, CancelToken, ContentBlock, Message, MessageSource,
+    Role,
+};
 
 /// Hard ceiling on assistant/tool-loop turns inside a single submission so a
 /// stuck model cannot spin indefinitely.
@@ -45,6 +48,12 @@ const TOOL_TURN_FINAL_TEXT: &str = "Final turn: read, search, and other discover
 /// Maximum Unicode scalar chars retained per tool result before host context
 /// compaction trims the tail.
 const MAX_TOOL_RESULT_CHARS: usize = 32_000;
+
+/// Keep only the newest scheduled automation results at full text in outbound
+/// LLM history; older ones are compacted to a 1-line header + short summary so
+/// long-running conversations stay bounded without mutating `history.json`.
+const MAX_FULL_AUTOMATION_RESULTS_IN_CONTEXT: usize = 3;
+const COMPACT_AUTOMATION_SUMMARY_CHARS: usize = 240;
 
 /// Conservative fallback character budget when the provider catalog does not
 /// declare `context_window`.
@@ -305,6 +314,74 @@ fn image_refs(blocks: &[ContentBlock]) -> Vec<&ContentBlock> {
         .collect()
 }
 
+fn is_automation_result_message(message: &Message) -> bool {
+    match &message.source {
+        MessageSource::AutomationResult(_) => true,
+        MessageSource::SystemEvent { event_kind } => {
+            event_kind == "automation_result"
+        }
+        _ => false,
+    }
+}
+
+fn compact_automation_result_text(message: &Message) -> String {
+    const PREFIX: &str = "[Scheduled automation result]\n";
+    let raw = message.text();
+    let rest = raw.strip_prefix(PREFIX).unwrap_or(&raw);
+    let (header, body) = if let MessageSource::AutomationResult(meta) =
+        &message.source
+    {
+        let outcome = match meta.outcome {
+            AutomationRunOutcome::Succeeded => "succeeded",
+            AutomationRunOutcome::Failed => "failed",
+            AutomationRunOutcome::Interrupted => "interrupted",
+        };
+        let duration = meta
+            .duration_secs
+            .map_or_else(String::new, |secs| format!(", {secs}s"));
+        let title = meta.title.trim();
+        let header = if title.is_empty() {
+            format!(
+                "[Scheduled automation result (summary)] ({outcome}{duration})"
+            )
+        } else {
+            format!(
+                "[Scheduled automation result (summary)] {title} ({outcome}{duration})"
+            )
+        };
+        let body = rest
+            .split_once("\n\n")
+            .map_or(rest, |(_, body)| body)
+            .trim();
+        (header, body)
+    } else {
+        let (raw_header, body) = if let Some((h, b)) = rest.split_once("\n\n") {
+            (h.lines().next().unwrap_or("").trim(), b.trim())
+        } else if let Some((h, b)) = rest.split_once('\n') {
+            (h.trim(), b.trim())
+        } else {
+            ("", rest.trim())
+        };
+        let header = if raw_header.is_empty() {
+            "[Scheduled automation result (summary)]".to_owned()
+        } else {
+            format!(
+                "[Scheduled automation result (summary)] {}",
+                log_preview(raw_header, 120)
+            )
+        };
+        (header, body)
+    };
+    let collapsed: String =
+        body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        header
+    } else {
+        let summary = log_preview(&collapsed, COMPACT_AUTOMATION_SUMMARY_CHARS);
+        format!("{header}\n{summary}")
+    }
+}
+
 fn prepare_outbound_inputs(
     history_messages: &[Message],
     prompt: &str,
@@ -333,10 +410,22 @@ fn prepare_outbound_inputs(
     rem_total = rem_total.saturating_sub(p_live);
     live_total = live_total.saturating_add(p_live);
 
+    let mut remaining_full_auto = MAX_FULL_AUTOMATION_RESULTS_IN_CONTEXT;
+    let mut compact_auto = vec![false; history_messages.len()];
+    for (idx, msg) in history_messages.iter().enumerate().rev() {
+        if is_automation_result_message(msg) {
+            if remaining_full_auto > 0 {
+                remaining_full_auto -= 1;
+            } else {
+                compact_auto[idx] = true;
+            }
+        }
+    }
+
     let mut hist_user = vec![None; history_messages.len()];
     if supports_vision {
         for (idx, msg) in history_messages.iter().enumerate().rev() {
-            if msg.role != Role::User {
+            if msg.role != Role::User || compact_auto[idx] {
                 continue;
             }
             let refs = image_refs(&msg.content);
@@ -354,7 +443,12 @@ fn prepare_outbound_inputs(
 
     let mut history = Vec::with_capacity(history_messages.len());
     for (idx, msg) in history_messages.iter().enumerate() {
-        if let Some(uc) = hist_user[idx].take() {
+        if compact_auto[idx] {
+            history.push(AgentMessage::User(UserMessage::new(
+                UserContent::Text(compact_automation_result_text(msg)),
+                now_ms(),
+            )));
+        } else if let Some(uc) = hist_user[idx].take() {
             history.push(AgentMessage::User(UserMessage::new(uc, now_ms())));
         } else if let Some(conv) = to_agent_message(msg)? {
             history.push(conv);

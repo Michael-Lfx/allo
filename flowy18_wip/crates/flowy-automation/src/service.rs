@@ -326,8 +326,29 @@ impl AutomationService {
 
     /// Runs the automation once now, e.g. to test it right after creating
     /// it. Paused automations can be run too; the schedule is unchanged.
+    /// Archived automations are refused.
     pub fn run_now(&self, id: AutomationId) -> Result<Run, ServiceError> {
         let automation = self.get(id)?;
+        if automation.paused_reason == Some(PausedReason::Archived) {
+            return Err(ServiceError::Invalid("archived"));
+        }
+        Ok(self.worker.run_now(&automation)?)
+    }
+
+    /// Retries an already-confirmed automation once now without touching its
+    /// schedule or pause reason. Unconfirmed definitions are rejected so an
+    /// old failed result card cannot execute or auto-confirm an edited prompt.
+    pub fn retry_run(&self, id: AutomationId) -> Result<Run, ServiceError> {
+        let automation = self.get(id)?;
+        match automation.paused_reason {
+            Some(PausedReason::Unconfirmed) => {
+                return Err(ServiceError::NotVerified);
+            }
+            Some(PausedReason::Archived) => {
+                return Err(ServiceError::Invalid("archived"));
+            }
+            None | Some(PausedReason::User) => {}
+        }
         Ok(self.worker.run_now(&automation)?)
     }
 

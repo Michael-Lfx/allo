@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "แชต",
   "composer.mention_tab_knowledge": "คลังความรู้",
   "composer.mention_group_knowledge": "ความรู้ส่วนตัว",
-  "composer.mention_dir_drill_hint": "Tab เพื่อเปิด"
+  "composer.mention_dir_drill_hint": "Tab เพื่อเปิด",
+  "auto.result_prompt_label": "คำสั่งงาน",
+  "auto.result_retry": "ลองใหม่",
+  "auto.result_expand": "ขยายผลลัพธ์",
+  "auto.result_collapse": "ย่อผลลัพธ์",
+  "auto.result_unchanged": "เสร็จสมบูรณ์โดยไม่มีการเปลี่ยนแปลงใหม่",
+  "auto.duration_secs": "{secs} วินาที",
+  "auto.retry_started": "เริ่มลองใหม่แล้ว",
+  "auto.already_running": "งานตามกำหนดการนี้กำลังทำงานอยู่แล้ว",
+  "auto.not_found": "งานตามกำหนดการนี้ไม่มีอยู่แล้ว",
+  "auto.archived_cannot_run": "การสนทนาที่เก็บถาวรไม่สามารถรันงานตามกำหนดการได้ กรุณายกเลิกการเก็บถาวรก่อน",
+  "chat.archive_undo_with_automations": "เก็บถาวรแล้ว และหยุดชั่วคราวงานตามกำหนดการ {count} รายการ",
+  "notifications.automation_interrupted": "การทำงานถูกขัดจังหวะก่อนเสร็จสิ้น"
 }

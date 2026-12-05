@@ -15,6 +15,7 @@ use gpui::{
 use crate::history::Projection;
 use crate::library::LibraryItem;
 
+mod automation_card;
 mod bubbles;
 mod cards;
 mod indicator;
@@ -163,6 +164,12 @@ pub struct FeedNotice(pub &'static str);
 
 impl gpui::EventEmitter<FeedNotice> for ChatFeed {}
 
+/// Ask the panel to retry a failed or interrupted scheduled automation run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetryAutomation(pub String);
+
+impl gpui::EventEmitter<RetryAutomation> for ChatFeed {}
+
 struct StoredFeed {
     lines: Vec<ChatLine>,
     row_ids: Vec<u64>,
@@ -193,6 +200,14 @@ fn same_row_kind(old: &ChatLine, new: &ChatLine) -> bool {
                 ..
             },
         ) => old_id == new_id && old_path == new_path,
+        (
+            ChatLine::AutomationResult {
+                meta: Some(old), ..
+            },
+            ChatLine::AutomationResult {
+                meta: Some(new), ..
+            },
+        ) => old.run_id == new.run_id,
         _ => std::mem::discriminant(old) == std::mem::discriminant(new),
     }
 }

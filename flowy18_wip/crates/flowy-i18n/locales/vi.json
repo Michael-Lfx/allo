@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Trò chuyện",
   "composer.mention_tab_knowledge": "Kiến thức",
   "composer.mention_group_knowledge": "Kiến thức cá nhân",
-  "composer.mention_dir_drill_hint": "Tab để mở"
+  "composer.mention_dir_drill_hint": "Tab để mở",
+  "auto.result_prompt_label": "Lệnh tác vụ",
+  "auto.result_retry": "Thử lại",
+  "auto.result_expand": "Mở rộng kết quả",
+  "auto.result_collapse": "Thu gọn kết quả",
+  "auto.result_unchanged": "Đã hoàn tất, không có thay đổi mới.",
+  "auto.duration_secs": "{secs} giây",
+  "auto.retry_started": "Đã bắt đầu chạy lại.",
+  "auto.already_running": "Tác vụ định kỳ này đang chạy.",
+  "auto.not_found": "Tác vụ định kỳ này không còn tồn tại.",
+  "auto.archived_cannot_run": "Cuộc trò chuyện đã lưu trữ không thể chạy tác vụ định kỳ. Hãy hủy lưu trữ trước.",
+  "chat.archive_undo_with_automations": "Đã lưu trữ; tạm dừng {count} tác vụ định kỳ",
+  "notifications.automation_interrupted": "Lần chạy bị gián đoạn trước khi hoàn tất"
 }

@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Chats",
   "composer.mention_tab_knowledge": "Wissen",
   "composer.mention_group_knowledge": "Wissen",
-  "composer.mention_dir_drill_hint": "Tab zum Öffnen"
+  "composer.mention_dir_drill_hint": "Tab zum Öffnen",
+  "auto.result_prompt_label": "Aufgaben-Prompt",
+  "auto.result_retry": "Erneut versuchen",
+  "auto.result_expand": "Ergebnis ausklappen",
+  "auto.result_collapse": "Ergebnis einklappen",
+  "auto.result_unchanged": "Abgeschlossen ohne neue Änderungen.",
+  "auto.duration_secs": "{secs} Sek.",
+  "auto.retry_started": "Wiederholung gestartet.",
+  "auto.already_running": "Diese geplante Aufgabe wird bereits ausgeführt.",
+  "auto.not_found": "Diese geplante Aufgabe existiert nicht mehr.",
+  "auto.archived_cannot_run": "Archivierte Unterhaltungen können keine geplanten Aufgaben ausführen. Bitte zuerst aus dem Archiv holen.",
+  "chat.archive_undo_with_automations": "Archiviert; {count} geplante Aufgabe(n) pausiert",
+  "notifications.automation_interrupted": "Ausführung vor Abschluss unterbrochen"
 }

@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Chat",
   "composer.mention_tab_knowledge": "Conoscenza",
   "composer.mention_group_knowledge": "Conoscenza",
-  "composer.mention_dir_drill_hint": "Tab per aprire"
+  "composer.mention_dir_drill_hint": "Tab per aprire",
+  "auto.result_prompt_label": "Prompt attività",
+  "auto.result_retry": "Riprova",
+  "auto.result_expand": "Espandi risultato",
+  "auto.result_collapse": "Comprimi risultato",
+  "auto.result_unchanged": "Completata senza nuove modifiche.",
+  "auto.duration_secs": "{secs} s",
+  "auto.retry_started": "Nuovo tentativo avviato.",
+  "auto.already_running": "Questa attività pianificata è già in esecuzione.",
+  "auto.not_found": "Questa attività pianificata non esiste più.",
+  "auto.archived_cannot_run": "Le conversazioni archiviate non possono eseguire attività pianificate. Ripristinala prima dall'archivio.",
+  "chat.archive_undo_with_automations": "Archiviata; {count} attività pianificate in pausa",
+  "notifications.automation_interrupted": "Esecuzione interrotta prima del completamento"
 }

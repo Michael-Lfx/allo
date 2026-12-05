@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Conversas",
   "composer.mention_tab_knowledge": "Conhecimento",
   "composer.mention_group_knowledge": "Conhecimento",
-  "composer.mention_dir_drill_hint": "Tab para abrir"
+  "composer.mention_dir_drill_hint": "Tab para abrir",
+  "auto.result_prompt_label": "Prompt da tarefa",
+  "auto.result_retry": "Tentar novamente",
+  "auto.result_expand": "Expandir resultado",
+  "auto.result_collapse": "Recolher resultado",
+  "auto.result_unchanged": "Concluída sem novas alterações.",
+  "auto.duration_secs": "{secs} s",
+  "auto.retry_started": "Nova tentativa iniciada.",
+  "auto.already_running": "Esta tarefa agendada já está em execução.",
+  "auto.not_found": "Esta tarefa agendada não existe mais.",
+  "auto.archived_cannot_run": "Conversas arquivadas não podem executar tarefas agendadas. Desarquive primeiro.",
+  "chat.archive_undo_with_automations": "Arquivada; {count} tarefa(s) agendada(s) pausada(s)",
+  "notifications.automation_interrupted": "Execução interrompida antes da conclusão"
 }

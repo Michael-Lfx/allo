@@ -489,11 +489,37 @@ impl NotificationInbox {
     }
 
     #[must_use]
+    pub(crate) fn session_unread_count(&self, root_session_id: &str) -> usize {
+        self.state
+            .items
+            .iter()
+            .filter(|item| {
+                !item.read
+                    && item.root_session_id.as_deref() == Some(root_session_id)
+            })
+            .count()
+    }
+
+    #[must_use]
+    pub(crate) fn session_automation_unread_count(
+        &self,
+        root_session_id: &str,
+    ) -> usize {
+        self.state
+            .items
+            .iter()
+            .filter(|item| {
+                !item.read
+                    && item.kind == NotificationKind::AutomationFinished
+                    && item.root_session_id.as_deref() == Some(root_session_id)
+            })
+            .count()
+    }
+
+    #[cfg(test)]
+    #[must_use]
     pub(crate) fn session_has_unread(&self, root_session_id: &str) -> bool {
-        self.state.items.iter().any(|item| {
-            !item.read
-                && item.root_session_id.as_deref() == Some(root_session_id)
-        })
+        self.session_unread_count(root_session_id) > 0
     }
 
     #[must_use]

@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "チャット",
   "composer.mention_tab_knowledge": "ナレッジ",
   "composer.mention_group_knowledge": "個人ナレッジ",
-  "composer.mention_dir_drill_hint": "Tabで開く"
+  "composer.mention_dir_drill_hint": "Tabで開く",
+  "auto.result_prompt_label": "タスクプロンプト",
+  "auto.result_retry": "再試行",
+  "auto.result_expand": "結果を展開",
+  "auto.result_collapse": "結果を折りたたむ",
+  "auto.result_unchanged": "完了しました（新しい変更はありません）。",
+  "auto.duration_secs": "{secs}秒",
+  "auto.retry_started": "再試行を開始しました。",
+  "auto.already_running": "このスケジュールタスクはすでに実行中です。",
+  "auto.not_found": "このスケジュールタスクはすでに存在しません。",
+  "auto.archived_cannot_run": "アーカイブ済みの会話ではスケジュールタスクを実行できません。先にアーカイブを解除してください。",
+  "chat.archive_undo_with_automations": "アーカイブしました（{count} 件のスケジュールタスクを一時停止）",
+  "notifications.automation_interrupted": "完了前に実行が中断されました"
 }

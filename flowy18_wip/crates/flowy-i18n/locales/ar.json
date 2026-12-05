@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "المحادثات",
   "composer.mention_tab_knowledge": "المعرفة",
   "composer.mention_group_knowledge": "المعرفة الشخصية",
-  "composer.mention_dir_drill_hint": "Tab للفتح"
+  "composer.mention_dir_drill_hint": "Tab للفتح",
+  "auto.result_prompt_label": "أمر المهمة",
+  "auto.result_retry": "إعادة المحاولة",
+  "auto.result_expand": "توسيع النتيجة",
+  "auto.result_collapse": "طي النتيجة",
+  "auto.result_unchanged": "اكتمل التشغيل دون تغييرات جديدة.",
+  "auto.duration_secs": "{secs} ث",
+  "auto.retry_started": "بدأت إعادة المحاولة.",
+  "auto.already_running": "هذه المهمة المجدولة قيد التشغيل بالفعل.",
+  "auto.not_found": "لم تعد هذه المهمة المجدولة موجودة.",
+  "auto.archived_cannot_run": "لا يمكن تشغيل المهام المجدولة في المحادثات المؤرشفة. ألغِ الأرشفة أولاً.",
+  "chat.archive_undo_with_automations": "تمت الأرشفة مع إيقاف {count} مهمة مجدولة مؤقتاً",
+  "notifications.automation_interrupted": "توقف التشغيل قبل اكتماله"
 }

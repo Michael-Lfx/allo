@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "चैट",
   "composer.mention_tab_knowledge": "ज्ञान",
   "composer.mention_group_knowledge": "व्यक्तिगत ज्ञान",
-  "composer.mention_dir_drill_hint": "खोलने के लिए Tab"
+  "composer.mention_dir_drill_hint": "खोलने के लिए Tab",
+  "auto.result_prompt_label": "कार्य प्रॉम्प्ट",
+  "auto.result_retry": "पुनः प्रयास करें",
+  "auto.result_expand": "परिणाम विस्तृत करें",
+  "auto.result_collapse": "परिणाम समेटें",
+  "auto.result_unchanged": "कोई नए बदलाव नहीं, कार्य पूरा हुआ।",
+  "auto.duration_secs": "{secs} सेकंड",
+  "auto.retry_started": "पुनः प्रयास शुरू हो गया है।",
+  "auto.already_running": "यह शेड्यूल किया गया कार्य पहले से चल रहा है।",
+  "auto.not_found": "यह शेड्यूल किया गया कार्य अब मौजूद नहीं है।",
+  "auto.archived_cannot_run": "आर्काइव की गई बातचीत में शेड्यूल किए गए कार्य नहीं चल सकते। पहले अनआर्काइव करें।",
+  "chat.archive_undo_with_automations": "आर्काइव किया गया; {count} शेड्यूल किए गए कार्य रोके गए",
+  "notifications.automation_interrupted": "पूरा होने से पहले रन बाधित हुआ"
 }

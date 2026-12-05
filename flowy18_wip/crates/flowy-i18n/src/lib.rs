@@ -959,4 +959,62 @@ mod tests {
             "共 12 張投影片"
         );
     }
+
+    #[test]
+    fn scheduled_automation_ui_polish_copy_is_localized_across_all_locales() {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "auto.result_prompt_label",
+            "auto.result_retry",
+            "auto.result_expand",
+            "auto.result_collapse",
+            "auto.result_unchanged",
+            "auto.duration_secs",
+            "auto.retry_started",
+            "auto.already_running",
+            "auto.not_found",
+            "auto.archived_cannot_run",
+            "chat.archive_undo_with_automations",
+            "notifications.automation_interrupted",
+        ];
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let raw = i18n.t(key);
+                assert!(!raw.trim().is_empty(), "{}: {key}", locale.code());
+                assert_ne!(raw, key, "{}: {key}", locale.code());
+                assert!(
+                    !raw.contains('\u{00b7}'),
+                    "{}: {key} must not contain U+00B7",
+                    locale.code()
+                );
+                if locale != Locale::En {
+                    assert_ne!(
+                        raw,
+                        i18n.messages[&Locale::En][key],
+                        "{}: {key} fell back to English",
+                        locale.code()
+                    );
+                }
+            }
+            let dur = i18n.tf("auto.duration_secs", &[("secs", "14")]);
+            assert!(
+                dur.contains("14") && !dur.contains('{'),
+                "{}: auto.duration_secs placeholder failure -> {dur}",
+                locale.code()
+            );
+            let archive = i18n
+                .tf("chat.archive_undo_with_automations", &[("count", "2")]);
+            assert!(
+                archive.contains('2') && !archive.contains('{'),
+                "{}: chat.archive_undo_with_automations placeholder failure -> {archive}",
+                locale.code()
+            );
+        }
+        i18n.set_locale(Locale::ZhCn);
+        assert_eq!(
+            i18n.tf("chat.archive_undo_with_automations", &[("count", "3")]),
+            "已归档，同时暂停 3 个定时任务"
+        );
+    }
 }

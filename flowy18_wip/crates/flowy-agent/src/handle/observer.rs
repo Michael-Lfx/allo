@@ -38,10 +38,22 @@ pub(super) fn extract_session_preview(lines: &[ChatLine]) -> Option<String> {
             saw_later_process = true;
             None
         }
-        ChatLine::Assistant { text, .. }
-        | ChatLine::AutomationResult { text, .. } => {
+        ChatLine::Assistant { text, .. } => {
             let trimmed = text.trim();
             (!trimmed.is_empty() && !saw_later_process).then_some(trimmed)
+        }
+        ChatLine::AutomationResult { text, meta } => {
+            if saw_later_process {
+                return None;
+            }
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                meta.as_deref()
+                    .map(|m| m.title.trim())
+                    .filter(|s| !s.is_empty())
+            } else {
+                Some(trimmed)
+            }
         }
         ChatLine::User { text, .. } => {
             let trimmed = text.trim();
@@ -2468,7 +2480,11 @@ fn format_reconstructed_automation_result(
         let body = meta
             .and_then(|m| m.full_body.as_deref())
             .unwrap_or(persisted_body);
-        return format!("**{header}**\n\n{body}");
+        return if meta.is_some() {
+            body.to_owned()
+        } else {
+            format!("**{header}**\n\n{body}")
+        };
     }
     if let Some(full_body) = meta.and_then(|m| m.full_body.as_deref()) {
         return full_body.to_owned();

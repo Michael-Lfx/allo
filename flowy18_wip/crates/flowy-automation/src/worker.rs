@@ -41,6 +41,8 @@ pub enum StartError {
     SignedOut,
     #[error("this automation already has a run in progress")]
     AlreadyRunning,
+    #[error("this automation is not ready to run")]
+    NotReady,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -218,6 +220,12 @@ impl WorkerState {
         self: &Arc<Self>,
         automation: &Automation,
     ) -> Result<Run, StartError> {
+        if !self.active.load(Ordering::Acquire) {
+            return Err(StartError::SignedOut);
+        }
+        if !self.executor.is_ready(automation) {
+            return Err(StartError::NotReady);
+        }
         let run = Run::started(automation.id, now_ms());
         let cancel = CancelToken::default();
         {

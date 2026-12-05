@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Chats",
   "composer.mention_tab_knowledge": "Knowledge",
   "composer.mention_group_knowledge": "Knowledge",
-  "composer.mention_dir_drill_hint": "Tab to open"
+  "composer.mention_dir_drill_hint": "Tab to open",
+  "auto.result_prompt_label": "Task prompt",
+  "auto.result_retry": "Retry",
+  "auto.result_expand": "Expand result",
+  "auto.result_collapse": "Collapse result",
+  "auto.result_unchanged": "Completed with no new changes.",
+  "auto.duration_secs": "{secs}s",
+  "auto.retry_started": "Retry started.",
+  "auto.already_running": "This scheduled task is already running.",
+  "auto.not_found": "This scheduled task no longer exists.",
+  "auto.archived_cannot_run": "Archived conversations cannot run scheduled tasks. Unarchive first.",
+  "chat.archive_undo_with_automations": "Archived; paused {count} scheduled task(s)",
+  "notifications.automation_interrupted": "Run interrupted before completion"
 }

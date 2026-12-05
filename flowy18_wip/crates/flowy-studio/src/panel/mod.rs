@@ -277,6 +277,7 @@ pub struct StudioPanel {
     _bubble_chip_sub: gpui::Subscription,
     _preview_local_sub: gpui::Subscription,
     _feed_notice_sub: gpui::Subscription,
+    _retry_auto_sub: gpui::Subscription,
     _working_sub: gpui::Subscription,
     submission: Option<u128>,
     pub(crate) submission_pending: bool,

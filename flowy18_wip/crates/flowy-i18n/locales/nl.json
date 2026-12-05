@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Chats",
   "composer.mention_tab_knowledge": "Kennis",
   "composer.mention_group_knowledge": "Kennis",
-  "composer.mention_dir_drill_hint": "Tab om te openen"
+  "composer.mention_dir_drill_hint": "Tab om te openen",
+  "auto.result_prompt_label": "Taakprompt",
+  "auto.result_retry": "Opnieuw proberen",
+  "auto.result_expand": "Resultaat uitvouwen",
+  "auto.result_collapse": "Resultaat samenvouwen",
+  "auto.result_unchanged": "Voltooid zonder nieuwe wijzigingen.",
+  "auto.duration_secs": "{secs} sec.",
+  "auto.retry_started": "Nieuwe poging gestart.",
+  "auto.already_running": "Deze geplande taak wordt al uitgevoerd.",
+  "auto.not_found": "Deze geplande taak bestaat niet meer.",
+  "auto.archived_cannot_run": "Gearchiveerde gesprekken kunnen geen geplande taken uitvoeren. Haal het gesprek eerst uit het archief.",
+  "chat.archive_undo_with_automations": "Gearchiveerd; {count} geplande taak/taken gepauzeerd",
+  "notifications.automation_interrupted": "Uitvoering onderbroken vóór voltooiing"
 }

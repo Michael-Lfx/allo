@@ -273,6 +273,7 @@ impl FlowyApp {
             }
             StudioEvent::SessionOpened(root_session_id) => {
                 self.mark_session_notifications_read(root_session_id, cx);
+                self.refresh_automation(cx);
             }
             StudioEvent::PreviewArtifact(id) => {
                 self.open_artifact_preview(id, cx);

@@ -36,6 +36,7 @@ fn context_menu_width(
 struct ArchiveUndoEntry {
     session_id: String,
     title: String,
+    paused_automations: usize,
     was_viewing_active: bool,
     _timer: Task<()>,
 }
@@ -66,6 +67,11 @@ impl ArchiveUndoController {
         {
             self.clear();
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn paused_automations(&self) -> Option<usize> {
+        self.active.as_ref().map(|entry| entry.paused_automations)
     }
 }
 
@@ -441,7 +447,8 @@ impl FlowyApp {
         if let Err(key) = result {
             self.studio.update(cx, |panel, cx| panel.note(key, cx));
         } else {
-            self.set_conversation_automations_archived(session_id, archived);
+            let paused_automations = self
+                .set_conversation_automations_archived(session_id, archived);
             self.studio.update(cx, |panel, cx| {
                 if archived && was_active {
                     if in_studio {
@@ -452,6 +459,7 @@ impl FlowyApp {
                 }
                 panel.refresh_board_now(cx);
             });
+            self.refresh_automation(cx);
             if archived {
                 self.prune_session_notifications(session_id, false, cx);
                 let generation = self.archive_undo.bump();
@@ -470,6 +478,7 @@ impl FlowyApp {
                 self.archive_undo.active = Some(ArchiveUndoEntry {
                     session_id: session_id.to_owned(),
                     title,
+                    paused_automations,
                     was_viewing_active,
                     _timer: timer,
                 });
@@ -496,7 +505,7 @@ impl FlowyApp {
         if let Err(key) = result {
             self.studio.update(cx, |panel, cx| panel.note(key, cx));
         } else {
-            self.set_conversation_automations_archived(
+            let _ = self.set_conversation_automations_archived(
                 &entry.session_id,
                 false,
             );
@@ -511,6 +520,7 @@ impl FlowyApp {
             if should_reopen {
                 self.push_section(Section::Studio, cx);
             }
+            self.refresh_automation(cx);
         }
         cx.notify();
     }
@@ -519,12 +529,16 @@ impl FlowyApp {
         &self,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let title = self
-            .archive_undo
-            .active
-            .as_ref()
-            .map(|entry| entry.title.as_str())?;
-        let message = self.tf("chat.archived_toast", &[("title", title)]);
+        let entry = self.archive_undo.active.as_ref()?;
+        let message = if entry.paused_automations > 0 {
+            let count = entry.paused_automations.to_string();
+            self.tf(
+                "chat.archive_undo_with_automations",
+                &[("count", count.as_str())],
+            )
+        } else {
+            self.tf("chat.archived_toast", &[("title", entry.title.as_str())])
+        };
         let undo_label = self.t("chat.undo");
         let close_label = self.t("ui.close");
         let bottom_offset = if self.prefs.activity { 108. } else { 20. };

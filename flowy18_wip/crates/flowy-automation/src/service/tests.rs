@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -12,13 +12,24 @@ use crate::model::{Access, RunStatus};
 use crate::schedule::{CalendarFrequency, CalendarRule, TriggerSpec};
 use crate::worker::WorkerConfig;
 
-#[derive(Default)]
 struct FakeExecutor {
     calls: AtomicUsize,
+    ready: AtomicBool,
     /// Conversation each run was dispatched into.
     conversations: Mutex<Vec<String>>,
     /// `None` waits until cancelled.
     outcome: Mutex<Option<RunOutcome>>,
+}
+
+impl Default for FakeExecutor {
+    fn default() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            ready: AtomicBool::new(true),
+            conversations: Mutex::new(Vec::new()),
+            outcome: Mutex::new(None),
+        }
+    }
 }
 
 impl FakeExecutor {
@@ -31,6 +42,10 @@ impl FakeExecutor {
 }
 
 impl RunExecutor for FakeExecutor {
+    fn is_ready(&self, _automation: &Automation) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
     fn run<'a>(
         &'a self,
         automation: &'a Automation,
@@ -618,4 +633,112 @@ async fn deleting_a_conversation_cancels_runs_and_removes_runs_and_automations()
     assert_eq!(h.service.run(run.id).unwrap(), None);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!h.service.cancel(run.id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
+    let h = harness(None, LONG);
+
+    // 1. Deleted / missing automation -> NotFound.
+    assert!(matches!(
+        h.service.retry_run(AutomationId::generate()),
+        Err(ServiceError::NotFound)
+    ));
+
+    // 2. Unconfirmed definition -> NotVerified (must NEVER run or auto-confirm).
+    let unconfirmed = h.service.create_pending("r-1", agent_task()).unwrap();
+    h.service.set_signed_in(true);
+    assert!(matches!(
+        h.service.retry_run(unconfirmed.id),
+        Err(ServiceError::NotVerified)
+    ));
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+
+    // 3. Previously confirmed automation whose prompt was edited -> Unconfirmed -> NotVerified.
+    let edited = h.service.create("r-1", agent_task()).unwrap();
+    h.service
+        .update(
+            edited.id,
+            AutomationInput {
+                action: Action::AgentTask {
+                    prompt: "changed unreviewed prompt".to_owned(),
+                },
+                ..agent_task()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        h.service.retry_run(edited.id),
+        Err(ServiceError::NotVerified)
+    ));
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+
+    // 4. Archived conversation -> Invalid("archived") on BOTH retry_run and run_now.
+    let archived = h.service.create("r-arch", agent_task()).unwrap();
+    assert_eq!(h.service.archive_conversation("r-arch").unwrap(), 1);
+    assert!(matches!(
+        h.service.retry_run(archived.id),
+        Err(ServiceError::Invalid("archived"))
+    ));
+    assert!(matches!(
+        h.service.run_now(archived.id),
+        Err(ServiceError::Invalid("archived"))
+    ));
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 0);
+
+    // 5. Executor reports !is_ready (e.g. missed archive event backstop) -> Start(NotReady).
+    let active = h.service.create("r-live", agent_task()).unwrap();
+    h.executor.ready.store(false, Ordering::Release);
+    assert!(matches!(
+        h.service.retry_run(active.id),
+        Err(ServiceError::Start(StartError::NotReady))
+    ));
+    assert!(matches!(
+        h.service.run_now(active.id),
+        Err(ServiceError::Start(StartError::NotReady))
+    ));
+    h.executor.ready.store(true, Ordering::Release);
+
+    // 6. Signed out -> Start(SignedOut).
+    h.service.set_signed_in(false);
+    assert!(matches!(
+        h.service.retry_run(active.id),
+        Err(ServiceError::Start(StartError::SignedOut))
+    ));
+    h.service.set_signed_in(true);
+
+    // 7. Enabled automation -> runs once, preserves next_run_at_ms & rejects concurrent retry as AlreadyRunning.
+    let before_next = active.next_run_at_ms;
+    let run = h.service.retry_run(active.id).unwrap();
+    assert_eq!(run.status, RunStatus::Running);
+    assert!(matches!(
+        h.service.retry_run(active.id),
+        Err(ServiceError::Start(StartError::AlreadyRunning))
+    ));
+    while h.executor.calls.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let after_active = h.service.get(active.id).unwrap();
+    assert!(after_active.enabled);
+    assert_eq!(after_active.paused_reason, None);
+    assert_eq!(after_active.next_run_at_ms, before_next);
+    assert!(h.service.cancel(run.id));
+    wait_runs(&h.service, active.id, any_final).await;
+
+    // 8. Manually paused (PausedReason::User) -> runs once and preserves PausedReason::User + next_run_at_ms = None.
+    let manual = h.service.create("r-manual", agent_task()).unwrap();
+    let paused = h.service.pause(manual.id).unwrap();
+    assert_eq!(paused.paused_reason, Some(PausedReason::User));
+    assert_eq!(paused.next_run_at_ms, None);
+    let manual_run = h.service.retry_run(manual.id).unwrap();
+    assert_eq!(manual_run.status, RunStatus::Running);
+    while h.executor.calls.load(Ordering::SeqCst) < 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let after_manual = h.service.get(manual.id).unwrap();
+    assert!(!after_manual.enabled);
+    assert_eq!(after_manual.paused_reason, Some(PausedReason::User));
+    assert_eq!(after_manual.next_run_at_ms, None);
+    assert!(h.service.cancel(manual_run.id));
+    wait_runs(&h.service, manual.id, any_final).await;
 }

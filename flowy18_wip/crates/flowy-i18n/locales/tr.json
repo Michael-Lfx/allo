@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Sohbetler",
   "composer.mention_tab_knowledge": "Bilgi",
   "composer.mention_group_knowledge": "Bilgi",
-  "composer.mention_dir_drill_hint": "Açmak için Tab"
+  "composer.mention_dir_drill_hint": "Açmak için Tab",
+  "auto.result_prompt_label": "Görev istemi",
+  "auto.result_retry": "Yeniden dene",
+  "auto.result_expand": "Sonucu genişlet",
+  "auto.result_collapse": "Sonucu daralt",
+  "auto.result_unchanged": "Yeni bir değişiklik olmadan tamamlandı.",
+  "auto.duration_secs": "{secs} sn",
+  "auto.retry_started": "Yeniden deneme başlatıldı.",
+  "auto.already_running": "Bu zamanlanmış görev zaten çalışıyor.",
+  "auto.not_found": "Bu zamanlanmış görev artık mevcut değil.",
+  "auto.archived_cannot_run": "Arşivlenen sohbetlerde zamanlanmış görevler çalıştırılamaz. Önce arşivden çıkarın.",
+  "chat.archive_undo_with_automations": "Arşivlendi; {count} zamanlanmış görev duraklatıldı",
+  "notifications.automation_interrupted": "Çalıştırma tamamlanmadan kesintiye uğradı"
 }

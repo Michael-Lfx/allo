@@ -775,3 +775,126 @@ fn to_agent_message_keeps_automation_result_and_skips_reminder() {
         "persisted reminders must never enter outbound LLM prompts"
     );
 }
+
+#[test]
+fn prepare_outbound_inputs_compacts_older_automation_results_past_three() {
+    use crate::types::{AutomationResultMetadata, AutomationRunOutcome};
+
+    let make_body = |tag: &str| {
+        format!("{tag}-START {} {tag}-TAIL-MARKER", "内容".repeat(200))
+    };
+    let mk_typed = |idx: usize, outcome: AutomationRunOutcome, body: String| {
+        Message {
+            id: format!("auto-{idx}"),
+            role: Role::User,
+            content: vec![ContentBlock::text(format!(
+                "[Scheduled automation result]\nTask {idx} (succeeded, 5s)\n\n{body}"
+            ))],
+            source: MessageSource::AutomationResult(Box::new(
+                AutomationResultMetadata {
+                    automation_id: format!("a-{idx}"),
+                    run_id: format!("r-{idx}"),
+                    title: format!("Task {idx}"),
+                    outcome,
+                    started_at_ms: Some(1_000),
+                    duration_secs: Some(5),
+                    prompt: format!("Prompt {idx}"),
+                    full_body: None,
+                },
+            )),
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        }
+    };
+    let legacy_oldest = Message {
+        id: "auto-1".into(),
+        role: Role::User,
+        content: vec![ContentBlock::text(format!(
+            "[Scheduled automation result]\nLegacy Digest\n\n{}",
+            make_body("RUN1")
+        ))],
+        source: MessageSource::SystemEvent {
+            event_kind: "automation_result".into(),
+        },
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    };
+    let user_turn = Message {
+        id: "u-mid".into(),
+        role: Role::User,
+        content: vec![ContentBlock::text("regular user question")],
+        source: MessageSource::User,
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    };
+    let history = vec![
+        legacy_oldest,
+        mk_typed(2, AutomationRunOutcome::Failed, make_body("RUN2")),
+        user_turn,
+        mk_typed(3, AutomationRunOutcome::Succeeded, make_body("RUN3")),
+        mk_typed(4, AutomationRunOutcome::Interrupted, make_body("RUN4")),
+        mk_typed(5, AutomationRunOutcome::Succeeded, make_body("RUN5")),
+    ];
+    let snapshot_before = history.clone();
+
+    let prepared =
+        super::prepare_outbound_inputs(&history, "follow up", &[], false)
+            .expect("prepare outbound inputs succeeds");
+    assert_eq!(
+        history, snapshot_before,
+        "persisted history messages must never be mutated"
+    );
+    assert_eq!(prepared.history.len(), 6);
+
+    let texts: Vec<String> = prepared
+        .history
+        .iter()
+        .map(|msg| match msg {
+            AgentMessage::User(u) => super::user_text(&u.content),
+            other => panic!("expected user message, got {other:?}"),
+        })
+        .collect();
+
+    // Oldest 2 (indices 0 and 1) are compacted: 1-line header + <=240-char UTF-8 safe summary.
+    for (idx, tag) in [(0, "RUN1"), (1, "RUN2")] {
+        let lines: Vec<&str> = texts[idx].lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "compacted entry {idx} should be header + 1-line summary: {:?}",
+            texts[idx]
+        );
+        assert!(lines[0].contains("[Scheduled automation result (summary)]"));
+        assert!(lines[1].contains(&format!("{tag}-START")));
+        assert!(
+            !texts[idx].contains(&format!("{tag}-TAIL-MARKER")),
+            "compacted entry {idx} must trim tail"
+        );
+        // 240 chars + trailing ellipsis.
+        assert!(
+            lines[1].chars().count() <= 241,
+            "summary exceeded 240 chars + ellipsis: {}",
+            lines[1].chars().count()
+        );
+        assert!(
+            !texts[idx].contains('\u{00b7}'),
+            "compacted entry must not introduce U+00B7 middle dots"
+        );
+    }
+    assert!(texts[1].contains("Task 2 (failed, 5s)"));
+    assert_eq!(texts[2], "regular user question");
+
+    // Latest 3 (indices 3, 4, 5) remain completely intact at full length.
+    for (idx, tag) in [(3, "RUN3"), (4, "RUN4"), (5, "RUN5")] {
+        assert!(
+            texts[idx].contains(&format!("{tag}-TAIL-MARKER")),
+            "recent entry {idx} must stay at full text"
+        );
+    }
+}

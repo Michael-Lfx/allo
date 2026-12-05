@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::app::FlowyApp;
 use crate::notifications::{
-    NotificationItem, NotificationKind, NotificationTab,
+    NotificationAction, NotificationItem, NotificationKind, NotificationTab,
 };
 use flowy_studio::ports::now_epoch_ms;
 
@@ -278,7 +278,17 @@ impl FlowyApp {
                 self.t("notifications.action_open_session")
             }
             NotificationKind::AutomationFinished => {
-                self.t("notifications.action_view_run")
+                if matches!(
+                    &item.action,
+                    NotificationAction::AutomationRun {
+                        conversation_id: Some(conv_id),
+                        ..
+                    } if !conv_id.trim().is_empty()
+                ) {
+                    self.t("notifications.action_open_session")
+                } else {
+                    self.t("notifications.action_view_run")
+                }
             }
             NotificationKind::AppUpdate => {
                 self.t("notifications.action_view_update")
