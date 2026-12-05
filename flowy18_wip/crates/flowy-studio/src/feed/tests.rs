@@ -2049,8 +2049,7 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
         }
     });
 
-    let root = std::env::temp_dir()
-        .join(format!("flowy-feed-f0-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("feed-f0");
     let _ = std::fs::remove_dir_all(&root);
     let cfg = flowy_agent::LlmConfig {
         api_key: Some("tok".into()),
@@ -4699,8 +4698,7 @@ fn rich_and_legacy_user_bubbles_render_chips_thumbnails_and_q3a_quote(
     );
 
     // 2. Rich user bubble: canonical temp dir (Windows RUNNER~1 safe), dual locale + Light/Dark.
-    let raw = std::env::temp_dir()
-        .join(format!("flowy-feed-rich-{}", std::process::id()));
+    let raw = crate::test_support::temp_test_path("feed-rich");
     let _ = std::fs::remove_dir_all(&raw);
     std::fs::create_dir_all(&raw).expect("temp dir");
     let temp =

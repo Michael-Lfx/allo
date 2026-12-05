@@ -582,16 +582,9 @@ fn relative_display(root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     fn make_temp_dir(tag: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "flowy-mention-test-{tag}-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir =
+            crate::test_support::temp_test_path(&format!("mention-test-{tag}"));
         fs::create_dir_all(&dir).expect("create temp workspace");
         dir
     }

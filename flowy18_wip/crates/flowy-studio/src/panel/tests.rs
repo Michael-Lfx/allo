@@ -933,8 +933,7 @@ fn background_session_updates_do_not_change_selected_surface(
 fn theme_changes_preserve_draft_and_do_not_leak_between_panels(
     cx: &TestAppContext,
 ) {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-studio-theme-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-studio-theme");
     let (first_ui, second_ui, theme) = cx.update(|cx| {
         let first_ui =
             UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
@@ -2036,13 +2035,8 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
 fn quote_session_sync_covers_home_project_and_artifact_transitions(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy_studio_quote_sync_test_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy_studio_quote_sync_test");
     let proj_dir = root.join("proj");
     std::fs::create_dir_all(&proj_dir).expect("create project folder");
     let (panel, cx) = cx.add_window_view(|window, cx| {
@@ -2142,14 +2136,8 @@ fn quote_session_sync_covers_home_project_and_artifact_transitions(
 fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_failed_preview(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy_studio_drawer_settlement_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy_studio_drawer_settlement");
     let work_dir = root.join("work");
     std::fs::create_dir_all(&work_dir).expect("create work dir");
     let a_path = work_dir.join("alpha.md");
@@ -2364,8 +2352,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
 fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-studio-workbench-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-studio-workbench");
     let _ = std::fs::remove_dir_all(&root);
     let work_dir = root.join("work");
     std::fs::create_dir_all(&work_dir).unwrap();
@@ -2534,8 +2521,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
 fn open_chief_assistant_reset_preserves_collapsed_dock_visible(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-panel-dock-reset-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-panel-dock-reset");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -2572,10 +2558,8 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
         atomic::{AtomicUsize, Ordering},
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "flowy-panel-artifacts-notify-{}",
-        std::process::id()
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy-panel-artifacts-notify");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -2667,10 +2651,8 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
 fn board_lines_cache_skips_cloning_outside_timeline_tab(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-panel-board-lines-cache-{}",
-        std::process::id()
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy-panel-board-lines-cache");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -2723,10 +2705,8 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
 fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-panel-board-preview-gate-{}",
-        std::process::id()
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy-panel-board-preview-gate");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -2867,8 +2847,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
 fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-panel-board-quote-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-panel-board-quote");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -3342,13 +3321,7 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
 fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retrying(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-studio-stage3-stop-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("stage3-stop");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
     std::fs::write(
@@ -3581,13 +3554,7 @@ fn stage5_default_ui_copy_has_no_internal_roles_or_raw_keys_in_zh_and_en(
 fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-studio-batch1-queue-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("batch1-queue");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
     std::fs::write(
@@ -3862,8 +3829,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
 fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-studio-r2-f2-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-studio-r2-f2");
     let _ = std::fs::remove_dir_all(&root);
     let ws = root.join("proj-ws");
     std::fs::create_dir_all(ws.join("docs")).unwrap();
@@ -3977,8 +3943,7 @@ fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
 fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-studio-r2-t02-{}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-studio-r2-t02");
     let _ = std::fs::remove_dir_all(&root);
     let sessions = root.join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
@@ -6006,10 +5971,8 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
 fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
     cx: &TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-studio-s2-t4a-board-key-{}",
-        std::process::id(),
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy-studio-s2-t4a-board-key");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
     std::fs::write(

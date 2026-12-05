@@ -536,11 +536,8 @@ mod tests {
     use flowy_agent::ContextReference;
 
     fn make_temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "flowy-draft-store-{tag}-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
+        let dir =
+            crate::test_support::temp_test_path(&format!("draft-store-{tag}"));
         fs::create_dir_all(&dir).expect("create temp draft dir");
         dir
     }

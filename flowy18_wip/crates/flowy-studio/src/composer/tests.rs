@@ -453,16 +453,9 @@ fn mention_caret_popover_keeps_focus_inserts_token_without_sending_and_passes_en
 fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-composer-anchor-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-anchor");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let (panel, vcx) = cx.add_window_view({
@@ -641,16 +634,9 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
 fn cross_session_and_home_draft_isolation_preserves_disk_drafts_without_reopening_popup(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-composer-draft-iso-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-draft-iso");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let (panel, vcx) = cx.add_window_view({
@@ -799,16 +785,9 @@ fn cross_session_and_home_draft_isolation_preserves_disk_drafts_without_reopenin
 fn queued_prompt_pending_content_preserves_inline_tokens_on_submit_and_switch_before_draw(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-composer-pending-rich-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-pending-rich");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let (panel, vcx) = cx.add_window_view({
@@ -928,16 +907,9 @@ fn queued_prompt_pending_content_preserves_inline_tokens_on_submit_and_switch_be
 fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-composer-submit-tx-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-submit-tx");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let (panel, vcx) = cx.add_window_view({
@@ -1430,16 +1402,9 @@ fn slice3_l1_link_pills_delimiter_blur_and_ime_deferral(
 fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-composer-slice3-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-slice3");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let (panel, vcx) = cx.add_window_view({
@@ -1605,13 +1570,9 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
 #[test]
 fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
     use std::collections::HashSet;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime};
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let root = std::env::temp_dir()
-        .join(format!("flowy-slice4-gc-{}-{stamp}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-slice4-gc");
     std::fs::create_dir_all(&root).expect("create root");
 
     let (sid, staged_file, byte_len, line_count) =
@@ -1675,8 +1636,7 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
     // Junction/reparse directory fail-closed guard.
     #[cfg(windows)]
     {
-        let junc_root = std::env::temp_dir()
-            .join(format!("flowy-slice4-junc-{}-{stamp}", std::process::id()));
+        let junc_root = crate::test_support::temp_test_path("slice4-junc");
         let target = junc_root.join("target");
         let junc_staged = junc_root.join(staged_storage::STAGED_DIR_NAME);
         std::fs::create_dir_all(&target).expect("create target dir");
@@ -1721,14 +1681,8 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
 fn slice4_smart_drop_routes_workspace_vs_tray_and_rejects_unsafe(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let root = std::env::temp_dir()
-        .join(format!("flowy-slice4-drop-{}-{stamp}", std::process::id()));
+    let root = crate::test_support::temp_test_path("flowy-slice4-drop");
     let ws = root.join("workspace");
     let outside = root.join("outside");
     std::fs::create_dir_all(ws.join("docs")).expect("create ws docs");
@@ -1846,14 +1800,8 @@ fn slice4_smart_drop_routes_workspace_vs_tray_and_rejects_unsafe(
 fn slice4_long_paste_fold_preview_raw_paste_and_clipboard_image(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir()
-        .join(format!("flowy-slice4-paste-{}-{stamp}", std::process::id()));
+    let store_root = crate::test_support::temp_test_path("flowy-slice4-paste");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let prompt_holder: Rc<RefCell<Option<gpui::Entity<TextareaState>>>> =
@@ -1996,16 +1944,9 @@ fn slice4_long_paste_fold_preview_raw_paste_and_clipboard_image(
 fn slice4_home_restart_recovery_pill_and_missing_attachment_guard(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-slice4-recovery-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-slice4-recovery");
     std::fs::create_dir_all(&store_root).expect("create temp store");
     let keep_file = store_root.join("keep.txt");
     let gone_file = store_root.join("gone.txt");
@@ -2146,16 +2087,9 @@ fn slice4_home_restart_recovery_pill_and_missing_attachment_guard(
 fn slice4_session_switch_and_new_task_clear_tray_without_losing_disk_draft(
     cx: &mut gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-slice4-session-isolation-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-slice4-session-isolation");
     std::fs::create_dir_all(&store_root).expect("create temp store");
     let brief = store_root.join("brief.pdf");
     std::fs::write(&brief, b"%PDF-1.4\n").expect("write brief.pdf");
@@ -2423,17 +2357,10 @@ fn composer_editor_height_has_no_feedback_loop_and_shrinks_back_to_min(
 fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
     cx: &gpui::TestAppContext,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     cx.update(gpui_kit::base::init);
     cx.update(|cx| cx.set_reduce_motion(false));
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let store_root = std::env::temp_dir().join(format!(
-        "flowy-composer-center-{}-{stamp}",
-        std::process::id()
-    ));
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-center");
     std::fs::create_dir_all(&store_root).expect("create temp store");
 
     let root_clone = store_root.clone();
@@ -2511,15 +2438,8 @@ fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
 }
 
 fn canonical_temp_dir(tag: &str) -> std::path::PathBuf {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let raw = std::env::temp_dir().join(format!(
-        "flowy-composer-{tag}-{}-{stamp}",
-        std::process::id()
-    ));
+    let raw =
+        crate::test_support::temp_test_path(&format!("flowy-composer-{tag}"));
     std::fs::create_dir_all(&raw).expect("create temp dir");
     crate::ports::resolve_safe_local_dir(&raw).expect("canonicalize temp dir")
 }

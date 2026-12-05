@@ -677,8 +677,7 @@ mod tests {
 
     #[test]
     fn malformed_and_unsupported_files_do_not_panic() {
-        let root = std::env::temp_dir()
-            .join(format!("flowy-preview-invalid-{}", std::process::id()));
+        let root = crate::test_support::temp_test_path("preview-invalid");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("bad.pdf"), b"not a pdf").unwrap();
         std::fs::write(root.join("old.ppt"), b"not a pptx").unwrap();

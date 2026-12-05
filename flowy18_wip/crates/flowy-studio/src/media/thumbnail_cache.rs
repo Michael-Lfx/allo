@@ -252,14 +252,8 @@ mod tests {
     use gpui::{AppContext as _, Entity};
     use image::{ImageFormat, Rgba};
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     fn temp_media_dir(tag: &str) -> PathBuf {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let raw = std::env::temp_dir()
-            .join(format!("flowy-m-{tag}-{}-{ts}", std::process::id()));
+        let raw = crate::test_support::temp_test_path(&format!("m-{tag}"));
         std::fs::create_dir_all(&raw).expect("mkdir");
         crate::ports::resolve_safe_local_dir(&raw).expect("canon temp dir")
     }
