@@ -280,6 +280,7 @@ impl FlowyApp {
                 "auto.invalid"
             }),
             A::RunNow(id) => service.run_now(*id).map(|_| "auto.saved"),
+            A::Retry(id) => service.retry_run(*id).map(|_| "auto.saved"),
             A::Confirm(id) => service.confirm(*id).map(|_| "auto.saved"),
             A::Navigate(_) | A::OpenConversation(_) => return,
         };

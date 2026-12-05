@@ -32,6 +32,9 @@ pub enum AutomationUiAction {
     OpenConversation(String),
     /// Starts a test run now without changing the schedule.
     RunNow(AutomationId),
+    /// Retries a confirmed automation once now from a failed/interrupted result
+    /// card without touching its schedule or auto-confirming unreviewed edits.
+    Retry(AutomationId),
     /// The user has reviewed the prompt and access and allows the task to run.
     Confirm(AutomationId),
 }
@@ -796,6 +799,16 @@ impl StudioPanel {
         cx.notify();
     }
 
+    /// Opens the conversation's `⏰ N` scheduled tasks popover when tasks exist
+    /// (for example after Retry hits an unconfirmed prompt edit).
+    pub fn open_automations_popover(&mut self, cx: &mut Context<'_, Self>) {
+        if self.conversation_automations.is_empty() {
+            return;
+        }
+        self.open_popover(crate::panel::ActivePopover::Automations);
+        cx.notify();
+    }
+
     /// The `⏰ N` entry in the chat top bar. Hidden when the open
     /// conversation has no scheduled tasks.
     pub(crate) fn conversation_automations_trigger(
@@ -807,12 +820,17 @@ impl StudioPanel {
             return None;
         }
         let open = self.popover == crate::panel::ActivePopover::Automations;
+        let dot_color = conversation_automations_indicator_color(
+            &self.conversation_automations,
+            &self.theme,
+        );
         Some(ui::anchor_trigger(
             ui::interactive(
                 "conversation-automations-trigger",
                 self.t("auto.conv_title"),
                 &self.theme,
             )
+            .debug_selector(|| "conversation-automations-trigger".to_owned())
             .h(ui::top_bar_control_height(&self.theme))
             .px(self.theme.space(8.))
             .rounded(self.theme.radius_control())
@@ -829,6 +847,7 @@ impl StudioPanel {
             })
             .flex()
             .items_center()
+            .gap(self.theme.space(5.))
             .font(ui::ui_font())
             .text_size(self.theme.caption_size())
             .text_color(if open {
@@ -844,7 +863,19 @@ impl StudioPanel {
                 panel.toggle_popover(crate::panel::ActivePopover::Automations);
                 cx.notify();
             }))
-            .child(crate::selectable::label(format!("\u{23f0} {count}"))),
+            .child(format!("\u{23f0} {count}"))
+            .when_some(dot_color, |row, color| {
+                row.child(
+                    div()
+                        .debug_selector(|| {
+                            "conversation-automations-status-dot".to_owned()
+                        })
+                        .size(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(color),
+                )
+            }),
             "conversation-automations-trigger",
             &self.ui,
         ))
@@ -860,10 +891,12 @@ impl StudioPanel {
             |(index, item)| {
                 let automation = &item.automation;
                 let id = automation.id;
-                let running = item
+                let running_run_id = item
                     .last_run
                     .as_ref()
-                    .is_some_and(|run| run.status == RunStatus::Running);
+                    .filter(|run| run.status == RunStatus::Running)
+                    .map(|run| run.id);
+                let running = running_run_id.is_some();
                 let status = item
                     .last_run
                     .as_ref()
@@ -979,7 +1012,26 @@ impl StudioPanel {
                                 running,
                                 ControlVariant::Secondary,
                                 cx,
-                            )),
+                            ))
+                            .when_some(running_run_id, |row, run_id| {
+                                row.child(
+                                    div()
+                                        .debug_selector(|| {
+                                            "conversation-automation-cancel"
+                                                .to_owned()
+                                        })
+                                        .child(self.automation_button(
+                                            gpui::SharedString::from(format!(
+                                                "conversation-automation-cancel-{run_id}"
+                                            )),
+                                            "auto.cancel_run",
+                                            AutomationUiAction::Cancel(run_id),
+                                            false,
+                                            ControlVariant::Secondary,
+                                            cx,
+                                        )),
+                                )
+                            }),
                     );
                 div()
                     .flex()
@@ -1022,6 +1074,33 @@ impl StudioPanel {
                     .children(rows),
             )
     }
+}
+
+fn conversation_automations_indicator_color(
+    items: &[ConversationAutomation],
+    theme: &ui::ResolvedTheme,
+) -> Option<gpui::Rgba> {
+    if items.iter().any(|item| {
+        item.last_run
+            .as_ref()
+            .is_some_and(|run| run.status == RunStatus::Running)
+    }) {
+        return Some(theme.status_active());
+    }
+    if items.iter().any(|item| {
+        item.automation.paused_reason
+            == Some(flowy_automation::PausedReason::Unconfirmed)
+    }) {
+        return Some(theme.status_attention());
+    }
+    if items.iter().any(|item| {
+        item.last_run.as_ref().is_some_and(|run| {
+            matches!(run.status, RunStatus::Failed | RunStatus::Interrupted)
+        })
+    }) {
+        return Some(theme.danger());
+    }
+    None
 }
 
 fn action_text(action: &Action) -> &str {

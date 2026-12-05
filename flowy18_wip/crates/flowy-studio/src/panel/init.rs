@@ -272,6 +272,21 @@ impl StudioPanel {
                 panel.emit_notice(Some(event.0), cx);
             },
         );
+        let retry_auto_sub = cx.subscribe(
+            &feed,
+            |panel, _, event: &crate::feed::RetryAutomation, cx| {
+                match flowy_automation::AutomationId::parse(&event.0) {
+                    Ok(id) => {
+                        cx.emit(StudioEvent::Automation(Box::new(
+                            crate::AutomationUiAction::Retry(id),
+                        )));
+                    }
+                    Err(_) => {
+                        panel.emit_notice(Some("auto.not_found"), cx);
+                    }
+                }
+            },
+        );
         let composer = cx.new(|cx| {
             let mut view = ComposerView::new(
                 ui.clone(),
@@ -422,6 +437,7 @@ impl StudioPanel {
             _bubble_chip_sub: bubble_chip_sub,
             _preview_local_sub: preview_local_sub,
             _feed_notice_sub: feed_notice_sub,
+            _retry_auto_sub: retry_auto_sub,
             _working_sub: working_sub,
             submission: None,
             submission_pending: false,

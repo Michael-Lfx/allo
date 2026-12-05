@@ -321,8 +321,14 @@ impl ChatFeed {
             ChatLine::Assistant { text, message_id } => {
                 self.assistant_row(index, line, text, message_id.as_deref(), cx)
             }
-            ChatLine::AutomationResult { text, .. }
-            | ChatLine::ArtifactText { text } => {
+            ChatLine::AutomationResult { text, meta } => {
+                if let Some(meta) = meta.as_deref() {
+                    self.automation_result_card(index, text, meta, cx)
+                } else {
+                    self.assistant_row(index, line, text, None, cx)
+                }
+            }
+            ChatLine::ArtifactText { text } => {
                 self.assistant_row(index, line, text, None, cx)
             }
             ChatLine::Reasoning {
