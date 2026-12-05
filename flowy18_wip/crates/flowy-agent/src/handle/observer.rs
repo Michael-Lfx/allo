@@ -47,12 +47,12 @@ pub(super) fn extract_session_preview(lines: &[ChatLine]) -> Option<String> {
                 return None;
             }
             let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                Some(trimmed)
-            } else {
+            if trimmed.is_empty() {
                 meta.as_deref()
                     .map(|m| m.title.trim())
                     .filter(|s| !s.is_empty())
+            } else {
+                Some(trimmed)
             }
         }
         ChatLine::User { text, .. } => {

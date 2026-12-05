@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Discussions",
   "composer.mention_tab_knowledge": "Connaissances",
   "composer.mention_group_knowledge": "Connaissances",
-  "composer.mention_dir_drill_hint": "Tab pour ouvrir"
+  "composer.mention_dir_drill_hint": "Tab pour ouvrir",
+  "auto.result_prompt_label": "Invite de la tâche",
+  "auto.result_retry": "Réessayer",
+  "auto.result_expand": "Déplier le résultat",
+  "auto.result_collapse": "Replier le résultat",
+  "auto.result_unchanged": "Terminé sans nouveau changement.",
+  "auto.duration_secs": "{secs} s",
+  "auto.retry_started": "Nouvelle tentative lancée.",
+  "auto.already_running": "Cette tâche planifiée est déjà en cours d'exécution.",
+  "auto.not_found": "Cette tâche planifiée n'existe plus.",
+  "auto.archived_cannot_run": "Les conversations archivées ne peuvent pas exécuter de tâches planifiées. Désarchivez-la d'abord.",
+  "chat.archive_undo_with_automations": "Archivée ; {count} tâche(s) planifiée(s) mise(s) en pause",
+  "notifications.automation_interrupted": "Exécution interrompue avant la fin"
 }

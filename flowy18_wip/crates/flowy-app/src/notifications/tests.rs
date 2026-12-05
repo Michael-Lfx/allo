@@ -317,3 +317,36 @@ fn inbox_enforces_max_item_retention_and_fifo_key_eviction() {
         "newest lexicographically-first key must survive FIFO eviction"
     );
 }
+
+#[test]
+fn session_unread_counts_distinguish_automation_and_session_items() {
+    let mut inbox = NotificationInbox::new_empty(1_000);
+    inbox.ingest(
+        session_item("s1", "m1", "Session Done", "Done", 2_000),
+        false,
+    );
+    inbox.ingest(
+        automation_item("run-1", Some("s1"), "Digest 1", 2_100),
+        false,
+    );
+    inbox.ingest(
+        automation_item("run-2", Some("s1"), "Digest 2", 2_200),
+        false,
+    );
+    inbox.ingest(
+        automation_item("run-3", Some("s2"), "Other Digest", 2_300),
+        false,
+    );
+
+    assert_eq!(inbox.session_unread_count("s1"), 3);
+    assert_eq!(inbox.session_automation_unread_count("s1"), 2);
+    assert_eq!(inbox.session_unread_count("s2"), 1);
+    assert_eq!(inbox.session_automation_unread_count("s2"), 1);
+    assert_eq!(inbox.session_unread_count("absent"), 0);
+    assert_eq!(inbox.session_automation_unread_count("absent"), 0);
+
+    assert!(inbox.mark_session_read("s1"));
+    assert_eq!(inbox.session_unread_count("s1"), 0);
+    assert_eq!(inbox.session_automation_unread_count("s1"), 0);
+    assert_eq!(inbox.session_unread_count("s2"), 1);
+}

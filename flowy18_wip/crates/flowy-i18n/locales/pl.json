@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Czaty",
   "composer.mention_tab_knowledge": "Wiedza",
   "composer.mention_group_knowledge": "Wiedza",
-  "composer.mention_dir_drill_hint": "Tab, aby otworzyć"
+  "composer.mention_dir_drill_hint": "Tab, aby otworzyć",
+  "auto.result_prompt_label": "Polecenie zadania",
+  "auto.result_retry": "Ponów",
+  "auto.result_expand": "Rozwiń wynik",
+  "auto.result_collapse": "Zwiń wynik",
+  "auto.result_unchanged": "Zakończono bez nowych zmian.",
+  "auto.duration_secs": "{secs} s",
+  "auto.retry_started": "Rozpoczęto ponowną próbę.",
+  "auto.already_running": "To zaplanowane zadanie jest już uruchomione.",
+  "auto.not_found": "To zaplanowane zadanie już nie istnieje.",
+  "auto.archived_cannot_run": "Zarchiwizowane rozmowy nie mogą uruchamiać zaplanowanych zadań. Najpierw przywróć rozmowę z archiwum.",
+  "chat.archive_undo_with_automations": "Zarchiwizowano; wstrzymano zaplanowane zadania ({count})",
+  "notifications.automation_interrupted": "Uruchomienie zostało przerwane przed zakończeniem"
 }

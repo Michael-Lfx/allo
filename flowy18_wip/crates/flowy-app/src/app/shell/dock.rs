@@ -593,11 +593,32 @@ impl FlowyApp {
             |_, _| false,
         );
         let show_menu = *hovered.read(cx) || menu_open;
-        let has_unread =
-            !busy && self.notifications.session_has_unread(&session_id);
+        let unread_count = if busy {
+            0
+        } else {
+            self.notifications.session_unread_count(&session_id)
+        };
+        let has_unread = unread_count > 0;
+        let show_unread_badge =
+            !busy && attention.is_none() && !show_menu && unread_count > 0;
+        let a11y_label = if has_unread {
+            let auto_unread = self
+                .notifications
+                .session_automation_unread_count(&session_id);
+            if auto_unread > 0 {
+                format!(
+                    "{title} ({unread_count}, {})",
+                    self.t("notifications.kind_automation")
+                )
+            } else {
+                format!("{title} ({unread_count})")
+            }
+        } else {
+            title.clone()
+        };
         let open_id = session_id.clone();
         let right_id = session_id.clone();
-        theme::interactive(row_id, title.clone(), &self.theme)
+        theme::interactive(row_id, a11y_label, &self.theme)
             .mx_2()
             .px(self.theme.space(8.))
             .py(self.theme.space(4.))
@@ -652,6 +673,9 @@ impl FlowyApp {
             })
             .when_some(attention, |row, severity| {
                 row.child(attention_dot(self.theme, severity))
+            })
+            .when(show_unread_badge, |row| {
+                row.child(unread_badge(self.theme, unread_count))
             })
             .when(busy, |row| {
                 row.child(running_dot(
@@ -1234,6 +1258,45 @@ fn attention_dot(
         flowy_agent::AttentionSeverity::Warning => theme.status_attention(),
     };
     div().size(px(6.)).flex_shrink_0().rounded_full().bg(color)
+}
+
+fn unread_badge(
+    theme: theme::ResolvedTheme,
+    unread_count: usize,
+) -> gpui::AnyElement {
+    if unread_count <= 1 {
+        div()
+            .debug_selector(|| "dock-unread-dot".to_owned())
+            .size(px(6.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(theme.accent())
+            .into_any_element()
+    } else {
+        let label = if unread_count > 9 {
+            "9+".to_owned()
+        } else {
+            unread_count.to_string()
+        };
+        div()
+            .debug_selector(|| "dock-unread-pill".to_owned())
+            .min_w(px(16.))
+            .h(px(16.))
+            .px(px(4.))
+            .flex_shrink_0()
+            .rounded(theme.radius_pill())
+            .bg(theme.accent())
+            .text_color(theme.on_accent())
+            .font(theme::ui_font())
+            .text_size(px(10.))
+            .line_height(px(14.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(label)
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]

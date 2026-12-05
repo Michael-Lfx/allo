@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Chaty",
   "composer.mention_tab_knowledge": "Znalosti",
   "composer.mention_group_knowledge": "Znalosti",
-  "composer.mention_dir_drill_hint": "Tab pro otevření"
+  "composer.mention_dir_drill_hint": "Tab pro otevření",
+  "auto.result_prompt_label": "Zadání úlohy",
+  "auto.result_retry": "Zkusit znovu",
+  "auto.result_expand": "Rozbalit výsledek",
+  "auto.result_collapse": "Sbalit výsledek",
+  "auto.result_unchanged": "Dokončeno bez nových změn.",
+  "auto.duration_secs": "{secs} s",
+  "auto.retry_started": "Opakované spuštění bylo zahájeno.",
+  "auto.already_running": "Tato naplánovaná úloha již běží.",
+  "auto.not_found": "Tato naplánovaná úloha již neexistuje.",
+  "auto.archived_cannot_run": "V archivovaných konverzacích nelze spouštět naplánované úlohy. Nejprve ji obnovte z archivu.",
+  "chat.archive_undo_with_automations": "Archivováno; pozastaveny naplánované úlohy ({count})",
+  "notifications.automation_interrupted": "Běh byl přerušen před dokončením"
 }

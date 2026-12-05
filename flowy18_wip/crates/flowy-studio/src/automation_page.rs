@@ -822,7 +822,7 @@ impl StudioPanel {
         let open = self.popover == crate::panel::ActivePopover::Automations;
         let dot_color = conversation_automations_indicator_color(
             &self.conversation_automations,
-            &self.theme,
+            self.theme,
         );
         Some(ui::anchor_trigger(
             ui::interactive(
@@ -1044,6 +1044,7 @@ impl StudioPanel {
         );
         div()
             .id("conversation-automations-popover")
+            .debug_selector(|| "conversation-automations-popover".to_owned())
             .occlude()
             .w(px(360.))
             .p(self.theme.space(16.))
@@ -1078,7 +1079,7 @@ impl StudioPanel {
 
 fn conversation_automations_indicator_color(
     items: &[ConversationAutomation],
-    theme: &ui::ResolvedTheme,
+    theme: ui::ResolvedTheme,
 ) -> Option<gpui::Rgba> {
     if items.iter().any(|item| {
         item.last_run

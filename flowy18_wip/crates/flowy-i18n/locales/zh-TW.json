@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "對話",
   "composer.mention_tab_knowledge": "知識",
   "composer.mention_group_knowledge": "個人知識",
-  "composer.mention_dir_drill_hint": "按 Tab 展開"
+  "composer.mention_dir_drill_hint": "按 Tab 展開",
+  "auto.result_prompt_label": "任務指令",
+  "auto.result_retry": "重試",
+  "auto.result_expand": "展開結果",
+  "auto.result_collapse": "收合結果",
+  "auto.result_unchanged": "已執行完成，本次無新變更。",
+  "auto.duration_secs": "{secs} 秒",
+  "auto.retry_started": "已開始重試。",
+  "auto.already_running": "此排程任務正在執行中。",
+  "auto.not_found": "此排程任務已不存在。",
+  "auto.archived_cannot_run": "已封存的對話無法執行排程任務，請先取消封存。",
+  "chat.archive_undo_with_automations": "已封存，同時暫停 {count} 個排程任務",
+  "notifications.automation_interrupted": "執行在完成前已中斷"
 }

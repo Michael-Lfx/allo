@@ -5043,3 +5043,162 @@ fn clicking_quote_preview_jumps_highlights_by_id_legacy_fallback_and_reduced_mot
     );
     assert!(vcx.debug_bounds("chat-quote-highlight-target").is_none());
 }
+
+#[gpui::test]
+fn automation_result_card_collapses_expands_retries_and_falls_back_for_legacy(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::{AutomationResultMetadata, AutomationRunOutcome};
+
+    cx.update(gpui_kit::base::init);
+    let mut zh = I18n::embedded("Flowy");
+    zh.set_locale(flowy_i18n::Locale::ZhCn);
+
+    // 1. Succeeded structured card: default collapsed -> click toggle expands
+    //    markdown body, copy button, and read-only prompt -> click collapses.
+    let (ok_feed, ok_vcx, _) = mount_test_feed(
+        cx,
+        "auto-card-ok",
+        zh.clone(),
+        false,
+        vec![ChatLine::AutomationResult {
+            text: "Daily digest **summary** line".into(),
+            meta: Some(Box::new(AutomationResultMetadata {
+                automation_id: "auto-ok-1".into(),
+                run_id: "run-ok-1".into(),
+                title: "每日简报".into(),
+                outcome: AutomationRunOutcome::Succeeded,
+                started_at_ms: Some(1_760_000_000_000),
+                duration_secs: Some(14),
+                prompt: "汇总昨日重点进展".into(),
+                full_body: None,
+            })),
+        }],
+    );
+    draw_feed(ok_vcx);
+    assert!(ok_vcx.debug_bounds("chat-auto-card").is_some());
+    assert!(
+        ok_vcx.debug_bounds("chat-auto-expanded").is_none(),
+        "structured automation result card must default to collapsed"
+    );
+    assert!(
+        ok_vcx.debug_bounds("chat-auto-retry").is_none(),
+        "succeeded automation result card must not render retry button"
+    );
+
+    let settle_feed = |vcx: &mut gpui::VisualTestContext| {
+        draw_feed(vcx);
+        vcx.executor().advance_clock(
+            crate::motion::AUTO_HEIGHT + std::time::Duration::from_millis(50),
+        );
+        vcx.run_until_parked();
+        for _ in 0..4 {
+            vcx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+            });
+        }
+        vcx.run_until_parked();
+    };
+
+    click_sel(ok_vcx, "chat-auto-toggle");
+    settle_feed(ok_vcx);
+    assert!(
+        ok_vcx.debug_bounds("chat-auto-expanded").is_some(),
+        "clicking toggle must expand automation result card"
+    );
+    assert!(ok_vcx.debug_bounds("chat-auto-prompt").is_some());
+    click_sel(ok_vcx, "chat-auto-copy");
+    let copied = ok_vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Daily digest **summary** line"));
+
+    click_sel(ok_vcx, "chat-auto-toggle");
+    settle_feed(ok_vcx);
+    assert!(
+        ok_vcx.debug_bounds("chat-auto-expanded").is_none(),
+        "clicking toggle again must collapse automation result card"
+    );
+    let _ = ok_feed;
+
+    // 2. Failed card: collapsed row exposes 1-click Retry button and emits
+    //    `RetryAutomation(automation_id)` without expanding the card.
+    let (fail_feed, fail_vcx, _) = mount_test_feed(
+        cx,
+        "auto-card-fail",
+        zh.clone(),
+        true,
+        vec![ChatLine::AutomationResult {
+            text: "Gateway 503".into(),
+            meta: Some(Box::new(AutomationResultMetadata {
+                automation_id: "auto-fail-42".into(),
+                run_id: "run-fail-42".into(),
+                title: "监控巡检".into(),
+                outcome: AutomationRunOutcome::Failed,
+                started_at_ms: Some(1_760_000_100_000),
+                duration_secs: Some(3),
+                prompt: "检查服务健康".into(),
+                full_body: None,
+            })),
+        }],
+    );
+    let retried = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let retried_sink = std::rc::Rc::clone(&retried);
+    fail_vcx.update(|_, cx| {
+        cx.subscribe(&fail_feed, move |_, e: &RetryAutomation, _| {
+            retried_sink.borrow_mut().push(e.0.clone());
+        })
+        .detach();
+    });
+    draw_feed(fail_vcx);
+    assert!(fail_vcx.debug_bounds("chat-auto-card-failed").is_some());
+    assert!(fail_vcx.debug_bounds("chat-auto-expanded").is_none());
+    click_sel(fail_vcx, "chat-auto-retry");
+    draw_feed(fail_vcx);
+    assert_eq!(retried.borrow().as_slice(), &["auto-fail-42"]);
+    assert!(
+        fail_vcx.debug_bounds("chat-auto-expanded").is_none(),
+        "clicking inline Retry must not accidentally toggle card expansion"
+    );
+
+    // 3. Interrupted empty-body card exposes Retry and uses localized fallback
+    //    when expanded; legacy `meta: None` falls back to standard assistant row.
+    let (_, legacy_vcx, _) = mount_test_feed(
+        cx,
+        "auto-card-legacy",
+        zh,
+        false,
+        vec![
+            ChatLine::AutomationResult {
+                text: String::new(),
+                meta: Some(Box::new(AutomationResultMetadata {
+                    automation_id: "auto-int-1".into(),
+                    run_id: "run-int-1".into(),
+                    title: "中断任务".into(),
+                    outcome: AutomationRunOutcome::Interrupted,
+                    started_at_ms: Some(1_760_000_200_000),
+                    duration_secs: Some(8),
+                    prompt: String::new(),
+                    full_body: None,
+                })),
+            },
+            ChatLine::AutomationResult {
+                text: "Legacy plain automation output".into(),
+                meta: None,
+            },
+        ],
+    );
+    draw_feed(legacy_vcx);
+    assert!(legacy_vcx.debug_bounds("chat-auto-card-failed").is_some());
+    assert!(legacy_vcx.debug_bounds("chat-auto-retry").is_some());
+    assert!(
+        legacy_vcx.debug_bounds("chat-final-bubble").is_some(),
+        "legacy meta: None automation result must fall back to assistant_row"
+    );
+    click_sel(legacy_vcx, "chat-auto-toggle");
+    settle_feed(legacy_vcx);
+    click_sel(legacy_vcx, "chat-auto-copy");
+    let copied_int = legacy_vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text());
+    assert_eq!(copied_int.as_deref(), Some("运行在完成前已中断"));
+}

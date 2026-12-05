@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Чати",
   "composer.mention_tab_knowledge": "Знання",
   "composer.mention_group_knowledge": "Знання",
-  "composer.mention_dir_drill_hint": "Tab — відкрити"
+  "composer.mention_dir_drill_hint": "Tab — відкрити",
+  "auto.result_prompt_label": "Промпт завдання",
+  "auto.result_retry": "Повторити",
+  "auto.result_expand": "Розгорнути результат",
+  "auto.result_collapse": "Згорнути результат",
+  "auto.result_unchanged": "Завершено без нових змін.",
+  "auto.duration_secs": "{secs} с",
+  "auto.retry_started": "Повторний запуск розпочато.",
+  "auto.already_running": "Це заплановане завдання вже виконується.",
+  "auto.not_found": "Це заплановане завдання більше не існує.",
+  "auto.archived_cannot_run": "Архівовані розмови не можуть запускати заплановані завдання. Спочатку розархівуйте розмову.",
+  "chat.archive_undo_with_automations": "Архівовано; призупинено запланованих завдань: {count}",
+  "notifications.automation_interrupted": "Виконання перервано до завершення"
 }

@@ -7060,3 +7060,150 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
+    cx: &mut TestAppContext,
+) {
+    use flowy_automation::schedule::{
+        CalendarFrequency, CalendarRule, TriggerSpec,
+    };
+    use flowy_automation::{
+        Access, Action, Automation, AutomationId, PausedReason, Run, RunId,
+        RunStatus,
+    };
+
+    let root = crate::test_support::temp_test_path("flowy-studio-auto-topbar");
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&events);
+    vcx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, event: &StudioEvent, _| {
+            if let StudioEvent::Automation(action) = event {
+                sink.borrow_mut().push(action.as_ref().clone());
+            }
+        })
+        .detach();
+    });
+
+    let make_auto = |title: &str, paused_reason: Option<PausedReason>| {
+        let enabled = paused_reason.is_none();
+        Automation {
+            id: AutomationId::generate(),
+            conversation_id: "conv-1".to_owned(),
+            title: title.to_owned(),
+            action: Action::AgentTask {
+                prompt: "check".to_owned(),
+            },
+            trigger: TriggerSpec::Calendar(CalendarRule {
+                time_zone: "Etc/UTC".parse().unwrap(),
+                local_time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                frequency: CalendarFrequency::Daily,
+            }),
+            access: Access::Read,
+            enabled,
+            paused_reason,
+            grant: None,
+            next_run_at_ms: None,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        }
+    };
+    let make_run = |auto_id: AutomationId, status: RunStatus| Run {
+        id: RunId::generate(),
+        automation_id: auto_id,
+        status,
+        work_id: None,
+        created_at_ms: 2_000,
+        started_at_ms: Some(2_000),
+        finished_at_ms: (status != RunStatus::Running).then_some(3_000),
+        error: None,
+        output: None,
+        delivered_at_ms: None,
+    };
+
+    // Mount Chat surface with a healthy automation -> trigger shown, NO status dot.
+    let healthy = make_auto("Healthy", None);
+    let healthy_run = make_run(healthy.id, RunStatus::Succeeded);
+    panel.update(vcx, |panel, cx| {
+        let sid = panel.agent.create_router_session().unwrap();
+        panel.open_session(&sid, cx);
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.set_conversation_automations(
+            vec![crate::ConversationAutomation {
+                automation: healthy.clone(),
+                last_run: Some(healthy_run),
+            }],
+            cx,
+        );
+    });
+    vcx.refresh().expect("draw healthy trigger");
+    assert!(
+        vcx.debug_bounds("conversation-automations-trigger")
+            .is_some()
+    );
+    assert!(
+        vcx.debug_bounds("conversation-automations-status-dot")
+            .is_none(),
+        "healthy automation must not light up a status dot"
+    );
+
+    // Add a running automation alongside an unconfirmed and failed one ->
+    // trigger shows 1 status dot AND opening popover exposes Cancel button.
+    let failed = make_auto("Failed", None);
+    let unconfirmed = make_auto("Pending", Some(PausedReason::Unconfirmed));
+    let running_auto = make_auto("Running", None);
+    let running_run = make_run(running_auto.id, RunStatus::Running);
+    let running_run_id = running_run.id;
+    panel.update(vcx, |panel, cx| {
+        panel.set_conversation_automations(
+            vec![
+                crate::ConversationAutomation {
+                    automation: failed.clone(),
+                    last_run: Some(make_run(failed.id, RunStatus::Failed)),
+                },
+                crate::ConversationAutomation {
+                    automation: unconfirmed,
+                    last_run: None,
+                },
+                crate::ConversationAutomation {
+                    automation: running_auto,
+                    last_run: Some(running_run),
+                },
+            ],
+            cx,
+        );
+        panel.open_automations_popover(cx);
+        assert_eq!(panel.popover, ActivePopover::Automations);
+    });
+    vcx.refresh().expect("draw running popover");
+    assert!(
+        vcx.debug_bounds("conversation-automations-status-dot")
+            .is_some(),
+        "running/unconfirmed/failed automations must show status dot"
+    );
+    let cancel_bounds = vcx
+        .debug_bounds("conversation-automation-cancel")
+        .expect("running task in popover must render Cancel button");
+    vcx.simulate_click(cancel_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        events.borrow().iter().any(|action| matches!(
+            action,
+            crate::AutomationUiAction::Cancel(id) if *id == running_run_id
+        )),
+        "clicking popover Cancel must emit AutomationUiAction::Cancel(run_id)"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

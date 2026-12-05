@@ -242,14 +242,16 @@ impl AgentRuntime {
             .or_else(|| {
                 run.error.as_deref().filter(|text| !text.trim().is_empty())
             })
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if run.status == RunStatus::Interrupted {
-                    INTERRUPTED_FALLBACK_BODY.to_owned()
-                } else {
-                    String::new()
-                }
-            });
+            .map_or_else(
+                || {
+                    if run.status == RunStatus::Interrupted {
+                        INTERRUPTED_FALLBACK_BODY.to_owned()
+                    } else {
+                        String::new()
+                    }
+                },
+                str::to_owned,
+            );
         let duration_secs = match (run.started_at_ms, run.finished_at_ms) {
             (Some(start), Some(end)) => {
                 u64::try_from((end - start).max(0) / 1_000).ok()

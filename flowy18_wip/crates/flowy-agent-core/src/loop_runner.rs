@@ -328,51 +328,49 @@ fn compact_automation_result_text(message: &Message) -> String {
     const PREFIX: &str = "[Scheduled automation result]\n";
     let raw = message.text();
     let rest = raw.strip_prefix(PREFIX).unwrap_or(&raw);
-    let (header, body) = match &message.source {
-        MessageSource::AutomationResult(meta) => {
-            let outcome = match meta.outcome {
-                AutomationRunOutcome::Succeeded => "succeeded",
-                AutomationRunOutcome::Failed => "failed",
-                AutomationRunOutcome::Interrupted => "interrupted",
-            };
-            let duration = meta
-                .duration_secs
-                .map_or_else(String::new, |secs| format!(", {secs}s"));
-            let title = meta.title.trim();
-            let header = if title.is_empty() {
-                format!(
-                    "[Scheduled automation result (summary)] ({outcome}{duration})"
-                )
-            } else {
-                format!(
-                    "[Scheduled automation result (summary)] {title} ({outcome}{duration})"
-                )
-            };
-            let body = rest
-                .split_once("\n\n")
-                .map_or(rest, |(_, body)| body)
-                .trim();
-            (header, body)
-        }
-        _ => {
-            let (raw_header, body) =
-                if let Some((h, b)) = rest.split_once("\n\n") {
-                    (h.lines().next().unwrap_or("").trim(), b.trim())
-                } else if let Some((h, b)) = rest.split_once('\n') {
-                    (h.trim(), b.trim())
-                } else {
-                    ("", rest.trim())
-                };
-            let header = if raw_header.is_empty() {
-                "[Scheduled automation result (summary)]".to_owned()
-            } else {
-                format!(
-                    "[Scheduled automation result (summary)] {}",
-                    log_preview(raw_header, 120)
-                )
-            };
-            (header, body)
-        }
+    let (header, body) = if let MessageSource::AutomationResult(meta) =
+        &message.source
+    {
+        let outcome = match meta.outcome {
+            AutomationRunOutcome::Succeeded => "succeeded",
+            AutomationRunOutcome::Failed => "failed",
+            AutomationRunOutcome::Interrupted => "interrupted",
+        };
+        let duration = meta
+            .duration_secs
+            .map_or_else(String::new, |secs| format!(", {secs}s"));
+        let title = meta.title.trim();
+        let header = if title.is_empty() {
+            format!(
+                "[Scheduled automation result (summary)] ({outcome}{duration})"
+            )
+        } else {
+            format!(
+                "[Scheduled automation result (summary)] {title} ({outcome}{duration})"
+            )
+        };
+        let body = rest
+            .split_once("\n\n")
+            .map_or(rest, |(_, body)| body)
+            .trim();
+        (header, body)
+    } else {
+        let (raw_header, body) = if let Some((h, b)) = rest.split_once("\n\n") {
+            (h.lines().next().unwrap_or("").trim(), b.trim())
+        } else if let Some((h, b)) = rest.split_once('\n') {
+            (h.trim(), b.trim())
+        } else {
+            ("", rest.trim())
+        };
+        let header = if raw_header.is_empty() {
+            "[Scheduled automation result (summary)]".to_owned()
+        } else {
+            format!(
+                "[Scheduled automation result (summary)] {}",
+                log_preview(raw_header, 120)
+            )
+        };
+        (header, body)
     };
     let collapsed: String =
         body.split_whitespace().collect::<Vec<_>>().join(" ");

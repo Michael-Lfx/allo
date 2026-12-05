@@ -127,8 +127,17 @@ impl FlowyApp {
                 run_id,
                 conversation_id,
             } => {
-                self.persist_notifications();
-                if let Ok(parsed) = RunId::parse(&run_id) {
+                if let Some(conv_id) = conversation_id
+                    && !conv_id.trim().is_empty()
+                {
+                    let _ = self.notifications.mark_session_read(&conv_id);
+                    self.persist_notifications();
+                    self.push_section(Section::Studio, cx);
+                    self.studio.update(cx, |panel, cx| {
+                        panel.open_session(&conv_id, cx);
+                    });
+                } else if let Ok(parsed) = RunId::parse(&run_id) {
+                    self.persist_notifications();
                     self.automations.view = AutomationView::Run(parsed);
                     self.automations.feedback = None;
                     if self.section == Section::Automation {
@@ -137,11 +146,8 @@ impl FlowyApp {
                     } else {
                         self.push_section(Section::Automation, cx);
                     }
-                } else if let Some(conv_id) = conversation_id {
-                    self.push_section(Section::Studio, cx);
-                    self.studio.update(cx, |panel, cx| {
-                        panel.open_session(&conv_id, cx);
-                    });
+                } else {
+                    self.persist_notifications();
                 }
             }
             NotificationAction::SettingsAbout => {
@@ -365,6 +371,7 @@ impl FlowyApp {
                     run.status,
                     RunStatus::Succeeded
                         | RunStatus::Failed
+                        | RunStatus::Interrupted
                         | RunStatus::Missed
                 ) {
                     continue;
@@ -382,6 +389,9 @@ impl FlowyApp {
                     }
                     RunStatus::Failed => {
                         self.t("notifications.automation_failed")
+                    }
+                    RunStatus::Interrupted => {
+                        self.t("notifications.automation_interrupted")
                     }
                     RunStatus::Missed => {
                         self.t("notifications.automation_missed")

@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "对话",
   "composer.mention_tab_knowledge": "知识",
   "composer.mention_group_knowledge": "个人知识",
-  "composer.mention_dir_drill_hint": "Tab 展开"
+  "composer.mention_dir_drill_hint": "Tab 展开",
+  "auto.result_prompt_label": "任务指令",
+  "auto.result_retry": "重试",
+  "auto.result_expand": "展开结果",
+  "auto.result_collapse": "收起结果",
+  "auto.result_unchanged": "已运行完成，本次无新变化。",
+  "auto.duration_secs": "{secs} 秒",
+  "auto.retry_started": "已开始重试。",
+  "auto.already_running": "该定时任务正在运行中。",
+  "auto.not_found": "该定时任务已不存在。",
+  "auto.archived_cannot_run": "已归档的对话无法运行定时任务，请先取消归档。",
+  "chat.archive_undo_with_automations": "已归档，同时暂停 {count} 个定时任务",
+  "notifications.automation_interrupted": "运行在完成前已中断"
 }

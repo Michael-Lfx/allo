@@ -1331,5 +1331,17 @@
   "composer.mention_tab_threads": "Obrolan",
   "composer.mention_tab_knowledge": "Pengetahuan",
   "composer.mention_group_knowledge": "Pengetahuan",
-  "composer.mention_dir_drill_hint": "Tab untuk buka"
+  "composer.mention_dir_drill_hint": "Tab untuk buka",
+  "auto.result_prompt_label": "Prompt tugas",
+  "auto.result_retry": "Coba lagi",
+  "auto.result_expand": "Bentangkan hasil",
+  "auto.result_collapse": "Ciutkan hasil",
+  "auto.result_unchanged": "Selesai tanpa perubahan baru.",
+  "auto.duration_secs": "{secs} dtk",
+  "auto.retry_started": "Percobaan ulang dimulai.",
+  "auto.already_running": "Tugas terjadwal ini sedang berjalan.",
+  "auto.not_found": "Tugas terjadwal ini sudah tidak ada.",
+  "auto.archived_cannot_run": "Percakapan yang diarsipkan tidak dapat menjalankan tugas terjadwal. Keluarkan dari arsip terlebih dahulu.",
+  "chat.archive_undo_with_automations": "Diarsipkan; {count} tugas terjadwal dijeda",
+  "notifications.automation_interrupted": "Eksekusi terhenti sebelum selesai"
 }
