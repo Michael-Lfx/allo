@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowy_automation::{
-    AutomationService, AutomationStore, ServiceError, Worker, WorkerConfig,
-    now_ms,
+    Automation, AutomationService, AutomationStore, Run, RunExecutor,
+    ServiceError, Worker, WorkerConfig, now_ms,
 };
 use flowy_studio::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
@@ -50,18 +50,38 @@ impl FlowyApp {
                 return;
             }
         };
-        if let Err(error) = store
-            .mark_running_interrupted(now_ms())
-            .and_then(|_| store.prune(KEEP_RUNS))
-        {
-            tracing::warn!(%error, "could not tidy automation runs");
+        let interrupted = match store.mark_running_interrupted(now_ms()) {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(%error, "could not mark running automations interrupted");
+                Vec::new()
+            }
+        };
+        if let Err(error) = store.prune(KEEP_RUNS) {
+            tracing::warn!(%error, "could not prune automation runs");
         }
+        let executor = agent.automation_executor();
+        let runtime = agent.runtime_handle();
         let worker = Worker::start(
             Arc::clone(&store),
-            agent.automation_executor(),
+            Arc::clone(&executor),
             WorkerConfig::default(),
-            agent.runtime_handle(),
+            runtime.clone(),
         );
+        let pending_deliveries =
+            collect_interrupted_deliveries(&store, interrupted);
+        if !pending_deliveries.is_empty() {
+            let store_for_delivery = Arc::clone(&store);
+            let executor_for_delivery = Arc::clone(&executor);
+            runtime.spawn(async move {
+                deliver_interrupted_runs(
+                    store_for_delivery,
+                    executor_for_delivery,
+                    pending_deliveries,
+                )
+                .await;
+            });
+        }
         let service = Arc::new(AutomationService::new(store, worker));
         service.set_signed_in(self.auth.session.is_some());
         agent.set_automation_service(Some(Arc::clone(&service)));
@@ -283,5 +303,50 @@ impl FlowyApp {
                 .update(cx, flowy_studio::StudioPanel::close_automation_editor);
         }
         self.refresh_automation(cx);
+    }
+}
+
+/// Collects undelivered interrupted runs alongside their owning automations.
+fn collect_interrupted_deliveries(
+    store: &AutomationStore,
+    interrupted: Vec<Run>,
+) -> Vec<(Automation, Run)> {
+    let mut pending = Vec::new();
+    for run in interrupted {
+        if run.delivered_at_ms.is_some() {
+            continue;
+        }
+        match store.get(run.automation_id) {
+            Ok(Some(automation)) => pending.push((automation, run)),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    run = %run.id,
+                    "could not load automation for interrupted run delivery"
+                );
+            }
+        }
+    }
+    pending
+}
+
+/// Writes back runs interrupted by a prior process exit so users see the
+/// interrupted result card (with Retry) without ever auto-rerunning them.
+async fn deliver_interrupted_runs(
+    store: Arc<AutomationStore>,
+    executor: Arc<dyn RunExecutor>,
+    pending: Vec<(Automation, Run)>,
+) {
+    for (automation, run) in pending {
+        if executor.deliver(&automation, &run).await
+            && let Err(error) = store.mark_delivered(run.id, now_ms())
+        {
+            tracing::warn!(
+                %error,
+                run = %run.id,
+                "recording interrupted run delivery failed"
+            );
+        }
     }
 }

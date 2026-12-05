@@ -907,3 +907,71 @@ fn mid_turn_reminder_appears_immediately_and_backfills_history_without_duplicati
         "cold rebuild after deleting index.json must restore the exact single reminder"
     );
 }
+
+#[test]
+fn deliver_run_maps_interrupted_with_fallback_body_no_middle_dots_and_waits_for_init()
+ {
+    let root = Scratch::new("deliver-interrupted");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let task = automation(&router_id, Access::Read);
+    let interrupted = Run {
+        status: RunStatus::Interrupted,
+        output: None,
+        error: None,
+        started_at_ms: Some(1_760_000_000_000),
+        finished_at_ms: Some(1_760_000_012_000),
+        ..Run::started(task.id, 1_760_000_000_000)
+    };
+
+    // Hostile cold-start path: while AgentHandle is still initializing in the
+    // background, `deliver_run` must return `WouldBlock` so `deliver()` retries
+    // instead of dropping the interrupted result.
+    *lock(&handle.inner.state.initializing) = true;
+    let blocked = handle.inner.deliver_run(&task, &interrupted);
+    assert_eq!(
+        blocked.unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "deliver_run must yield WouldBlock during background initialization"
+    );
+    *lock(&handle.inner.state.initializing) = false;
+
+    assert!(handle.inner.deliver_run(&task, &interrupted).unwrap());
+
+    let persisted = record(&handle, &router_id)
+        .messages
+        .into_iter()
+        .find(|msg| matches!(msg.source, MessageSource::AutomationResult(_)))
+        .expect("interrupted run persisted to history.json");
+    assert!(
+        !persisted.text().contains('\u{00b7}'),
+        "persisted header must not contain U+00B7 middle dots: {}",
+        persisted.text()
+    );
+    assert!(
+        persisted.text().contains("interrupted"),
+        "persisted text should record interrupted status: {}",
+        persisted.text()
+    );
+
+    let line = handle
+        .session_lines(&router_id)
+        .into_iter()
+        .find_map(|line| match line {
+            ChatLine::AutomationResult { text, meta } => Some((text, meta)),
+            _ => None,
+        })
+        .expect("interrupted AutomationResult row pushed to live chat");
+    let (text, meta) = line;
+    let meta = meta.expect("structured meta present");
+    assert_eq!(meta.outcome, AutomationRunOutcome::Interrupted);
+    assert_eq!(meta.duration_secs, Some(12));
+    assert!(
+        !text.trim().is_empty(),
+        "interrupted fallback body must be non-empty"
+    );
+    assert!(
+        !text.contains('\u{00b7}'),
+        "live AutomationResult text must not contain U+00B7: {text}"
+    );
+}

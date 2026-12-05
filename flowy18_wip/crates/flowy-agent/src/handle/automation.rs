@@ -217,6 +217,14 @@ impl AgentRuntime {
     ) -> std::io::Result<bool> {
         const MAX_MODEL_CHARS: usize = 8_000;
         const MAX_META_PROMPT_CHARS: usize = 2_048;
+        const INTERRUPTED_FALLBACK_BODY: &str =
+            "Run was interrupted before completion.";
+        if *lock(&self.state.initializing) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "agent initializing",
+            ));
+        }
         let conversation = &automation.conversation_id;
         let is_router = lock(&self.state.live)
             .get(conversation)
@@ -229,22 +237,29 @@ impl AgentRuntime {
             .ok_or_else(|| std::io::Error::other("engine unavailable"))?;
         let body = run
             .output
-            .clone()
-            .or_else(|| run.error.clone())
-            .unwrap_or_default();
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                run.error.as_deref().filter(|text| !text.trim().is_empty())
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if run.status == RunStatus::Interrupted {
+                    INTERRUPTED_FALLBACK_BODY.to_owned()
+                } else {
+                    String::new()
+                }
+            });
         let duration_secs = match (run.started_at_ms, run.finished_at_ms) {
             (Some(start), Some(end)) => {
                 u64::try_from((end - start).max(0) / 1_000).ok()
             }
             _ => None,
         };
-        let elapsed = duration_secs
-            .map_or_else(String::new, |secs| format!(" \u{00b7} {secs}s"));
-        let header = format!(
-            "⏰ {} \u{00b7} {}{elapsed}",
-            automation.title,
-            run.status.as_str()
-        );
+        let elapsed =
+            duration_secs.map_or_else(String::new, |secs| format!(", {secs}s"));
+        let header =
+            format!("{} ({}{elapsed})", automation.title, run.status.as_str());
         let (clipped, full_body) = if body.chars().count() > MAX_MODEL_CHARS {
             (
                 body.chars()
@@ -301,7 +316,7 @@ impl AgentRuntime {
         let mut line_meta = meta;
         line_meta.full_body = None;
         let line = ChatLine::AutomationResult {
-            text: format!("**{header}**\n\n{body}"),
+            text: body,
             meta: Some(Box::new(line_meta)),
         };
         lock(&self.state.live)
