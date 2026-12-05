@@ -268,6 +268,172 @@ fn build_disambig_resume_plan(
     })
 }
 
+pub(super) fn build_offline_work_contracts(
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    only_root_id: Option<&str>,
+) -> std::collections::HashMap<String, WorkStatus> {
+    let now = now_ms();
+    let mut by_work = std::collections::HashMap::new();
+    for (receipt, state) in visible_receipts {
+        if let Some(target_root) = only_root_id
+            && receipt.target_session_id.as_deref() != Some(target_root)
+            && receipt.session_hint.as_deref() != Some(target_root)
+            && receipt.router_session_id.as_deref() != Some(target_root)
+        {
+            continue;
+        }
+        let status = WorkStatus {
+            work_id: receipt.id.clone(),
+            session_id: receipt.target_session_id.clone(),
+            submission_id: receipt.submission_id.clone(),
+            contract_revision: None,
+            receipt_state: Some(*state).or_else(|| Some(receipt.state_at(now))),
+            outcome: None,
+            required_items: Vec::new(),
+            delivered_artifact_ids: Vec::new(),
+            missing_items: Vec::new(),
+        };
+        by_work.insert(receipt.id.clone(), status);
+    }
+    by_work
+}
+
+/// Pure single-pass projection of session and work contracts from borrowed
+/// `Engine` records (zero mutex acquisitions).
+pub(super) fn compute_board_work_contracts_from_records(
+    records: &[SessionRecord],
+    only_root_id: Option<&str>,
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    store: Option<&ArtifactStore>,
+    committed_ids: &BTreeSet<String>,
+) -> (
+    std::collections::HashMap<String, WorkStatus>,
+    std::collections::HashMap<String, WorkStatus>,
+) {
+    use std::collections::{HashMap, HashSet};
+    let scoped_ids: Option<HashSet<&str>> = only_root_id.map(|target_root| {
+        let mut ids = HashSet::new();
+        ids.insert(target_root);
+        for rec in records {
+            if rec.root_session_id.as_deref() == Some(target_root) {
+                ids.insert(rec.id.as_str());
+            }
+        }
+        ids
+    });
+
+    let mut artifact_cache: HashMap<
+        String,
+        Option<(PublicationState, String, String)>,
+    > = HashMap::new();
+    let mut lookup_artifact = |id: &str| {
+        artifact_cache
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                store.and_then(|s| s.get(id).ok()).flatten().map(|item| {
+                    (
+                        item.manifest.publication_state,
+                        item.manifest.receipt.display_name,
+                        item.manifest.receipt.delivery_key,
+                    )
+                })
+            })
+            .clone()
+    };
+
+    let mut by_session: HashMap<String, WorkStatus> = HashMap::new();
+    let mut by_work: HashMap<String, WorkStatus> = HashMap::new();
+
+    for rec in records {
+        if let Some(scope) = &scoped_ids
+            && !scope.contains(rec.id.as_str())
+        {
+            continue;
+        }
+        let submission_id = latest_session_submission_id(rec);
+        if submission_id.is_none()
+            && rec.work_contract.is_none()
+            && rec.delivery_commits.is_empty()
+        {
+            continue;
+        }
+        let matched_receipt = visible_receipts
+            .iter()
+            .filter(|(receipt, _)| {
+                receipt.target_session_id.as_deref() == Some(rec.id.as_str())
+                    && match submission_id.as_deref() {
+                        Some(sub) => {
+                            receipt.submission_id.as_deref() == Some(sub)
+                        }
+                        None => true,
+                    }
+            })
+            .max_by_key(|(receipt, _)| receipt.created_at_ms);
+        let work_id = matched_receipt
+            .map(|(r, _)| r.id.clone())
+            .or_else(|| submission_id.clone())
+            .unwrap_or_else(|| rec.id.clone());
+        let status = build_work_status_borrowed(
+            &work_id,
+            matched_receipt.map(|(_, st)| *st),
+            Some(rec),
+            Some(rec.id.clone()),
+            submission_id,
+            committed_ids,
+            &mut lookup_artifact,
+        );
+        by_session.insert(rec.id.clone(), status);
+    }
+
+    for (receipt, state) in visible_receipts {
+        let session_id = receipt.target_session_id.clone();
+        let submission_id = receipt.submission_id.clone();
+        let rec = session_id
+            .as_deref()
+            .and_then(|sid| records.iter().find(|r| r.id == sid))
+            .or_else(|| {
+                submission_id.as_deref().and_then(|sub| {
+                    records.iter().find(|r| {
+                        r.submission_outcomes.contains_key(sub)
+                            || r.submission_revisions.contains_key(sub)
+                            || r.delivery_commits
+                                .iter()
+                                .any(|c| c.submission_id == sub)
+                    })
+                })
+            });
+        let resolved_sid = session_id.or_else(|| rec.map(|r| r.id.clone()));
+        if let Some(scope) = &scoped_ids {
+            let in_scope = resolved_sid
+                .as_deref()
+                .is_some_and(|sid| scope.contains(sid))
+                || receipt
+                    .session_hint
+                    .as_deref()
+                    .is_some_and(|sid| scope.contains(sid))
+                || receipt
+                    .router_session_id
+                    .as_deref()
+                    .is_some_and(|sid| scope.contains(sid));
+            if !in_scope {
+                continue;
+            }
+        }
+        let status = build_work_status_borrowed(
+            &receipt.id,
+            Some(*state),
+            rec,
+            resolved_sid,
+            submission_id,
+            committed_ids,
+            &mut lookup_artifact,
+        );
+        by_work.insert(receipt.id.clone(), status);
+    }
+
+    (by_session, by_work)
+}
+
 impl AgentHandle {
     /// Unified host view of a work item identified by either its `receipt_id`
     /// or its `submission_id`, combining persisted contract revision, terminal
@@ -390,125 +556,27 @@ impl AgentHandle {
         std::collections::HashMap<String, WorkStatus>,
         std::collections::HashMap<String, WorkStatus>,
     ) {
-        use std::collections::HashMap;
         let store = self.inner.state.artifact_store.get();
         let committed_ids = store
             .and_then(|s| s.committed_ids().ok())
             .unwrap_or_default();
-        let mut artifact_cache: HashMap<
-            String,
-            Option<(PublicationState, String, String)>,
-        > = HashMap::new();
-        let mut lookup_artifact = |id: &str| {
-            artifact_cache
-                .entry(id.to_owned())
-                .or_insert_with(|| {
-                    store.and_then(|s| s.get(id).ok()).flatten().map(|item| {
-                        (
-                            item.manifest.publication_state,
-                            item.manifest.receipt.display_name,
-                            item.manifest.receipt.delivery_key,
-                        )
-                    })
-                })
-                .clone()
-        };
-
-        let mut by_session: HashMap<String, WorkStatus> = HashMap::new();
-        let mut by_work: HashMap<String, WorkStatus> = HashMap::new();
-        let now = now_ms();
-
         let engine = lock(&self.inner.engine).clone();
         if let Some(engine) = &engine {
             engine.with_sessions(|records| {
-                for rec in records {
-                    let submission_id = latest_session_submission_id(rec);
-                    if submission_id.is_none()
-                        && rec.work_contract.is_none()
-                        && rec.delivery_commits.is_empty()
-                    {
-                        continue;
-                    }
-                    let matched_receipt = visible_receipts
-                        .iter()
-                        .filter(|(receipt, _)| {
-                            receipt.target_session_id.as_deref()
-                                == Some(rec.id.as_str())
-                                && match submission_id.as_deref() {
-                                    Some(sub) => {
-                                        receipt.submission_id.as_deref()
-                                            == Some(sub)
-                                    }
-                                    None => true,
-                                }
-                        })
-                        .max_by_key(|(receipt, _)| receipt.created_at_ms);
-                    let work_id = matched_receipt
-                        .map(|(r, _)| r.id.clone())
-                        .or_else(|| submission_id.clone())
-                        .unwrap_or_else(|| rec.id.clone());
-                    let status = build_work_status_borrowed(
-                        &work_id,
-                        matched_receipt.map(|(_, st)| *st),
-                        Some(rec),
-                        Some(rec.id.clone()),
-                        submission_id,
-                        &committed_ids,
-                        &mut lookup_artifact,
-                    );
-                    by_session.insert(rec.id.clone(), status);
-                }
-
-                for (receipt, state) in visible_receipts {
-                    let session_id = receipt.target_session_id.clone();
-                    let submission_id = receipt.submission_id.clone();
-                    let rec = session_id
-                        .as_deref()
-                        .and_then(|sid| records.iter().find(|r| r.id == sid))
-                        .or_else(|| {
-                            submission_id.as_deref().and_then(|sub| {
-                                records.iter().find(|r| {
-                                    r.submission_outcomes.contains_key(sub)
-                                        || r.submission_revisions
-                                            .contains_key(sub)
-                                        || r.delivery_commits
-                                            .iter()
-                                            .any(|c| c.submission_id == sub)
-                                })
-                            })
-                        });
-                    let resolved_sid =
-                        session_id.or_else(|| rec.map(|r| r.id.clone()));
-                    let status = build_work_status_borrowed(
-                        &receipt.id,
-                        Some(*state),
-                        rec,
-                        resolved_sid,
-                        submission_id,
-                        &committed_ids,
-                        &mut lookup_artifact,
-                    );
-                    by_work.insert(receipt.id.clone(), status);
-                }
-            });
+                compute_board_work_contracts_from_records(
+                    records,
+                    None,
+                    visible_receipts,
+                    store,
+                    &committed_ids,
+                )
+            })
         } else {
-            for (receipt, state) in visible_receipts {
-                let status = WorkStatus {
-                    work_id: receipt.id.clone(),
-                    session_id: receipt.target_session_id.clone(),
-                    submission_id: receipt.submission_id.clone(),
-                    contract_revision: None,
-                    receipt_state: Some(*state)
-                        .or_else(|| Some(receipt.state_at(now))),
-                    outcome: None,
-                    required_items: Vec::new(),
-                    delivered_artifact_ids: Vec::new(),
-                    missing_items: Vec::new(),
-                };
-                by_work.insert(receipt.id.clone(), status);
-            }
+            (
+                std::collections::HashMap::new(),
+                build_offline_work_contracts(visible_receipts, None),
+            )
         }
-        (by_session, by_work)
     }
 
     fn build_work_status(

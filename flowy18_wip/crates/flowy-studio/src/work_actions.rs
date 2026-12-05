@@ -313,7 +313,10 @@ impl StudioPanel {
 
     /// Recomputes the dirty-cached context reports for the active conversation
     /// so `Render::render` never allocates or recomputes context estimates.
+    /// Falls back to a single-session projection when `board_snapshot` has not
+    /// been populated for `root_sid` yet.
     pub(crate) fn refresh_active_context_reports(&mut self) {
+        use crate::ports::BoardDataSource as _;
         let Some(active_sid) = self.agent.active_session_id() else {
             self.cached_active_context_reports = None;
             return;
@@ -324,7 +327,19 @@ impl StudioPanel {
             .sessions
             .iter()
             .find(|group| group.session_id == root_sid)
-            .map(|group| self.build_session_context_reports(group));
+            .map(|group| self.build_session_context_reports(group))
+            .or_else(|| {
+                let default_label = self.t("studio.space_default_sub");
+                let i18n = self.i18n.clone();
+                self.agent
+                    .build_session_board_group(
+                        &root_sid,
+                        &self.visible_receipts,
+                        &default_label,
+                        &|key| i18n.t(key),
+                    )
+                    .map(|group| self.build_session_context_reports(&group))
+            });
         self.cached_active_context_reports =
             reports.map(|list| (active_sid, list));
     }

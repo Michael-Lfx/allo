@@ -168,10 +168,16 @@ impl StudioPanel {
             .sessions
             .iter()
             .find(|group| group.session_id == id)
-            .and_then(|group| group.session_contract.as_ref());
+            .and_then(|group| group.session_contract.clone())
+            .or_else(|| {
+                work_status
+                    .as_ref()
+                    .and_then(crate::ports::WorkContractProgress::from_status)
+            });
         let (has_verified_pass, has_override_or_failure) =
             crate::feed::session_verification_summary(&lines);
         let has_deliverables = work_progress
+            .as_ref()
             .is_some_and(|p| p.delivered_count > 0)
             || work_status
                 .as_ref()
@@ -360,7 +366,7 @@ impl StudioPanel {
                             )
                             .child(status_badge),
                     )
-                    .when_some(work_progress, |card, progress| {
+                    .when_some(work_progress.as_ref(), |card, progress| {
                         card.child(self.contract_progress_checklist(progress))
                     })
                     .child(
@@ -751,7 +757,17 @@ impl StudioPanel {
                         if receipt_id == &receipt.id
                 )
             })
-            .and_then(|branch| branch.work_progress.as_ref());
+            .and_then(|branch| branch.work_progress.clone())
+            .or_else(|| {
+                self.agent
+                    .work_status(&receipt.id)
+                    .or_else(|| {
+                        hint.as_deref()
+                            .and_then(|sid| self.agent.session_work_status(sid))
+                    })
+                    .as_ref()
+                    .and_then(crate::ports::WorkContractProgress::from_status)
+            });
         let cancel_id = receipt.id.clone();
         let retry_id = receipt.id.clone();
         let can_cancel = matches!(
@@ -823,7 +839,7 @@ impl StudioPanel {
                                 crate::ports::redact_trace_text(&receipt.text),
                             )),
                     )
-                    .when_some(work_progress, |card, progress| {
+                    .when_some(work_progress.as_ref(), |card, progress| {
                         card.child(self.contract_progress_checklist(progress))
                     })
                     .child(

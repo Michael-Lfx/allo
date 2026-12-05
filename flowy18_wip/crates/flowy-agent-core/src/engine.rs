@@ -301,6 +301,23 @@ impl Engine {
         f(&guard.index.sessions)
     }
 
+    /// Borrows all session records and the active run-fence session IDs under
+    /// a single engine lock acquisition (preserving the existing
+    /// `engine.inner -> fence.active` lock order with zero history cloning).
+    pub fn with_sessions_snapshot<R>(
+        &self,
+        f: impl FnOnce(&[SessionRecord], &HashSet<String>) -> R,
+    ) -> R {
+        let guard = self.lock_inner();
+        let active_ids: HashSet<String> = guard
+            .fences
+            .iter()
+            .filter(|(_, fence)| fence.is_active())
+            .map(|(id, _)| id.clone())
+            .collect();
+        f(&guard.index.sessions, &active_ids)
+    }
+
     #[must_use]
     pub fn active(&self) -> Option<String> {
         self.lock_inner().index.active.clone()

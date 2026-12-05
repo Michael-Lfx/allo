@@ -1823,3 +1823,153 @@ fn completed_turn_never_leaks_reasoning_into_live_excerpt() {
         Some("All checks passed.")
     );
 }
+
+#[test]
+fn batched_board_snapshot_and_single_session_group_match_on_multi_session_router_fixture()
+ {
+    let root = temp_board_root("batched-router-parity");
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+
+    let approval_card = flowy_agent::PendingCard::ToolApproval {
+        card_id: "card-w1".into(),
+        tool_name: "shell".into(),
+        command_preview: "rm -rf tmp".into(),
+        args_hash: "hash-w1".into(),
+        risk_reason: "needs approval".into(),
+        target_summary: "cleanup tmp".into(),
+        created_at_ms: 1_765_000_000_550,
+    };
+
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "version": 1,
+            "active": "router-1",
+            "sessions": [
+                {
+                    "id": "router-1",
+                    "title": "Q4 Budget Router",
+                    "titled": true,
+                    "pinned": true,
+                    "role": "router",
+                    "updated_at": 1_765_000_000_500_u64,
+                    "status": { "kind": "idle" },
+                    "origin": { "kind": "home" },
+                    "messages": [],
+                    "telemetry": [
+                        {
+                            "kind": "llm_call",
+                            "status": "ok",
+                            "turn_index": 0,
+                            "model_id": "deepseek-v4",
+                            "input_tokens": 18500,
+                            "output_tokens": 420,
+                            "cache_read_tokens": 6000
+                        }
+                    ]
+                },
+                {
+                    "id": "worker-1",
+                    "title": "Audit Spreadsheet",
+                    "titled": true,
+                    "role": "worker",
+                    "root_session_id": "router-1",
+                    "access_mode": "read_only",
+                    "updated_at": 1_765_000_000_600_u64,
+                    "status": { "kind": "waiting_for_user" },
+                    "origin": { "kind": "home" },
+                    "messages": [],
+                    "pending_cards": [approval_card],
+                    "telemetry": [
+                        {
+                            "kind": "llm_call",
+                            "status": "ok",
+                            "turn_index": 0,
+                            "model_id": "deepseek-v4",
+                            "input_tokens": 7200,
+                            "output_tokens": 180
+                        }
+                    ]
+                },
+                {
+                    "id": "std-2",
+                    "title": "Quick Note",
+                    "titled": true,
+                    "role": "standard",
+                    "updated_at": 1_765_000_000_400_u64,
+                    "status": { "kind": "completed" },
+                    "origin": { "kind": "home" },
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history.json");
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        flowy_agent::LlmConfig::default(),
+    );
+    let snap = handle.build_board_snapshot(
+        &[],
+        "Default space",
+        "Background tasks",
+        7,
+        &|k| k.to_owned(),
+    );
+    assert_eq!(snap.sessions.len(), 2);
+    let router_group = &snap.sessions[0];
+    assert_eq!(router_group.session_id, "router-1");
+    assert!(router_group.pinned);
+    assert!(router_group.has_blocker);
+    assert_eq!(router_group.child_workers.len(), 1);
+    assert_eq!(router_group.child_workers[0].session_id, "worker-1");
+    assert!(router_group.child_workers[0].has_blocker);
+    assert_eq!(
+        router_group
+            .router_context_stats
+            .latest_reported_context
+            .map(|u| u.total_input_tokens),
+        Some(18_500)
+    );
+    assert_eq!(
+        router_group.child_workers[0]
+            .context_stats
+            .latest_reported_context
+            .map(|u| u.total_input_tokens),
+        Some(7_200)
+    );
+    assert!(snap.session_attentions.contains_key("router-1"));
+
+    let single = handle
+        .build_session_board_group("router-1", &[], "Default space", &|k| {
+            k.to_owned()
+        })
+        .expect("single-session group projected");
+    assert_eq!(single.session_id, router_group.session_id);
+    assert_eq!(single.title, router_group.title);
+    assert_eq!(single.pinned, router_group.pinned);
+    assert_eq!(single.has_blocker, router_group.has_blocker);
+    assert_eq!(single.branches, router_group.branches);
+    assert_eq!(single.child_workers, router_group.child_workers);
+    assert_eq!(
+        single.router_context_stats,
+        router_group.router_context_stats
+    );
+
+    assert!(
+        handle
+            .build_session_board_group(
+                "nonexistent-session",
+                &[],
+                "Default space",
+                &|k| k.to_owned(),
+            )
+            .is_none()
+    );
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(root);
+}

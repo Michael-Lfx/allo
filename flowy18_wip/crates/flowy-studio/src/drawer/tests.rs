@@ -3053,3 +3053,34 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn refresh_active_context_reports_succeeds_even_with_empty_board_snapshot(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "empty-board-ctx", true);
+    let sid = panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        // Simulate Chat context refresh before any global Board snapshot ran.
+        panel.board_snapshot = crate::ports::WorkBoardSnapshot::default();
+        panel.cached_active_context_reports = None;
+        panel.refresh_active_context_reports();
+        sid
+    });
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.board_snapshot.sessions.is_empty(),
+            "single-session context refresh must not depend on populating global board_snapshot"
+        );
+        let report = panel
+            .active_router_context_report(Some(&sid))
+            .expect("router context report computed directly for active session");
+        assert!(report.is_router);
+        assert!(report.used_tokens > 0);
+        assert!(report.context_window_tokens > 0);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

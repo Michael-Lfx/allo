@@ -91,12 +91,31 @@ fn short_fingerprint(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LiveAttnView<'a> {
+    pub(super) status: &'a TurnStatus,
+    pub(super) lines: &'a [ChatLine],
+    pub(super) title: &'a str,
+    pub(super) updated_at: u64,
+}
+
 #[derive(Clone)]
 struct LiveAttnSnapshot {
     status: TurnStatus,
     lines: Vec<ChatLine>,
     title: String,
     updated_at: u64,
+}
+
+impl LiveAttnSnapshot {
+    fn as_view(&self) -> LiveAttnView<'_> {
+        LiveAttnView {
+            status: &self.status,
+            lines: &self.lines,
+            title: &self.title,
+            updated_at: self.updated_at,
+        }
+    }
 }
 
 fn known_delivered_outputs(
@@ -203,7 +222,7 @@ pub(super) fn default_origin_message_id(rec: &SessionRecord) -> Option<String> {
 
 fn clean_session_title(
     rec: &SessionRecord,
-    live: Option<&LiveAttnSnapshot>,
+    live: Option<LiveAttnView<'_>>,
 ) -> String {
     let raw = live
         .map(|l| l.title.trim())
@@ -381,7 +400,7 @@ fn disambiguated_card_titles(rec: &SessionRecord) -> HashMap<String, String> {
 fn collect_session_record_attentions(
     rec: &SessionRecord,
     root_rec: Option<&SessionRecord>,
-    live: Option<&LiveAttnSnapshot>,
+    live: Option<LiveAttnView<'_>>,
     receipts: &[&AcceptedMessage],
     store: Option<&ArtifactStore>,
     verifier: Option<&ExternalEffectVerifier>,
@@ -1204,6 +1223,124 @@ fn disambiguate_root_attention_titles(items: &mut [(AttentionItem, bool)]) {
     }
 }
 
+/// Pure batch collector computing all `(AttentionItem, dismissed)` pairs from
+/// borrowed durable records and live views (zero mutex acquisitions).
+pub(super) fn collect_all_attentions_from_records<'a>(
+    records: &[SessionRecord],
+    only_root_id: Option<&str>,
+    live_for: impl Fn(&str) -> Option<LiveAttnView<'a>>,
+    all_receipts: &[AcceptedMessage],
+    store: Option<&ArtifactStore>,
+    verifier: Option<&ExternalEffectVerifier>,
+) -> HashMap<String, Vec<(AttentionItem, bool)>> {
+    let record_by_id: HashMap<&str, &SessionRecord> =
+        records.iter().map(|r| (r.id.as_str(), r)).collect();
+    let known_ids: BTreeSet<&str> =
+        records.iter().map(|r| r.id.as_str()).collect();
+    let mut receipts_by_owner: HashMap<&str, Vec<&AcceptedMessage>> =
+        HashMap::new();
+    for r in all_receipts {
+        if let Some(sid) =
+            r.target_session_id.as_deref().or(r.session_hint.as_deref())
+        {
+            receipts_by_owner.entry(sid).or_default().push(r);
+        }
+    }
+
+    let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
+        HashMap::new();
+    for rec in records {
+        if let Some(target_root) = only_root_id
+            && rec.id != target_root
+            && rec.root_session_id.as_deref() != Some(target_root)
+        {
+            continue;
+        }
+        let root_rec = rec
+            .root_session_id
+            .as_deref()
+            .and_then(|rid| record_by_id.get(rid).copied());
+        let owner_receipts = receipts_by_owner
+            .get(rec.id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let live = live_for(&rec.id);
+        let mut collected = collect_session_record_attentions(
+            rec,
+            root_rec,
+            live,
+            owner_receipts,
+            store,
+            verifier,
+        );
+        if rec.role != SessionRole::Worker {
+            collected.extend(collect_orphan_receipt_attentions(
+                rec,
+                &known_ids,
+                all_receipts,
+                verifier,
+            ));
+        }
+        if collected.is_empty() {
+            continue;
+        }
+        let root_key = rec
+            .root_session_id
+            .clone()
+            .unwrap_or_else(|| rec.id.clone());
+        per_root.entry(root_key).or_default().extend(collected);
+    }
+    for list in per_root.values_mut() {
+        list.sort_by_key(|(item, dismissed)| {
+            let rank = match item.kind {
+                AttentionKind::PendingCard => 0_u8,
+                AttentionKind::NeedsVerification => 1,
+                AttentionKind::DeliveryFailed => 2,
+                AttentionKind::Failed => 3,
+                AttentionKind::VerificationFailed => 4,
+                AttentionKind::Partial => 5,
+                AttentionKind::LegacyCardlessWaiting => 6,
+            };
+            (*dismissed, rank, std::cmp::Reverse(item.updated_at))
+        });
+        disambiguate_root_attention_titles(list);
+    }
+    per_root
+}
+
+/// Derives active (undismissed) per-root attentions and dismissed receipt IDs
+/// from one collected attention map.
+pub(super) fn split_active_attentions_and_dismissed_receipts(
+    all: HashMap<String, Vec<(AttentionItem, bool)>>,
+) -> (HashMap<String, Vec<AttentionItem>>, HashSet<String>) {
+    let mut active_attentions: HashMap<String, Vec<AttentionItem>> =
+        HashMap::new();
+    let mut active_receipts = HashSet::new();
+    let mut dismissed_receipts = HashSet::new();
+    for (root_id, list) in all {
+        let mut active_items = Vec::new();
+        for (item, dismissed) in list {
+            if let Some(rid) = item.receipt_id.as_deref() {
+                if dismissed {
+                    dismissed_receipts.insert(rid.to_owned());
+                } else {
+                    active_receipts.insert(rid.to_owned());
+                }
+            }
+            if !dismissed {
+                active_items.push(item);
+            }
+        }
+        if !active_items.is_empty() {
+            active_attentions.insert(root_id, active_items);
+        }
+    }
+    let dismissed_ids = dismissed_receipts
+        .into_iter()
+        .filter(|rid| !active_receipts.contains(rid))
+        .collect();
+    (active_attentions, dismissed_ids)
+}
+
 impl AgentHandle {
     fn collect_all_attentions_internal(
         &self,
@@ -1235,73 +1372,19 @@ impl AgentHandle {
         let store = self.inner.state.artifact_store.get();
         let verifier = lock(&self.inner.state.external_effect_verifier).clone();
 
-        let record_by_id: HashMap<&str, &SessionRecord> =
-            records.iter().map(|r| (r.id.as_str(), r)).collect();
-        let known_ids: BTreeSet<&str> =
-            records.iter().map(|r| r.id.as_str()).collect();
-        let mut receipts_by_owner: HashMap<&str, Vec<&AcceptedMessage>> =
-            HashMap::new();
-        for r in &all_receipts {
-            if let Some(sid) =
-                r.target_session_id.as_deref().or(r.session_hint.as_deref())
-            {
-                receipts_by_owner.entry(sid).or_default().push(r);
-            }
-        }
-
-        let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
-            HashMap::new();
-        for rec in &records {
-            let root_rec = rec
-                .root_session_id
-                .as_deref()
-                .and_then(|rid| record_by_id.get(rid).copied());
-            let owner_receipts = receipts_by_owner
-                .get(rec.id.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            let live = live_map.get(&rec.id);
-            let mut collected = collect_session_record_attentions(
-                rec,
-                root_rec,
-                live,
-                owner_receipts,
-                store,
-                verifier.as_ref(),
-            );
-            if rec.role != SessionRole::Worker {
-                collected.extend(collect_orphan_receipt_attentions(
-                    rec,
-                    &known_ids,
-                    &all_receipts,
-                    verifier.as_ref(),
-                ));
-            }
-            if !include_dismissed {
-                collected.retain(|(_, dismissed)| !*dismissed);
-            }
-            if collected.is_empty() {
-                continue;
-            }
-            let root_key = rec
-                .root_session_id
-                .clone()
-                .unwrap_or_else(|| rec.id.clone());
-            per_root.entry(root_key).or_default().extend(collected);
-        }
-        for list in per_root.values_mut() {
-            list.sort_by_key(|(item, dismissed)| {
-                let rank = match item.kind {
-                    AttentionKind::PendingCard => 0_u8,
-                    AttentionKind::NeedsVerification => 1,
-                    AttentionKind::DeliveryFailed => 2,
-                    AttentionKind::Failed => 3,
-                    AttentionKind::VerificationFailed => 4,
-                    AttentionKind::Partial => 5,
-                    AttentionKind::LegacyCardlessWaiting => 6,
-                };
-                (*dismissed, rank, std::cmp::Reverse(item.updated_at))
+        let mut per_root = collect_all_attentions_from_records(
+            &records,
+            None,
+            |sid| live_map.get(sid).map(LiveAttnSnapshot::as_view),
+            &all_receipts,
+            store,
+            verifier.as_ref(),
+        );
+        if !include_dismissed {
+            per_root.retain(|_, list| {
+                list.retain(|(_, dismissed)| !*dismissed);
+                !list.is_empty()
             });
-            disambiguate_root_attention_titles(list);
         }
         per_root
     }
@@ -1430,7 +1513,7 @@ impl AgentHandle {
             out.extend(collect_session_record_attentions(
                 rec,
                 root_ref,
-                live_map.get(&rec.id),
+                live_map.get(&rec.id).map(LiveAttnSnapshot::as_view),
                 &owner_receipts,
                 store,
                 verifier.as_ref(),

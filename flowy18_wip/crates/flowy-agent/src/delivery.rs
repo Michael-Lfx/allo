@@ -302,6 +302,79 @@ pub fn exemption_code_for_path(artifact: &Path) -> Option<&'static str> {
     }
 }
 
+fn overridden_hashes_from_events(events: &[AuditEvent]) -> BTreeSet<String> {
+    let mut overridden_ids = BTreeSet::new();
+    for event in events {
+        if let AuditEvent::DeliverOverride { delivery_id, .. } = event {
+            overridden_ids.insert(delivery_id.as_str());
+        }
+    }
+    if overridden_ids.is_empty() {
+        return BTreeSet::new();
+    }
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AuditEvent::Deliver {
+                delivery_id,
+                artifact_hash,
+                ..
+            } if overridden_ids.contains(delivery_id.as_str()) => {
+                Some(artifact_hash.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn override_index_from_events(events: &[AuditEvent]) -> OverrideIndex {
+    let delivered_ids: BTreeSet<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            AuditEvent::Deliver { delivery_id, .. } => {
+                Some(delivery_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    if delivered_ids.is_empty() {
+        return OverrideIndex::default();
+    }
+    let mut by_report_id = BTreeSet::new();
+    let mut legacy_by_key_hash = BTreeSet::new();
+    let mut legacy_hashes = BTreeSet::new();
+    for event in events {
+        if let AuditEvent::DeliverOverride {
+            delivery_id,
+            report_id,
+            artifact_path,
+            artifact_hash,
+            ..
+        } = event
+            && delivered_ids.contains(delivery_id.as_str())
+        {
+            if report_id.is_empty() {
+                if !artifact_path.is_empty() && !artifact_hash.is_empty() {
+                    legacy_by_key_hash.insert((
+                        artifact_key(Path::new(artifact_path)),
+                        artifact_hash.clone(),
+                    ));
+                }
+                if !artifact_hash.is_empty() {
+                    legacy_hashes.insert(artifact_hash.clone());
+                }
+            } else {
+                by_report_id.insert(report_id.clone());
+            }
+        }
+    }
+    OverrideIndex {
+        by_report_id,
+        legacy_by_key_hash,
+        legacy_hashes,
+    }
+}
+
 /// Pre-indexed snapshot of completed override deliveries loaded in one pass
 /// over `events.jsonl`.
 #[derive(Clone, Debug, Default)]
@@ -857,79 +930,26 @@ impl DeliveryStore {
     /// (`deliver_override` + `deliver`), read in a single pass over the audit log.
     pub fn overridden_artifact_hashes(&self) -> io::Result<BTreeSet<String>> {
         let events = self.read_events()?;
-        let mut overridden_ids = BTreeSet::new();
-        for event in &events {
-            if let AuditEvent::DeliverOverride { delivery_id, .. } = event {
-                overridden_ids.insert(delivery_id.as_str());
-            }
-        }
-        if overridden_ids.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        Ok(events
-            .iter()
-            .filter_map(|event| match event {
-                AuditEvent::Deliver {
-                    delivery_id,
-                    artifact_hash,
-                    ..
-                } if overridden_ids.contains(delivery_id.as_str()) => {
-                    Some(artifact_hash.clone())
-                }
-                _ => None,
-            })
-            .collect())
+        Ok(overridden_hashes_from_events(&events))
     }
 
     /// Pre-indexed snapshot of completed override deliveries loaded in a single
     /// pass over `events.jsonl`, avoiding N+1 audit log reads across cards.
     pub fn override_index(&self) -> io::Result<OverrideIndex> {
         let events = self.read_events()?;
-        let delivered_ids: BTreeSet<&str> = events
-            .iter()
-            .filter_map(|event| match event {
-                AuditEvent::Deliver { delivery_id, .. } => {
-                    Some(delivery_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        if delivered_ids.is_empty() {
-            return Ok(OverrideIndex::default());
-        }
-        let mut by_report_id = BTreeSet::new();
-        let mut legacy_by_key_hash = BTreeSet::new();
-        let mut legacy_hashes = BTreeSet::new();
-        for event in &events {
-            if let AuditEvent::DeliverOverride {
-                delivery_id,
-                report_id,
-                artifact_path,
-                artifact_hash,
-                ..
-            } = event
-                && delivered_ids.contains(delivery_id.as_str())
-            {
-                if report_id.is_empty() {
-                    if !artifact_path.is_empty() && !artifact_hash.is_empty() {
-                        legacy_by_key_hash.insert((
-                            artifact_key(Path::new(artifact_path)),
-                            artifact_hash.clone(),
-                        ));
-                    }
-                    if !artifact_hash.is_empty() {
-                        legacy_hashes.insert(artifact_hash.clone());
-                    }
-                } else {
-                    by_report_id.insert(report_id.clone());
-                }
-            }
-        }
-        Ok(OverrideIndex {
-            by_report_id,
-            legacy_by_key_hash,
-            legacy_hashes,
-        })
+        Ok(override_index_from_events(&events))
+    }
+
+    /// Loads both overridden artifact hashes and [`OverrideIndex`] from one
+    /// `events.jsonl` read for batched board snapshots.
+    pub(crate) fn overridden_hashes_and_index(
+        &self,
+    ) -> io::Result<(BTreeSet<String>, OverrideIndex)> {
+        let events = self.read_events()?;
+        Ok((
+            overridden_hashes_from_events(&events),
+            override_index_from_events(&events),
+        ))
     }
 
     /// Whether a specific verification report (or, for legacy events lacking
