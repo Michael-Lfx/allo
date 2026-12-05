@@ -148,7 +148,7 @@
     "docker:prebuilt": { "group": "build", "desc": "用已有 ui/dist + nomifun-web release 二进制快速构建 Docker 运行时镜像" },
     "serve:web":     { "group": "serve", "desc": "启动 Web 服务器，托管已构建的前端" },
     "agent-store:dev": { "group": "dev", "desc": "Agent Store 单二进制开发：构建 web/dist + cargo run --features static-webui（debug 从磁盘读前端）" },
-    "agent-store:build": { "group": "build", "desc": "构建 agent-store release 单文件（内嵌 web/dist）并复制到 cli/agent-store.exe" },
+    "agent-store:build": { "group": "build", "desc": "构建 agent-store release 单文件（内嵌 web/dist）——仅作 parity 参考宿主，不再分发" },
     "test":          { "group": "test",  "desc": "运行全部 Rust 测试（含 doctest）" },
     "test:fast":     { "group": "test",  "desc": "用 nextest 快速跑 Rust 测试（日常）" },
     "test:crate":    { "group": "test",  "desc": "运行单个 Rust crate：bun run test:crate <crate> [cargo 参数]" },

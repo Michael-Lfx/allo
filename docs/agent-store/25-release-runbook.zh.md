@@ -38,7 +38,7 @@ Agent Store 由 Rust 引擎可执行程序、四个互相依赖的 npm 包、双
 
 ---
 
-## 2. 方案全景与三大出口
+## 2. 方案全景与出口（2026-12-05 起：仅 npm 一个出口）
 
 ### 2.1 端到端拓扑
 
@@ -56,13 +56,13 @@ flowchart TD
         N4["sdk（集成套件）"]
     end
 
-    subgraph OutRelease ["出口二：GitHub Release（站点仓）"]
+    subgraph OutRelease ["出口二：GitHub Release（已退役 2026-12-05）"]
         ZIP["flowy-agent-store-v版本-windows-x86_64.zip"]
         SUM["SHA256SUMS.txt"]
         NOTES["RELEASE_NOTES.md"]
     end
 
-    subgraph OutSite ["出口三：官网与双语文档站"]
+    subgraph OutSite ["出口三：官网与双语文档站（仅文档，不再提供二进制下载）"]
         SITE["EdgeOne 双语站点"]
         DOCS["API 文档 / changelog / upgrade"]
     end
@@ -147,10 +147,10 @@ cd ..\agent-store-site; pnpm install; cd ..\allo
 
 工作树必须干净：S1 会基于当前源码构建，未提交改动会被烧进已发布 EXE，且「已发布二进制 == 某个提交」不再可复核。若确有并发改动，等它提交，或在干净 HEAD 的独立 worktree 里只做 S1。
 
-### S1 构建唯一的 EXE
+### S1 构建参考宿主（仅 parity 录制用，不发版）
 
 ```powershell
-bun run agent-store:build     # web build → cargo build --release -p agent-store --features static-webui → 复制到 cli/
+bun run agent-store:build     # web build → cargo build --release -p agent-store --features static-webui
 Get-FileHash target\release\agent-store.exe -Algorithm SHA256
 (Get-Item target\release\agent-store.exe).Length
 ```
@@ -210,7 +210,7 @@ npm view @flowy-agent-store/sdk dist-tags versions --json
 - 读取侧 CDN 滞后：`npm view` 可能给旧值或假 404；以 canonical packument 的 `versions` / `time` / `dist-tags` 转正为准，tarball HEAD 与 `npm i` 可能再晚 10 分钟以上。runtime 大包异步约 7 分钟可见；中途 409「previously staged」属正常，不要重复发布。
 - 发布前确认 `bun run dev` 不被打死：写入 vendor EXE 时 Windows 会锁文件，`web/vite.config.ts` 的 `watch.ignored` 已排除该目录。
 
-### S6 GitHub Release 资产发布（站点仓）
+### S6 GitHub Release 资产发布（已退役，2026-12-05：不再发布二进制资产）
 
 ```powershell
 cd ..\agent-store-site
@@ -288,12 +288,11 @@ bun run release:status
 ```powershell
 # ── 本仓 C:\workspace\allo ──────────────────────────────────────────
 git status --short
-bun run agent-store:build
-Get-FileHash target\release\agent-store.exe -Algorithm SHA256
+# 2026-12-05 起只有 npm 一个出口：不构建、不发布任何原生二进制
 $env:DRY_RUN="1"; $env:VERSION="<version>"; $env:TAG="beta"
-bun web/scripts/publish-packages.ts
+bun web/scripts/publish-packages.ts         # protocol → client → runtime-node → sdk
 Remove-Item Env:DRY_RUN,Env:VERSION,Env:TAG
-bun web/scripts/verify-published-sdk.ts web/packages/runtime/vendor/flowy-agent-store.exe
+bun web/scripts/verify-published-sdk.ts     # 同进程宿主冒烟，无参数
 # 改站点 content/release.json + 站点文档（§5 清单）
 bun run check:fingerprint; bun run check:release-sync
 cd web; bun run typecheck; bun run test; cd ..
