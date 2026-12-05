@@ -593,19 +593,17 @@ impl FlowyApp {
             |_, _| false,
         );
         let show_menu = *hovered.read(cx) || menu_open;
-        let unread_count = if busy {
-            0
+        let unread = if busy {
+            crate::notifications::SessionUnreadSummary::default()
         } else {
-            self.notifications.session_unread_count(&session_id)
+            self.notifications.session_unread_summary(&session_id)
         };
+        let unread_count = unread.total;
         let has_unread = unread_count > 0;
         let show_unread_badge =
             !busy && attention.is_none() && !show_menu && unread_count > 0;
         let a11y_label = if has_unread {
-            let auto_unread = self
-                .notifications
-                .session_automation_unread_count(&session_id);
-            if auto_unread > 0 {
+            if unread.automation > 0 {
                 format!(
                     "{title} ({unread_count}, {})",
                     self.t("notifications.kind_automation")

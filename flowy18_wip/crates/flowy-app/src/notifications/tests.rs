@@ -115,7 +115,7 @@ fn foreground_viewing_suppresses_unread_badge_but_records_history() {
         true,
     ));
     assert_eq!(inbox.unread_count(), 0);
-    assert!(!inbox.session_has_unread("root-1"));
+    assert_eq!(inbox.session_unread_summary("root-1").total, 0);
     assert_eq!(inbox.items(NotificationTab::All).len(), 1);
     assert!(inbox.items(NotificationTab::All)[0].read);
 }
@@ -137,11 +137,11 @@ fn cross_page_clearing_tab_scoping_and_session_pruning_work() {
     assert_eq!(inbox.unread_count(), 3);
     assert_eq!(inbox.unread_count_for(NotificationTab::SystemNotices), 1);
     assert_eq!(inbox.unread_count_for(NotificationTab::TaskMessages), 2);
-    assert!(inbox.session_has_unread("s1"));
-    assert!(inbox.session_has_unread("s2"));
+    assert_eq!(inbox.session_unread_summary("s1").total, 1);
+    assert_eq!(inbox.session_unread_summary("s2").total, 1);
 
     assert!(inbox.mark_session_read("s1"));
-    assert!(!inbox.session_has_unread("s1"));
+    assert_eq!(inbox.session_unread_summary("s1").total, 0);
     assert_eq!(inbox.unread_count(), 2);
 
     assert!(inbox.mark_all_read(NotificationTab::TaskMessages));
@@ -338,15 +338,19 @@ fn session_unread_counts_distinguish_automation_and_session_items() {
         false,
     );
 
-    assert_eq!(inbox.session_unread_count("s1"), 3);
-    assert_eq!(inbox.session_automation_unread_count("s1"), 2);
-    assert_eq!(inbox.session_unread_count("s2"), 1);
-    assert_eq!(inbox.session_automation_unread_count("s2"), 1);
-    assert_eq!(inbox.session_unread_count("absent"), 0);
-    assert_eq!(inbox.session_automation_unread_count("absent"), 0);
+    let s1 = inbox.session_unread_summary("s1");
+    assert_eq!(s1.total, 3);
+    assert_eq!(s1.automation, 2);
+    let s2 = inbox.session_unread_summary("s2");
+    assert_eq!(s2.total, 1);
+    assert_eq!(s2.automation, 1);
+    let absent = inbox.session_unread_summary("absent");
+    assert_eq!(absent.total, 0);
+    assert_eq!(absent.automation, 0);
 
     assert!(inbox.mark_session_read("s1"));
-    assert_eq!(inbox.session_unread_count("s1"), 0);
-    assert_eq!(inbox.session_automation_unread_count("s1"), 0);
-    assert_eq!(inbox.session_unread_count("s2"), 1);
+    let s1_after = inbox.session_unread_summary("s1");
+    assert_eq!(s1_after.total, 0);
+    assert_eq!(s1_after.automation, 0);
+    assert_eq!(inbox.session_unread_summary("s2").total, 1);
 }

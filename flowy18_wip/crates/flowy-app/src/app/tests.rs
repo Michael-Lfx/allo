@@ -2019,7 +2019,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             app.studio.read(cx).agent.active_session_id().as_deref(),
             Some(conv_a.as_str())
         );
-        assert_eq!(app.notifications.session_unread_count(&conv_a), 0);
+        assert_eq!(app.notifications.session_unread_summary(&conv_a).total, 0);
     });
     assert!(cx.debug_bounds("dock-unread-dot").is_none());
     assert!(cx.debug_bounds("dock-unread-pill").is_none());
@@ -2190,7 +2190,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         app.last_automation_runs_rev = u64::MAX;
         app.sync_automation_notifications(cx);
         assert_eq!(
-            app.notifications.session_automation_unread_count(&conv_b),
+            app.notifications.session_unread_summary(&conv_b).automation,
             1,
             "sync_automation_notifications must ingest RunStatus::Interrupted"
         );

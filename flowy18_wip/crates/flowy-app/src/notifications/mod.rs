@@ -13,7 +13,7 @@ mod store;
 pub use inbox::NotificationState;
 pub use inbox::{
     NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
-    NotificationTab,
+    NotificationTab, SessionUnreadSummary,
 };
 #[cfg(test)]
 pub use store::MAX_NOTIFICATION_ITEMS;

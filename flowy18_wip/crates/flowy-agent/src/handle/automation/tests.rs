@@ -953,6 +953,13 @@ fn deliver_run_maps_interrupted_with_fallback_body_no_middle_dots_and_waits_for_
         "persisted text should record interrupted status: {}",
         persisted.text()
     );
+    assert!(
+        !persisted
+            .text()
+            .contains("Run was interrupted before completion."),
+        "persisted text must not inject cross-crate English fallback copy: {}",
+        persisted.text()
+    );
 
     let line = handle
         .session_lines(&router_id)
@@ -967,11 +974,7 @@ fn deliver_run_maps_interrupted_with_fallback_body_no_middle_dots_and_waits_for_
     assert_eq!(meta.outcome, AutomationRunOutcome::Interrupted);
     assert_eq!(meta.duration_secs, Some(12));
     assert!(
-        !text.trim().is_empty(),
-        "interrupted fallback body must be non-empty"
-    );
-    assert!(
-        !text.contains('\u{00b7}'),
-        "live AutomationResult text must not contain U+00B7: {text}"
+        text.is_empty(),
+        "empty interrupted run must leave raw body empty for typed UI localization: {text}"
     );
 }
