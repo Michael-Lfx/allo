@@ -11,7 +11,7 @@
  *   ④ 导出目录里拿到的图标字节与市场里那张逐字节相同。
  *
  * 用法（二进制必须含本次改动：`cargo build -p nomifun-app --bin agent-store`）：
- *   AGENT_STORE_BIN=.../target/debug/agent-store.exe bun scripts/verify-export-icons.ts
+ *   bun scripts/verify-export-icons.ts
  *
  * 判据（PASS 需要下列全过）：
  *   EXI-001 无 `plugin.json.avatar` 的专家：`pack.avatar == avatars/<icon-basename>`，
@@ -32,7 +32,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { launchHarness, exportTeam } from "@flowy-agent-store/sdk";
 
-const BIN = process.env["AGENT_STORE_BIN"] ?? "C:\\workspace\\allo\\target\\debug\\agent-store.exe";
 
 let failures = 0;
 function check(id: string, ok: boolean, detail: string): void {
@@ -198,9 +197,7 @@ try {
   await writeTeamMarket(teamMarket);
 
   const harness = await launchHarness({
-    bin: BIN,
     client: { name: "export-icons", version: "1.0.0" },
-    marketDownload: "none",
     dataDir: path.join(workDir, "data"),
   });
 

@@ -47,10 +47,6 @@
       "name": "@flowy-agent-store/protocol",
       "version": "0.1.0-beta.15",
     },
-    "packages/runtime": {
-      "name": "@flowy-agent-store/runtime-win32-x64",
-      "version": "0.1.0-beta.15",
-    },
     "packages/runtime-node": {
       "name": "@flowy-agent-store/runtime-node",
       "version": "0.1.0-beta.15",
@@ -76,8 +72,6 @@
     "@flowy-agent-store/protocol": ["@flowy-agent-store/protocol@workspace:packages/protocol"],
 
     "@flowy-agent-store/runtime-node": ["@flowy-agent-store/runtime-node@workspace:packages/runtime-node"],
-
-    "@flowy-agent-store/runtime-win32-x64": ["@flowy-agent-store/runtime-win32-x64@workspace:packages/runtime"],
 
     "@flowy-agent-store/sdk": ["@flowy-agent-store/sdk@workspace:packages/sdk"],
 

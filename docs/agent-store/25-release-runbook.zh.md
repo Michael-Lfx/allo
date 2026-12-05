@@ -7,6 +7,13 @@
 > **一句话原则**：**一次发版同时覆盖 npm 四包、GitHub Release 与站点三个出口；严守 7 条不变量与 S0~S8 顺序流水线，用同一份 EXE 与版本锁步杜绝破损发布。**
 >
 > **正文与附录**：正文回答「今天怎么发」；文末附录逐字保留重构前底稿（含旧版本号与已退役做法），仅用于追溯，不随正文更新。两者冲突时以正文为准。
+>
+> **⚠️ 2026-12-05 变更（发版前必读）**：SDK 不再分发/拉起 Rust 二进制。
+> npm 侧改为四包 `protocol` / `client` / **`runtime-node`** / `sdk`（不含 `runtime-<platform>-<arch>`），
+> 发布脚本 `web/scripts/publish-packages.ts` 已按此顺序重写，`@flowy-agent-store/runtime` 目录已删除。
+> 因此正文中所有「构建/记录 `agent-store.exe` 哈希」「runtime 包内嵌 EXE」「先发 runtime 再发 sdk」的步骤
+> **对 npm 出口作废**；GitHub Release / 站点下载是否继续提供 Rust 桌面产物，需单独决策，不在本条范围内。
+> 版本锁步门禁（`bun run check:release-sync`）已改为校验 `runtime-node` 清单。
 
 ---
 
@@ -16,7 +23,7 @@ Agent Store 由 Rust 引擎可执行程序、四个互相依赖的 npm 包、双
 
 1. **二义性二进制**：npm runtime 包内的 EXE 与 Release ZIP 内的 EXE 若分别构建，用户会拿到行为不同的底层。判据是两者 SHA-256 完全相同。
 2. **先宣称上线、后上传资产**：站点 `release.json` 驱动首页下载直链；资产未就绪就发站，首页立即 404。
-3. **发布顺序与时间窗**：`sdk` 依赖 `runtime-win32-x64`；先发 sdk 或中途失败，`npm i` 会静默装成「无二进制」。
+3. **发布顺序与时间窗**：`sdk` 依赖 `runtime-node`；顺序必须是 protocol → client → runtime-node → sdk，先发 sdk 会装到缺依赖的版本。
 4. **注册表 CDN 滞后**：发布后 `npm view` 可能返回旧值或假 404，误判会导致重复发布与版本污染。
 
 ### 1.1 旧做法 vs 现行做法
@@ -45,7 +52,7 @@ flowchart TD
     subgraph OutNPM ["出口一：npm 官方注册表"]
         N1["protocol"]
         N2["client"]
-        N3["runtime-win32-x64（内嵌 EXE）"]
+        N3["runtime-node（纯 JS 宿主，无二进制）"]
         N4["sdk（集成套件）"]
     end
 
@@ -150,7 +157,7 @@ Get-FileHash target\release\agent-store.exe -Algorithm SHA256
 
 - **必须带 `--features static-webui`**（`agent-store:build` 已带）。不带它二进制只提供 API，SPA 兜底 404；`publish-packages.ts` 的兜底自动构建恰恰不带该 feature。也可用 `AGENT_STORE_BIN` 指向已明确构建的文件。
 - 本机链接若报预编译 `sherpa`（MT）与 `ort`（MD）的 ABI 冲突，改用带匹配 MD 库的发布机构建；EXE 是唯一进入 npm 与 ZIP 的产物，Rust 源码不必搬过去。
-- 记录权威哈希与字节数。S6 的 `--expect-sha256` 用 `web/packages/runtime/vendor/flowy-agent-store.exe` 的哈希，即 npm 里真正发布的字节。
+- 记录权威哈希与字节数（GitHub Release 出口用）。npm 出口已不含二进制，S6 的 vendor 哈希校验随 2026-12-05 变更作废。
 
 ### S2 版本锁步预演 (dry-run)
 

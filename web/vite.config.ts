@@ -32,7 +32,7 @@ export default defineConfig({
       // `EBUSY: resource busy or locked, watch '…/runtime/vendor/…exe'`, which is
       // an unhandled FSWatcher error and takes the whole dev server down with it.
       // Nothing in the app imports from this directory: it is release payload.
-      ignored: ['**/.*.tmpdir/**', '**/packages/runtime/vendor/**'],
+      ignored: ['**/.*.tmpdir/**'],
     },
   },
 });

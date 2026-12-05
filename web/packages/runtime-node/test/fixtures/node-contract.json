@@ -1,0 +1,399 @@
+{
+  "protocol": "fp-22",
+  "source": "Node host (web/packages/runtime-node)",
+  "recorded_at": "2026-12-05T02:41:46.417Z",
+  "calls": [
+    {
+      "label": "capabilities",
+      "method": "initialize",
+      "kind": "result",
+      "body": {
+        "protocol_version": "fp-22",
+        "server": {
+          "name": "flowy-agent-store",
+          "version": "0.1.0-node"
+        },
+        "auth_context": {
+          "principal_id": "<volatile>",
+          "issuer": "local-agent-store",
+          "audience": "agent-store",
+          "scopes": [
+            "catalog:read",
+            "run:read",
+            "run:write"
+          ]
+        },
+        "capabilities": {
+          "agents": true,
+          "teams": true,
+          "team_runtime": false,
+          "skills": true,
+          "skill_files": true,
+          "connectors": true,
+          "connector_calls": true,
+          "models": false,
+          "installs": true,
+          "imports": true,
+          "resources": true,
+          "snapshot_assets": true,
+          "expert_export": true,
+          "marketplaces": true,
+          "store": true,
+          "oauth": true,
+          "approvals": false,
+          "run_notifications": false,
+          "artifacts": false
+        },
+        "connection_id": "<volatile>"
+      },
+      "keys": [
+        "auth_context",
+        "capabilities",
+        "connection_id",
+        "protocol_version",
+        "server"
+      ]
+    },
+    {
+      "label": "market/add",
+      "method": "market/add",
+      "kind": "result",
+      "body": {
+        "marketplace_id": "demo",
+        "name": "demo",
+        "description": null,
+        "source_kind": "directory",
+        "version": null,
+        "auto_update": false,
+        "enabled": true,
+        "entry_count": 1,
+        "added_at": "<volatile>",
+        "resolved_revision": "dir:a2ed1844e3876ec3a9e725faae53f13887dba9e52223f8f8660031c1ffb73817",
+        "last_checked_at": "<volatile>"
+      },
+      "keys": [
+        "added_at",
+        "auto_update",
+        "description",
+        "enabled",
+        "entry_count",
+        "last_checked_at",
+        "marketplace_id",
+        "name",
+        "resolved_revision",
+        "source_kind",
+        "version"
+      ]
+    },
+    {
+      "label": "market/list",
+      "method": "market/list",
+      "kind": "result",
+      "body": [
+        {
+          "marketplace_id": "demo",
+          "name": "demo",
+          "description": null,
+          "source_kind": "directory",
+          "version": null,
+          "auto_update": false,
+          "enabled": true,
+          "entry_count": 1,
+          "added_at": "<volatile>",
+          "resolved_revision": "dir:a2ed1844e3876ec3a9e725faae53f13887dba9e52223f8f8660031c1ffb73817",
+          "last_checked_at": "<volatile>"
+        }
+      ],
+      "keys": []
+    },
+    {
+      "label": "store/list",
+      "method": "store/list",
+      "kind": "result",
+      "body": {
+        "items": [
+          {
+            "id": "demo/team-a",
+            "marketplace_id": "demo",
+            "marketplace_name": "demo",
+            "entry_name": "team-a",
+            "kind": "agent",
+            "name": "team-a",
+            "description": "parity fixture",
+            "version": "2.0.0",
+            "source_kind": "directory",
+            "available": true,
+            "unavailable_reason": null,
+            "installed": false,
+            "update_available": false,
+            "snapshot_id": null,
+            "installed_version": null,
+            "blocked_reason": null,
+            "required_connectors": [],
+            "avatar_url": null,
+            "items": []
+          }
+        ]
+      },
+      "keys": [
+        "items"
+      ]
+    },
+    {
+      "label": "store/install-entry",
+      "method": "store/install-entry",
+      "kind": "result",
+      "body": {
+        "snapshot_id": "<SNAPSHOT>",
+        "entry_name": "team-a",
+        "marketplace_id": "demo",
+        "name": "team-a",
+        "version": "2.0.0",
+        "installed_count": 2,
+        "skipped": [],
+        "reused": [],
+        "warnings": [],
+        "errors": [],
+        "outcomes": [
+          {
+            "component_id": "skill-hello",
+            "kind": "skill",
+            "action": "created",
+            "ok": true,
+            "code": "created"
+          },
+          {
+            "component_id": "wb-agents-lead",
+            "kind": "agent",
+            "action": "created",
+            "ok": true,
+            "code": "no_preset"
+          }
+        ],
+        "resources": {
+          "snapshot_id": "<SNAPSHOT>",
+          "version": "2.0.0",
+          "pack_format": 4,
+          "root": "<DATA>\\store\\snapshots\\<SNAPSHOT>",
+          "content_digest": "b331d7b84c2ec3c0041c43b7f43d6e78810c79797210c1780db04af3f561621f",
+          "personas": [
+            {
+              "id": "wb-agents-lead",
+              "name": "lead",
+              "path": "agents/lead.md"
+            }
+          ],
+          "skills": [
+            {
+              "id": "skill-hello",
+              "name": "hello",
+              "path": "skills/hello"
+            }
+          ],
+          "assets": [],
+          "assets_truncated": false,
+          "connectors": []
+        }
+      },
+      "keys": [
+        "entry_name",
+        "errors",
+        "installed_count",
+        "marketplace_id",
+        "name",
+        "outcomes",
+        "resources",
+        "reused",
+        "skipped",
+        "snapshot_id",
+        "version",
+        "warnings"
+      ]
+    },
+    {
+      "label": "store/resources",
+      "method": "store/resources",
+      "kind": "error:not_found",
+      "body": {
+        "code": "not_found",
+        "message": "snapshot <SNAPSHOT> not found",
+        "details": {},
+        "request_id": "<volatile>",
+        "retryable": false
+      },
+      "keys": [
+        "code",
+        "details",
+        "message",
+        "request_id",
+        "retryable"
+      ]
+    },
+    {
+      "label": "agent/export",
+      "method": "agent/export",
+      "kind": "result",
+      "body": {
+        "pack_format": 4,
+        "kind": "agent",
+        "id": "<AGENT>",
+        "version": "2.0.0",
+        "name": "team-a",
+        "display_name": null,
+        "description": null,
+        "tags": null,
+        "category_id": null,
+        "persona": {
+          "instructions": "# Lead\nYou lead.\n",
+          "memory": null,
+          "background": null
+        },
+        "model": {
+          "declared": null,
+          "resolved": null,
+          "effort": null,
+          "max_turns": null
+        },
+        "skills": [
+          {
+            "id": "skill-hello",
+            "name": "hello",
+            "icon": null
+          }
+        ],
+        "connectors": [],
+        "assets": [],
+        "avatar": null,
+        "tool_policy": {
+          "tools": [],
+          "disallowed_tools": []
+        },
+        "team": null,
+        "provenance": {
+          "source": "demo",
+          "snapshot_id": "<SNAPSHOT>",
+          "content_digest": "b331d7b84c2ec3c0041c43b7f43d6e78810c79797210c1780db04af3f561621f",
+          "preset_id": null,
+          "preset_revision": null
+        },
+        "runtime_binding": {
+          "runtime": "node",
+          "portable": true
+        }
+      },
+      "keys": [
+        "assets",
+        "avatar",
+        "category_id",
+        "connectors",
+        "description",
+        "display_name",
+        "id",
+        "kind",
+        "model",
+        "name",
+        "pack_format",
+        "persona",
+        "provenance",
+        "runtime_binding",
+        "skills",
+        "tags",
+        "team",
+        "tool_policy",
+        "version"
+      ]
+    },
+    {
+      "label": "store/resources (missing)",
+      "method": "store/resources",
+      "kind": "error:not_found",
+      "body": {
+        "code": "not_found",
+        "message": "snapshot nope not found",
+        "details": {},
+        "request_id": "<volatile>",
+        "retryable": false
+      },
+      "keys": [
+        "code",
+        "details",
+        "message",
+        "request_id",
+        "retryable"
+      ]
+    },
+    {
+      "label": "agent/list",
+      "method": "agent/list",
+      "kind": "result",
+      "body": [
+        {
+          "id": "<AGENT>",
+          "version": "2.0.0",
+          "name": "lead",
+          "skills": [
+            "skill-hello"
+          ],
+          "connectors": [],
+          "source": "custom",
+          "compatibility_status": "compatible",
+          "enabled": true
+        }
+      ],
+      "keys": []
+    },
+    {
+      "label": "team/list",
+      "method": "team/list",
+      "kind": "result",
+      "body": [],
+      "keys": []
+    },
+    {
+      "label": "skill/list",
+      "method": "skill/list",
+      "kind": "result",
+      "body": [
+        {
+          "id": "skill-hello",
+          "name": "hello",
+          "description": "hi",
+          "version": "0.0.0",
+          "source": "custom",
+          "origin": "marketplace",
+          "writable": false,
+          "compatibility_status": "compatible",
+          "enabled": true,
+          "required_connectors": []
+        }
+      ],
+      "keys": []
+    },
+    {
+      "label": "connector/list",
+      "method": "connector/list",
+      "kind": "result",
+      "body": [],
+      "keys": []
+    },
+    {
+      "label": "run/get",
+      "method": "run/get",
+      "kind": "error:unsupported_operation",
+      "body": {
+        "code": "unsupported_operation",
+        "message": "the agent runtime surface is not enabled on this App Server (store-core profile)",
+        "details": {},
+        "request_id": "<volatile>",
+        "retryable": false
+      },
+      "keys": [
+        "code",
+        "details",
+        "message",
+        "request_id",
+        "retryable"
+      ]
+    }
+  ]
+}

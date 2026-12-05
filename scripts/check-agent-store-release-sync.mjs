@@ -47,8 +47,8 @@ const VERSION_AUTHORITY = "web/packages/protocol/package.json";
 /** 这些清单自身的 `version` 必须与权威版本一致。 */
 const VERSION_MIRRORS = [
   "web/packages/client/package.json",
+  "web/packages/runtime-node/package.json",
   "web/packages/sdk/package.json",
-  "web/packages/runtime/package.json",
 ];
 
 /** 该作用域下的所有锁定依赖都必须等于发布版本。 */

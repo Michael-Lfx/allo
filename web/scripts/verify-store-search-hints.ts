@@ -9,7 +9,7 @@
  *   ③ 端到端 `search` 的多词 AND、高亮区间与「示例不参与检索」在真实目录上也成立。
  *
  * 用法（二进制必须含本次改动：`cargo build -p agent-store`）：
- *   AGENT_STORE_BIN=.../target/debug/agent-store.exe bun scripts/verify-store-search-hints.ts
+ *   bun scripts/verify-store-search-hints.ts
  *
  * 判据（PASS 需要下列全过）：
  *   HSH-001 连接器条目 `quick_prompts` == 索引行 `examples_zh`（宿主回落生效）
@@ -26,7 +26,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { launchHarness } from "@flowy-agent-store/sdk";
 
-const BIN = process.env["AGENT_STORE_BIN"] ?? "C:\\workspace\\allo\\target\\debug\\agent-store.exe";
 
 let failures = 0;
 function check(id: string, ok: boolean, detail: string): void {
@@ -174,10 +173,8 @@ try {
   await writeExpertMarket(expertMarket);
 
   const harness = await launchHarness({
-    bin: BIN,
     client: { name: "store-search-hints", version: "1.0.0" },
     // No default sources at all: the three fixtures below are the whole catalogue.
-    marketDownload: "none",
     dataDir: path.join(workDir, "data"),
   });
 
@@ -250,7 +247,7 @@ try {
       `marketsPending = ${status.marketsPending}，items = ${status.items.length}`,
     );
   } finally {
-    await harness.server.close();
+    await harness.host.close();
   }
 } finally {
   await rm(workDir, { recursive: true, force: true });

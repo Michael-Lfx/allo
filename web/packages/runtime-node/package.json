@@ -24,7 +24,13 @@
     "smoke:sources": "node test/sources-smoke.mjs",
     "parity": "node test/parity.mjs",
     "smoke:manage": "node test/manage-smoke.mjs",
-    "smoke:auth": "node test/auth-smoke.mjs"
+    "smoke:auth": "node test/auth-smoke.mjs",
+    "parity:record-rust": "node test/parity.mjs --record-rust",
+    "parity:freeze": "node test/parity.mjs --freeze"
   },
-  "types": "./src/host.d.mts"
+  "types": "./src/host.d.mts",
+  "files": [
+    "src",
+    "README.md"
+  ]
 }

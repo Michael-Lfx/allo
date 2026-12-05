@@ -11,7 +11,7 @@
  *   ④ list 与 get 两面拿到的是同一份值（get 经 `flatten` 继承 summary）。
  *
  * 用法（二进制必须含本次改动：`cargo build -p agent-store`）：
- *   AGENT_STORE_BIN=.../target/debug/agent-store.exe bun scripts/verify-localized-display.ts
+ *   bun scripts/verify-localized-display.ts
  *
  * 判据（PASS 需要下列全过）：
  *   LDF-001 连接器 list：`display_name.zh` / `display_description.zh` / `tags[0].zh` /
@@ -32,7 +32,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { launchHarness } from "@flowy-agent-store/sdk";
 
-const BIN = process.env["AGENT_STORE_BIN"] ?? "C:\\workspace\\allo\\target\\debug\\agent-store.exe";
 
 let failures = 0;
 function check(id: string, ok: boolean, detail: string): void {
@@ -273,9 +272,7 @@ try {
   await writeTeamMarket(teamMarket);
 
   const harness = await launchHarness({
-    bin: BIN,
     client: { name: "localized-display", version: "1.0.0" },
-    marketDownload: "none",
     dataDir: path.join(workDir, "data"),
   });
 
@@ -387,7 +384,7 @@ try {
       `get: display_name=${JSON.stringify(teamDetail?.display_name ?? null)}`,
     );
   } finally {
-    await harness.server.close();
+    await harness.host.close();
   }
 } finally {
   await rm(workDir, { recursive: true, force: true });
