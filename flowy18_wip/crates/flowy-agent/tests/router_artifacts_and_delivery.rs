@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::{
     MockReply, PromptGate, RouterMockServer, is_router_req, temp_dir,
-    wait_for_router_line, wait_idle, wait_until,
+    wait_idle, wait_until,
 };
 use flowy_agent::{AcceptanceQueue, AgentHandle, ChatLine, TurnStatus};
 use serde_json::{Value, json};
@@ -2044,4 +2044,21 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
         .count();
     assert_eq!(pasted_count, 2);
     assert_eq!(w1_step.load(Ordering::SeqCst), worker_calls_after_t1);
+}
+
+fn wait_for_router_line(
+    handle: &AgentHandle,
+    router_id: &str,
+    what: &str,
+    pred: impl Fn(&ChatLine) -> bool,
+) -> Vec<ChatLine> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let lines = handle.session_lines(router_id);
+        if lines.iter().any(&pred) {
+            return lines;
+        }
+        assert!(std::time::Instant::now() < deadline, "{what}: {lines:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

@@ -13,8 +13,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use common::{
-    MockReply, PromptGate, RouterMockServer, create_router_test_dir_link,
-    is_router_req, now_ms, temp_dir, wait_idle, wait_until,
+    MockReply, PromptGate, RouterMockServer, is_router_req, now_ms, temp_dir,
+    wait_idle, wait_until,
 };
 use flowy_agent::{
     AcceptanceQueue, AgentHandle, AgentWorkspace, ChatLine, LlmConfig,
@@ -2787,4 +2787,30 @@ fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_p
         ),
         "deferred reference-only drain must project `@RefDoc`: {lines:?}"
     );
+}
+
+#[cfg(windows)]
+fn create_router_test_dir_link(
+    link: &std::path::Path,
+    target: &std::path::Path,
+) {
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &link.to_string_lossy(),
+            &target.to_string_lossy(),
+        ])
+        .status()
+        .expect("invoke cmd mklink /J");
+    assert!(status.success(), "mklink /J failed");
+}
+
+#[cfg(unix)]
+fn create_router_test_dir_link(
+    link: &std::path::Path,
+    target: &std::path::Path,
+) {
+    std::os::unix::fs::symlink(target, link).expect("create dir symlink");
 }

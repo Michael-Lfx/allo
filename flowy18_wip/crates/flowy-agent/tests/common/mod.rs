@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use flowy_agent::{AgentHandle, ChatLine, LlmConfig};
+use flowy_agent::{AgentHandle, LlmConfig};
 use serde_json::{Value, json};
 
 pub fn now_ms() -> u64 {
@@ -731,88 +731,4 @@ pub fn temp_dir(tag: &str) -> ScratchDir {
 
 pub fn is_router_req(req: &RecordedRequest) -> bool {
     req.tool_names.iter().any(|t| t == "query_work_status")
-}
-
-pub fn wait_for_router_line(
-    handle: &AgentHandle,
-    router_id: &str,
-    what: &str,
-    pred: impl Fn(&ChatLine) -> bool,
-) -> Vec<ChatLine> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let lines = handle.session_lines(router_id);
-        if lines.iter().any(&pred) {
-            return lines;
-        }
-        assert!(std::time::Instant::now() < deadline, "{what}: {lines:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-pub struct TimeoutWriteToolProvider {
-    pub ext_writes: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl flowy_agent_core::ToolProvider for TimeoutWriteToolProvider {
-    fn id(&self) -> &'static str {
-        "stage3_ext_write"
-    }
-
-    fn register_tools(
-        &self,
-        _ctx: &flowy_agent_core::ToolProviderContext<'_>,
-        registry: &flowy_agent_core::ToolRegistry,
-    ) {
-        let writes = Arc::clone(&self.ext_writes);
-        registry.register(Arc::new(
-            flowy_agent_core::ToolDefinition::new(
-                "ext_write_record",
-                "Non-idempotent external write that may time out after committing",
-                json!({"type": "object", "properties": {"id": {"type": "string"}}}),
-                move |_args, _ctx| {
-                    let writes = Arc::clone(&writes);
-                    Box::pin(async move {
-                        writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        flowy_agent_core::ToolExecutionResult::error(
-                            "TIMEOUT",
-                            "request timed out waiting for external gateway ACK",
-                        )
-                    })
-                },
-            )
-            .with_read_only(false)
-            .with_tags(["external", "write"]),
-        ));
-    }
-
-    fn router_capability_hint(&self) -> Option<String> {
-        Some("Write external records".into())
-    }
-}
-
-#[cfg(windows)]
-pub fn create_router_test_dir_link(
-    link: &std::path::Path,
-    target: &std::path::Path,
-) {
-    let status = std::process::Command::new("cmd")
-        .args([
-            "/C",
-            "mklink",
-            "/J",
-            &link.to_string_lossy(),
-            &target.to_string_lossy(),
-        ])
-        .status()
-        .expect("invoke cmd mklink /J");
-    assert!(status.success(), "mklink /J failed");
-}
-
-#[cfg(unix)]
-pub fn create_router_test_dir_link(
-    link: &std::path::Path,
-    target: &std::path::Path,
-) {
-    std::os::unix::fs::symlink(target, link).expect("create dir symlink");
 }

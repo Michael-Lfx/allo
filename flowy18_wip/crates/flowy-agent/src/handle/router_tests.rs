@@ -14,8 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 use common::{
-    MockReply, PromptGate, RouterMockServer, TimeoutWriteToolProvider,
-    is_router_req, temp_dir, wait_idle, wait_until,
+    MockReply, PromptGate, RouterMockServer, is_router_req, temp_dir,
+    wait_idle, wait_until,
 };
 use flowy_agent_core::{
     FactEntry, FactStatus, MessageSource, ObjectVerifyState, PendingCard,
@@ -10841,4 +10841,45 @@ fn router_to_worker_vision_propagation_isolation_and_http_400_fallback() {
         .unwrap();
     assert_eq!(nr.last_user_image_urls, Vec::<String>::new());
     assert!(nr.last_user.contains("[SubmissionContext]"));
+}
+
+struct TimeoutWriteToolProvider {
+    ext_writes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl flowy_agent_core::ToolProvider for TimeoutWriteToolProvider {
+    fn id(&self) -> &'static str {
+        "stage3_ext_write"
+    }
+
+    fn register_tools(
+        &self,
+        _ctx: &flowy_agent_core::ToolProviderContext<'_>,
+        registry: &flowy_agent_core::ToolRegistry,
+    ) {
+        let writes = Arc::clone(&self.ext_writes);
+        registry.register(Arc::new(
+            flowy_agent_core::ToolDefinition::new(
+                "ext_write_record",
+                "Non-idempotent external write that may time out after committing",
+                json!({"type": "object", "properties": {"id": {"type": "string"}}}),
+                move |_args, _ctx| {
+                    let writes = Arc::clone(&writes);
+                    Box::pin(async move {
+                        writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        flowy_agent_core::ToolExecutionResult::error(
+                            "TIMEOUT",
+                            "request timed out waiting for external gateway ACK",
+                        )
+                    })
+                },
+            )
+            .with_read_only(false)
+            .with_tags(["external", "write"]),
+        ));
+    }
+
+    fn router_capability_hint(&self) -> Option<String> {
+        Some("Write external records".into())
+    }
 }
