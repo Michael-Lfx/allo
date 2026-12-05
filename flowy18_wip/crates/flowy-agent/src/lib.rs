@@ -101,6 +101,9 @@ pub use verify::{
 };
 
 #[cfg(test)]
+extern crate self as flowy_agent;
+
+#[cfg(test)]
 mod perf_tests;
 
 #[cfg(test)]
