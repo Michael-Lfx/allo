@@ -295,19 +295,13 @@ pub fn resolve_context_reference_tooltip(
             excerpt,
             ..
         } => {
-            let title = name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(entry_id.as_str());
-            let detail = usage
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                });
-            match detail {
+            fn non_empty(opt: Option<&str>) -> Option<&str> {
+                opt.map(str::trim).filter(|s| !s.is_empty())
+            }
+            let title = non_empty(name.as_deref()).unwrap_or(entry_id.as_str());
+            match non_empty(usage.as_deref())
+                .or_else(|| non_empty(excerpt.as_deref()))
+            {
                 Some(sub) => format!("{title} · {sub}"),
                 None => title.to_owned(),
             }

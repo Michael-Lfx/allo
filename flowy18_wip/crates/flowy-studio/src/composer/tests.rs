@@ -3695,24 +3695,34 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
     //    Knowledge tab renders, clicking it keeps popover open, Ctrl+Tab cycles,
     //    and accepting inserts KnowledgeEntry reference with light metadata.
     let kb_seeds: std::sync::Arc<[KnowledgeMentionSeed]> =
-        std::sync::Arc::from([KnowledgeMentionSeed {
-            entry_id: "mock-kb-1".into(),
-            source_kind: "mock_wiki".into(),
-            name: "API Conventions".into(),
-            usage: Some("Reviewing endpoints".into()),
-            excerpt: "Always return structured JSON errors.".into(),
-        }]);
+        std::sync::Arc::from([
+            KnowledgeMentionSeed {
+                entry_id: "mock-kb-1".into(),
+                source_kind: "mock_wiki".into(),
+                name: "API Conventions".into(),
+                usage: Some("Reviewing endpoints".into()),
+                excerpt: "Always return structured JSON errors.".into(),
+            },
+            KnowledgeMentionSeed {
+                entry_id: "mock-kb-2".into(),
+                source_kind: "mock_wiki".into(),
+                name: "Release Checklist".into(),
+                usage: Some("Shipping builds".into()),
+                excerpt: "Verify light and dark themes before tagging.".into(),
+            },
+        ]);
     vcx.update(|window, cx| {
         composer.update(cx, |view, cx| {
             let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
             state.mention_workspace_root = Some(ws_root.clone());
             state.knowledge = kb_seeds;
             view.sync_state(state, cx);
+            let fh = view.prompt.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
             view.prompt.update(cx, |ed, cx| {
                 ed.set_value("@api", window, cx);
                 ed.set_selected_range(4..4, cx);
             });
-            view.trigger_at_mention(window, cx);
             let prompt = view.prompt.clone();
             view.handle_prompt_change(&prompt, cx);
         });
@@ -3816,6 +3826,23 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
     // 4. Directory Tab drill-down preserves preceding inline token, replaces `@`
     //    with `@z_folder/`, and stays open; IME active makes Tab a no-op;
     //    space-named dir (`My Reports`) and regular file (`alpha.rs`) confirm on Tab.
+    let ws_matches =
+        super::completion::mention_search::WorkspaceFileMentionSource::new(
+            Some(ws_root.clone()),
+        )
+        .search("", 10);
+    let select_ws_candidate = |view: &mut ComposerView, id: &str| {
+        let idx = ws_matches
+            .iter()
+            .position(|c| c.id == id)
+            .unwrap_or_else(|| panic!("{id} in workspace search"));
+        view.host_mut()
+            .apply_async_workspace_mentions(u64::MAX, ws_matches.clone());
+        view.host_mut()
+            .set_popup_filter_tab(MentionFilterTab::Files);
+        view.host_mut().select_popup_index(idx);
+    };
+
     vcx.update(|window, cx| {
         composer.update(cx, |view, cx| {
             view.prompt.update(cx, |ed, cx| {
@@ -3837,20 +3864,8 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
     // delivering the simulated async workspace-file scan results.
     vcx.run_until_parked();
     vcx.update(|window, cx| {
-        composer.update(cx, |view, _| {
-            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
-                Some(ws_root.clone()),
-            )
-            .search("", 10);
-            let dir_idx = ws_matches
-                .iter()
-                .position(|c| c.id == "file:z_folder")
-                .expect("z_folder in workspace search");
-            view.host_mut()
-                .apply_async_workspace_mentions(u64::MAX, ws_matches);
-            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
-            view.host_mut().select_popup_index(dir_idx);
-        });
+        composer
+            .update(cx, |view, _| select_ws_candidate(view, "file:z_folder"));
         window.draw(cx).clear(cx);
     });
     vcx.simulate_keystrokes("tab");
@@ -3876,27 +3891,10 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
     // IME preedit guard: active marked_text_range makes handle_popup_tab a no-op.
     vcx.update(|window, cx| {
         composer.update(cx, |view, cx| {
-            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
-                Some(ws_root.clone()),
-            )
-            .search("", 10);
-            let dir_idx = ws_matches
-                .iter()
-                .position(|c| c.id == "file:z_folder")
-                .expect("z_folder");
-            view.host_mut()
-                .apply_async_workspace_mentions(u64::MAX, ws_matches);
-            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
-            view.host_mut().select_popup_index(dir_idx);
+            select_ws_candidate(view, "file:z_folder");
             let before = view.prompt.read(cx).value().to_string();
             view.prompt.update(cx, |ed, cx| {
-                ed.replace_and_mark_text_in_range(
-                    None,
-                    "ni",
-                    None,
-                    window,
-                    cx,
-                );
+                ed.replace_and_mark_text_in_range(None, "ni", None, window, cx);
             });
             view.handle_popup_tab(window, cx);
             assert!(
@@ -3904,8 +3902,9 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
                 "handle_popup_tab must not clobber active IME preedit"
             );
             assert!(
-                view.prompt
-                    .update(cx, |ed, cx| ed.marked_text_range(window, cx).is_some()),
+                view.prompt.update(cx, |ed, cx| ed
+                    .marked_text_range(window, cx)
+                    .is_some()),
                 "handle_popup_tab must leave IME marked_text_range intact"
             );
             view.prompt.update(cx, |ed, cx| {
@@ -3914,84 +3913,38 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
         });
     });
 
-    // Non-drillable space-named directory (`My Reports`) confirms cleanly on Tab.
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, cx| {
-            view.prompt.update(cx, |ed, cx| {
-                ed.set_value("", window, cx);
+    // Non-drillable space-named directory (`My Reports`) and regular file (`alpha.rs`) confirm cleanly on Tab.
+    for (target_id, expect_is_dir) in
+        [("file:My Reports", true), ("file:alpha.rs", false)]
+    {
+        vcx.update(|window, cx| {
+            composer.update(cx, |view, cx| {
+                view.prompt.update(cx, |ed, cx| {
+                    ed.set_value("", window, cx);
+                });
+                view.trigger_at_mention(window, cx);
             });
-            view.trigger_at_mention(window, cx);
         });
-    });
-    vcx.run_until_parked();
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, _| {
-            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
-                Some(ws_root.clone()),
-            )
-            .search("", 10);
-            let space_dir_idx = ws_matches
-                .iter()
-                .position(|c| c.id == "file:My Reports")
-                .expect("My Reports dir");
-            view.host_mut()
-                .apply_async_workspace_mentions(u64::MAX, ws_matches);
-            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
-            view.host_mut().select_popup_index(space_dir_idx);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            composer.update(cx, |view, _| select_ws_candidate(view, target_id));
+            window.draw(cx).clear(cx);
         });
-        window.draw(cx).clear(cx);
-    });
-    vcx.simulate_keystrokes("tab");
-    vcx.run_until_parked();
-    vcx.read_entity(&composer, |view, cx| {
-        assert!(
-            !view.host().is_popup_open(),
-            "Tab on space-named dir must confirm chip instead of breaking @"
-        );
-        let sub = view.compile_submission(None, None, cx);
-        assert!(sub.references.iter().any(|r| matches!(
-            r,
-            flowy_agent::ContextReference::WorkspaceFile { is_dir: true, .. }
-        )));
-    });
-
-    // Regular file (`alpha.rs`) confirms cleanly on Tab.
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, cx| {
-            view.prompt.update(cx, |ed, cx| {
-                ed.set_value("", window, cx);
-            });
-            view.trigger_at_mention(window, cx);
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        vcx.read_entity(&composer, |view, cx| {
+            assert!(
+                !view.host().is_popup_open(),
+                "Tab on {target_id} must confirm chip and close popup"
+            );
+            let sub = view.compile_submission(None, None, cx);
+            assert!(sub.references.iter().any(|r| matches!(
+                r,
+                flowy_agent::ContextReference::WorkspaceFile { is_dir, .. }
+                    if *is_dir == expect_is_dir
+            )));
         });
-    });
-    vcx.run_until_parked();
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, _| {
-            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
-                Some(ws_root.clone()),
-            )
-            .search("", 10);
-            let file_idx = ws_matches
-                .iter()
-                .position(|c| c.id == "file:alpha.rs")
-                .expect("alpha.rs");
-            view.host_mut()
-                .apply_async_workspace_mentions(u64::MAX, ws_matches);
-            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
-            view.host_mut().select_popup_index(file_idx);
-        });
-        window.draw(cx).clear(cx);
-    });
-    vcx.simulate_keystrokes("tab");
-    vcx.run_until_parked();
-    vcx.read_entity(&composer, |view, cx| {
-        assert!(!view.host().is_popup_open());
-        let sub = view.compile_submission(None, None, cx);
-        assert!(sub.references.iter().any(|r| matches!(
-            r,
-            flowy_agent::ContextReference::WorkspaceFile { is_dir: false, .. }
-        )));
-    });
+    }
 
     let _ = std::fs::remove_dir_all(&ws_root);
 }

@@ -642,7 +642,6 @@ struct CountedAreaSpec {
     height: f32,
 }
 
-const KNOWLEDGE_EXCERPT_MAX_CHARS: usize = 160;
 const LOCAL_KNOWLEDGE_SOURCE_KIND: &str = "profile_local";
 
 fn fnv1a_64(parts: &[&str]) -> u64 {
@@ -658,35 +657,18 @@ fn fnv1a_64(parts: &[&str]) -> u64 {
     hash
 }
 
-fn compact_knowledge_excerpt(body: &str) -> String {
-    let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
-    let excerpt: String =
-        chars.by_ref().take(KNOWLEDGE_EXCERPT_MAX_CHARS).collect();
-    if chars.next().is_some() {
-        let mut trimmed: String = excerpt
-            .chars()
-            .take(KNOWLEDGE_EXCERPT_MAX_CHARS.saturating_sub(1))
-            .collect();
-        trimmed.push('\u{2026}');
-        trimmed
-    } else {
-        excerpt
-    }
-}
-
 /// Thin read-only adapter projecting `profile.json` personal knowledge into
 /// `flowy-studio`'s pluggable `@knowledge` mention catalog + on-demand body map.
 ///
 /// Generates deterministic, deletion-stable IDs keyed on `(name, usage, occurrence)`
 /// without altering `profile.json` format or auto-injecting system prompts.
-pub(in crate::app) fn project_knowledge_catalog(
+fn project_knowledge_catalog(
     items: &[Knowledge],
 ) -> (
     std::sync::Arc<[flowy_studio::KnowledgeMentionSeed]>,
     std::sync::Arc<std::collections::HashMap<String, String>>,
 ) {
-    let mut seen_keys: std::collections::HashMap<(String, String), usize> =
+    let mut seen_keys: std::collections::HashMap<(&str, &str), usize> =
         std::collections::HashMap::new();
     let mut seeds = Vec::with_capacity(items.len());
     let mut bodies = std::collections::HashMap::with_capacity(items.len());
@@ -696,13 +678,15 @@ pub(in crate::app) fn project_knowledge_catalog(
             continue;
         }
         let usage_trimmed = item.usage.trim();
-        let key = (name.to_owned(), usage_trimmed.to_owned());
-        let occurrence =
-            seen_keys.entry(key).and_modify(|n| *n += 1).or_insert(0);
+        let occurrence = seen_keys
+            .entry((name, usage_trimmed))
+            .and_modify(|n| *n += 1)
+            .or_insert(0);
         let occ_str = occurrence.to_string();
         let hash = fnv1a_64(&[name, usage_trimmed, &occ_str]);
         let entry_id = format!("local-{hash:016x}");
-        let excerpt = compact_knowledge_excerpt(&item.body);
+        let excerpt =
+            flowy_studio::KnowledgeMentionSeed::compact_excerpt(&item.body);
         if !item.body.trim().is_empty() {
             bodies.insert(entry_id.clone(), item.body.clone());
         }
@@ -967,9 +951,8 @@ mod tests {
     #[test]
     fn knowledge_catalog_projection_is_stable_bounded_and_disambiguates_duplicates()
      {
-        use super::{
-            KNOWLEDGE_EXCERPT_MAX_CHARS, Knowledge, project_knowledge_catalog,
-        };
+        use super::{Knowledge, project_knowledge_catalog};
+        use flowy_studio::KnowledgeMentionSeed;
         let long_body = "中文知识正文内容，包含换行。\n".repeat(30);
         let items = vec![
             Knowledge {
@@ -994,7 +977,8 @@ mod tests {
         assert_ne!(seeds[0].entry_id, seeds[1].entry_id);
         assert_ne!(seeds[1].entry_id, seeds[2].entry_id);
         assert!(
-            seeds[0].excerpt.chars().count() <= KNOWLEDGE_EXCERPT_MAX_CHARS
+            seeds[0].excerpt.chars().count()
+                <= KnowledgeMentionSeed::MAX_EXCERPT_CHARS
         );
         assert!(seeds[0].excerpt.ends_with('\u{2026}'));
         assert!(!seeds[0].excerpt.contains('\n'));

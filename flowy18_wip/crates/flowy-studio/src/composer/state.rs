@@ -18,8 +18,8 @@ use crate::composer::completion::mention_search::{
     BuiltinSlashAction, ConversationThreadMentionSource,
     DeliverableArtifactMentionSource, DeliverableMentionSeed,
     KnowledgeMentionSeed, KnowledgeMentionSource, MentionCandidate,
-    MentionCategory, MentionFilterTab, MentionSearchMachine, MentionSource,
-    ThreadMentionSeed, drillable_directory_text, search_slash_candidates,
+    MentionFilterTab, MentionSearchMachine, MentionSource, ThreadMentionSeed,
+    drillable_directory_text, search_slash_candidates,
 };
 use crate::composer::completion::trigger_machine::{
     TriggerKind, TriggerMatch, TriggerStateMachine,
@@ -325,22 +325,10 @@ impl ComposerHost {
         seq: u64,
         workspace_files: Vec<MentionCandidate>,
     ) -> bool {
-        if !self
-            .active_trigger
-            .as_ref()
-            .is_some_and(|t| t.kind.is_mention_search())
-        {
-            return false;
-        }
-        let mut combined = workspace_files;
-        combined.extend(
-            self.mention_search
-                .raw_candidates()
-                .iter()
-                .filter(|item| item.category != MentionCategory::WorkspaceFiles)
-                .cloned(),
-        );
-        self.mention_search.apply_results(seq, combined)
+        self.is_mention_popup_open()
+            && self
+                .mention_search
+                .apply_workspace_results(seq, workspace_files)
     }
 
     #[must_use]
@@ -353,24 +341,22 @@ impl ComposerHost {
         self.active_trigger.as_ref().map(|t| t.kind)
     }
 
+    #[must_use]
+    pub fn is_mention_popup_open(&self) -> bool {
+        self.active_trigger_kind()
+            .is_some_and(TriggerKind::is_mention_search)
+    }
+
     /// Selects a specific `@` mention category filter pill.
     pub fn set_popup_filter_tab(&mut self, tab: MentionFilterTab) {
-        if self
-            .active_trigger
-            .as_ref()
-            .is_some_and(|t| t.kind.is_mention_search())
-        {
+        if self.is_mention_popup_open() {
             self.mention_search.set_filter_tab(tab);
         }
     }
 
     /// Cycles the active `@` mention category filter pill (`Ctrl+Tab`).
     pub fn cycle_popup_filter_tab(&mut self, has_knowledge: bool) {
-        if self
-            .active_trigger
-            .as_ref()
-            .is_some_and(|t| t.kind.is_mention_search())
-        {
+        if self.is_mention_popup_open() {
             self.mention_search.cycle_filter_tab(has_knowledge);
         }
     }
@@ -378,11 +364,7 @@ impl ComposerHost {
     /// Clamps the active filter tab if the knowledge catalog becomes empty while
     /// the `@` popover is open.
     pub fn clamp_popup_filter_tab(&mut self, has_knowledge: bool) {
-        if self
-            .active_trigger
-            .as_ref()
-            .is_some_and(|t| t.kind.is_mention_search())
-        {
+        if self.is_mention_popup_open() {
             self.mention_search.clamp_filter_tab(has_knowledge);
         }
     }

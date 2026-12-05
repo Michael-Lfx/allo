@@ -187,7 +187,7 @@ impl ComposerView {
             );
             self.running = next.running;
             self.state = next;
-            if self.host.is_popup_open() {
+            if self.host.is_mention_popup_open() {
                 let prev = self.current_highlight_top();
                 self.host
                     .clamp_popup_filter_tab(!self.state.knowledge.is_empty());
@@ -557,7 +557,7 @@ impl ComposerView {
             ))
             .on_action(cx.listener(
                 |this, _: &ComposerPopupCycleCategory, _, cx| {
-                    if this.host.is_popup_open() {
+                    if this.host.is_mention_popup_open() {
                         let prev = this.current_highlight_top();
                         this.host.cycle_popup_filter_tab(
                             !this.state.knowledge.is_empty(),

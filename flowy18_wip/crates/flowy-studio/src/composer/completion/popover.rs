@@ -14,7 +14,6 @@ use crate::composer::completion::mention_search::{
     BuiltinSlashAction, MentionCandidate, MentionCategory, MentionFilterTab,
     drillable_directory_text,
 };
-use crate::composer::completion::trigger_machine::TriggerKind;
 use crate::composer::state::{CompletionAcceptOutcome, ComposerEvent};
 use crate::composer::view::ComposerView;
 use crate::context_chips::ContextChipKind;
@@ -233,10 +232,7 @@ impl ComposerView {
         let show_guide = self.host.mention_search().show_bind_workspace_guide();
         let candidates = self.host.popup_candidates().to_vec();
         let selected_idx = self.host.mention_search().selected_index();
-        let is_mention = self
-            .host
-            .active_trigger_kind()
-            .is_some_and(TriggerKind::is_mention_search);
+        let is_mention = self.host.is_mention_popup_open();
         let category_bar = is_mention.then(|| self.mention_category_bar(cx));
 
         let mut list_content = div().relative().w_full().flex().flex_col();
@@ -374,7 +370,7 @@ impl ComposerView {
             .items_center()
             .flex_wrap()
             .gap(px(4.));
-        for (idx, tab) in tabs.into_iter().enumerate() {
+        for (idx, &tab) in tabs.iter().enumerate() {
             let is_active = tab == active_tab;
             let key_slug = match tab {
                 MentionFilterTab::All => "all",
@@ -495,19 +491,9 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let policy = self.theme.motion_policy();
-        let (leading_icon, hover_ctrl) = if item.token_kind
-            == ContextChipKind::KnowledgeEntry
+        let (leading_icon, hover_ctrl) = if let Some((glyph, icon_color)) =
+            self.candidate_glyph(item)
         {
-            (
-                theme::icons::book()
-                    .size(px(13.))
-                    .flex_none()
-                    .text_color(self.theme.status_active())
-                    .into_any_element(),
-                None,
-            )
-        } else {
-            let (glyph, icon_color) = self.candidate_glyph(item);
             let icon_id = ("composer-popup-row-icon", index as u64);
             let icon_ctrl = DrawnIconController::use_for(icon_id, window, cx);
             let hover_ctrl = icon_ctrl.clone();
@@ -520,12 +506,20 @@ impl ComposerView {
                     .into_any_element(),
                 Some(hover_ctrl),
             )
+        } else {
+            (
+                theme::icons::book()
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(self.theme.status_active())
+                    .into_any_element(),
+                None,
+            )
         };
-        let drillable_dir = self
-            .host
-            .active_trigger_kind()
-            .is_some_and(|kind| drillable_directory_text(kind, item).is_some());
-        let subtitle = if drillable_dir && selected {
+        let subtitle = if selected
+            && self.host.active_trigger_kind().is_some_and(|kind| {
+                drillable_directory_text(kind, item).is_some()
+            }) {
             Some(self.t("composer.mention_dir_drill_hint"))
         } else {
             item.subtitle.clone()
@@ -600,14 +594,17 @@ impl ComposerView {
             )
     }
 
-    fn candidate_glyph(&self, item: &MentionCandidate) -> (StrokeGlyph, Hsla) {
+    fn candidate_glyph(
+        &self,
+        item: &MentionCandidate,
+    ) -> Option<(StrokeGlyph, Hsla)> {
         let is_sheet = matches!(
             file_kind::from_path(&item.title),
             Some(FileKind::Spreadsheet)
         );
         match item.token_kind {
             ContextChipKind::Skill => {
-                (StrokeGlyph::Sparkles, self.theme.status_active().into())
+                Some((StrokeGlyph::Sparkles, self.theme.status_active().into()))
             }
             ContextChipKind::WorkspaceFile => {
                 let is_dir = matches!(
@@ -621,31 +618,30 @@ impl ComposerView {
                 } else {
                     StrokeGlyph::FileText
                 };
-                (glyph, self.theme.status_active().into())
+                Some((glyph, self.theme.status_active().into()))
             }
-            ContextChipKind::DeliverableArtifact => (
+            ContextChipKind::DeliverableArtifact => Some((
                 if is_sheet {
                     StrokeGlyph::Table
                 } else {
                     StrokeGlyph::FileText
                 },
                 self.theme.status_verified().into(),
-            ),
+            )),
             ContextChipKind::ConversationThread => {
-                (StrokeGlyph::MessageSquare, self.theme.muted().into())
+                Some((StrokeGlyph::MessageSquare, self.theme.muted().into()))
             }
             ContextChipKind::ExternalUrl => {
-                (StrokeGlyph::Link2, self.theme.status_active().into())
+                Some((StrokeGlyph::Link2, self.theme.status_active().into()))
             }
-            ContextChipKind::PastedSnippet => {
-                (StrokeGlyph::FileText, self.theme.status_attention().into())
-            }
+            ContextChipKind::PastedSnippet => Some((
+                StrokeGlyph::FileText,
+                self.theme.status_attention().into(),
+            )),
             ContextChipKind::ConnectorResource => {
-                (StrokeGlyph::Plug, self.theme.muted().into())
+                Some((StrokeGlyph::Plug, self.theme.muted().into()))
             }
-            ContextChipKind::KnowledgeEntry => {
-                (StrokeGlyph::FileText, self.theme.status_active().into())
-            }
+            ContextChipKind::KnowledgeEntry => None,
         }
     }
 }

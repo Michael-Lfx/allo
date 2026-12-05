@@ -106,13 +106,18 @@ impl MentionFilterTab {
     /// Returns visible tabs in display order; hides `Knowledge` when no
     /// knowledge entries are available from the host catalog.
     #[must_use]
-    pub fn visible_tabs(has_knowledge: bool) -> Vec<Self> {
-        let mut tabs =
-            vec![Self::All, Self::Files, Self::Deliverables, Self::Threads];
+    pub const fn visible_tabs(has_knowledge: bool) -> &'static [Self] {
         if has_knowledge {
-            tabs.push(Self::Knowledge);
+            &[
+                Self::All,
+                Self::Files,
+                Self::Deliverables,
+                Self::Threads,
+                Self::Knowledge,
+            ]
+        } else {
+            &[Self::All, Self::Files, Self::Deliverables, Self::Threads]
         }
-        tabs
     }
 }
 
@@ -232,7 +237,11 @@ impl MentionSource for WorkspaceFileMentionSource {
                 }
 
                 let rel = relative_display(&safe_root, &path);
-                let local_rel = relative_display(&walk_root, &path);
+                let local_rel = if walk_root == safe_root {
+                    std::borrow::Cow::Borrowed(rel.as_str())
+                } else {
+                    std::borrow::Cow::Owned(relative_display(&walk_root, &path))
+                };
                 let Some(rank) = match_rank(&needle, name, &local_rel) else {
                     continue;
                 };
@@ -509,6 +518,25 @@ pub struct KnowledgeMentionSeed {
     pub excerpt: String,
 }
 
+impl KnowledgeMentionSeed {
+    pub const MAX_EXCERPT_CHARS: usize = 160;
+
+    /// Collapses whitespace and clamps raw knowledge text to `MAX_EXCERPT_CHARS`
+    /// with a trailing ellipsis so composer metadata stays compact at the port boundary.
+    #[must_use]
+    pub fn compact_excerpt(raw: &str) -> String {
+        let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = collapsed.chars();
+        let mut head: String =
+            chars.by_ref().take(Self::MAX_EXCERPT_CHARS).collect();
+        if chars.next().is_some() {
+            head.pop();
+            head.push('\u{2026}');
+        }
+        head
+    }
+}
+
 /// First-party source 4: pluggable personal knowledge entries (`@knowledge`).
 #[derive(Clone, Debug, Default)]
 pub struct KnowledgeMentionSource {
@@ -528,13 +556,18 @@ impl MentionSource for KnowledgeMentionSource {
     }
 
     fn search(&self, query: &str, limit: usize) -> Vec<MentionCandidate> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
         let needle = query.trim().to_lowercase();
         let mut name_counts: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
-        for entry in self.entries.iter() {
-            *name_counts
-                .entry(entry.name.trim().to_lowercase())
-                .or_insert(0) += 1;
+        if self.entries.len() > 1 {
+            for entry in self.entries.iter() {
+                *name_counts
+                    .entry(entry.name.trim().to_lowercase())
+                    .or_insert(0) += 1;
+            }
         }
         let mut scored: Vec<(u8, usize, MentionCandidate)> = Vec::new();
         for (idx, entry) in self.entries.iter().enumerate() {
@@ -543,45 +576,36 @@ impl MentionSource for KnowledgeMentionSource {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let excerpt_owned = clamp_knowledge_excerpt(&entry.excerpt);
-            let excerpt = excerpt_owned.as_str();
-            let secondary = match (usage, excerpt.is_empty()) {
-                (Some(u), false) => format!("{u} {excerpt}"),
-                (Some(u), true) => u.to_owned(),
-                (None, false) => excerpt.to_owned(),
-                (None, true) => String::new(),
-            };
-            let Some(rank) = match_rank(&needle, &entry.name, &secondary)
+            let excerpt = KnowledgeMentionSeed::compact_excerpt(&entry.excerpt);
+            let Some(rank) =
+                match_rank(&needle, &entry.name, usage.unwrap_or_default())
+                    .or_else(|| match_rank(&needle, "", &excerpt))
             else {
                 continue;
             };
-            let duplicate_name = name_counts
-                .get(&entry.name.trim().to_lowercase())
-                .copied()
-                .unwrap_or(0)
-                > 1;
-            let subtitle = match (usage, excerpt.is_empty(), duplicate_name) {
-                (Some(u), _, false) => Some(u.to_owned()),
-                (Some(u), _, true) => {
+            let duplicate_name = self.entries.len() > 1
+                && name_counts
+                    .get(&entry.name.trim().to_lowercase())
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+            let base_sub = usage
+                .or_else(|| (!excerpt.is_empty()).then_some(excerpt.as_str()));
+            let subtitle = match (base_sub, duplicate_name) {
+                (Some(sub), true) => {
                     let short_id: String =
                         entry.entry_id.chars().take(12).collect();
-                    Some(format!("{u} · {short_id}"))
+                    Some(format!("{sub} · {short_id}"))
                 }
-                (None, false, false) => Some(excerpt.to_owned()),
-                (None, false, true) => {
-                    let short_id: String =
-                        entry.entry_id.chars().take(12).collect();
-                    Some(format!("{excerpt} · {short_id}"))
-                }
-                (None, true, true) => Some(entry.entry_id.clone()),
-                (None, true, false) => None,
+                (Some(sub), false) => Some(sub.to_owned()),
+                (None, true) => Some(entry.entry_id.clone()),
+                (None, false) => None,
             };
-            let id = format!("knowledge:{}", entry.entry_id);
             scored.push((
                 rank,
                 idx,
                 MentionCandidate {
-                    id,
+                    id: format!("knowledge:{}", entry.entry_id),
                     category: MentionCategory::KnowledgeEntries,
                     title: entry.name.clone(),
                     subtitle,
@@ -594,8 +618,7 @@ impl MentionSource for KnowledgeMentionSource {
                             .then(|| entry.source_kind.clone()),
                         name: Some(entry.name.clone()),
                         usage: usage.map(str::to_owned),
-                        excerpt: (!excerpt.is_empty())
-                            .then(|| excerpt.to_owned()),
+                        excerpt: (!excerpt.is_empty()).then_some(excerpt),
                     }),
                     skill: None,
                     builtin_action: None,
@@ -637,7 +660,7 @@ pub fn search_slash_candidates(
         };
         let (id, meta) = skill_token_metadata(&skill.id, &skill.title);
         skill_scored.push((
-            rank,
+            rank + 1,
             idx,
             MentionCandidate {
                 id,
@@ -656,7 +679,7 @@ pub fn search_slash_candidates(
     }
     skill_scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-    let mut cmd_scored: Vec<(u8, usize, bool, MentionCandidate)> = Vec::new();
+    let mut cmd_scored: Vec<(u8, usize, MentionCandidate)> = Vec::new();
     if allow_commands {
         let builtins = [
             ("cmd:new", "/new", new_label, BuiltinSlashAction::NewTask),
@@ -670,11 +693,14 @@ pub fn search_slash_candidates(
         for (idx, (id, cmd, desc, action)) in builtins.into_iter().enumerate() {
             let cmd_name = cmd.trim_start_matches('/');
             if let Some(rank) = match_rank(&needle, cmd_name, desc) {
-                let exact = !needle.is_empty() && cmd_name == needle;
+                let score = if !needle.is_empty() && cmd_name == needle {
+                    0
+                } else {
+                    rank + 1
+                };
                 cmd_scored.push((
-                    rank,
+                    score,
                     idx,
-                    exact,
                     MentionCandidate {
                         id: id.to_owned(),
                         category: MentionCategory::SlashCommand,
@@ -690,50 +716,25 @@ pub fn search_slash_candidates(
                 ));
             }
         }
-        cmd_scored.sort_by(|a, b| {
-            b.2.cmp(&a.2)
-                .then_with(|| a.0.cmp(&b.0))
-                .then_with(|| a.1.cmp(&b.1))
-        });
+        cmd_scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     }
 
     let commands_first = !needle.is_empty()
-        && !cmd_scored.is_empty()
-        && (cmd_scored[0].2
-            || skill_scored
+        && cmd_scored.first().is_some_and(|best_cmd| {
+            skill_scored
                 .first()
-                .is_none_or(|best_skill| cmd_scored[0].0 < best_skill.0));
+                .is_none_or(|best_skill| best_cmd.0 < best_skill.0)
+        });
 
     let mut out = Vec::with_capacity(skill_scored.len() + cmd_scored.len());
     if commands_first {
-        out.extend(cmd_scored.into_iter().map(|(_, _, _, item)| item));
+        out.extend(cmd_scored.into_iter().map(|(_, _, item)| item));
         out.extend(skill_scored.into_iter().map(|(_, _, item)| item));
     } else {
         out.extend(skill_scored.into_iter().map(|(_, _, item)| item));
-        out.extend(cmd_scored.into_iter().map(|(_, _, _, item)| item));
+        out.extend(cmd_scored.into_iter().map(|(_, _, item)| item));
     }
     out
-}
-
-const MAX_PORT_KNOWLEDGE_EXCERPT_CHARS: usize = 160;
-
-fn clamp_knowledge_excerpt(raw: &str) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
-    let head: String = chars
-        .by_ref()
-        .take(MAX_PORT_KNOWLEDGE_EXCERPT_CHARS)
-        .collect();
-    if chars.next().is_some() {
-        let mut trimmed: String = head
-            .chars()
-            .take(MAX_PORT_KNOWLEDGE_EXCERPT_CHARS.saturating_sub(1))
-            .collect();
-        trimmed.push('\u{2026}');
-        trimmed
-    } else {
-        head
-    }
 }
 
 /// Pure-Rust mention search coordinator with sequence ordering, category
@@ -760,11 +761,6 @@ impl MentionSearchMachine {
     #[must_use]
     pub fn candidates(&self) -> &[MentionCandidate] {
         &self.candidates
-    }
-
-    #[must_use]
-    pub fn raw_candidates(&self) -> &[MentionCandidate] {
-        &self.raw_candidates
     }
 
     #[must_use]
@@ -903,6 +899,24 @@ impl MentionSearchMachine {
             return false;
         }
         self.raw_candidates = next_candidates;
+        self.reproject_filtered();
+        true
+    }
+
+    /// Replaces workspace-file candidates for `seq` in place while preserving
+    /// non-workspace candidates and rejecting stale responses without cloning.
+    pub fn apply_workspace_results(
+        &mut self,
+        seq: u64,
+        mut workspace_files: Vec<MentionCandidate>,
+    ) -> bool {
+        if seq < self.query_seq {
+            return false;
+        }
+        self.raw_candidates
+            .retain(|item| item.category != MentionCategory::WorkspaceFiles);
+        workspace_files.append(&mut self.raw_candidates);
+        self.raw_candidates = workspace_files;
         self.reproject_filtered();
         true
     }
@@ -1305,7 +1319,7 @@ mod tests {
 
         assert_eq!(
             MentionFilterTab::visible_tabs(false),
-            vec![
+            &[
                 MentionFilterTab::All,
                 MentionFilterTab::Files,
                 MentionFilterTab::Deliverables,

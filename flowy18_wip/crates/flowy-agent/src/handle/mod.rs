@@ -4657,43 +4657,35 @@ fn append_submission_context_to_prompt(
                 let sanitize_inline = |s: &str| {
                     s.split_whitespace().collect::<Vec<_>>().join(" ")
                 };
+                let inline_opt = |opt: &Option<String>| {
+                    opt.as_deref()
+                        .map(sanitize_inline)
+                        .filter(|s| !s.is_empty())
+                };
                 let safe_id = sanitize_inline(entry_id);
-                let label = name
-                    .as_deref()
-                    .map(sanitize_inline)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| safe_id.clone());
-                let source = source_kind
-                    .as_deref()
-                    .map(sanitize_inline)
-                    .filter(|s| !s.is_empty())
+                let label = inline_opt(name).unwrap_or_else(|| safe_id.clone());
+                let source = inline_opt(source_kind)
                     .unwrap_or_else(|| "knowledge".to_owned());
-                let usage_part = usage
-                    .as_deref()
-                    .map(sanitize_inline)
-                    .filter(|s| !s.is_empty())
-                    .map_or_default(|u| format!(" usage={u}"));
-                let resolved_body = knowledge_bodies
-                    .get(entry_id)
-                    .map(|b| b.trim())
-                    .filter(|b| !b.is_empty())
-                    .or_else(|| {
-                        excerpt
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|e| !e.is_empty())
-                    });
-                if let Some(body) = resolved_body {
-                    let bounded: String = body.chars().take(2000).collect();
-                    let indented = bounded.replace('\n', "\n  ");
-                    lines.push(format!(
-                        "- knowledge_entry: id={safe_id} source={source} name={label}{usage_part}\n  {indented}"
-                    ));
-                } else {
-                    lines.push(format!(
-                        "- knowledge_entry: id={safe_id} source={source} name={label}{usage_part}"
-                    ));
+                let mut line = format!(
+                    "- knowledge_entry: id={safe_id} source={source} name={label}"
+                );
+                if let Some(u) = inline_opt(usage) {
+                    line.push_str(" usage=");
+                    line.push_str(&u);
                 }
+                fn non_empty(s: Option<&str>) -> Option<&str> {
+                    s.map(str::trim).filter(|v| !v.is_empty())
+                }
+                if let Some(body) = non_empty(
+                    knowledge_bodies.get(entry_id).map(String::as_str),
+                )
+                .or_else(|| non_empty(excerpt.as_deref()))
+                {
+                    let bounded: String = body.chars().take(2000).collect();
+                    line.push_str("\n  ");
+                    line.push_str(&bounded.replace('\n', "\n  "));
+                }
+                lines.push(line);
             }
         }
     }
