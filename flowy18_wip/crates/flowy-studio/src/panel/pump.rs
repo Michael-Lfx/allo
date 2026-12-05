@@ -1,0 +1,418 @@
+//! Background agent update pump, chat history refresh, and working-line sync.
+
+use super::{StudioEvent, StudioPanel, StudioSurface, working_line_visible};
+use flowy_agent::ReceiptState;
+use gpui::Context;
+use std::time::Duration;
+
+impl StudioPanel {
+    pub(super) fn start_pump(&mut self, cx: &Context<'_, Self>) {
+        self.pump = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let ok = weak.update(cx, |panel, cx| {
+                    let updates = panel.agent.drain_updates();
+                    if !updates.is_empty() {
+                        panel.process_agent_updates(updates, cx);
+                    }
+                    let elapsed = panel.agent.working_elapsed_secs();
+                    if panel.last_elapsed != elapsed {
+                        panel.last_elapsed = elapsed;
+                        panel.refresh_working(cx);
+                    }
+                    if !panel.agent.autonomous_drain() {
+                        // Legacy caller-driven drain kept only for deterministic
+                        // `StudioPanel::new` unit tests; production relies on
+                        // kernel autonomous drain + `AgentUpdate::Receipt`.
+                        let now = std::time::Instant::now();
+                        let due = panel.last_drain_check.is_none_or(|last| {
+                            now.duration_since(last) >= Duration::from_secs(5)
+                        });
+                        if due
+                            && panel.initialized
+                            && !panel.submission_pending
+                            && !panel.status.is_busy()
+                        {
+                            panel.last_drain_check = Some(now);
+                            panel.refresh_pending_receipts(cx);
+                        }
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn process_agent_updates(
+        &mut self,
+        updates: Vec<flowy_agent::AgentUpdate>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if updates.is_empty() {
+            return;
+        }
+        let initialized = updates.iter().any(|update| {
+            matches!(update, flowy_agent::AgentUpdate::Initialized)
+        });
+        if initialized {
+            self.initialized = true;
+            // Startup always lands on Home: an existing history must not pull
+            // the app back into the last thread. A session the user opened in
+            // this run may restore into Chat, and an emptied conversation
+            // steps back down to Home.
+            if self.session_opened_by_user
+                && matches!(
+                    self.surface,
+                    StudioSurface::Home | StudioSurface::Chat
+                )
+            {
+                if self.agent.has_messages() {
+                    self.surface = StudioSurface::Chat;
+                } else {
+                    self.surface = StudioSurface::Home;
+                }
+            } else if matches!(self.surface, StudioSurface::Chat)
+                && !self.agent.has_messages()
+            {
+                self.surface = StudioSurface::Home;
+            }
+            if self.surface == StudioSurface::Home
+                && let Some(pending_draft) = self.draft_workspace.clone()
+            {
+                if self.agent.active_session_id().is_some() {
+                    let _ = self.agent.clear_active();
+                    self.sync_quote_session();
+                }
+                self.apply_draft_workspace(Some(pending_draft));
+            } else if self.agent.active_session_id().is_none() {
+                self.apply_draft_workspace(None);
+            }
+            self.refresh_active_workspace_availability();
+            if self.notice == Some("library.loading") {
+                self.emit_notice(None, cx);
+            }
+        }
+        if initialized {
+            cx.emit(StudioEvent::Initialized);
+        }
+        // Background activity updates session contents, not the selected surface.
+        if initialized
+            || updates.iter().any(|update| {
+                matches!(update, flowy_agent::AgentUpdate::Sessions)
+            })
+        {
+            cx.emit(StudioEvent::SessionsChanged);
+        }
+        if updates
+            .iter()
+            .any(|update| matches!(update, flowy_agent::AgentUpdate::Artifacts))
+        {
+            cx.emit(StudioEvent::ArtifactsChanged);
+        }
+        let mut receipt_changed = false;
+        let mut receipt_completed = false;
+        let mut receipt_notice: Option<(&'static str, u8)> = None;
+        let mut set_receipt_notice = |key: &'static str, priority: u8| {
+            if receipt_notice.is_none_or(|(_, cur)| priority > cur) {
+                receipt_notice = Some((key, priority));
+            }
+        };
+        for update in &updates {
+            if let flowy_agent::AgentUpdate::Receipt { state, .. } = update {
+                receipt_changed = true;
+                match state {
+                    ReceiptState::Dead => {
+                        set_receipt_notice("notice.receipt_gave_up", 3);
+                    }
+                    ReceiptState::Quarantined => {
+                        set_receipt_notice("notice.receipt_quarantined", 2);
+                    }
+                    ReceiptState::Retrying if self.agent.autonomous_drain() => {
+                        set_receipt_notice("notice.receipt_retrying", 1);
+                    }
+                    ReceiptState::Completed => {
+                        receipt_completed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if receipt_changed || (initialized && self.agent.autonomous_drain()) {
+            self.sync_receipts();
+        }
+        if let Some((key, _)) = receipt_notice {
+            self.emit_notice(Some(key), cx);
+        }
+        if receipt_completed {
+            cx.emit(StudioEvent::TurnFinished);
+        }
+        let mut settled_sessions: Vec<String> = Vec::new();
+        for update in &updates {
+            if let flowy_agent::AgentUpdate::SessionResultSettled { session_id } =
+                update
+                && !settled_sessions.contains(session_id)
+            {
+                settled_sessions.push(session_id.clone());
+            }
+        }
+        for session_id in settled_sessions {
+            if let Some(settled) =
+                self.agent.latest_settled_session_result(&session_id)
+            {
+                cx.emit(StudioEvent::SessionResultSettled(settled));
+            }
+        }
+        if updates
+            .iter()
+            .any(|update| matches!(update, flowy_agent::AgentUpdate::Skills))
+        {
+            cx.emit(StudioEvent::SkillsChanged);
+        }
+        if updates.iter().any(|update| {
+            matches!(update, flowy_agent::AgentUpdate::StorageError)
+        }) {
+            self.emit_notice(Some("notice.session_storage_failed"), cx);
+        }
+        let structural_update = initialized
+            || receipt_changed
+            || updates.iter().any(|update| {
+                matches!(
+                    update,
+                    flowy_agent::AgentUpdate::Sessions
+                        | flowy_agent::AgentUpdate::Artifacts
+                        | flowy_agent::AgentUpdate::StorageError
+                )
+            });
+        let prev_status = self.status.clone();
+        self.refresh_chat_using_state(cx, structural_update, false);
+        let status_changed = self.status != prev_status;
+        if structural_update || status_changed {
+            self.refresh_board_snapshot();
+            self.refresh_mention_threads();
+            self.last_trace_refresh = Some(std::time::Instant::now());
+        } else {
+            let active_sid = self.agent.active_session_id();
+            let background_session_updated = updates.iter().any(|update| {
+                matches!(
+                    update,
+                    flowy_agent::AgentUpdate::Session { id }
+                        if active_sid.as_deref() != Some(id.as_str())
+                )
+            });
+            if (background_session_updated || self.is_bg_tasks_open())
+                && self.last_popover_works_refresh.is_none_or(|last| {
+                    last.elapsed() >= Duration::from_millis(400)
+                })
+            {
+                self.refresh_popover_works();
+                cx.notify();
+            }
+            let board_throttle = if self.surface == StudioSurface::Board
+                && self.board_state.selected_session_id().is_some_and(|sid| {
+                    self.active_board_session_group()
+                        .is_some_and(|group| group.is_running)
+                        || self
+                            .agent
+                            .busy_session_ids()
+                            .iter()
+                            .any(|b| b == sid)
+                }) {
+                Duration::from_millis(400)
+            } else {
+                Duration::from_millis(1200)
+            };
+            if self.surface == StudioSurface::Board
+                && self
+                    .last_board_refresh
+                    .is_none_or(|last| last.elapsed() >= board_throttle)
+            {
+                // While streaming deltas, refresh an active single-session
+                // board every 400ms (and global board every 1.2s) to stay
+                // responsive without per-token rebuilds; idle sessions do 0.
+                self.refresh_board_snapshot();
+                self.last_trace_refresh = Some(std::time::Instant::now());
+            } else if let Some(trace_sid) = self.active_trace_session_id()
+                && updates.iter().any(|update| {
+                    matches!(
+                        update,
+                        flowy_agent::AgentUpdate::Session { id }
+                            if id == &trace_sid
+                    )
+                })
+                && self.last_trace_refresh.is_none_or(|last| {
+                    last.elapsed() >= Duration::from_millis(300)
+                })
+            {
+                self.refresh_trace_cache();
+                self.last_trace_refresh = Some(std::time::Instant::now());
+                cx.notify();
+            }
+        }
+        if !self.agent.autonomous_drain() {
+            let background_claim_settled = self.has_settled_claim();
+            if initialized || background_claim_settled {
+                // Startup is a level, not an edge: a receipt accepted by the
+                // previous process must start without a second submit, and a
+                // claim running in a background session must settle when it ends.
+                self.refresh_pending_receipts(cx);
+            }
+        } else if initialized {
+            cx.notify();
+        }
+    }
+
+    fn has_settled_claim(&self) -> bool {
+        self.agent.has_active_claim()
+            && self
+                .agent
+                .claimed_session_status()
+                .is_none_or(|status| !status.is_busy())
+    }
+
+    pub(crate) fn refresh_chat(&mut self, cx: &mut Context<'_, Self>) {
+        self.refresh_chat_using_state(cx, true, true);
+    }
+
+    pub(super) fn refresh_chat_after_drain(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.refresh_chat_using_state(cx, true, false);
+    }
+
+    fn refresh_chat_using_state(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        refresh_attention: bool,
+        settle_stale_claim: bool,
+    ) {
+        self.sync_quote_session();
+        let current_ws_key = self
+            .agent
+            .active_bound_workspace()
+            .map(|root| crate::workspaces::lexical_path_key(&root));
+        if current_ws_key.as_deref()
+            != self
+                .active_workspace_status
+                .as_ref()
+                .map(|(key, _)| key.as_str())
+        {
+            self.refresh_active_workspace_availability();
+        }
+        let session = self.agent.active_session_id();
+        let history = self.agent.chat_history();
+        let status = history.status.clone();
+        let suppress_trailing_stopped = session
+            .as_deref()
+            .and_then(|sid| self.agent.session_stop_handoff(sid))
+            .is_some_and(|manifest| {
+                crate::pending_card::stop_handoff_has_details(&manifest)
+            });
+        let turn_attentions = if refresh_attention
+            || status != self.status
+            || self
+                .last_chat_attention_refresh
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(400))
+        {
+            self.last_chat_attention_refresh = Some(std::time::Instant::now());
+            self.active_attentions =
+                session.as_deref().map_or_else(Vec::new, |sid| {
+                    self.agent.session_attention_items(sid)
+                });
+            Some(session.as_deref().map_or_else(Vec::new, |sid| {
+                self.agent
+                    .session_turn_attentions(sid, &self.active_attentions)
+            }))
+        } else {
+            None
+        };
+        self.feed.update(cx, |feed, cx| {
+            feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
+            if let Some(turn_attentions) = turn_attentions {
+                feed.set_turn_attentions(turn_attentions, cx);
+            }
+            feed.sync_history(session, history, cx);
+        });
+        self.sync_drawer_files(cx);
+        if status != self.status {
+            let was_busy = self.status.is_busy();
+            self.status = status;
+            self.refresh_working(cx);
+            self.refresh_diagnostics_cache();
+            cx.notify();
+            if was_busy && !self.status.is_busy() {
+                if self.agent.autonomous_drain() {
+                    self.sync_receipts();
+                } else {
+                    // Legacy caller-driven drain path for deterministic unit tests.
+                    self.refresh_pending_receipts(cx);
+                }
+                cx.emit(StudioEvent::TurnFinished);
+            }
+        } else if settle_stale_claim
+            && !self.agent.autonomous_drain()
+            && !self.status.is_busy()
+            && self.agent.has_active_claim()
+            && self
+                .agent
+                .claimed_session_status()
+                .is_none_or(|claimed| !claimed.is_busy())
+        {
+            // When a fast local turn transitions Idle -> Running -> Completed
+            // before the first post-drain refresh, the subsequent refresh_chat
+            // sees an unchanged Completed status and must still settle the claim.
+            self.refresh_pending_receipts(cx);
+        }
+        if !self.agent.autonomous_drain() && self.has_settled_claim() {
+            // Re-check the settled level as well as the busy-to-idle edge above:
+            // the edge can be observed before the receipt claim itself settles.
+            self.refresh_pending_receipts(cx);
+        }
+    }
+
+    pub(crate) fn refresh_working(&self, cx: &mut Context<'_, Self>) {
+        let active_session = self.agent.active_session_id();
+        let retrying_current = self
+            .retrying_delivery
+            .as_deref()
+            .is_some_and(|session| active_session.as_deref() == Some(session));
+        let label = if self.submission_pending {
+            self.t("chat.status_running")
+        } else if retrying_current {
+            self.t("chat.status_saving_files")
+        } else {
+            self.working_label(&self.status)
+        };
+        let error = !self.submission_pending
+            && !retrying_current
+            && matches!(
+                self.status,
+                flowy_agent::TurnStatus::Error { .. }
+                    | flowy_agent::TurnStatus::DeliveryFailed
+            );
+        let visible = self.submission_pending
+            || retrying_current
+            || working_line_visible(&self.status);
+        let retry = !self.submission_pending
+            && self.retrying_delivery.is_none()
+            && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);
+        let retry_label = self.t("chat.retry_delivery");
+        let copy_error_label = self.t("chat.copy_error");
+        let copied_label = self.t("chat.copied");
+        let inspect_error_label = self.t("chat.inspect_error_detail");
+        self.working.update(cx, |working, cx| {
+            working.set_label(label, visible, error, cx);
+            working.set_retry(retry, retry_label, cx);
+            working.set_error_actions(
+                copy_error_label,
+                copied_label,
+                inspect_error_label,
+                cx,
+            );
+        });
+    }
+}
