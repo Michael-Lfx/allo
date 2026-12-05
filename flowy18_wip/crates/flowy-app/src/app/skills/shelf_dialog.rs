@@ -116,12 +116,18 @@ impl FlowyApp {
             .is_some_and(|phase| !matches!(phase, InstallPhase::Failed(_)));
         let failed = progress
             .is_some_and(|phase| matches!(phase, InstallPhase::Failed(_)));
+        let can_try =
+            installed.as_ref().is_some_and(|item| item.user_invocable);
+        let installed_non_invocable =
+            installed.is_some() && !needs_update && !can_try;
         let install_label = progress.map_or_else(
             || {
                 if needs_update {
                     self.t("skills.update")
-                } else if installed.is_some() {
+                } else if can_try {
                     self.t("skills.try_out")
+                } else if installed.is_some() {
+                    self.t("skills.library_installed")
                 } else {
                     self.t("skills.install")
                 }
@@ -141,7 +147,7 @@ impl FlowyApp {
             .variant(theme::ControlVariant::Primary)
             .size(theme::ControlSize::Medium)
             .loading(loading)
-            .disabled(busy && !loading);
+            .disabled((busy && !loading) || installed_non_invocable);
         if (installed.is_none() || needs_update) && !loading && !failed {
             primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
@@ -330,6 +336,9 @@ impl FlowyApp {
         skill: &flowy_agent::InstalledSkill,
         cx: &mut Context<'_, Self>,
     ) {
+        if !skill.user_invocable {
+            return;
+        }
         self.active_dialog = crate::app::state::ActiveDialog::None;
         let id = format!("{}/{}", skill.id.owner_handle, skill.id.slug);
         self.studio.update(cx, |panel, cx| {

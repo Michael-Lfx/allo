@@ -1009,7 +1009,7 @@ pub(super) fn skill_scope(
     active.extend(
         skills
             .iter()
-            .filter(|skill| skill.auto_invoke)
+            .filter(|skill| skill.model_auto_invocable())
             .map(|skill| skill.id.clone()),
     );
     active

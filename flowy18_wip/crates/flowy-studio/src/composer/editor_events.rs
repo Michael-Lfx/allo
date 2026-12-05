@@ -11,7 +11,9 @@ use gpui::{
     ClipboardItem, Context, Entity, EntityInputHandler as _, Focusable as _,
     Window, prelude::*,
 };
-use gpui_kit::base::input::TextareaState;
+use gpui_kit::base::input::{
+    MoveDown as EditorMoveDown, MoveUp as EditorMoveUp, TextareaState,
+};
 
 use crate::composer::completion::mention_search::{
     MENTION_SEARCH_DEBOUNCE_MS, MentionSource as _, WorkspaceFileMentionSource,
@@ -51,6 +53,7 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> SkillInsertOutcome {
+        self.history_recall_index = None;
         let outcome = self.host.insert_or_focus_skill(
             skill,
             None,
@@ -103,6 +106,7 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) {
         self.focus_prompt(window, cx);
+        self.history_recall_index = None;
         self.host.reset_trigger_dismissal();
         let has_ime = self.prompt.update(cx, |editor, cx| {
             editor.marked_text_range(window, cx).is_some()
@@ -170,6 +174,7 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.history_recall_index = None;
         if self.host.attachment_tray_mut().add_verified(attachment) {
             let content = theme::RichTextarea::read_content(&self.prompt, cx);
             self.host
@@ -197,6 +202,7 @@ impl ComposerView {
             cx.notify();
             return;
         }
+        self.history_recall_index = None;
         let label = if display_name.trim().is_empty() {
             artifact_id.to_owned()
         } else {
@@ -296,6 +302,7 @@ impl ComposerView {
         self.host.attachment_tray_mut().clear();
         self.active_snippet_preview = None;
         self.hovered_token_tip = None;
+        self.history_recall_index = None;
     }
 
     #[must_use]
@@ -333,6 +340,7 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) {
         self.suppress_programmatic_change = true;
+        self.history_recall_index = None;
         self.pending_paste_linkify = false;
         self.pending_linkify_retry = None;
         self.hovered_token_tip = None;
@@ -346,6 +354,113 @@ impl ComposerView {
         });
         self.suppress_programmatic_change = false;
         cx.notify();
+    }
+
+    pub(super) fn handle_history_recall(
+        &mut self,
+        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let forward_arrow =
+            |window: &mut Window, cx: &mut Context<'_, Self>| {
+                let action: Box<dyn gpui::Action> = if direction < 0 {
+                    Box::new(EditorMoveUp)
+                } else {
+                    Box::new(EditorMoveDown)
+                };
+                window.dispatch_action(action, cx);
+            };
+        if self.host.is_popup_open() {
+            return;
+        }
+        let has_ime = self.prompt.update(cx, |editor, cx| {
+            editor.marked_text_range(window, cx).is_some()
+        });
+        if has_ime {
+            return;
+        }
+        let history_len = self.state.sent_prompt_history.len();
+        let has_non_text_context = self.state.active_quote.is_some()
+            || !self.host.attachment_tray().is_empty()
+            || !self.prompt.read(cx).tokens().is_empty();
+        if self.state.surface_mode != ComposerSurfaceMode::ActiveChat
+            || history_len == 0
+            || has_non_text_context
+        {
+            self.history_recall_index = None;
+            forward_arrow(window, cx);
+            return;
+        }
+        let Some(current) = self.history_recall_index else {
+            if direction < 0 && self.is_editor_empty(cx) {
+                let next_idx = history_len - 1;
+                let text = self.state.sent_prompt_history[next_idx].clone();
+                self.apply_recalled_prompt(Some(next_idx), text, window, cx);
+            } else {
+                forward_arrow(window, cx);
+            }
+            return;
+        };
+        let current = current.min(history_len - 1);
+        let (at_boundary, has_selection) = {
+            let editor = self.prompt.read(cx);
+            let value = editor.value();
+            let line = editor.cursor_position().line as usize;
+            let cursor =
+                value.floor_char_boundary(editor.cursor().min(value.len()));
+            let col_bytes = value[..cursor]
+                .rfind('\n')
+                .map_or(cursor, |nl| cursor - nl - 1);
+            let display_map = editor.display_map();
+            let display_rows = display_map.display_row_count();
+            let (row, last_row) = if display_rows > 0 {
+                let dp = display_map.buffer_pos_to_display_pos(
+                    gpui_kit::base::input::BufferPoint::new(line, col_bytes),
+                );
+                (dp.row, display_rows - 1)
+            } else {
+                (line, value.bytes().filter(|&b| b == b'\n').count())
+            };
+            let at_edge = if direction < 0 {
+                row == 0
+            } else {
+                row >= last_row
+            };
+            (at_edge, !editor.selected_range().is_empty())
+        };
+        if has_selection || !at_boundary {
+            forward_arrow(window, cx);
+            return;
+        }
+        if direction < 0 {
+            if current > 0 {
+                let next_idx = current - 1;
+                let text = self.state.sent_prompt_history[next_idx].clone();
+                self.apply_recalled_prompt(Some(next_idx), text, window, cx);
+            }
+        } else if current + 1 < history_len {
+            let next_idx = current + 1;
+            let text = self.state.sent_prompt_history[next_idx].clone();
+            self.apply_recalled_prompt(Some(next_idx), text, window, cx);
+        } else {
+            self.apply_recalled_prompt(None, String::new(), window, cx);
+        }
+    }
+
+    fn apply_recalled_prompt(
+        &mut self,
+        next_index: Option<usize>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.apply_programmatic_content(
+            theme::InputContent::new(text),
+            window,
+            cx,
+        );
+        self.history_recall_index = next_index;
     }
 
     /// Compiles live (or queued programmatic) [`theme::InputContent`] into
@@ -369,6 +484,7 @@ impl ComposerView {
         active_quote: Option<ActiveQuote>,
         cx: &mut Context<'_, Self>,
     ) {
+        self.history_recall_index = None;
         let content = override_content.cloned().unwrap_or_else(|| {
             theme::RichTextarea::read_content(&self.prompt, cx)
         });
@@ -545,6 +661,7 @@ impl ComposerView {
         if self.suppress_programmatic_change {
             return;
         }
+        self.history_recall_index = None;
         self.hovered_token_tip = None;
         let trigger = if std::mem::take(&mut self.pending_paste_linkify) {
             LinkConversionTrigger::PasteOrBlur

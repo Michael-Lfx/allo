@@ -113,6 +113,9 @@ impl FlowyApp {
         else {
             return;
         };
+        if value && skill.disable_model_invocation {
+            return;
+        }
         self.run_skill_catalog_job(
             move |root| {
                 let store = flowy_skills::Store::open(

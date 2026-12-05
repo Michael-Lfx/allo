@@ -363,7 +363,7 @@ impl FlowyApp {
                 cx.notify();
             }),
         );
-        let try_action =
+        let try_action = skill.user_invocable.then(|| {
             theme::Button::new("my-skill-use", self.t("skills.try_out"))
                 .variant(theme::ControlVariant::Secondary)
                 .size(theme::ControlSize::Small)
@@ -381,7 +381,8 @@ impl FlowyApp {
                             app.try_installed_skill(&skill, cx);
                         }
                     }),
-                );
+                )
+        });
         theme::ObjectCard::new(skill.name.clone())
             .icon(installed_icon(skill).size(px(18.)))
             .icon_bg(self.theme.tab_selected_bg())
@@ -402,7 +403,7 @@ impl FlowyApp {
                             .overflow_hidden()
                             .child(div().flex().child(origin)),
                     )
-                    .child(try_action),
+                    .children(try_action),
             )
             .render(&self.theme)
             .id(SharedString::from(format!("my-skill-{owner}/{slug}")))
@@ -582,7 +583,8 @@ impl FlowyApp {
             .latest_version
             .as_deref()
             .filter(|latest| *latest != skill.id.version);
-        let auto_label = self.t(if skill.auto_invoke {
+        let auto_enabled = skill.model_auto_invocable();
+        let auto_label = self.t(if auto_enabled {
             "skills.auto_on"
         } else {
             "skills.auto_off"
@@ -606,8 +608,9 @@ impl FlowyApp {
         let auto = theme::Switch::new(
             "my-skill-auto",
             auto_label.clone(),
-            skill.auto_invoke,
+            auto_enabled,
         )
+        .disabled(skill.disable_model_invocation)
         .render(
             &self.theme,
             cx.listener(move |app, enabled, _window, cx| {

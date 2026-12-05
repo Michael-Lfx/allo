@@ -911,6 +911,9 @@ mod guard_tests {
             id: parse_skill_id("owner", "demo", "1.0.0").unwrap(),
             name: "demo".into(),
             description: "Demo <skill> & helpers".into(),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
             root: Path::new("/work/skills/demo").to_path_buf(),
             skill_path: Path::new("/work/skills/demo/SKILL.md").to_path_buf(),
             content: "---\nname: demo\n---\nUse the demo.".into(),
@@ -919,6 +922,27 @@ mod guard_tests {
             origin: InstallOrigin::Community,
             latest_version: Some("1.0.0".into()),
         }
+    }
+
+    #[test]
+    fn disable_model_invocation_excludes_skill_from_auto_scope_but_allows_explicit_slash()
+     {
+        let mut locked = installed_skill(false);
+        locked.auto_invoke = true;
+        locked.disable_model_invocation = true;
+        let auto_scope = skill_scope(std::slice::from_ref(&locked), Vec::new());
+        assert_eq!(
+            auto_scope.len(),
+            0,
+            "disable_model_invocation must block auto scope even when auto_invoke=true"
+        );
+        let explicit_scope =
+            skill_scope(std::slice::from_ref(&locked), vec![locked.id.clone()]);
+        assert!(explicit_scope.contains(&locked.id));
+        let compiled =
+            prepare_skill_prompt("/skill:demo run now", None, &[locked])
+                .unwrap();
+        assert!(compiled.prompt.model.contains("Use the demo."));
     }
 
     #[test]
@@ -946,6 +970,9 @@ mod guard_tests {
             id: parse_skill_id(owner, slug, "1.0.0").unwrap(),
             name: name.into(),
             description: format!("{name} description"),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
             root: Path::new(&format!("/work/skills/{owner}/{slug}"))
                 .to_path_buf(),
             skill_path: Path::new(&format!(

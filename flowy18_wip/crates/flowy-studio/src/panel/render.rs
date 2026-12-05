@@ -326,6 +326,9 @@ impl Render for StudioPanel {
             deliverables: self.cached_mention_deliverables.clone(),
             threads: self.cached_mention_threads.clone(),
             knowledge: std::sync::Arc::clone(&self.knowledge_catalog),
+            sent_prompt_history: std::sync::Arc::clone(
+                &self.cached_sent_prompts,
+            ),
             active_quote: self.active_quote.clone(),
             revision_target: self.revision_target.clone(),
             draft_recovery,

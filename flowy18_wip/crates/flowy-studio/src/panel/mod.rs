@@ -2,6 +2,8 @@ mod drawer;
 mod init;
 mod nav;
 mod pump;
+#[cfg(test)]
+pub use pump::extract_sent_prompt_history;
 mod render;
 mod submit;
 
@@ -394,6 +396,10 @@ pub struct StudioPanel {
     pub(crate) cached_mention_threads: Vec<crate::composer::ThreadMentionSeed>,
     pub(crate) knowledge_catalog:
         std::sync::Arc<[crate::composer::KnowledgeMentionSeed]>,
+    /// Event-driven cached per-session sent user prompts (oldest -> newest)
+    /// for empty-composer `Up`/`Down` recall (zero per-frame locks/clones).
+    cached_sent_prompts: Arc<[String]>,
+    cached_sent_prompts_key: Option<(Option<String>, usize, u64)>,
     pub(crate) board_generation: u64,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,

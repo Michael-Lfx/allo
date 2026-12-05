@@ -99,6 +99,7 @@ pub struct SkillChip {
     pub id: String,
     pub title: String,
     pub summary: String,
+    pub argument_hint: Option<String>,
     pub official: bool,
 }
 

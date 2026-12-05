@@ -280,6 +280,9 @@ pub(super) fn installed_skill_chips(
     let mut seen = HashSet::new();
     let mut chips = Vec::with_capacity(installed.len());
     for skill in installed {
+        if !skill.user_invocable {
+            continue;
+        }
         let invocation_id =
             format!("{}/{}", skill.id.owner_handle, skill.id.slug);
         if seen.insert(invocation_id.clone()) {
@@ -293,6 +296,7 @@ pub(super) fn installed_skill_chips(
                 id: invocation_id,
                 title,
                 summary: skill.description.trim().to_owned(),
+                argument_hint: skill.argument_hint.clone(),
                 official: matches!(
                     skill.origin,
                     flowy_skills::InstallOrigin::Official

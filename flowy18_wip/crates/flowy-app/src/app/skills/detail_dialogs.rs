@@ -257,14 +257,22 @@ impl FlowyApp {
     ) -> (impl IntoElement, impl IntoElement) {
         let id = skill.id;
         let added = self.skill_is_added(id);
-        let primary_label = if added {
+        let can_try = self.skills.installed.iter().any(|item| {
+            item.id.owner_handle == "flowy"
+                && item.id.slug == id
+                && item.user_invocable
+        });
+        let primary_label = if can_try {
             self.t("skills.try_out")
+        } else if added {
+            self.t("skills.library_installed")
         } else {
             self.t("skills.add")
         };
         let mut primary = theme::Button::new("skill-add", primary_label)
             .variant(theme::ControlVariant::Primary)
-            .size(theme::ControlSize::Medium);
+            .size(theme::ControlSize::Medium)
+            .disabled(added && !can_try);
         if !added {
             primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
