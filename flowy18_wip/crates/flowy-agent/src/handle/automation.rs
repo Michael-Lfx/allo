@@ -296,9 +296,13 @@ impl AgentRuntime {
         if !engine.append_message(conversation, message)? {
             return Ok(true);
         }
+        // `text` already carries the unclipped body, so strip `full_body` from
+        // the `index.json` cache line while keeping it durable in `history.json`.
+        let mut line_meta = meta;
+        line_meta.full_body = None;
         let line = ChatLine::AutomationResult {
             text: format!("**{header}**\n\n{body}"),
-            meta: Some(Box::new(meta)),
+            meta: Some(Box::new(line_meta)),
         };
         lock(&self.state.live)
             .get_mut(conversation)
@@ -314,8 +318,14 @@ impl AgentRuntime {
 
     /// Saves the fixed reminder in both `history.json` (for lossless index
     /// rebuilds without entering LLM prompts) and the live conversation view.
+    ///
+    /// When the conversation is mid-turn (`TurnState::Running`), the live
+    /// `ChatLine::Reminder` is pushed and persisted to `index.json`
+    /// immediately so time-sensitive reminders are never delayed, while a
+    /// lightweight background task retries the idempotent `history.json`
+    /// append once the turn settles (without duplicating the live row).
     fn post_reminder(
-        &self,
+        self: &Arc<Self>,
         automation: &Automation,
         run_id: RunId,
         text: &str,
@@ -347,8 +357,14 @@ impl AgentRuntime {
             turn_id: None,
             submission: None,
         };
-        if !engine.append_message(conversation, message)? {
-            return Ok(true);
+        let mut deferred_history = false;
+        match engine.append_message(conversation, message.clone()) {
+            Ok(false) => return Ok(true),
+            Ok(true) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                deferred_history = true;
+            }
+            Err(error) => return Err(error),
         }
         let line = ChatLine::Reminder {
             title: automation.title.clone(),
@@ -368,7 +384,54 @@ impl AgentRuntime {
             .push(line);
         persist_index(&self.state).map_err(std::io::Error::other)?;
         self.state.stream_changed(conversation);
+        if deferred_history {
+            self.spawn_deferred_reminder_history_persist(
+                conversation.clone(),
+                message,
+            );
+        }
         Ok(true)
+    }
+
+    fn spawn_deferred_reminder_history_persist(
+        self: &Arc<Self>,
+        conversation: String,
+        message: Message,
+    ) {
+        const FAST_RETRIES: u32 = 20;
+        const FAST_POLL: Duration = Duration::from_millis(50);
+        let weak = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            for attempt in 0..(FAST_RETRIES + DELIVER_ATTEMPTS) {
+                let delay = if attempt < FAST_RETRIES {
+                    FAST_POLL
+                } else {
+                    POLL
+                };
+                tokio::time::sleep(delay).await;
+                let Some(harness) = weak.upgrade() else {
+                    return;
+                };
+                let conv = conversation.clone();
+                let msg = message.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let Some(engine) = lock(&harness.engine).clone() else {
+                        return Err(std::io::Error::other(
+                            "engine unavailable",
+                        ));
+                    };
+                    engine.append_message(&conv, msg)
+                })
+                .await;
+                if !matches!(
+                    outcome,
+                    Ok(Err(ref error))
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                ) {
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -486,42 +549,24 @@ impl AgentRunExecutor {
         text: &str,
         cancel: &RunCancel,
     ) -> RunReport {
-        for _ in 0..DELIVER_ATTEMPTS {
-            if cancel.is_cancelled() {
-                return report(None, RunOutcome::Cancelled);
-            }
-            let (owned, body, cancel_check) =
-                (automation.clone(), text.to_owned(), cancel.clone());
-            match self
-                .blocking(move |harness| {
-                    if cancel_check.is_cancelled() {
-                        return Ok(None);
-                    }
-                    harness.post_reminder(&owned, run_id, &body).map(Some)
-                })
-                .await
-            {
-                None => return report(None, failed("agent unavailable")),
-                Some(Ok(None)) => return report(None, RunOutcome::Cancelled),
-                Some(Ok(Some(_))) => {
-                    return report(None, RunOutcome::Succeeded);
-                }
-                Some(Err(error))
-                    if error.kind() == std::io::ErrorKind::WouldBlock =>
-                {
-                    tokio::select! {
-                        () = cancel.cancelled() => {
-                            return report(None, RunOutcome::Cancelled);
-                        }
-                        () = tokio::time::sleep(POLL) => {}
-                    }
-                }
-                Some(Err(error)) => {
-                    return report(None, failed(&error.to_string()));
-                }
-            }
+        if cancel.is_cancelled() {
+            return report(None, RunOutcome::Cancelled);
         }
-        report(None, failed("conversation busy"))
+        let (owned, body, cancel_check) =
+            (automation.clone(), text.to_owned(), cancel.clone());
+        let outcome = self
+            .blocking(move |harness| {
+                if cancel_check.is_cancelled() {
+                    return RunOutcome::Cancelled;
+                }
+                match harness.post_reminder(&owned, run_id, &body) {
+                    Ok(_) => RunOutcome::Succeeded,
+                    Err(error) => failed(&error.to_string()),
+                }
+            })
+            .await
+            .unwrap_or_else(|| failed("agent unavailable"));
+        report(None, outcome)
     }
 
     async fn dispatch(

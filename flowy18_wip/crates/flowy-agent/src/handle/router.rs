@@ -60,10 +60,7 @@ pub struct StopWorkResult {
 }
 
 /// Lifecycle state of one child Worker (or folded root task) in [`ChildWorkSummary`].
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChildWorkState {
     Running,
     Verifying,
@@ -2072,7 +2069,7 @@ fn child_work_to_json(
         "work_id": summary.work_id,
         "title": summary.title,
         "access_mode": summary.access_mode,
-        "state": summary.state,
+        "state": summary.state.as_str(),
         "contract_revision": summary.contract_revision,
         "heartbeat": summary.heartbeat,
         "delivered_artifact_ids": summary.delivered_artifact_ids,

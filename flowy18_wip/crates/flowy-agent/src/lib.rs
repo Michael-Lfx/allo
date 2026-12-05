@@ -992,12 +992,16 @@ mod tests {
 
         let handle_future = mock_handle(&future_root.0);
         assert!(handle_future.list_sessions().is_empty());
+        assert!(
+            handle_future.create_session().is_err(),
+            "fail-closed boot must block mutating session creation"
+        );
         assert_eq!(std::fs::read(&history_path).unwrap(), future_history);
         assert_eq!(std::fs::read(&index_path).unwrap(), future_index);
         drop(handle_future);
 
         // Case B: history.json is valid v1, while index.json is v99 (unsupported cache).
-        // Boot must rebuild the pure cache losslessly from v1 history.json.
+        // Boot must back up the v99 index.json before rebuilding the v1 cache from history.json.
         let rebuild_root = ScratchRoot::new("boot-rebuild-v99-index");
         let v1_history = flowy_agent_core::SessionIndex {
             active: Some("v1-session".into()),
@@ -1040,6 +1044,29 @@ mod tests {
         assert_eq!(
             reloaded_index.min_reader_version,
             CURRENT_INDEX_SCHEMA_VERSION
+        );
+        let backups: Vec<std::path::PathBuf> =
+            std::fs::read_dir(rebuild_root.0.join("sessions"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name().and_then(|name| name.to_str()).is_some_and(
+                        |name| name.starts_with("index.unsupported-"),
+                    ) && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                })
+                .collect();
+        assert_eq!(
+            backups.len(),
+            1,
+            "unsupported newer index.json must be backed up before rebuild"
+        );
+        assert_eq!(
+            std::fs::read(&backups[0]).unwrap(),
+            future_index,
+            "backup must preserve the exact original v99 index.json bytes"
         );
     }
 }

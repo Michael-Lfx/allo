@@ -466,7 +466,7 @@ impl ChatProjection {
         removed: u32,
         binary: bool,
     ) {
-        push_file_change_line(
+        Self::push_file_change_into(
             &mut self.lines,
             path,
             kind,
@@ -475,48 +475,50 @@ impl ChatProjection {
             binary,
         );
     }
-}
 
-/// Shared single-source-of-truth helper folding one settled file change into
-/// the active turn's [`ChatLine::FileChanges`] summary row (used by both live
-/// [`ChatProjection::push_file_change`] and cold history reprojection).
-pub fn push_file_change_line(
-    lines: &mut Vec<ChatLine>,
-    path: impl Into<String>,
-    kind: FileChangeKind,
-    added: u32,
-    removed: u32,
-    binary: bool,
-) {
-    let path = path.into();
-    let entry = FileEntry {
-        path: path.clone(),
-        change: kind,
-        added,
-        removed,
-        binary,
-    };
-    // Fold into this turn's summary row. The turn starts at the last user
-    // message, so walking back stops there.
-    for line in lines.iter_mut().rev() {
-        match line {
-            ChatLine::FileChanges { files } => {
-                if let Some(existing) =
-                    files.iter_mut().find(|f| f.path == path)
-                {
-                    existing.added = existing.added.saturating_add(added);
-                    existing.removed = existing.removed.saturating_add(removed);
-                    existing.binary = existing.binary || binary;
-                } else {
-                    files.push(entry);
+    /// Shared single-source-of-truth helper folding one settled file change
+    /// into the active turn's [`ChatLine::FileChanges`] summary row (used by
+    /// both live [`ChatProjection::push_file_change`] and cold history
+    /// reprojection).
+    pub(crate) fn push_file_change_into(
+        lines: &mut Vec<ChatLine>,
+        path: impl Into<String>,
+        kind: FileChangeKind,
+        added: u32,
+        removed: u32,
+        binary: bool,
+    ) {
+        let path = path.into();
+        let entry = FileEntry {
+            path: path.clone(),
+            change: kind,
+            added,
+            removed,
+            binary,
+        };
+        // Fold into this turn's summary row. The turn starts at the last user
+        // message, so walking back stops there.
+        for line in lines.iter_mut().rev() {
+            match line {
+                ChatLine::FileChanges { files } => {
+                    if let Some(existing) =
+                        files.iter_mut().find(|f| f.path == path)
+                    {
+                        existing.added = existing.added.saturating_add(added);
+                        existing.removed =
+                            existing.removed.saturating_add(removed);
+                        existing.binary = existing.binary || binary;
+                    } else {
+                        files.push(entry);
+                    }
+                    return;
                 }
-                return;
+                ChatLine::User { .. } => break,
+                _ => {}
             }
-            ChatLine::User { .. } => break,
-            _ => {}
         }
+        lines.push(ChatLine::FileChanges { files: vec![entry] });
     }
-    lines.push(ChatLine::FileChanges { files: vec![entry] });
 }
 
 pub fn bind_assistant_message_ids(

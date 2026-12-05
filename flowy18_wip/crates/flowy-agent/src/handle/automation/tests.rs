@@ -632,6 +632,18 @@ fn cold_index_rebuild_reconstructs_automation_results_reminders_and_file_changes
         ..Run::started(task.id, 1_760_000_100_000)
     };
     assert!(handle.inner.deliver_run(&task, &huge_run).unwrap());
+    let live_huge_has_no_dup = handle.session_lines(&router_id).into_iter().any(|l| {
+        matches!(
+            l,
+            ChatLine::AutomationResult { text, meta }
+                if text.contains("TAIL-UNCLIPPED-END")
+                    && meta.as_deref().is_some_and(|m| m.full_body.is_none())
+        )
+    });
+    assert!(
+        live_huge_has_no_dup,
+        "live AutomationResult line must keep unclipped text while stripping duplicate meta.full_body"
+    );
 
     engine
         .append_message(
@@ -718,10 +730,30 @@ fn cold_index_rebuild_reconstructs_automation_results_reminders_and_file_changes
     let huge_meta = huge_meta.expect("typed oversized AutomationResult meta");
     assert_eq!(huge_meta.outcome, AutomationRunOutcome::Failed);
     assert_eq!(huge_meta.duration_secs, Some(5));
-    assert_eq!(huge_meta.full_body.as_deref(), Some(huge_body.as_str()));
+    assert!(
+        huge_meta.full_body.is_none(),
+        "index.json cache line must not duplicate >8k full_body alongside text"
+    );
     assert!(
         huge_text.contains("TAIL-UNCLIPPED-END"),
         "cold rebuild must restore unclipped full_body"
+    );
+    let persisted_huge_meta = record(&reopened, &router_id)
+        .messages
+        .into_iter()
+        .find_map(|msg| match msg.source {
+            MessageSource::AutomationResult(meta)
+                if meta.run_id == huge_run.id.to_string() =>
+            {
+                Some(meta)
+            }
+            _ => None,
+        })
+        .expect("oversized AutomationResult persisted in history.json");
+    assert_eq!(
+        persisted_huge_meta.full_body.as_deref(),
+        Some(huge_body.as_str()),
+        "history.json must retain full_body as single source of truth"
     );
 
     let (legacy_text, legacy_meta) = auto_lines[2];
@@ -766,5 +798,112 @@ fn cold_index_rebuild_reconstructs_automation_results_reminders_and_file_changes
     assert!(
         !file_changes.iter().any(|f| f.path.ends_with("failed.txt")),
         "failed edit_file must NEVER produce FileChanges"
+    );
+}
+
+#[test]
+fn mid_turn_reminder_appears_immediately_and_backfills_history_without_duplication()
+ {
+    let root = Scratch::new("mid-turn-reminder");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+
+    // Put the Router session into `TurnState::Running` so `append_message` returns `WouldBlock`.
+    let mut running = engine.session(&router_id).unwrap();
+    running.status = flowy_agent_core::TurnState::Running;
+    engine.insert_session(running).unwrap();
+
+    let rem_task = Automation {
+        title: "Standup".to_owned(),
+        action: Action::Reminder {
+            text: "Standup in 5 minutes".to_owned(),
+        },
+        ..automation(&router_id, Access::Read)
+    };
+    let run_id = RunId::generate();
+    let executor = handle.automation_executor();
+    let report = handle.runtime_handle().block_on(executor.run(
+        &rem_task,
+        run_id,
+        RunCancel::default(),
+    ));
+    assert_eq!(
+        report.outcome,
+        RunOutcome::Succeeded,
+        "mid-turn reminder must settle immediately once delivered live"
+    );
+
+    // (a) Reminder is visible IMMEDIATELY while the Router turn is still Running.
+    let reminder_rows = |h: &AgentHandle| {
+        h.session_lines(&router_id)
+            .into_iter()
+            .filter(|line| {
+                matches!(
+                    line,
+                    ChatLine::Reminder { title, text }
+                        if title == "Standup" && text == "Standup in 5 minutes"
+                )
+            })
+            .count()
+    };
+    assert_eq!(
+        reminder_rows(&handle),
+        1,
+        "ChatLine::Reminder must be visible immediately during Running turn"
+    );
+    assert!(
+        !record(&handle, &router_id)
+            .messages
+            .iter()
+            .any(|msg| matches!(msg.source, MessageSource::Reminder { .. })),
+        "history.json append is deferred while turn is Running"
+    );
+
+    // (b) Settle the Router turn and wait for deferred history backfill (with 0 duplicate live rows).
+    let mut settled = engine.session(&router_id).unwrap();
+    settled.status = flowy_agent_core::TurnState::Completed;
+    engine.insert_session(settled).unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if record(&handle, &router_id).messages.iter().any(|msg| {
+            matches!(
+                &msg.source,
+                MessageSource::Reminder {
+                    run_id: saved_run,
+                    title,
+                    ..
+                } if *saved_run == run_id.to_string() && title == "Standup"
+            )
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        record(&handle, &router_id)
+            .messages
+            .iter()
+            .filter(|msg| matches!(msg.source, MessageSource::Reminder { .. }))
+            .count(),
+        1,
+        "deferred reminder must persist once to history.json after turn settles"
+    );
+    assert_eq!(
+        reminder_rows(&handle),
+        1,
+        "deferred history backfill must NOT duplicate live ChatLine::Reminder"
+    );
+
+    // (c) Delete sessions/index.json and reopen: cold rebuild reconstructs that exact single reminder.
+    drop(handle);
+    let index_path = crate::index::SessionIndex::path(&root.0);
+    std::fs::remove_file(&index_path).unwrap();
+    let reopened = echo_handle(&root.0);
+    assert_eq!(
+        reminder_rows(&reopened),
+        1,
+        "cold rebuild after deleting index.json must restore the exact single reminder"
     );
 }

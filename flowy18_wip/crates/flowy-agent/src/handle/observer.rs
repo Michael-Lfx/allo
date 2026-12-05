@@ -1307,6 +1307,9 @@ fn persist_index_with_status(
     state: &HostState,
     status_override: Option<(&str, &TurnStatus)>,
 ) -> Result<(), &'static str> {
+    if *lock(&state.load_failed) {
+        return Err("notice.session_storage_failed");
+    }
     // Serialize snapshots and replacements without holding the read model
     // mutex while the filesystem syncs, so UI reads remain memory-only.
     let _write = lock(&state.index_write);
@@ -1416,8 +1419,12 @@ pub(super) fn import_engine_sessions(
             .flat_map(|commit| &commit.artifact_ids)
             .any(|id| !committed.contains(id));
         let legacy_replies = legacy_work_event_replies(Some(engine), &record);
-        let session_cwd = session_tool_cwd(&record, &state.root);
         if let Some(existing) = live.get_mut(&record.id) {
+            let session_cwd = session_tool_cwd(
+                &record,
+                existing.workspace.as_ref(),
+                &state.root,
+            );
             existing.origin = record.origin.clone();
             existing.session_workspace.clone_from(&record.workspace);
             existing.pinned = record.pinned;
@@ -1543,6 +1550,7 @@ pub(super) fn import_engine_sessions(
             }
             continue;
         }
+        let session_cwd = session_tool_cwd(&record, None, &state.root);
         let mut projected = project_messages_with_legacy(
             &record.messages,
             &allowed,
@@ -1697,7 +1705,11 @@ pub(super) fn restore_existing_history(
     overrides: Option<&crate::delivery::OverrideIndex>,
 ) {
     let legacy_replies = legacy_work_event_replies(None, &record);
-    let cwd = record.workspace.as_ref().map(|ws| ws.root.clone());
+    let cwd = record
+        .workspace
+        .as_ref()
+        .map(|ws| ws.root.clone())
+        .or_else(|| existing.workspace.as_ref().map(|ws| ws.root.clone()));
     restore_existing_history_with_replies(
         existing,
         record,
@@ -1845,13 +1857,33 @@ fn restore_existing_history_with_replies(
             *duration_secs = elapsed;
         }
     }
+    let mut unmatched_recovered_reminders: Vec<&ChatLine> = recovered
+        .lines
+        .iter()
+        .filter(|line| matches!(line, ChatLine::Reminder { .. }))
+        .collect();
+    let preserved_ui_lines: Vec<ChatLine> = previous
+        .into_iter()
+        .filter(|line| match line {
+            ChatLine::TaskReceipt { .. } => true,
+            ChatLine::Reminder { .. } => {
+                if let Some(pos) = unmatched_recovered_reminders
+                    .iter()
+                    .position(|recovered_line| *recovered_line == line)
+                {
+                    unmatched_recovered_reminders.swap_remove(pos);
+                    false
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        })
+        .collect();
     lines.extend(recovered.lines);
-    // Task receipts belong to the UI and have no structured message.
-    lines.extend(
-        previous
-            .into_iter()
-            .filter(|line| matches!(line, ChatLine::TaskReceipt { .. })),
-    );
+    // Task receipts belong to the UI and have no structured message; mid-turn
+    // reminders may also have reached index.json before history.json settled.
+    lines.extend(preserved_ui_lines);
     existing.card_receipts.extend(recovered.card_receipts);
     existing.active_dispatch_receipt_id = recovered.active_dispatch_receipt_id;
     existing.status = TurnStatus::Completed;
@@ -2411,11 +2443,18 @@ fn legacy_work_event_replies(
     ids
 }
 
-fn session_tool_cwd(record: &SessionRecord, root: &Path) -> std::path::PathBuf {
-    record.workspace.as_ref().map_or_else(
-        || root.join("sessions").join("cwd"),
-        |workspace| workspace.root.clone(),
-    )
+fn session_tool_cwd(
+    record: &SessionRecord,
+    fallback_workspace: Option<&AgentWorkspace>,
+    root: &Path,
+) -> std::path::PathBuf {
+    if let Some(workspace) = &record.workspace {
+        workspace.root.clone()
+    } else if let Some(workspace) = fallback_workspace {
+        workspace.root.clone()
+    } else {
+        root.join("sessions").join("cwd")
+    }
 }
 
 fn format_reconstructed_automation_result(
@@ -2498,9 +2537,11 @@ fn project_messages_with_legacy(
                             &message.text(),
                             Some(meta),
                         );
+                        let mut line_meta = meta.clone();
+                        line_meta.full_body = None;
                         lines.push(ChatLine::AutomationResult {
                             text,
-                            meta: Some(meta.clone()),
+                            meta: Some(line_meta),
                         });
                     }
                     MessageSource::SystemEvent { event_kind }
@@ -2592,7 +2633,7 @@ fn project_messages_with_legacy(
                             && let Some(change) =
                                 file_change_from_args(&args_val, cwd_path)
                         {
-                            crate::projection::push_file_change_line(
+                            ChatProjection::push_file_change_into(
                                 &mut lines,
                                 change.path,
                                 change.kind,
@@ -2705,7 +2746,7 @@ fn project_messages_with_legacy(
                                 && let Some(change) =
                                     file_change_from_args(&args_val, cwd_path)
                             {
-                                crate::projection::push_file_change_line(
+                                ChatProjection::push_file_change_into(
                                     &mut lines,
                                     change.path,
                                     change.kind,
