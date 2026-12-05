@@ -403,13 +403,6 @@ impl ChatFeed {
         if !images.is_empty() {
             let unavail: SharedString =
                 self.t("chat.attachment_missing").into();
-            let name_by_path: std::collections::HashMap<
-                std::path::PathBuf,
-                String,
-            > = images
-                .iter()
-                .map(|att| (att.path.clone(), att.display_name.clone()))
-                .collect();
             let items = images
                 .into_iter()
                 .map(|a| {
@@ -439,13 +432,12 @@ impl ChatFeed {
                 format!("chat-user-media-{row_id}").into(),
                 items,
                 t,
-                move |p, _, cx| {
-                    let display_name = name_by_path.get(&p).cloned();
+                move |p, display_name, _, cx| {
                     let _ = weak.update(cx, |_, cx| {
                         cx.emit(PreviewLocalFile(
                             crate::panel::LocalFilePreviewRequest {
                                 path: p.to_string_lossy().into_owned(),
-                                display_name,
+                                display_name: Some(display_name.to_string()),
                                 allow_send_to_composer: true,
                             },
                         ));

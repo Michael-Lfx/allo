@@ -147,8 +147,8 @@ pub fn serialize_selection_for_clipboard(
     catalog: &ComposerTokenCatalog,
 ) -> String {
     let raw = content.text();
-    let start = clamp_char_boundary(raw, selected_range.start);
-    let end = clamp_char_boundary(raw, selected_range.end);
+    let start = raw.floor_char_boundary(selected_range.start);
+    let end = raw.floor_char_boundary(selected_range.end);
     if start >= end {
         return String::new();
     }
@@ -275,14 +275,6 @@ fn build_display_text(
         (false, false) => format!("{} {quoted_body}", badges.join(" ")),
     };
     (!combined.is_empty()).then_some(combined)
-}
-
-fn clamp_char_boundary(text: &str, idx: usize) -> usize {
-    let mut pos = idx.min(text.len());
-    while pos > 0 && !text.is_char_boundary(pos) {
-        pos -= 1;
-    }
-    pos
 }
 
 #[cfg(test)]

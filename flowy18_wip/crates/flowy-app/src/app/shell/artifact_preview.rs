@@ -325,15 +325,53 @@ impl FlowyApp {
         }
     }
 
-    pub(in crate::app) fn finish_staged_image_to_composer(
+    pub(in crate::app) fn commit_send_to_composer(
+        &mut self,
+        invalidate_in_flight: bool,
+        cx: &mut Context<'_, Self>,
+        apply: impl FnOnce(
+            &mut flowy_studio::StudioPanel,
+            &mut Context<'_, flowy_studio::StudioPanel>,
+        ),
+    ) {
+        if invalidate_in_flight {
+            self.send_to_composer_generation =
+                self.send_to_composer_generation.wrapping_add(1);
+            self.send_to_composer_in_flight_key = None;
+        }
+        self.close_artifact_preview_to_composer(cx);
+        self.studio.update(cx, apply);
+        if self.section != Section::Studio {
+            self.push_section(Section::Studio, cx);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn stage_image_to_composer(
         &mut self,
         dedup_key: String,
         mime: &'static str,
         display_name: String,
         feedback: Option<ArtifactFeedback>,
-        job: gpui::Task<Result<(PathBuf, u64), &'static str>>,
+        read_bytes: impl FnOnce() -> Result<Vec<u8>, &'static str> + Send + 'static,
         cx: &Context<'_, Self>,
     ) {
+        if self.send_to_composer_in_flight_key.as_deref()
+            == Some(dedup_key.as_str())
+        {
+            return;
+        }
+        let ext = match mime {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let store_root = self.studio.read(cx).store_root.clone();
+        let job = cx.background_executor().spawn(async move {
+            let bytes = read_bytes()?;
+            flowy_studio::stage_composer_image_bytes(&store_root, &bytes, ext)
+                .map_err(|_| "library.error.read")
+        });
         self.send_to_composer_generation =
             self.send_to_composer_generation.wrapping_add(1);
         let generation = self.send_to_composer_generation;
@@ -369,14 +407,9 @@ impl FlowyApp {
                             byte_len,
                             staged: true,
                         };
-                        app.close_artifact_preview_to_composer(cx);
-                        app.studio.update(cx, |panel, cx| {
+                        app.commit_send_to_composer(false, cx, |panel, cx| {
                             panel.attach_staged_file(attachment, cx);
                         });
-                        if app.section != Section::Studio {
-                            app.push_section(Section::Studio, cx);
-                        }
-                        cx.notify();
                     }
                     Err(notice) => {
                         if let Some(feedback) = feedback.as_ref() {
@@ -543,48 +576,22 @@ impl FlowyApp {
                                 return;
                             };
                             let dedup_key = format!("local:{}", path.display());
-                            if self.send_to_composer_in_flight_key.as_deref()
-                                == Some(dedup_key.as_str())
-                            {
-                                return;
-                            }
-                            let ext = match mime {
-                                "image/jpeg" => "jpg",
-                                "image/webp" => "webp",
-                                _ => "png",
-                            };
-                            let job =
-                                cx.background_executor().spawn(async move {
-                                    let bytes =
-                                        read_local_preview_bytes(&path)?;
-                                    flowy_studio::stage_composer_image_bytes(
-                                        &store_root,
-                                        &bytes,
-                                        ext,
-                                    )
-                                    .map_err(|_| "library.error.read")
-                                });
-                            self.finish_staged_image_to_composer(
+                            self.stage_image_to_composer(
                                 dedup_key,
                                 mime,
                                 display_name,
                                 None,
-                                job,
+                                move || read_local_preview_bytes(&path),
                                 cx,
                             );
                         } else {
-                            self.send_to_composer_generation = self
-                                .send_to_composer_generation
-                                .wrapping_add(1);
-                            self.send_to_composer_in_flight_key = None;
-                            self.close_artifact_preview_to_composer(cx);
-                            self.studio.update(cx, |panel, cx| {
-                                panel.insert_local_file_and_focus(path, cx);
-                            });
-                            if self.section != Section::Studio {
-                                self.push_section(Section::Studio, cx);
-                            }
-                            cx.notify();
+                            self.commit_send_to_composer(
+                                true,
+                                cx,
+                                |panel, cx| {
+                                    panel.insert_local_file_and_focus(path, cx);
+                                },
+                            );
                         }
                     }
                     None => {}
@@ -704,25 +711,18 @@ mod tests {
         app.update(cx, |app, cx| {
             app.screen = Screen::Main;
             app.open_local_file_preview(
-                &flowy_studio::LocalFilePreviewRequest {
-                    path: root
-                        .join("missing.md")
-                        .to_string_lossy()
-                        .into_owned(),
-                    display_name: None,
-                    allow_send_to_composer: true,
-                },
+                &flowy_studio::LocalFilePreviewRequest::new(
+                    root.join("missing.md").to_string_lossy().into_owned(),
+                ),
                 cx,
             );
             assert_eq!(app.active_dialog, ActiveDialog::None);
             assert_eq!(app.notice, Some("library.error.missing"));
 
             app.open_local_file_preview(
-                &flowy_studio::LocalFilePreviewRequest {
-                    path: md_path.to_string_lossy().into_owned(),
-                    display_name: None,
-                    allow_send_to_composer: true,
-                },
+                &flowy_studio::LocalFilePreviewRequest::new(
+                    md_path.to_string_lossy().into_owned(),
+                ),
                 cx,
             );
             assert_eq!(app.active_dialog, ActiveDialog::ArtifactPreview);
@@ -766,11 +766,9 @@ mod tests {
         // Open local PDF full-screen, ensure document loads cleanly, then close.
         app.update(cx, |app, cx| {
             app.open_local_file_preview(
-                &flowy_studio::LocalFilePreviewRequest {
-                    path: pdf_path.to_string_lossy().into_owned(),
-                    display_name: None,
-                    allow_send_to_composer: true,
-                },
+                &flowy_studio::LocalFilePreviewRequest::new(
+                    pdf_path.to_string_lossy().into_owned(),
+                ),
                 cx,
             );
             assert_eq!(app.active_dialog, ActiveDialog::ArtifactPreview);

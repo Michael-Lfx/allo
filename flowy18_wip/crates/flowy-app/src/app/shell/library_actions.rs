@@ -251,57 +251,28 @@ impl FlowyApp {
 
         if let Some(mime) = vision_mime {
             let dedup_key = format!("artifact:{}", item.id);
-            if self.send_to_composer_in_flight_key.as_deref()
-                == Some(dedup_key.as_str())
-            {
-                return;
-            }
-            let ext = match mime {
-                "image/jpeg" => "jpg",
-                "image/webp" => "webp",
-                _ => "png",
-            };
             let id = item.id.clone();
             let store = self.studio.read(cx).agent.artifact_store();
-            let store_root = self.studio.read(cx).store_root.clone();
-            let job = cx.background_executor().spawn(async move {
-                let bytes = store
-                    .map_err(|_| "library.error.catalog")?
-                    .read_payload(&id)
-                    .map_err(preview_error)?;
-                flowy_studio::stage_composer_image_bytes(
-                    &store_root,
-                    &bytes,
-                    ext,
-                )
-                .map_err(|_| "library.error.read")
-            });
-            self.finish_staged_image_to_composer(
+            self.stage_image_to_composer(
                 dedup_key,
                 mime,
                 display_name,
                 Some(feedback),
-                job,
+                move || {
+                    store
+                        .map_err(|_| "library.error.catalog")?
+                        .read_payload(&id)
+                        .map_err(preview_error)
+                },
                 cx,
             );
             return;
         }
 
-        self.send_to_composer_generation =
-            self.send_to_composer_generation.wrapping_add(1);
-        self.send_to_composer_in_flight_key = None;
-        self.close_artifact_preview_to_composer(cx);
-        self.studio.update(cx, |panel, cx| {
-            panel.insert_deliverable_reference(
-                item.id.clone(),
-                display_name,
-                cx,
-            );
+        let id = item.id.clone();
+        self.commit_send_to_composer(true, cx, |panel, cx| {
+            panel.insert_deliverable_reference(id, display_name, cx);
         });
-        if self.section != Section::Studio {
-            self.push_section(Section::Studio, cx);
-        }
-        cx.notify();
     }
 
     fn navigate_to_artifact(

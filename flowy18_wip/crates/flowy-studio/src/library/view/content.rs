@@ -242,6 +242,46 @@ impl LibraryPanel {
         pills
     }
 
+    fn send_to_composer_button(
+        &self,
+        item: &LibraryItem,
+        selector_prefix: &str,
+        t: theme::ResolvedTheme,
+        cx: &Context<'_, Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        (item.availability == ArtifactAvailability::Available).then(|| {
+            let send_item = item.id.clone();
+            let send_sel = format!("{selector_prefix}{}", item.id);
+            div()
+                .flex_none()
+                .debug_selector({
+                    let sel = send_sel.clone();
+                    move || sel
+                })
+                .child(
+                    theme::IconButton::new(
+                        SharedString::from(send_sel),
+                        format!(
+                            "{} \u{00b7} {}",
+                            item.title,
+                            self.t("library.send_to_composer")
+                        ),
+                        theme::icons::square_pen().size(px(12.)),
+                    )
+                    .size(theme::ControlSize::Small)
+                    .render(
+                        &t,
+                        cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(LibraryEvent::SendToComposerRequested(
+                                send_item.clone(),
+                            ));
+                        }),
+                    ),
+                )
+        })
+    }
+
     fn row(
         &self,
         item: &LibraryItem,
@@ -254,38 +294,8 @@ impl LibraryPanel {
         let menu_item = item.id.clone();
         let menu_anchor = more_id.clone();
         let status_pills = self.item_status_pills(item, t);
-        let send_btn = (item.availability == ArtifactAvailability::Available)
-            .then(|| {
-                let send_item = item.id.clone();
-                let send_sel = format!("library-send-{}", item.id);
-                div()
-                    .flex_none()
-                    .debug_selector({
-                        let sel = send_sel.clone();
-                        move || sel
-                    })
-                    .child(
-                        theme::IconButton::new(
-                            SharedString::from(send_sel),
-                            format!(
-                                "{} \u{00b7} {}",
-                                item.title,
-                                self.t("library.send_to_composer")
-                            ),
-                            theme::icons::square_pen().size(px(12.)),
-                        )
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &t,
-                            cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(LibraryEvent::SendToComposerRequested(
-                                    send_item.clone(),
-                                ));
-                            }),
-                        ),
-                    )
-            });
+        let send_btn =
+            self.send_to_composer_button(item, "library-send-", t, cx);
         let more = theme::IconButton::new(
             more_id.clone(),
             format!("{} \u{00b7} {}", item.title, self.t("library.more")),
@@ -491,37 +501,7 @@ impl LibraryPanel {
         let menu_anchor = more_id.clone();
         let status_pills = self.item_status_pills(item, t);
         let card_send_btn =
-            (item.availability == ArtifactAvailability::Available).then(|| {
-                let send_item = item.id.clone();
-                let send_sel = format!("library-card-send-{}", item.id);
-                div()
-                    .flex_none()
-                    .debug_selector({
-                        let sel = send_sel.clone();
-                        move || sel
-                    })
-                    .child(
-                        theme::IconButton::new(
-                            SharedString::from(send_sel),
-                            format!(
-                                "{} \u{00b7} {}",
-                                item.title,
-                                self.t("library.send_to_composer")
-                            ),
-                            theme::icons::square_pen().size(px(12.)),
-                        )
-                        .size(theme::ControlSize::Small)
-                        .render(
-                            &t,
-                            cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(LibraryEvent::SendToComposerRequested(
-                                    send_item.clone(),
-                                ));
-                            }),
-                        ),
-                    )
-            });
+            self.send_to_composer_button(item, "library-card-send-", t, cx);
         let more = theme::IconButton::new(
             more_id.clone(),
             format!("{} \u{00b7} {}", item.title, self.t("library.more")),

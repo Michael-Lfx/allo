@@ -820,7 +820,9 @@ impl StudioPanel {
                 if paths.is_empty() {
                     return;
                 }
-                panel.pending_picked_files.extend(paths);
+                panel
+                    .pending_composer_inputs
+                    .push(super::PendingComposerInput::LocalFiles(paths));
                 cx.notify();
             });
         })
@@ -834,7 +836,8 @@ impl StudioPanel {
         attachment: flowy_agent::AttachmentReference,
         cx: &mut Context<'_, Self>,
     ) {
-        self.pending_staged_attachments.push(attachment);
+        self.pending_composer_inputs
+            .push(super::PendingComposerInput::StagedAttachment(attachment));
         self.pending_composer_focus = true;
         cx.notify();
     }
@@ -847,8 +850,12 @@ impl StudioPanel {
         display_name: String,
         cx: &mut Context<'_, Self>,
     ) {
-        self.pending_deliverable_refs
-            .push((artifact_id, display_name));
+        self.pending_composer_inputs.push(
+            super::PendingComposerInput::DeliverableRef {
+                artifact_id,
+                display_name,
+            },
+        );
         self.pending_composer_focus = true;
         cx.notify();
     }
@@ -860,15 +867,14 @@ impl StudioPanel {
         path: PathBuf,
         cx: &mut Context<'_, Self>,
     ) {
-        self.pending_picked_files.push(path);
+        self.pending_composer_inputs
+            .push(super::PendingComposerInput::LocalFiles(vec![path]));
         self.pending_composer_focus = true;
         cx.notify();
     }
 
     pub(super) fn clear_pending_composer_inputs(&mut self) {
-        self.pending_picked_files.clear();
-        self.pending_staged_attachments.clear();
-        self.pending_deliverable_refs.clear();
+        self.pending_composer_inputs.clear();
         self.pending_composer_focus = false;
     }
 
@@ -892,43 +898,47 @@ impl StudioPanel {
         self.composer.read(cx).is_completion_open()
     }
 
-    pub(super) fn apply_pending_picked_files(
+    pub(super) fn apply_pending_composer_inputs(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.pending_picked_files.is_empty() {
-            let paths = std::mem::take(&mut self.pending_picked_files);
-            self.composer.update(cx, |composer, cx| {
-                composer.insert_local_files(paths, window, cx);
-            });
+        let wants_focus = std::mem::take(&mut self.pending_composer_focus);
+        let inputs = std::mem::take(&mut self.pending_composer_inputs);
+        if inputs.is_empty() && !wants_focus {
+            return;
         }
-        if !self.pending_staged_attachments.is_empty() {
-            let attachments =
-                std::mem::take(&mut self.pending_staged_attachments);
-            self.composer.update(cx, |composer, cx| {
-                for attachment in attachments {
-                    composer.insert_staged_attachment(attachment, window, cx);
+        self.composer.update(cx, |composer, cx| {
+            let mut focused = false;
+            for input in inputs {
+                match input {
+                    super::PendingComposerInput::LocalFiles(paths) => {
+                        composer.insert_local_files(paths, window, cx);
+                    }
+                    super::PendingComposerInput::StagedAttachment(
+                        attachment,
+                    ) => {
+                        composer
+                            .insert_staged_attachment(attachment, window, cx);
+                        focused = true;
+                    }
+                    super::PendingComposerInput::DeliverableRef {
+                        artifact_id,
+                        display_name,
+                    } => {
+                        composer.insert_deliverable_token(
+                            &artifact_id,
+                            &display_name,
+                            window,
+                            cx,
+                        );
+                        focused = true;
+                    }
                 }
-            });
-        }
-        if !self.pending_deliverable_refs.is_empty() {
-            let refs = std::mem::take(&mut self.pending_deliverable_refs);
-            self.composer.update(cx, |composer, cx| {
-                for (artifact_id, display_name) in refs {
-                    composer.insert_deliverable_token(
-                        &artifact_id,
-                        &display_name,
-                        window,
-                        cx,
-                    );
-                }
-            });
-        }
-        if std::mem::take(&mut self.pending_composer_focus) {
-            self.composer.update(cx, |composer, cx| {
+            }
+            if wants_focus && !focused {
                 composer.focus_prompt(window, cx);
-            });
-        }
+            }
+        });
     }
 }

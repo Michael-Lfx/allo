@@ -157,6 +157,15 @@ const fn working_line_visible(status: &flowy_agent::TurnStatus) -> bool {
         )
 }
 
+enum PendingComposerInput {
+    LocalFiles(Vec<PathBuf>),
+    StagedAttachment(flowy_agent::AttachmentReference),
+    DeliverableRef {
+        artifact_id: String,
+        display_name: String,
+    },
+}
+
 /// Sub-page displayed inside the unified `+` composer popover.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AddMenuPage {
@@ -375,11 +384,8 @@ pub struct StudioPanel {
     pub(crate) home_sparkle_clicks: u8,
     pub(crate) starter_confirm: Option<usize>,
     pub(crate) home_recovery_available: bool,
-    pub(crate) pending_picked_files: Vec<PathBuf>,
-    pub(crate) pending_staged_attachments:
-        Vec<flowy_agent::AttachmentReference>,
-    pub(crate) pending_deliverable_refs: Vec<(String, String)>,
-    pub(crate) pending_composer_focus: bool,
+    pending_composer_inputs: Vec<PendingComposerInput>,
+    pending_composer_focus: bool,
     /// Event-driven cached `@` mention seeds so `Render::render` never scans
     /// `AgentHandle::list_sessions()` or clones feed artifacts per frame.
     pub(crate) cached_mention_deliverables:

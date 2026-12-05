@@ -94,26 +94,32 @@ pub fn normalize_vision_image_mime(
     declared: &str,
     path: Option<&Path>,
 ) -> Option<&'static str> {
-    let base = declared
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    match base.as_str() {
-        "image/png" => Some("image/png"),
-        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
-        "image/webp" => Some("image/webp"),
-        "" | "application/octet-stream" => {
-            let ext = path?.extension()?.to_str()?.to_ascii_lowercase();
-            match ext.as_str() {
-                "png" => Some("image/png"),
-                "jpg" | "jpeg" => Some("image/jpeg"),
-                "webp" => Some("image/webp"),
-                _ => None,
-            }
+    let base = declared.split(';').next().unwrap_or("").trim();
+    if base.eq_ignore_ascii_case("image/png") {
+        Some("image/png")
+    } else if base.eq_ignore_ascii_case("image/jpeg")
+        || base.eq_ignore_ascii_case("image/jpg")
+    {
+        Some("image/jpeg")
+    } else if base.eq_ignore_ascii_case("image/webp") {
+        Some("image/webp")
+    } else if base.is_empty()
+        || base.eq_ignore_ascii_case("application/octet-stream")
+    {
+        let ext = path?.extension()?.to_str()?;
+        if ext.eq_ignore_ascii_case("png") {
+            Some("image/png")
+        } else if ext.eq_ignore_ascii_case("jpg")
+            || ext.eq_ignore_ascii_case("jpeg")
+        {
+            Some("image/jpeg")
+        } else if ext.eq_ignore_ascii_case("webp") {
+            Some("image/webp")
+        } else {
+            None
         }
-        _ => None,
+    } else {
+        None
     }
 }
 

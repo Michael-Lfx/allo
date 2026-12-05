@@ -19,6 +19,7 @@ struct AddMenuRowSpec {
     glyph_color: Hsla,
     title: String,
     subtitle: Option<String>,
+    a11y_label: Option<String>,
     selected: bool,
     trailing: Option<AnyElement>,
 }
@@ -62,6 +63,7 @@ impl StudioPanel {
                 glyph_color: self.theme.muted().into(),
                 title: self.t("composer.add_local_files"),
                 subtitle: None,
+                a11y_label: None,
                 selected: false,
                 trailing: None,
             },
@@ -79,6 +81,7 @@ impl StudioPanel {
                 glyph_color: self.theme.muted().into(),
                 title: self.t("composer.add_mention_context"),
                 subtitle: None,
+                a11y_label: None,
                 selected: false,
                 trailing: Some(self.add_menu_key_hint("@").into_any_element()),
             },
@@ -124,6 +127,7 @@ impl StudioPanel {
                 },
                 title: self.t("composer.add_skills_entry"),
                 subtitle: None,
+                a11y_label: None,
                 selected: false,
                 trailing: Some(skills_trailing),
             },
@@ -167,7 +171,7 @@ impl StudioPanel {
             "composer-add-skills-back",
             format!(
                 "{} \u{00b7} {}",
-                self.t("composer.add_skills_back"),
+                self.t("chat.back"),
                 self.t("composer.add_skills_entry")
             ),
             &self.theme,
@@ -190,7 +194,7 @@ impl StudioPanel {
                 .size(px(13.))
                 .text_color(self.theme.muted()),
         )
-        .child(self.t("composer.add_skills_back"))
+        .child(self.t("chat.back"))
         .on_click(cx.listener(|panel, _, _, cx| {
             panel.add_menu_page = AddMenuPage::Root;
             cx.notify();
@@ -253,6 +257,7 @@ impl StudioPanel {
                         },
                         title: skill.title.clone(),
                         subtitle: Some(skill.summary.clone()),
+                        a11y_label: None,
                         selected,
                         trailing: None,
                     },
@@ -319,10 +324,12 @@ impl StudioPanel {
     ) -> impl IntoElement + use<T> {
         let subtitle = spec.subtitle.filter(|s| !s.is_empty());
         let has_subtitle = subtitle.is_some();
-        let a11y_label = match subtitle.as_deref() {
-            Some(sub) => format!("{} \u{00b7} {sub}", spec.title),
-            None => spec.title.clone(),
-        };
+        let a11y_label =
+            spec.a11y_label
+                .unwrap_or_else(|| match subtitle.as_deref() {
+                    Some(sub) => format!("{} \u{00b7} {sub}", spec.title),
+                    None => spec.title.clone(),
+                });
         let policy = self.theme.motion_policy();
         let icon_id: ElementId = (spec.id.clone(), "icon").into();
         let check_id: ElementId = (spec.id.clone(), "check").into();
@@ -468,7 +475,7 @@ impl StudioPanel {
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
         let verify_on = self.agent.semantic_verify_enabled();
         let verify_label = self.t("env.toggle_l3_label");
         let verify_state = if verify_on {
@@ -476,108 +483,70 @@ impl StudioPanel {
         } else {
             self.t("env.state_off")
         };
+        let a11y_label = format!("{verify_label} \u{00b7} {verify_state}");
         let policy = self.theme.motion_policy();
-        let icon_ctrl = DrawnIconController::use_for(
-            "composer-add-verify-icon",
+        let status_pill = div()
+            .flex_none()
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(self.theme.radius_pill())
+            .border_1()
+            .border_color(if verify_on {
+                self.theme.status_verified().opacity(0.45)
+            } else {
+                self.theme.control_border()
+            })
+            .bg(if verify_on {
+                self.theme.status_verified_bg()
+            } else {
+                self.theme.soft()
+            })
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .font(theme::ui_font())
+            .text_size(self.theme.caption_size())
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if verify_on {
+                self.theme.status_verified()
+            } else {
+                self.theme.muted()
+            })
+            .when(verify_on, |pill| {
+                pill.child(
+                    DrawnIcon::new(
+                        "composer-add-verify-check",
+                        StrokeGlyph::Check,
+                    )
+                    .size(px(10.))
+                    .color(self.theme.status_verified())
+                    .policy(policy),
+                )
+            })
+            .child(verify_state)
+            .into_any_element();
+
+        self.add_menu_choice_row(
+            AddMenuRowSpec {
+                id: "composer-add-verify-toggle".into(),
+                glyph: StrokeGlyph::ShieldCheck,
+                glyph_color: if verify_on {
+                    self.theme.status_verified().into()
+                } else {
+                    self.theme.muted().into()
+                },
+                a11y_label: Some(a11y_label),
+                title: verify_label,
+                subtitle: None,
+                selected: false,
+                trailing: Some(status_pill),
+            },
             window,
             cx,
-        );
-        let hover_ctrl = icon_ctrl.clone();
-        theme::interactive(
-            "composer-add-verify-toggle",
-            format!("{verify_label} \u{00b7} {verify_state}"),
-            &self.theme,
+            cx.listener(|panel, _, _, cx| {
+                panel.toggle_semantic_verify(cx);
+            }),
         )
-        .w_full()
-        .px(self.theme.space(8.))
-        .py(px(6.))
-        .rounded(self.theme.radius_control())
-        .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
-        .on_hover(move |hovered, _, cx| {
-            hover_ctrl.set_hovered(*hovered, cx);
-        })
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    DrawnIcon::new(
-                        "composer-add-verify-icon",
-                        StrokeGlyph::ShieldCheck,
-                    )
-                    .size(px(13.))
-                    .color(if verify_on {
-                        self.theme.status_verified()
-                    } else {
-                        self.theme.muted()
-                    })
-                    .policy(policy)
-                    .controller(icon_ctrl),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .font(theme::ui_font())
-                        .text_size(self.theme.helper_size())
-                        .text_color(self.theme.ink())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(verify_label),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .px(px(8.))
-                .py(px(2.))
-                .rounded(self.theme.radius_pill())
-                .border_1()
-                .border_color(if verify_on {
-                    self.theme.status_verified().opacity(0.45)
-                } else {
-                    self.theme.control_border()
-                })
-                .bg(if verify_on {
-                    self.theme.status_verified_bg()
-                } else {
-                    self.theme.soft()
-                })
-                .flex()
-                .items_center()
-                .gap(px(3.))
-                .font(theme::ui_font())
-                .text_size(self.theme.caption_size())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if verify_on {
-                    self.theme.status_verified()
-                } else {
-                    self.theme.muted()
-                })
-                .when(verify_on, |pill| {
-                    pill.child(
-                        DrawnIcon::new(
-                            "composer-add-verify-check",
-                            StrokeGlyph::Check,
-                        )
-                        .size(px(10.))
-                        .color(self.theme.status_verified())
-                        .policy(policy),
-                    )
-                })
-                .child(verify_state),
-        )
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.toggle_semantic_verify(cx);
-        }))
+        .into_any_element()
     }
 }

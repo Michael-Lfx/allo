@@ -161,8 +161,7 @@ impl ComposerView {
 
     #[must_use]
     pub(crate) fn mounted_skill_ids(&self, cx: &gpui::App) -> Vec<String> {
-        let content = theme::RichTextarea::read_content(&self.prompt, cx);
-        self.host.mounted_skill_ids(&content)
+        self.host.mounted_skill_ids(self.prompt.read(cx).tokens())
     }
 
     /// Synchronizes the composer's surface mode and active draft key eagerly
