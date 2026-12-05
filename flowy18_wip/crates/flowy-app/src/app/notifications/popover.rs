@@ -268,7 +268,7 @@ impl FlowyApp {
         let row_id = SharedString::from(format!("notif-row-{event_key}"));
         let action = item.action.clone();
         let title = item.title.clone();
-        let summary = item.summary.clone();
+        let summary = notification_summary_text(&item.summary);
         let unread = !item.read;
         let kind_label = self.t(item.kind.badge_i18n_key());
         let time_label =
@@ -500,6 +500,10 @@ fn format_relative_time(
     }
 }
 
+fn notification_summary_text(raw: &str) -> String {
+    flowy_agent::strip_markdown_inline(raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{NOTIFICATION_POPOVER_HEIGHT, NOTIFICATION_POPOVER_WIDTH};
@@ -610,5 +614,13 @@ mod tests {
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn notification_summary_strips_persisted_markdown_markers() {
+        let plain = super::notification_summary_text(
+            "## 结论\n\n已完成 **Wave 1** [报告](https://example.com) 与 `main.rs`",
+        );
+        assert_eq!(plain, "结论 已完成 Wave 1 报告 与 main.rs");
     }
 }

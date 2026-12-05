@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} běží",
   "board.kpi_signed_out_desc": "Přihlaste se pro zobrazení čerpání a check-inů",
   "board.kpi_tasks_sub": "aktivních úkolů",
+  "board.kpi_tasks_sub_one": "aktivní úkol",
   "board.kpi_tasks_title": "Úkoly a fronta",
   "board.kpi_verified_n": "{count} ověřeno",
   "board.kpi_works_title": "Delegace dílčích Work",

@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} đang chạy",
   "board.kpi_signed_out_desc": "Đăng nhập để xem chi tiêu và điểm danh",
   "board.kpi_tasks_sub": "tác vụ hoạt động",
+  "board.kpi_tasks_sub_one": "tác vụ hoạt động",
   "board.kpi_tasks_title": "Tác vụ và hàng đợi",
   "board.kpi_verified_n": "{count} đã xác minh",
   "board.kpi_works_title": "Ủy quyền và hoàn thành Work con",

@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} running",
   "board.kpi_signed_out_desc": "Sign in to view spend and check-ins",
   "board.kpi_tasks_sub": "active tasks",
+  "board.kpi_tasks_sub_one": "active task",
   "board.kpi_tasks_title": "Tasks and queue",
   "board.kpi_verified_n": "{count} verified",
   "board.kpi_works_title": "Child work delegations",

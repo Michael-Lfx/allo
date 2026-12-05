@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} 运行",
   "board.kpi_signed_out_desc": "登录后查看消耗与自动签到",
   "board.kpi_tasks_sub": "当前任务",
+  "board.kpi_tasks_sub_one": "当前任务",
   "board.kpi_tasks_title": "任务运行与待办",
   "board.kpi_verified_n": "{count} 项已核验",
   "board.kpi_works_title": "子 Work 委派与完成",

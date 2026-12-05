@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} in corso",
   "board.kpi_signed_out_desc": "Accedi per visualizzare consumi e check-in",
   "board.kpi_tasks_sub": "attività attive",
+  "board.kpi_tasks_sub_one": "attività attiva",
   "board.kpi_tasks_title": "Attività e coda",
   "board.kpi_verified_n": "{count} verificati",
   "board.kpi_works_title": "Deleghe sotto-Work",

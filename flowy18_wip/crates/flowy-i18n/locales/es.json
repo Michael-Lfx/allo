@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} en curso",
   "board.kpi_signed_out_desc": "Inicia sesión para ver consumo y registros",
   "board.kpi_tasks_sub": "tareas activas",
+  "board.kpi_tasks_sub_one": "tarea activa",
   "board.kpi_tasks_title": "Tareas y cola",
   "board.kpi_verified_n": "{count} verificados",
   "board.kpi_works_title": "Delegaciones de sub-Work",

@@ -114,6 +114,10 @@ pub fn fallback_title(input: &str, max_chars: usize) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or_default();
     let cleaned = normalize_title_text(&line);
+    truncate_title_at_boundary(cleaned, max_chars)
+}
+
+fn truncate_title_at_boundary(cleaned: String, max_chars: usize) -> String {
     let chars: Vec<char> = cleaned.chars().collect();
     if chars.len() <= max_chars {
         return cleaned;
@@ -181,12 +185,7 @@ fn normalize_title_text(raw: &str) -> String {
 #[must_use]
 pub fn clamp_title(raw: &str, max_chars: usize) -> String {
     let cleaned = normalize_title_text(&strip_markdown_inline(raw));
-    cleaned
-        .chars()
-        .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    truncate_title_at_boundary(cleaned, max_chars)
 }
 
 /// Normalizes whitespace and clamps length for manually entered titles while
@@ -378,5 +377,16 @@ mod tests {
         assert!(title.ends_with('\u{2026}'));
         assert!(!title.contains('案'));
         assert_eq!(title, "为当前项目做一个个人作品集网站，包含项目卡片…");
+    }
+
+    #[test]
+    fn clamp_title_truncates_at_boundary_with_ellipsis() {
+        let title = clamp_title(
+            "## Wave 1 整合验证\n\n[E2E_WAVE1_OK] 全部模块回环正常",
+            TITLE_MAX_CHARS,
+        );
+        assert!(title.chars().count() <= TITLE_MAX_CHARS);
+        assert!(title.ends_with('\u{2026}'));
+        assert_eq!(title, "Wave 1 整合验证…");
     }
 }

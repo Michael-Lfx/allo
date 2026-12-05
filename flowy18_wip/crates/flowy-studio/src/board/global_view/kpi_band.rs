@@ -83,7 +83,7 @@ impl StudioPanel {
             period_tag: period_tag.clone(),
             value: sessions.len().to_string(),
             is_status_value: false,
-            sub_value: self.t("board.kpi_tasks_sub"),
+            sub_value: self.t(kpi_tasks_sub_key(sessions.len())),
             meta: div()
                 .flex()
                 .flex_wrap()
@@ -683,6 +683,41 @@ impl StudioPanel {
                     .collect();
                 (tasks, works, deliv, sum_tasks)
             }
+        }
+    }
+}
+
+const fn kpi_tasks_sub_key(count: usize) -> &'static str {
+    if count == 1 {
+        "board.kpi_tasks_sub_one"
+    } else {
+        "board.kpi_tasks_sub"
+    }
+}
+
+#[cfg(test)]
+mod kpi_sub_tests {
+    use super::kpi_tasks_sub_key;
+    use flowy_i18n::{I18n, Locale};
+
+    #[test]
+    fn kpi_tasks_sub_key_switches_singular_and_plural_across_locales() {
+        assert_eq!(kpi_tasks_sub_key(0), "board.kpi_tasks_sub");
+        assert_eq!(kpi_tasks_sub_key(1), "board.kpi_tasks_sub_one");
+        assert_eq!(kpi_tasks_sub_key(2), "board.kpi_tasks_sub");
+
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(Locale::En);
+        assert_eq!(i18n.t(kpi_tasks_sub_key(1)), "active task");
+        assert_eq!(i18n.t(kpi_tasks_sub_key(2)), "active tasks");
+
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            let singular = i18n.t("board.kpi_tasks_sub_one");
+            assert!(
+                !singular.is_empty() && singular != "board.kpi_tasks_sub_one",
+                "missing board.kpi_tasks_sub_one for {locale:?}"
+            );
         }
     }
 }

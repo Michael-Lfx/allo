@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} चल रहे हैं",
   "board.kpi_signed_out_desc": "खर्च और चेक-इन देखने के लिए साइन इन करें",
   "board.kpi_tasks_sub": "सक्रिय कार्य",
+  "board.kpi_tasks_sub_one": "सक्रिय कार्य",
   "board.kpi_tasks_title": "कार्य और कतार",
   "board.kpi_verified_n": "{count} सत्यापित",
   "board.kpi_works_title": "उप-Work कार्यभार",

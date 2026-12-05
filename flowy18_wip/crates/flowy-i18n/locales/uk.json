@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} виконується",
   "board.kpi_signed_out_desc": "Увійдіть для перегляду витрат і відміток",
   "board.kpi_tasks_sub": "активних завдань",
+  "board.kpi_tasks_sub_one": "активне завдання",
   "board.kpi_tasks_title": "Завдання та черга",
   "board.kpi_verified_n": "{count} перевірено",
   "board.kpi_works_title": "Делегування дочірніх Work",

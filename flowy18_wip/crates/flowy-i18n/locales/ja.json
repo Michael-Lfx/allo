@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} 件実行中",
   "board.kpi_signed_out_desc": "サインインして消費量とチェックインを表示",
   "board.kpi_tasks_sub": "アクティブなタスク",
+  "board.kpi_tasks_sub_one": "アクティブなタスク",
   "board.kpi_tasks_title": "タスクとキュー",
   "board.kpi_verified_n": "{count} 件検証済み",
   "board.kpi_works_title": "子 Work の委任と完了",

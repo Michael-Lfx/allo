@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} en cours",
   "board.kpi_signed_out_desc": "Connectez-vous pour voir vos dépenses et pointages",
   "board.kpi_tasks_sub": "tâches actives",
+  "board.kpi_tasks_sub_one": "tâche active",
   "board.kpi_tasks_title": "Tâches et file d'attente",
   "board.kpi_verified_n": "{count} vérifiés",
   "board.kpi_works_title": "Délégations de sous-Work",

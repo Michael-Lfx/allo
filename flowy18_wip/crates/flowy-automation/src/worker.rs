@@ -46,7 +46,7 @@ pub enum StartError {
 }
 
 pub struct Worker {
-    inner: Arc<Inner>,
+    inner: Arc<WorkerState>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -55,7 +55,7 @@ impl std::fmt::Debug for Worker {
     }
 }
 
-struct Inner {
+struct WorkerState {
     store: Arc<AutomationStore>,
     executor: Arc<dyn RunExecutor>,
     config: WorkerConfig,
@@ -73,7 +73,7 @@ impl Worker {
         config: WorkerConfig,
         runtime: Handle,
     ) -> Self {
-        let inner = Arc::new(Inner {
+        let inner = Arc::new(WorkerState {
             store,
             executor,
             config,
@@ -151,7 +151,7 @@ impl Drop for Worker {
     }
 }
 
-impl Inner {
+impl WorkerState {
     fn inflight(
         &self,
     ) -> MutexGuard<'_, HashMap<RunId, (AutomationId, CancelToken)>> {
