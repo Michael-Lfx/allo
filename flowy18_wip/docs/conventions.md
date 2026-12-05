@@ -35,9 +35,11 @@
 | `struct SessionManager` / `struct SkillData` | `struct SessionRegistry` / `struct SkillCatalogSnapshot` |
 | `fn handle_data(stuff)` / `let helper = ...` | `fn parse_manifest(raw_json)` / `let pending_deliverables = ...` |
 
-## 3. 拆分准绳（按职责拆，不按行数硬切）
+## 3. 拆分与测试组织准绳（按职责拆，不按行数硬切）
 
 - **职责优先**：当单模块同时承担 ≥2 个正交职责（如数据状态机 + 复杂弹窗渲染 + 持久化）时拆分；禁止为凑行数机械切出 `*_part2.rs` / `*_extra.rs`。
 - **体量复核信号**：新建或重构的生产文件建议保持在 **300–600 行**；超过 **600 行**复核是否存在多职责混写；超过 **1,000 行**（不含 `#[cfg(test)]`）应在 PR 中说明为何保持内聚，或顺手按子职责拆分。
-- **测试外置**：单测超过 ~200 行默认经 `#[cfg(test)] mod tests;` 外置到 `tests.rs` 或 `*_tests.rs`；目录化子模块避免巨型内联 `mod sub { ... }`。
-- **提交前门禁**：在 `flowy18_wip/` 下运行 `bun scripts/check-fast.mjs`（[`scripts/check-fast.mjs`](../scripts/check-fast.mjs)）与 `cargo clippy -p <crate> --all-targets --locked -- -D warnings`（全仓验证用 `--workspace`）。
+- **目录模块 `mod.rs` 可见性红线**：`foo/mod.rs` 中的私有项天然对所有 `foo/*` 子模块可见；**切勿为给子模块复用而在 `foo/mod.rs` 写 `pub(super)`**（在 `foo/mod.rs` 内 `super` 指向 `foo` 的父模块，在顶层 `src/foo/mod.rs` 等价于静默扩成 `pub(crate)`）。仅在嵌套 `parent/foo/mod.rs` 需单向暴露给 `parent` 时使用 `pub(super)`，顶层模块确需跨模块暴露时显式写 `pub(crate)`。
+- **黑盒/白盒测试分层**：纯公开 API 测试放 `crates/<crate>/tests/<domain>.rs`（独立集成测试 target，迭代期支持 `cargo test -p <crate> --test <target>` 秒级单跑；**绝不为外置测试将私有项放宽为 `pub`**；提交前完整门禁对含 `tests/` 的 crate 禁带 `--lib`）；白盒内部测试留 `src/` 侧，超 ~200 行经 `#[cfg(test)] mod tests;` 外置到 `tests.rs` 或 `*_tests.rs`，目录化子模块避免巨型内联 `mod sub { ... }`。
+- **共享测试夹具边界**：`tests/common/mod.rs` 仅放 **≥2 个测试文件复用**的辅助代码，单消费者辅助放回对应测试文件；测试临时目录优先复用各 crate 共享原语（如 `crates/flowy-studio/src/test_support.rs` 的 `temp_test_path`），禁写重复 `std::env::temp_dir().join(...)` 样板。
+- **提交前门禁**：在 `flowy18_wip/` 下运行 `bun scripts/check-fast.mjs`（[`scripts/check-fast.mjs`](../scripts/check-fast.mjs)，覆盖 UI 契约、Docs/ScrollArea/活文档路径门禁与 `rustfmt`）与 `cargo clippy -p <crate> --all-targets --locked -- -D warnings`（全仓验证用 `--workspace`）。

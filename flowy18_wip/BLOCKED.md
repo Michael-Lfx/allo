@@ -1,5 +1,7 @@
 # 迁移阻塞记录（gpui-ce → gpui-pre + gpui-kit）
 
+> **说明**：本文件记录 2026-11-24 `gpui-ce → gpui-pre + gpui-kit` 迁移期的能力缺口与取舍；文中标注「已解决 / 已修复」的条目仅保留历史排查脉络，当前仍有效的平台约束以对应现役条目与 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md) 为准。
+
 ## 结论（2026-11-24）
 
 `gpui-pre =0.3.14` + `gpui-kit 0.11` 可以承载 `flowy18_wip`，但需要接受一组
@@ -62,8 +64,9 @@
 
 ## 当前已知遗留（不影响编译，影响行为或体验）
 
-1. popover / 菜单 / tooltip 的锚点测量：**已修复**，见 `flowy-ui/src/overlays.rs`
-   的 `PrepaintBounds` 与 `tests/anchor_measurement.rs`（2 个回归测试）
+1. popover / 菜单 / tooltip 的锚点测量：**已修复**，见 `crates/flowy-ui/src/components/overlays/popover.rs`
+   的 `PrepaintBounds` 与 `crates/flowy-ui/tests/anchor_measurement.rs`（回归测试）
+2. 多行输入：**已修复**，已通过 `TextAreaField` / `TextareaState` 落地（见 `crates/flowy-ui/src/components/form_controls/text_fields.rs`）
 3. 逐键硬截断改为保存时截断
 4. RTL 未接线，阿语/希语下根方向与局部方向不一致
 5. a11y 播报与隐藏语义退化

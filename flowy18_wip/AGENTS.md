@@ -4,7 +4,7 @@ UI / 弹窗 / 圆角裁切规则见 [`DESIGN.md`](DESIGN.md)。做 GPUI 界面�
 
 Windows 上 rebase / 依赖 / MSVC 编译 / 跑测试 / `dx serve` 热补丁的环境问题，先看 [`docs/plans/windows-build-rebase-pitfalls.md`](docs/plans/windows-build-rebase-pitfalls.md)；文档总索引在 [`docs/README.md`](docs/README.md)。
 
-已知能力缺口与取舍记录在 [`BLOCKED.md`](BLOCKED.md)，迁移进度在 [`PROGRESS.md`](PROGRESS.md)。动手改界面行为前扫一眼 `BLOCKED.md`，那里列的十条是**有意不做**，不是漏做。
+迁移期能力缺口与取舍记录在 [`BLOCKED.md`](BLOCKED.md)，早期迁移进度在 [`PROGRESS.md`](PROGRESS.md)。动手改界面行为前先扫一眼 `BLOCKED.md`，确认哪些属于 `gpui-pre` 平台缺口或有意取舍。
 
 | Crate | 职责 | 对外 |
 | ----------- | ------------------------- | ------------------ |
@@ -45,12 +45,12 @@ Windows 推荐启动步骤：
 - **前置安装（一次性）**：Rust `1.100`（`rust-toolchain.toml` 已锁，自带 `lld-link.exe`）、Visual Studio Build Tools（MSVC x64 + Windows 10/11 SDK）、精确版本 `cargo install dioxus-cli --version 0.7.10 --locked`，以及建议在 Windows 上通过 `winget install --id nextest.cargo-nextest -e --source winget` 安装预编译 `cargo-nextest`（避开 `msstore` 超时）。
 - **分层验证（避免每次改几行都跑全量 8-crate 门禁）**：
   - 界面/布局/文案迭代：启动一次 `.\scripts\dev-hotpatch.ps1`，保存源码约 15–18s 原位热补丁生效。
-  - 编译与逻辑内循环：`cargo check -p <crate> --lib`、`cargo test -p <crate> --lib <关键词> -- --nocapture`（或直接 `cargo nextest run -p <crate>`，已通过 [`.config/nextest.toml`](.config/nextest.toml) 将 `flowy-agent` / `flowy-automation` 收口为单线程 `serial-storage` 组，其余 crate 并发执行）、跨 crate 签名核验用 `cargo check -p flowy-desktop`（跳过链接）、改 UI/i18n 跑 `bun scripts/check-ui-contracts.mjs`；改动并发/队列/路径逻辑时，先以默认并行跑 `cargo test -p flowy-agent --locked` 对齐 Linux/macOS CI（`flowy18-ui.yml`），再将 `-- --test-threads=1` 留作 Windows NTFS `fsync` 确定性复核（日常整 crate 复验也可先跑 `-- --test-threads=4`）。
+  - 编译与逻辑内循环：`cargo check -p <crate> --lib`、`cargo test -p <crate> --lib <关键词> -- --nocapture`、对独立集成测试目标直接秒级单跑 `cargo test -p <crate> --test <target> -- --nocapture`（或直接 `cargo nextest run -p <crate>`，已通过 [`.config/nextest.toml`](.config/nextest.toml) 将 `flowy-agent` / `flowy-automation` 收口为单线程 `serial-storage` 组，其余 crate 并发执行）、跨 crate 签名核验用 `cargo check -p flowy-desktop`（跳过链接）、改 UI/i18n/活文档跑 `bun scripts/check-fast.mjs`（约 2s）；改动并发/队列/路径逻辑时，先以默认并行跑 `cargo test -p flowy-agent --locked` 对齐 Linux/macOS CI（`flowy18-ui.yml`），再将 `-- --test-threads=1` 留作 Windows NTFS `fsync` 确定性复核（日常整 crate 复验也可先跑 `-- --test-threads=4`）。
   - 缓存与 Worktree 维护：在仓根执行 `bun run build:inspect:all` / `bun run build:gc:all` 安全回收过期缓存（自动保护 `scripts/dx-capture-wrapper/target/` 与活跃会话），用 `bun run worktree:inspect` 盘点 worktree 状态。
-  - 仅 PR 提交前跑一次完整门禁：`bun scripts/check-ui-contracts.mjs --self-test && bun scripts/check-ui-contracts.mjs`、`cargo fmt --all -- --check`、受影响及 CI 必过 crate 单测（`flowy-ui` **禁带 `--lib`** 以免漏跑集成测试 `tests/anchor_measurement.rs`；改动并发/队列/路径逻辑时 `flowy-agent` 先默认并行对齐 Linux/macOS CI，`-- --test-threads=1` 仅作 Windows NTFS `fsync` 确定性复核，`flowy-automation` 固定 `-- --test-threads=1`）、`cargo check -p flowy-desktop --locked`、`cargo clippy ... --all-targets -- -D warnings`（改动 `flowy-agent-core`/`flowy-agent` 公开结构体时须同时覆盖下游 `flowy-studio`/`flowy-app`/`flowy-desktop`，防 `clippy::large_enum_variant` 与单测 `pedantic` 告警；改动 Cargo `features`/`#[cfg(test)]`/`test-support` 边界时须加跑非测试生产构建 `cargo clippy -p flowy-agent --lib --locked -- -D warnings`）。
-- **目录拆分、命名规范与生产源码契约（`scripts/check-ui-contracts.mjs` + `clippy.toml` 强制检查）**：
-  - 模块职责定位、文件/类型/变量命名红线与拆分准绳见 [`docs/conventions.md`](docs/conventions.md)（静态门禁硬禁泛名文件/目录，[`clippy.toml`](clippy.toml) 在编译器层硬拦占位变量名）。
-  - 核心模块已按职责目录拆解（`flowy-ui/src/{tokens,icons,components,window}`、`flowy-app/src/app/`、`flowy-studio/src/{feed,panel}`、`flowy-agent/src/{handle,artifact_store}` 等），外置单元测试优先通过 `#[cfg(test)] mod tests;` 或 `*_tests.rs` 挂载。
+  - 仅 PR 提交前跑一次完整门禁：`bun scripts/check-fast.mjs`（一次性覆盖 `check-ui-contracts`、`check-docs-and-scroll` 含 6 份核心活文档反引号路径门禁与 `cargo fmt --all -- --check`）、受影响及 CI 必过 crate 完整测试（`flowy-ui`、`flowy-agent-core`、`flowy-agent` **均禁带 `--lib`**，以免漏跑各自 `tests/*.rs` 独立集成测试目标；改动并发/队列/路径逻辑时 `flowy-agent` 先默认并行对齐 Linux/macOS CI，`-- --test-threads=1` 仅作 Windows NTFS `fsync` 确定性复核，`flowy-automation` 固定 `-- --test-threads=1`）、`cargo check -p flowy-desktop --locked`、`cargo clippy ... --all-targets -- -D warnings`（改动 `flowy-agent-core`/`flowy-agent` 公开结构体时须同时覆盖下游 `flowy-studio`/`flowy-app`/`flowy-desktop`，防 `clippy::large_enum_variant` 与单测 `pedantic` 告警；改动 Cargo `features`/`#[cfg(test)]`/`test-support` 边界时须加跑非测试生产构建 `cargo clippy -p flowy-agent --lib --locked -- -D warnings`）。
+- **目录拆分、命名规范与生产源码契约（`scripts/check-fast.mjs` + `clippy.toml` 强制检查）**：
+  - 模块职责定位、文件/类型/变量命名红线、目录化可见性陷阱与测试分层准绳见 [`docs/conventions.md`](docs/conventions.md)（静态门禁硬禁泛名文件/目录，[`clippy.toml`](clippy.toml) 在编译器层硬拦占位变量名）。
+  - 核心模块已按职责目录拆解（`flowy-ui/src/{tokens,icons,components/form_controls,components/overlays,window}`、`flowy-app/src/app/`、`flowy-studio/src/{board,drawer/diagnostics,feed,library/view,panel,pending_card,router_works}`、`flowy-agent/src/{handle,artifact_store}` 等）；纯公开 API 集成测试落 `crates/*/tests/*.rs`，白盒单元测试经 `#[cfg(test)] mod tests;` 或 `*_tests.rs` 挂载。
   - 全工作区 `crates/*/src/` 生产代码保持 **零私有通配符导入**（禁止非 `gpui::prelude::*` 的 `use ...::*;`，仅允许 `lib.rs` / `flowy-studio/src/motion.rs` 顶层 `pub use ...::*;` 门面重导出）与 **零 `.unwrap(`**。
   - UI crate 生产代码禁止 `Role::MenuItemRadio` 与 `.aria_expanded(...)`（完整 UIA `InvokePattern` 边界见 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md)）。
 - **Windows Agent 避坑红线**：
