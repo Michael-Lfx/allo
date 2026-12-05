@@ -4697,7 +4697,13 @@ impl ArtifactLookup<'_> {
     fn payload_readable(self, artifact_id: &str) -> bool {
         match self {
             Self::Live(store) => store.read_payload(artifact_id).is_ok(),
-            Self::Snapshot(_) => false,
+            Self::Snapshot(_) => {
+                debug_assert!(
+                    false,
+                    "ArtifactLookup::Snapshot must not be used for payload_readable"
+                );
+                false
+            }
         }
     }
 }

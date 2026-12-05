@@ -557,19 +557,19 @@ impl AgentHandle {
         std::collections::HashMap<String, WorkStatus>,
         std::collections::HashMap<String, WorkStatus>,
     ) {
-        let (committed_ids, artifact_snapshot) =
-            self.inner.state.artifact_store.get().map_or_else(
-                || (BTreeSet::new(), None),
-                |store| match store.snapshot_committed_records() {
-                    Ok((ids, records)) => (ids, Some(records)),
-                    Err(_) => (
-                        BTreeSet::new(),
-                        Some(std::collections::HashMap::new()),
-                    ),
-                },
-            );
         let engine = lock(&self.inner.engine).clone();
         if let Some(engine) = &engine {
+            let (committed_ids, artifact_snapshot) =
+                self.inner.state.artifact_store.get().map_or_else(
+                    || (BTreeSet::new(), None),
+                    |store| match store.snapshot_committed_records_for(None) {
+                        Ok((ids, records)) => (ids, Some(records)),
+                        Err(_) => (
+                            BTreeSet::new(),
+                            Some(std::collections::HashMap::new()),
+                        ),
+                    },
+                );
             engine.with_sessions(|records| {
                 let record_by_id: std::collections::HashMap<
                     &str,

@@ -314,8 +314,8 @@ impl AgentHandle {
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
         });
 
-        // 5. Online path: preload remaining disk/store/verifier inputs BEFORE
-        //    acquiring `engine.inner`, then run pure in-memory projection once.
+        // 5. Online path: never touch disk or `ArtifactStore::lock()` inside
+        //    `engine.inner`, and keep single-session reads O(session deliverables).
         if let Some(engine) = engine {
             let verifier =
                 lock(&self.inner.state.external_effect_verifier).clone();
@@ -324,16 +324,6 @@ impl AgentHandle {
                     .all()
                     .unwrap_or_default();
             let receipts_by_owner = index_receipts_by_owner(&all_receipts);
-            let (committed_ids, artifact_snapshot) =
-                self.inner.state.artifact_store.get().map_or_else(
-                    || (BTreeSet::new(), None),
-                    |store| match store.snapshot_committed_records() {
-                        Ok((ids, records)) => (ids, Some(records)),
-                        Err(_) => (BTreeSet::new(), Some(HashMap::new())),
-                    },
-                );
-            let artifacts =
-                artifact_snapshot.as_ref().map(ArtifactLookup::Snapshot);
             for entry in live_entries.values_mut() {
                 if entry.role == SessionRole::Worker {
                     entry.verified_passed =
@@ -341,94 +331,193 @@ impl AgentHandle {
                 }
             }
 
-            return engine.with_sessions_snapshot(|records, active_ids| {
-                let record_by_id: HashMap<&str, &SessionRecord> =
-                    records.iter().map(|r| (r.id.as_str(), r)).collect();
-                let mut children_by_root: HashMap<&str, Vec<&SessionRecord>> =
-                    HashMap::new();
-                for rec in records {
-                    if rec.role == SessionRole::Worker
-                        && let Some(root_id) = rec.root_session_id.as_deref()
-                        && only_root_id.is_none_or(|target| target == root_id)
-                    {
-                        children_by_root.entry(root_id).or_default().push(rec);
-                    }
-                }
-
-                let (session_contracts, work_contracts) =
-                    compute_board_work_contracts_from_records(
-                        records,
-                        &record_by_id,
-                        only_root_id,
-                        visible_receipts,
-                        artifacts,
-                        &committed_ids,
-                    );
-
-                let attn_ctx = AttentionBatchContext {
-                    records,
-                    record_by_id: &record_by_id,
-                    all_receipts: &all_receipts,
-                    receipts_by_owner: &receipts_by_owner,
-                    artifacts,
-                    verifier: verifier.as_ref(),
-                };
-                let (session_attentions, dismissed_receipt_ids) =
-                    split_active_attentions_and_dismissed_receipts(
-                        collect_all_attentions_from_records(
-                            &attn_ctx,
-                            only_root_id,
-                            |sid| {
-                                live_entries
-                                    .get(sid)
-                                    .map(LiveBoardEntry::as_attn_view)
-                            },
-                        ),
-                    );
-
-                let assembled = assemble_session_inputs(
-                    summaries,
-                    &mut live_entries,
-                    &live_reported_contexts,
-                    &record_by_id,
-                    &children_by_root,
-                    |sid, role, live| {
-                        if role != SessionRole::Router {
-                            return Vec::new();
-                        }
-                        children_by_root.get(sid).map_or_else(
-                            Vec::new,
-                            |children| {
-                                build_child_works_from_records(
-                                    sid,
-                                    children,
-                                    &receipts_by_owner,
-                                    artifacts,
-                                    override_index.as_ref(),
-                                    active_ids,
-                                    |wid| {
-                                        live.get(wid)
-                                            .map(LiveBoardEntry::as_child_view)
-                                    },
-                                )
-                            },
-                        )
+            let load_artifacts = |filter: Option<&BTreeSet<String>>| {
+                self.inner.state.artifact_store.get().map_or_else(
+                    || (BTreeSet::new(), None),
+                    |store| match store.snapshot_committed_records_for(filter) {
+                        Ok((ids, records)) => (ids, Some(records)),
+                        Err(_) => (BTreeSet::new(), Some(HashMap::new())),
                     },
-                );
+                )
+            };
 
-                BoardSnapshotInputs {
-                    sessions: assembled.sessions,
-                    session_attentions,
-                    busy_session_ids,
-                    overridden_artifact_hashes,
-                    session_contracts,
-                    work_contracts,
-                    dismissed_receipt_ids,
-                    worker_lines: assembled.worker_lines,
-                    worker_reported_contexts: assembled
-                        .worker_reported_contexts,
-                }
-            });
+            let project_online =
+                |records: &[SessionRecord],
+                 known_ids: Option<&BTreeSet<&str>>,
+                 active_ids: &HashSet<String>,
+                 committed_ids: &BTreeSet<String>,
+                 artifacts: Option<ArtifactLookup<'_>>| {
+                    let record_by_id: HashMap<&str, &SessionRecord> =
+                        records.iter().map(|r| (r.id.as_str(), r)).collect();
+                    let mut children_by_root: HashMap<
+                        &str,
+                        Vec<&SessionRecord>,
+                    > = HashMap::new();
+                    for rec in records {
+                        if rec.role == SessionRole::Worker
+                            && let Some(root_id) =
+                                rec.root_session_id.as_deref()
+                            && only_root_id
+                                .is_none_or(|target| target == root_id)
+                        {
+                            children_by_root
+                                .entry(root_id)
+                                .or_default()
+                                .push(rec);
+                        }
+                    }
+
+                    let (session_contracts, work_contracts) =
+                        compute_board_work_contracts_from_records(
+                            records,
+                            &record_by_id,
+                            only_root_id,
+                            visible_receipts,
+                            artifacts,
+                            committed_ids,
+                        );
+
+                    let attn_ctx = AttentionBatchContext {
+                        records,
+                        record_by_id: &record_by_id,
+                        known_ids,
+                        all_receipts: &all_receipts,
+                        receipts_by_owner: &receipts_by_owner,
+                        artifacts,
+                        verifier: verifier.as_ref(),
+                    };
+                    let (session_attentions, dismissed_receipt_ids) =
+                        split_active_attentions_and_dismissed_receipts(
+                            collect_all_attentions_from_records(
+                                &attn_ctx,
+                                only_root_id,
+                                |sid| {
+                                    live_entries
+                                        .get(sid)
+                                        .map(LiveBoardEntry::as_attn_view)
+                                },
+                            ),
+                        );
+
+                    let assembled = assemble_session_inputs(
+                        summaries,
+                        &mut live_entries,
+                        &live_reported_contexts,
+                        &record_by_id,
+                        &children_by_root,
+                        |sid, role, live| {
+                            if role != SessionRole::Router {
+                                return Vec::new();
+                            }
+                            children_by_root.get(sid).map_or_else(
+                                Vec::new,
+                                |children| {
+                                    build_child_works_from_records(
+                                        sid,
+                                        children,
+                                        &receipts_by_owner,
+                                        artifacts,
+                                        override_index.as_ref(),
+                                        active_ids,
+                                        |wid| {
+                                            live.get(wid).map(
+                                                LiveBoardEntry::as_child_view,
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    );
+
+                    BoardSnapshotInputs {
+                        sessions: assembled.sessions,
+                        session_attentions,
+                        busy_session_ids,
+                        overridden_artifact_hashes,
+                        session_contracts,
+                        work_contracts,
+                        dismissed_receipt_ids,
+                        worker_lines: assembled.worker_lines,
+                        worker_reported_contexts: assembled
+                            .worker_reported_contexts,
+                    }
+                };
+
+            return if let Some(target_root) = only_root_id {
+                let (in_scope_records, known_session_ids, active_ids) = engine
+                    .with_sessions_snapshot(|records, active_ids| {
+                        let known: BTreeSet<String> =
+                            records.iter().map(|r| r.id.clone()).collect();
+                        let in_scope: Vec<SessionRecord> = records
+                            .iter()
+                            .filter(|rec| {
+                                rec.id == target_root
+                                    || rec.root_session_id.as_deref()
+                                        == Some(target_root)
+                                    || visible_receipts.iter().any(|(r, _)| {
+                                        (r.router_session_id.as_deref()
+                                            == Some(target_root)
+                                            || r.session_hint.as_deref()
+                                                == Some(target_root))
+                                            && (r.target_session_id.as_deref()
+                                                == Some(rec.id.as_str())
+                                                || r.submission_id
+                                                    .as_deref()
+                                                    .is_some_and(|sub| {
+                                                        rec.submission_outcomes
+                                                            .contains_key(sub)
+                                                            || rec
+                                                                .submission_revisions
+                                                                .contains_key(
+                                                                    sub,
+                                                                )
+                                                            || rec
+                                                                .delivery_commits
+                                                                .iter()
+                                                                .any(|c| {
+                                                                    c.submission_id
+                                                                        == sub
+                                                                })
+                                                    }))
+                                    })
+                            })
+                            .cloned()
+                            .collect();
+                        (in_scope, known, active_ids.clone())
+                    });
+                let needed_ids: BTreeSet<String> = in_scope_records
+                    .iter()
+                    .flat_map(|rec| &rec.delivery_commits)
+                    .flat_map(|commit| commit.artifact_ids.iter().cloned())
+                    .collect();
+                let (committed_ids, artifact_snapshot) =
+                    load_artifacts(Some(&needed_ids));
+                let artifacts =
+                    artifact_snapshot.as_ref().map(ArtifactLookup::Snapshot);
+                let known_refs: BTreeSet<&str> =
+                    known_session_ids.iter().map(String::as_str).collect();
+                project_online(
+                    &in_scope_records,
+                    Some(&known_refs),
+                    &active_ids,
+                    &committed_ids,
+                    artifacts,
+                )
+            } else {
+                let (committed_ids, artifact_snapshot) = load_artifacts(None);
+                let artifacts =
+                    artifact_snapshot.as_ref().map(ArtifactLookup::Snapshot);
+                engine.with_sessions_snapshot(|records, active_ids| {
+                    project_online(
+                        records,
+                        None,
+                        active_ids,
+                        &committed_ids,
+                        artifacts,
+                    )
+                })
+            };
         }
 
         // Engine not yet initialized: reuse the exact same session assembler.
@@ -804,6 +893,257 @@ mod tests {
         let missing =
             handle.session_board_snapshot_inputs("nonexistent-session", &[]);
         assert!(missing.sessions.is_empty());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn single_session_board_snapshot_avoids_unrelated_artifact_reads_and_parses_markers_once()
+     {
+        use flowy_agent_core::{DeliveryCommit, DeliveryCommitter};
+
+        use crate::artifact_store::{
+            PrepareArtifact, reset_thread_io_counts, thread_io_counts,
+        };
+
+        let root = temp_dir("scoped-artifacts");
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let engine = lock(&handle.inner.engine)
+            .clone()
+            .expect("engine initialized");
+        let store = handle
+            .inner
+            .state
+            .artifact_store
+            .get()
+            .expect("artifact store initialized");
+
+        let workspace = root.join("workspace");
+        let outputs = workspace.join("outputs");
+        std::fs::create_dir_all(&outputs).expect("create outputs dir");
+
+        let publish =
+            |session_id: &str, submission_id: &str, files: &[(&str, &str)]| {
+                let mut artifact_ids = Vec::with_capacity(files.len());
+                for (ix, (name, body)) in files.iter().enumerate() {
+                    std::fs::write(outputs.join(name), body.as_bytes())
+                        .expect("write fixture file");
+                    let rel = format!("outputs/{name}");
+                    let receipt = store
+                        .prepare(PrepareArtifact {
+                            source_root: workspace.clone(),
+                            relative_path: rel.clone(),
+                            source_relative_path: rel,
+                            conversation_import: false,
+                            session_id: session_id.to_owned(),
+                            submission_id: submission_id.to_owned(),
+                            tool_call_id: format!("call-{submission_id}-{ix}"),
+                            delivery_key: format!("key-{submission_id}-{ix}"),
+                            display_name: Some((*name).to_owned()),
+                            origin: SessionOrigin::Home,
+                        })
+                        .expect("prepare artifact");
+                    artifact_ids.push(receipt.artifact_id);
+                }
+                let commit = DeliveryCommit {
+                    session_id: session_id.to_owned(),
+                    submission_id: submission_id.to_owned(),
+                    artifact_ids,
+                    completed_successfully: true,
+                    origin: SessionOrigin::Home,
+                    origin_title_snapshot: "Fixture".to_owned(),
+                    dependency: None,
+                    committed_at_ms: 1_765_000_000_100,
+                };
+                handle
+                    .inner
+                    .runtime
+                    .block_on(store.commit(&commit))
+                    .expect("commit delivery");
+                commit
+            };
+
+        // Unrelated session with 5 committed artifacts under 1 delivery marker.
+        let unrelated_commit = publish(
+            "sess-unrelated",
+            "sub-unrelated",
+            &[
+                ("u0.md", "# u0\n"),
+                ("u1.md", "# u1\n"),
+                ("u2.md", "# u2\n"),
+                ("u3.md", "# u3\n"),
+                ("u4.md", "# u4\n"),
+            ],
+        );
+        // Target Router + child Worker with 1 committed artifact under 1 marker.
+        let target_commit = publish(
+            "worker-with-art",
+            "sub-target",
+            &[("deliverable.md", "# target deliverable\n")],
+        );
+        let target_artifact_id = target_commit.artifact_ids[0].clone();
+
+        let insert_live =
+            |id: &str, role: SessionRole, root_session_id: Option<&str>| {
+                lock(&handle.inner.state.live).insert(
+                    id.to_owned(),
+                    LiveSessionState {
+                        projection: ChatProjection::default(),
+                        title: id.to_owned(),
+                        titled: true,
+                        pinned: false,
+                        archived: false,
+                        auto_title_pending: false,
+                        auto_title_in_flight: false,
+                        auto_title_attempts: 0,
+                        title_signal: flowy_agent_core::types::CancelToken::new(
+                        ),
+                        status: TurnStatus::Idle,
+                        updated_at: 1_765_000_000_200,
+                        turn_started_at: None,
+                        workspace: None,
+                        origin: SessionOrigin::Home,
+                        session_workspace: None,
+                        heartbeat: None,
+                        role,
+                        root_session_id: root_session_id.map(str::to_owned),
+                        access_mode: WorkAccessMode::ReadWrite,
+                        active_turn_is_internal: false,
+                        active_turn_prev_status: None,
+                        card_receipts: std::collections::BTreeMap::new(),
+                        active_dispatch_receipt_id: None,
+                    },
+                );
+            };
+
+        let mut unrelated_rec = SessionRecord {
+            id: "sess-unrelated".to_owned(),
+            title: "Unrelated".to_owned(),
+            updated_at: 1_765_000_000_100,
+            role: SessionRole::Standard,
+            origin: SessionOrigin::Home,
+            ..SessionRecord::default()
+        };
+        unrelated_rec.delivery_commits.push(unrelated_commit);
+        engine
+            .insert_session(unrelated_rec)
+            .expect("insert unrelated");
+        insert_live("sess-unrelated", SessionRole::Standard, None);
+
+        let router_clean = SessionRecord {
+            id: "router-clean".to_owned(),
+            title: "Clean Router".to_owned(),
+            updated_at: 1_765_000_000_200,
+            role: SessionRole::Router,
+            origin: SessionOrigin::Home,
+            ..SessionRecord::default()
+        };
+        engine.insert_session(router_clean).expect("insert clean");
+        insert_live("router-clean", SessionRole::Router, None);
+
+        let router_with_art = SessionRecord {
+            id: "router-with-art".to_owned(),
+            title: "Target Router".to_owned(),
+            updated_at: 1_765_000_000_300,
+            role: SessionRole::Router,
+            origin: SessionOrigin::Home,
+            ..SessionRecord::default()
+        };
+        engine
+            .insert_session(router_with_art)
+            .expect("insert target router");
+        insert_live("router-with-art", SessionRole::Router, None);
+
+        let mut worker_with_art = SessionRecord {
+            id: "worker-with-art".to_owned(),
+            title: "Target Worker".to_owned(),
+            updated_at: 1_765_000_000_350,
+            role: SessionRole::Worker,
+            origin: SessionOrigin::Home,
+            root_session_id: Some("router-with-art".to_owned()),
+            access_mode: WorkAccessMode::ReadOnly,
+            ..SessionRecord::default()
+        };
+        worker_with_art.delivery_commits.push(target_commit);
+        engine
+            .insert_session(worker_with_art)
+            .expect("insert target worker");
+        insert_live(
+            "worker-with-art",
+            SessionRole::Worker,
+            Some("router-with-art"),
+        );
+
+        // 1. Direct empty filter must touch 0 manifests and 0 delivery markers.
+        reset_thread_io_counts();
+        let (empty_ids, empty_records) = store
+            .snapshot_committed_records_for(Some(&BTreeSet::new()))
+            .expect("empty filter succeeds");
+        assert_eq!(empty_ids, BTreeSet::new());
+        assert_eq!(empty_records.len(), 0);
+        assert_eq!(
+            thread_io_counts(),
+            (0, 0),
+            "empty filter must perform 0 manifest reads and 0 delivery marker reads"
+        );
+
+        // 2. Deliverable-free single-session snapshot reads 0 manifests & 0 markers.
+        reset_thread_io_counts();
+        let clean = handle.session_board_snapshot_inputs("router-clean", &[]);
+        assert_eq!(clean.sessions.len(), 1);
+        assert_eq!(
+            thread_io_counts(),
+            (0, 0),
+            "deliverable-free single-session snapshot must read 0 unrelated manifests/markers"
+        );
+
+        // 3. Single-session snapshot with 1 deliverable reads ONLY that 1 manifest + 1 marker.
+        reset_thread_io_counts();
+        let scoped =
+            handle.session_board_snapshot_inputs("router-with-art", &[]);
+        assert_eq!(
+            thread_io_counts(),
+            (1, 1),
+            "single-session snapshot with 1 deliverable must read only 1 manifest and 1 marker (never the 5 unrelated)"
+        );
+
+        // 4. Full-board snapshot reads all 6 manifests and parses each of the 2 markers ONCE (not 2 + 6 = 8).
+        reset_thread_io_counts();
+        let full = handle.board_snapshot_inputs(&[]);
+        assert_eq!(
+            thread_io_counts(),
+            (6, 2),
+            "full-board snapshot must parse each delivery marker once (2 markers for 6 artifacts)"
+        );
+
+        // 5. Parity check: scoped deliverable resolution matches full-board snapshot.
+        let scoped_status = scoped
+            .session_contracts
+            .get("worker-with-art")
+            .expect("worker contract in scoped snapshot");
+        let full_status = full
+            .session_contracts
+            .get("worker-with-art")
+            .expect("worker contract in full snapshot");
+        assert_eq!(
+            scoped_status.delivered_artifact_ids,
+            vec![target_artifact_id.clone()]
+        );
+        assert_eq!(
+            scoped_status.delivered_artifact_ids,
+            full_status.delivered_artifact_ids
+        );
+        let full_router = full
+            .sessions
+            .iter()
+            .find(|s| s.summary.id == "router-with-art")
+            .expect("target router in full snapshot");
+        assert_eq!(scoped.sessions[0].child_works, full_router.child_works);
+        assert_eq!(
+            scoped.sessions[0].child_works[0].delivered_artifact_ids,
+            vec![target_artifact_id]
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

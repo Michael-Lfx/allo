@@ -1227,6 +1227,7 @@ fn disambiguate_root_attention_titles(items: &mut [(AttentionItem, bool)]) {
 pub(super) struct AttentionBatchContext<'a> {
     pub(super) records: &'a [SessionRecord],
     pub(super) record_by_id: &'a HashMap<&'a str, &'a SessionRecord>,
+    pub(super) known_ids: Option<&'a BTreeSet<&'a str>>,
     pub(super) all_receipts: &'a [AcceptedMessage],
     pub(super) receipts_by_owner:
         &'a HashMap<&'a str, Vec<&'a AcceptedMessage>>,
@@ -1242,7 +1243,13 @@ pub(super) fn collect_all_attentions_from_records<'a>(
     only_root_id: Option<&str>,
     live_for: impl Fn(&str) -> Option<LiveAttnView<'a>>,
 ) -> HashMap<String, Vec<(AttentionItem, bool)>> {
-    let known_ids: BTreeSet<&str> = ctx.record_by_id.keys().copied().collect();
+    let owned_known_ids: BTreeSet<&str>;
+    let known_ids: &BTreeSet<&str> = if let Some(ids) = ctx.known_ids {
+        ids
+    } else {
+        owned_known_ids = ctx.record_by_id.keys().copied().collect();
+        &owned_known_ids
+    };
 
     let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
         HashMap::new();
@@ -1273,7 +1280,7 @@ pub(super) fn collect_all_attentions_from_records<'a>(
         if rec.role != SessionRole::Worker {
             collected.extend(collect_orphan_receipt_attentions(
                 rec,
-                &known_ids,
+                known_ids,
                 ctx.all_receipts,
                 ctx.verifier,
             ));
@@ -1370,7 +1377,7 @@ impl AgentHandle {
         let artifact_snapshot =
             self.inner.state.artifact_store.get().map(|store| {
                 store
-                    .snapshot_committed_records()
+                    .snapshot_committed_records_for(None)
                     .map_or_default(|(_, records)| records)
             });
         let verifier = lock(&self.inner.state.external_effect_verifier).clone();
@@ -1381,6 +1388,7 @@ impl AgentHandle {
             let ctx = AttentionBatchContext {
                 records,
                 record_by_id: &record_by_id,
+                known_ids: None,
                 all_receipts: &all_receipts,
                 receipts_by_owner: &receipts_by_owner,
                 artifacts: artifact_snapshot

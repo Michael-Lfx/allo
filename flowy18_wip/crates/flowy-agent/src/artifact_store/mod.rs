@@ -4,11 +4,41 @@
 //! whole-turn `DeliveryCommit`. The independent marker is written last and is
 //! the only source of list visibility.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_MANIFEST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_MARKER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_manifest_read() {
+    TEST_MANIFEST_READS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+fn record_delivery_marker_read() {
+    TEST_MARKER_READS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+pub fn reset_thread_io_counts() {
+    TEST_MANIFEST_READS.with(|c| c.set(0));
+    TEST_MARKER_READS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub fn thread_io_counts() -> (usize, usize) {
+    (
+        TEST_MANIFEST_READS.with(std::cell::Cell::get),
+        TEST_MARKER_READS.with(std::cell::Cell::get),
+    )
+}
 
 use flowy_agent_core::{
     ArtifactReceipt, DeliveryCommit, DeliveryCommitter, SessionOrigin,
@@ -758,33 +788,124 @@ impl ArtifactStore {
         let _guard = self.lock();
         let deleted_sessions = self.session_deletion_ids_locked()?;
         let preferences = self.preferences_locked()?;
-        self.get_locked(artifact_id, &deleted_sessions, &preferences)
+        self.get_locked(
+            artifact_id,
+            &deleted_sessions,
+            &preferences,
+            |session_id, submission_id| {
+                self.is_delivery_marker_committed_locked(
+                    session_id,
+                    submission_id,
+                    artifact_id,
+                )
+            },
+        )
     }
 
-    /// Loads committed artifact IDs and their matching [`ArtifactRecord`]s in a
-    /// single store lock acquisition so board snapshots never touch disk while
-    /// holding `Engine`'s session mutex.
-    pub(crate) fn snapshot_committed_records(
+    /// Loads committed artifact IDs and matching [`ArtifactRecord`]s in a
+    /// single store lock acquisition so board/single-session snapshots never
+    /// touch disk while holding `Engine`'s session mutex.
+    ///
+    /// - `filter == Some(empty)`: returns immediately with zero lock/disk I/O.
+    /// - `filter == Some(wanted)`: loads only `wanted` manifests and caches
+    ///   their delivery marker checks (`O(|wanted|)` disk reads, never scanning
+    ///   unrelated sessions).
+    /// - `filter == None`: parses `deliveries/*.json` once and loads every
+    ///   committed artifact manifest without re-reading delivery markers.
+    pub(crate) fn snapshot_committed_records_for(
         &self,
-    ) -> io::Result<(
-        BTreeSet<String>,
-        std::collections::HashMap<String, ArtifactRecord>,
-    )> {
+        filter: Option<&BTreeSet<String>>,
+    ) -> io::Result<(BTreeSet<String>, HashMap<String, ArtifactRecord>)> {
+        if let Some(wanted) = filter {
+            if wanted.is_empty() {
+                return Ok((BTreeSet::new(), HashMap::new()));
+            }
+            let _guard = self.lock();
+            let deleted_sessions = self.session_deletion_ids_locked()?;
+            let preferences = self.preferences_locked()?;
+            let mut marker_cache: HashMap<
+                (String, String),
+                Option<BTreeSet<String>>,
+            > = HashMap::new();
+            let mut committed_ids = BTreeSet::new();
+            let mut records = HashMap::with_capacity(wanted.len());
+            for artifact_id in wanted {
+                if validate_identifier(artifact_id).is_err() {
+                    continue;
+                }
+                if let Ok(Some(record)) = self.get_locked(
+                    artifact_id,
+                    &deleted_sessions,
+                    &preferences,
+                    |session_id, submission_id| {
+                        let key =
+                            (session_id.to_owned(), submission_id.to_owned());
+                        let ids =
+                            marker_cache.entry(key).or_insert_with(|| {
+                                let path = self
+                                    .delivery_path(session_id, submission_id);
+                                self.read_delivery_marker(&path)
+                                    .ok()
+                                    .filter(|m| {
+                                        m.commit.completed_successfully
+                                            && m.commit.session_id == session_id
+                                            && m.commit.submission_id
+                                                == submission_id
+                                    })
+                                    .map(|m| {
+                                        m.commit
+                                            .artifact_ids
+                                            .into_iter()
+                                            .collect()
+                                    })
+                            });
+                        ids.as_ref()
+                            .is_some_and(|set| set.contains(artifact_id))
+                    },
+                ) {
+                    committed_ids.insert(artifact_id.clone());
+                    records.insert(artifact_id.clone(), record);
+                }
+            }
+            return Ok((committed_ids, records));
+        }
+
         let _guard = self.lock();
-        let committed_ids = self.committed_ids_locked()?;
+        let mut committed_ids = BTreeSet::new();
+        let mut committed_owners: HashMap<String, HashSet<(String, String)>> =
+            HashMap::new();
+        self.for_each_delivery_marker_locked(|marker| {
+            let session_id = marker.commit.session_id;
+            let submission_id = marker.commit.submission_id;
+            for artifact_id in marker.commit.artifact_ids {
+                committed_ids.insert(artifact_id.clone());
+                committed_owners
+                    .entry(artifact_id)
+                    .or_default()
+                    .insert((session_id.clone(), submission_id.clone()));
+            }
+        })?;
         if committed_ids.is_empty() {
-            return Ok((committed_ids, std::collections::HashMap::new()));
+            return Ok((committed_ids, HashMap::new()));
         }
         let deleted_sessions = self.session_deletion_ids_locked()?;
         let preferences = self.preferences_locked()?;
-        let mut records =
-            std::collections::HashMap::with_capacity(committed_ids.len());
+        let mut records = HashMap::with_capacity(committed_ids.len());
         for artifact_id in &committed_ids {
             if validate_identifier(artifact_id).is_ok()
                 && let Ok(Some(record)) = self.get_locked(
                     artifact_id,
                     &deleted_sessions,
                     &preferences,
+                    |session_id, submission_id| {
+                        committed_owners.get(artifact_id).is_some_and(
+                            |owners| {
+                                owners.iter().any(|(s, sub)| {
+                                    s == session_id && sub == submission_id
+                                })
+                            },
+                        )
+                    },
                 )
             {
                 records.insert(artifact_id.clone(), record);
@@ -793,11 +914,34 @@ impl ArtifactStore {
         Ok((committed_ids, records))
     }
 
+    fn is_delivery_marker_committed_locked(
+        &self,
+        session_id: &str,
+        submission_id: &str,
+        artifact_id: &str,
+    ) -> bool {
+        let marker_path = self.delivery_path(session_id, submission_id);
+        match self.read_delivery_marker(&marker_path) {
+            Ok(marker) => {
+                marker.commit.completed_successfully
+                    && marker.commit.session_id == session_id
+                    && marker.commit.submission_id == submission_id
+                    && marker
+                        .commit
+                        .artifact_ids
+                        .iter()
+                        .any(|id| id == artifact_id)
+            }
+            Err(_) => false,
+        }
+    }
+
     fn get_locked(
         &self,
         artifact_id: &str,
         deleted_sessions: &BTreeSet<String>,
         preferences: &BTreeMap<String, ArtifactPreference>,
+        mut is_committed: impl FnMut(&str, &str) -> bool,
     ) -> io::Result<Option<ArtifactRecord>> {
         let manifest_path = self.item_dir(artifact_id).join("manifest.json");
         let manifest = match read_manifest(&manifest_path) {
@@ -820,25 +964,10 @@ impl ArtifactStore {
         if deleted_sessions.contains(&manifest.receipt.session_id) {
             return Ok(None);
         }
-        let marker_path = self.delivery_path(
+        if !is_committed(
             &manifest.receipt.session_id,
             &manifest.receipt.submission_id,
-        );
-        let committed = match self.read_delivery_marker(&marker_path) {
-            Ok(marker) => {
-                marker.commit.completed_successfully
-                    && marker.commit.session_id == manifest.receipt.session_id
-                    && marker.commit.submission_id
-                        == manifest.receipt.submission_id
-                    && marker
-                        .commit
-                        .artifact_ids
-                        .iter()
-                        .any(|id| id == artifact_id)
-            }
-            Err(_) => false,
-        };
-        if !committed {
+        ) {
             return Ok(None);
         }
         let (available, corrupt) = self.payload_status(&manifest);
@@ -1307,6 +1436,8 @@ impl ArtifactStore {
         &self,
         path: &Path,
     ) -> io::Result<DeliveryMarker> {
+        #[cfg(test)]
+        record_delivery_marker_read();
         let marker: DeliveryMarker =
             read_limited_json(path, MAX_MANIFEST_BYTES)?;
         if marker.schema_version != 1
@@ -1341,11 +1472,11 @@ impl ArtifactStore {
         Ok(marker)
     }
 
-    pub(in crate::artifact_store) fn committed_ids_locked(
+    fn for_each_delivery_marker_locked(
         &self,
-    ) -> io::Result<BTreeSet<String>> {
+        mut visit: impl FnMut(DeliveryMarker),
+    ) -> io::Result<()> {
         let dir = self.inner.root.join("deliveries");
-        let mut ids = BTreeSet::new();
         let mut count = 0_usize;
         let mut metadata_bytes = 0_u64;
         for entry in fs::read_dir(dir)? {
@@ -1375,8 +1506,18 @@ impl ArtifactStore {
                     continue;
                 }
             };
-            ids.extend(marker.commit.artifact_ids);
+            visit(marker);
         }
+        Ok(())
+    }
+
+    pub(in crate::artifact_store) fn committed_ids_locked(
+        &self,
+    ) -> io::Result<BTreeSet<String>> {
+        let mut ids = BTreeSet::new();
+        self.for_each_delivery_marker_locked(|marker| {
+            ids.extend(marker.commit.artifact_ids);
+        })?;
         Ok(ids)
     }
 

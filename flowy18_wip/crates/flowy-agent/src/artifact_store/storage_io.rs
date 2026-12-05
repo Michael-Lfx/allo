@@ -245,6 +245,8 @@ pub(super) fn remove_file_if_exists(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn read_manifest(path: &Path) -> io::Result<ArtifactManifest> {
+    #[cfg(test)]
+    super::record_manifest_read();
     let manifest: ArtifactManifest =
         read_limited_json(path, MAX_MANIFEST_BYTES)?;
     if manifest.schema_version != 1 {
