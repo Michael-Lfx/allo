@@ -39,7 +39,7 @@ pub(super) fn extract_session_preview(lines: &[ChatLine]) -> Option<String> {
             None
         }
         ChatLine::Assistant { text, .. }
-        | ChatLine::AutomationResult { text } => {
+        | ChatLine::AutomationResult { text, .. } => {
             let trimmed = text.trim();
             (!trimmed.is_empty() && !saw_later_process).then_some(trimmed)
         }
@@ -1340,7 +1340,11 @@ fn persist_index_with_status(
     sessions.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
     drop(live);
     let active = lock(&state.active).clone();
-    let index = SessionIndex { active, sessions };
+    let index = SessionIndex {
+        active,
+        sessions,
+        ..SessionIndex::default()
+    };
     index
         .save(&state.root)
         .map_err(|_| "notice.session_storage_failed")
@@ -1412,6 +1416,7 @@ pub(super) fn import_engine_sessions(
             .flat_map(|commit| &commit.artifact_ids)
             .any(|id| !committed.contains(id));
         let legacy_replies = legacy_work_event_replies(Some(engine), &record);
+        let session_cwd = session_tool_cwd(&record, &state.root);
         if let Some(existing) = live.get_mut(&record.id) {
             existing.origin = record.origin.clone();
             existing.session_workspace.clone_from(&record.workspace);
@@ -1439,6 +1444,7 @@ pub(super) fn import_engine_sessions(
                     override_index.as_ref(),
                     None,
                     Some(&legacy_replies),
+                    Some(session_cwd.as_path()),
                 );
                 append_missing_artifacts(
                     &mut projected.lines,
@@ -1504,6 +1510,7 @@ pub(super) fn import_engine_sessions(
                 &allowed,
                 override_index.as_ref(),
                 &legacy_replies,
+                Some(session_cwd.as_path()),
             );
             sync_pending_disambiguation_lines(
                 &mut existing.projection.lines,
@@ -1542,6 +1549,7 @@ pub(super) fn import_engine_sessions(
             override_index.as_ref(),
             None,
             Some(&legacy_replies),
+            Some(session_cwd.as_path()),
         );
         sync_pending_disambiguation_lines(
             &mut projected.lines,
@@ -1673,7 +1681,10 @@ pub(super) fn is_internal_resume_message(message: &Message) -> bool {
     message.role == Role::User
         && (matches!(
             message.source,
-            MessageSource::CardResume | MessageSource::SystemEvent { .. }
+            MessageSource::CardResume
+                | MessageSource::SystemEvent { .. }
+                | MessageSource::AutomationResult(..)
+                | MessageSource::Reminder { .. }
         ) || (matches!(message.source, MessageSource::User)
             && message.display_text.as_deref() == Some("")))
 }
@@ -1686,12 +1697,14 @@ pub(super) fn restore_existing_history(
     overrides: Option<&crate::delivery::OverrideIndex>,
 ) {
     let legacy_replies = legacy_work_event_replies(None, &record);
+    let cwd = record.workspace.as_ref().map(|ws| ws.root.clone());
     restore_existing_history_with_replies(
         existing,
         record,
         allowed,
         overrides,
         &legacy_replies,
+        cwd.as_deref(),
     );
 }
 
@@ -1701,6 +1714,7 @@ fn restore_existing_history_with_replies(
     allowed: &BTreeSet<String>,
     overrides: Option<&crate::delivery::OverrideIndex>,
     legacy_replies: &BTreeSet<String>,
+    cwd: Option<&Path>,
 ) {
     let lines = &mut existing.projection.lines;
     let visible_rows: Vec<(usize, String)> = lines
@@ -1756,6 +1770,7 @@ fn restore_existing_history_with_replies(
                     overrides,
                     None,
                     Some(legacy_replies),
+                    cwd,
                 );
                 lines.extend(recovered.lines);
                 existing.card_receipts.extend(recovered.card_receipts);
@@ -1816,6 +1831,7 @@ fn restore_existing_history_with_replies(
         overrides,
         initial_receipt,
         Some(legacy_replies),
+        cwd,
     );
     for line in &mut recovered.lines {
         if let ChatLine::Reasoning {
@@ -2169,6 +2185,7 @@ pub(super) fn project_messages_with_index(
         overrides,
         initial_receipt,
         None,
+        None,
     )
 }
 
@@ -2394,12 +2411,39 @@ fn legacy_work_event_replies(
     ids
 }
 
+fn session_tool_cwd(record: &SessionRecord, root: &Path) -> std::path::PathBuf {
+    record.workspace.as_ref().map_or_else(
+        || root.join("sessions").join("cwd"),
+        |workspace| workspace.root.clone(),
+    )
+}
+
+fn format_reconstructed_automation_result(
+    raw: &str,
+    meta: Option<&flowy_agent_core::AutomationResultMetadata>,
+) -> String {
+    const PREFIX: &str = "[Scheduled automation result]\n";
+    if let Some(rest) = raw.strip_prefix(PREFIX)
+        && let Some((header, persisted_body)) = rest.split_once("\n\n")
+    {
+        let body = meta
+            .and_then(|m| m.full_body.as_deref())
+            .unwrap_or(persisted_body);
+        return format!("**{header}**\n\n{body}");
+    }
+    if let Some(full_body) = meta.and_then(|m| m.full_body.as_deref()) {
+        return full_body.to_owned();
+    }
+    raw.to_owned()
+}
+
 fn project_messages_with_legacy(
     messages: &[Message],
     allowed: &BTreeSet<String>,
     overrides: Option<&crate::delivery::OverrideIndex>,
     initial_receipt: Option<String>,
     legacy_router_reply_ids: Option<&BTreeSet<String>>,
+    cwd: Option<&Path>,
 ) -> ProjectedMessages {
     let mut lines = Vec::new();
     let mut card_receipts = BTreeMap::new();
@@ -2411,6 +2455,8 @@ fn project_messages_with_legacy(
         .map(str::to_owned);
     let mut pending_verifications = Vec::new();
     let mut pending_artifacts = Vec::new();
+    let mut pending_file_tool_args: HashMap<String, serde_json::Value> =
+        HashMap::new();
     for message in messages {
         match message.role {
             Role::System => {}
@@ -2439,25 +2485,76 @@ fn project_messages_with_legacy(
                         .filter(|rid| !rid.is_empty())
                         .map(str::to_owned);
                 }
-                if !matches!(message.source, MessageSource::SystemEvent { .. })
-                {
-                    let text = message
-                        .display_text
-                        .clone()
-                        .unwrap_or_else(|| message.text());
-                    if !text.is_empty() {
-                        lines.push(ChatLine::User {
+                match &message.source {
+                    MessageSource::AutomationResult(meta) => {
+                        flush_pending_cards(
+                            &mut lines,
+                            &mut card_receipts,
+                            &mut pending_verifications,
+                            &mut pending_artifacts,
+                            current_receipt.as_deref(),
+                        );
+                        let text = format_reconstructed_automation_result(
+                            &message.text(),
+                            Some(meta),
+                        );
+                        lines.push(ChatLine::AutomationResult {
                             text,
-                            message_id: Some(message.id.clone()),
-                            submission: if matches!(
-                                message.source,
-                                MessageSource::User
-                            ) {
-                                message.submission.clone().map(Box::new)
-                            } else {
-                                None
-                            },
+                            meta: Some(meta.clone()),
                         });
+                    }
+                    MessageSource::SystemEvent { event_kind }
+                        if event_kind == "automation_result" =>
+                    {
+                        flush_pending_cards(
+                            &mut lines,
+                            &mut card_receipts,
+                            &mut pending_verifications,
+                            &mut pending_artifacts,
+                            current_receipt.as_deref(),
+                        );
+                        let text = format_reconstructed_automation_result(
+                            &message.text(),
+                            None,
+                        );
+                        lines.push(ChatLine::AutomationResult {
+                            text,
+                            meta: None,
+                        });
+                    }
+                    MessageSource::Reminder { title, .. } => {
+                        flush_pending_cards(
+                            &mut lines,
+                            &mut card_receipts,
+                            &mut pending_verifications,
+                            &mut pending_artifacts,
+                            current_receipt.as_deref(),
+                        );
+                        lines.push(ChatLine::Reminder {
+                            title: title.clone(),
+                            text: message.text(),
+                        });
+                    }
+                    MessageSource::SystemEvent { .. } => {}
+                    _ => {
+                        let text = message
+                            .display_text
+                            .clone()
+                            .unwrap_or_else(|| message.text());
+                        if !text.is_empty() {
+                            lines.push(ChatLine::User {
+                                text,
+                                message_id: Some(message.id.clone()),
+                                submission: if matches!(
+                                    message.source,
+                                    MessageSource::User
+                                ) {
+                                    message.submission.clone().map(Box::new)
+                                } else {
+                                    None
+                                },
+                            });
+                        }
                     }
                 }
                 let tool_name = match &message.source {
@@ -2466,12 +2563,14 @@ fn project_messages_with_legacy(
                 };
                 for block in &message.content {
                     if let ContentBlock::ToolResult {
+                        tool_call_id,
                         content,
                         is_error,
                         artifact,
-                        ..
                     } = block
                     {
+                        let file_args =
+                            pending_file_tool_args.remove(tool_call_id);
                         let text = content
                             .iter()
                             .filter_map(ContentBlock::as_text)
@@ -2486,6 +2585,22 @@ fn project_messages_with_legacy(
                             ),
                             is_error: errored,
                         });
+                        if !in_work_event_batch
+                            && !is_error.unwrap_or(false)
+                            && let (Some(cwd_path), Some(args_val)) =
+                                (cwd, file_args)
+                            && let Some(change) =
+                                file_change_from_args(&args_val, cwd_path)
+                        {
+                            crate::projection::push_file_change_line(
+                                &mut lines,
+                                change.path,
+                                change.kind,
+                                change.added,
+                                change.removed,
+                                change.binary,
+                            );
+                        }
                         if matches!(
                             tool_name,
                             Some("verify_deck" | "verify_artifact")
@@ -2542,6 +2657,15 @@ fn project_messages_with_legacy(
                         } => {
                             let arguments = serde_json::from_str(arguments)
                                 .unwrap_or(serde_json::Value::Null);
+                            if !in_work_event_batch
+                                && matches!(
+                                    name.as_str(),
+                                    "write_file" | "edit_file"
+                                )
+                            {
+                                pending_file_tool_args
+                                    .insert(id.clone(), arguments.clone());
+                            }
                             lines.push(ChatLine::ToolCall {
                                 name: name.clone(),
                                 target: tool_target(&arguments),
@@ -2550,8 +2674,13 @@ fn project_messages_with_legacy(
                             });
                         }
                         ContentBlock::ToolResult {
-                            content, is_error, ..
+                            tool_call_id,
+                            content,
+                            is_error,
+                            ..
                         } => {
+                            let file_args =
+                                pending_file_tool_args.remove(tool_call_id);
                             let text = content
                                 .iter()
                                 .filter_map(ContentBlock::as_text)
@@ -2569,6 +2698,22 @@ fn project_messages_with_legacy(
                                 ),
                                 is_error: errored,
                             });
+                            if !in_work_event_batch
+                                && !is_error.unwrap_or(false)
+                                && let (Some(cwd_path), Some(args_val)) =
+                                    (cwd, file_args)
+                                && let Some(change) =
+                                    file_change_from_args(&args_val, cwd_path)
+                            {
+                                crate::projection::push_file_change_line(
+                                    &mut lines,
+                                    change.path,
+                                    change.kind,
+                                    change.added,
+                                    change.removed,
+                                    change.binary,
+                                );
+                            }
                             if matches!(
                                 tool_name,
                                 "verify_deck" | "verify_artifact"
@@ -2802,14 +2947,12 @@ pub(super) fn resolve_change_path(raw: &str, cwd: &Path) -> Option<String> {
     Some(absolute.to_string_lossy().into_owned())
 }
 
-/// Build the change row from the tool arguments, then drop them.
-pub(super) fn take_file_change(
-    args: &Mutex<HashMap<String, serde_json::Value>>,
-    session: &str,
-    call_id: &str,
+/// Derive a file-change summary directly from settled `write_file`/`edit_file`
+/// tool arguments and the session working directory.
+pub(super) fn file_change_from_args(
+    value: &serde_json::Value,
     cwd: &Path,
 ) -> Option<FileChangeDraft> {
-    let value = lock(args).remove(&tool_arg_key(session, call_id))?;
     let path = resolve_change_path(value.get("path")?.as_str()?, cwd)?;
     if let (Some(old), Some(new)) = (
         value.get("old_string").and_then(|v| v.as_str()),
@@ -2844,6 +2987,17 @@ pub(super) fn take_file_change(
         removed: 0,
         binary,
     })
+}
+
+/// Build the change row from the cached tool arguments, then drop them.
+pub(super) fn take_file_change(
+    args: &Mutex<HashMap<String, serde_json::Value>>,
+    session: &str,
+    call_id: &str,
+    cwd: &Path,
+) -> Option<FileChangeDraft> {
+    let value = lock(args).remove(&tool_arg_key(session, call_id))?;
+    file_change_from_args(&value, cwd)
 }
 
 /// Content carrying a NUL byte is not text; counting its lines is meaningless.

@@ -458,10 +458,9 @@ fn router_and_readonly_worker_never_invoke_or_expose_providers_while_router_sees
         Duration::from_secs(5),
         || {
             !handle.session_status(&router_id).is_busy()
-                && handle
-                    .child_works(&router_id)
-                    .first()
-                    .is_some_and(|w| w.state == "completed")
+                && handle.child_works(&router_id).first().is_some_and(|w| {
+                    w.state == crate::ChildWorkState::Completed
+                })
         },
         "router and read-only worker settle",
     );
@@ -560,7 +559,7 @@ fn read_write_worker_mounts_stateful_provider_and_respects_session_id_filter() {
             handle
                 .child_works(&router_id)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == crate::ChildWorkState::Completed)
         },
         "read_write worker executes provider tool",
     );
@@ -1900,7 +1899,7 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
             handle
                 .child_works(&router_a)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == crate::ChildWorkState::Completed)
         },
         "slow worker completes once released",
     );

@@ -134,6 +134,7 @@ impl AgentHandle {
             "enter"
         );
         let state = Arc::clone(&self.inner.state);
+        let mut index_unsupported = false;
         let index = match SessionIndex::load(&state.root) {
             Ok(index) => index,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
@@ -150,6 +151,13 @@ impl AgentHandle {
                     return Vec::new();
                 }
                 state.report_storage_error();
+                SessionIndex::default()
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                // Defer cache rebuild until `history.json` opens cleanly: if
+                // `history.json` is also too new (or absent), fail closed and
+                // leave both files untouched.
+                index_unsupported = true;
                 SessionIndex::default()
             }
             Err(error) => {
@@ -218,6 +226,13 @@ impl AgentHandle {
                 return Vec::new();
             }
         };
+        if index_unsupported
+            && !flowy_agent_core::SessionIndex::path(&state.root).exists()
+        {
+            *lock(&state.load_failed) = true;
+            state.report_storage_error();
+            return Vec::new();
+        }
         let deleted_sessions = if let Some(store) = state.artifact_store.get() {
             let mut deleted = recover_session_deletions(store, &engine, &state);
             deleted.extend(migrate_legacy_source_deletions(
@@ -227,7 +242,9 @@ impl AgentHandle {
         } else {
             BTreeSet::new()
         };
-        let SessionIndex { active, sessions } = index;
+        let SessionIndex {
+            active, sessions, ..
+        } = index;
         {
             let mut live = lock(&state.live);
             for record in sessions {

@@ -6,8 +6,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use flowy_agent::{
-    AcceptedMessage, ChatLine, ChildWorkSummary, PendingCard, ReceiptState,
-    SessionSummary, TurnStatus, WorkStatus,
+    AcceptedMessage, ChatLine, ChildWorkState, ChildWorkSummary, PendingCard,
+    ReceiptState, SessionSummary, TurnStatus, WorkStatus,
 };
 
 use super::board::{
@@ -54,9 +54,12 @@ where
         };
         let lines = lines_for(&work.work_id);
         let child_receipts = receipts_for(&work.work_id);
-        let is_busy =
-            matches!(work.state.as_str(), "running" | "verifying" | "stopping")
-                || work.turn_status.is_busy();
+        let is_busy = matches!(
+            work.state,
+            ChildWorkState::Running
+                | ChildWorkState::Verifying
+                | ChildWorkState::Stopping
+        ) || work.turn_status.is_busy();
         let delivery_failed =
             matches!(work.turn_status, TurnStatus::DeliveryFailed);
         let child_contract = contract_for(&work.work_id)
@@ -124,8 +127,8 @@ where
         let worker_has_blocker =
             child_branches.iter().any(|b| b.phase.is_blocker())
                 || !work.pending_cards.is_empty()
-                || work.state == "awaiting_approval";
-        let worker_has_error = work.state == "failed"
+                || work.state == ChildWorkState::AwaitingApproval;
+        let worker_has_error = work.state == ChildWorkState::Failed
             || matches!(
                 work.turn_status,
                 TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
@@ -146,7 +149,9 @@ where
                 Some(clip_label(&redact_trace_text(message), 64))
             }
             TurnStatus::DeliveryFailed => Some("DELIVERY_FAILED".to_owned()),
-            _ if work.state == "failed" => Some("WORK_FAILED".to_owned()),
+            _ if work.state == ChildWorkState::Failed => {
+                Some("WORK_FAILED".to_owned())
+            }
             _ => None,
         };
         let primary_deliverable = child_branches
@@ -190,7 +195,7 @@ where
             worker_contract.as_ref(),
             &child_branches,
         );
-        if work.state == "verifying"
+        if work.state == ChildWorkState::Verifying
             && matches!(live_activity.action, AgentActionKind::Thinking { .. })
         {
             live_activity.action = AgentActionKind::Verifying;
@@ -199,7 +204,7 @@ where
             session_id: work.work_id.clone(),
             title: worker_title,
             access_mode: work.access_mode,
-            state: work.state.clone(),
+            state: work.state,
             is_running: worker_is_running,
             has_blocker: worker_has_blocker,
             has_error: worker_has_error,
@@ -274,15 +279,15 @@ fn build_child_status_hint(
         }
         return localize(work.turn_status.key());
     }
-    match work.state.as_str() {
-        "failed" => localize("chat.status_error"),
-        "stopped" => localize("chat.status_stopped"),
-        "retrying" => localize("board.receipt_retrying"),
-        "queued" => localize("chat.bg_work_queued"),
-        "partial" if !work.missing_items.is_empty() => {
+    match work.state {
+        ChildWorkState::Failed => localize("chat.status_error"),
+        ChildWorkState::Stopped => localize("chat.status_stopped"),
+        ChildWorkState::Retrying => localize("board.receipt_retrying"),
+        ChildWorkState::Queued => localize("chat.bg_work_queued"),
+        ChildWorkState::Partial if !work.missing_items.is_empty() => {
             clip_label(&redact_trace_text(&work.missing_items.join(", ")), 96)
         }
-        "delivered" => {
+        ChildWorkState::Delivered => {
             let branch_verified = branches.iter().any(|b| {
                 matches!(
                     b.phase,
@@ -310,7 +315,7 @@ fn build_child_status_hint(
                 localize("chat.status_delivered")
             }
         }
-        "completed" => {
+        ChildWorkState::Completed => {
             if work.verified_passed {
                 localize("verify.card.passed")
             } else if deliverable_count > 0 {

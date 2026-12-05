@@ -17,9 +17,9 @@ use common::{
     wait_idle, wait_until,
 };
 use flowy_agent::{
-    AcceptanceQueue, AgentHandle, AgentWorkspace, ChatLine, LlmConfig,
-    MessageSource, QuestionTurnPhase, ReceiptState, SessionOrigin, SessionRole,
-    TurnStatus,
+    AcceptanceQueue, AgentHandle, AgentWorkspace, ChatLine, ChildWorkState,
+    LlmConfig, MessageSource, QuestionTurnPhase, ReceiptState, SessionOrigin,
+    SessionRole, TurnStatus,
 };
 use serde_json::json;
 
@@ -521,14 +521,14 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
             handle
                 .child_works(&router_id)
                 .iter()
-                .any(|w| w.state == "running")
+                .any(|w| w.state == ChildWorkState::Running)
         },
         "stall-cancel-probe worker enters running state",
     );
     let cancel_wid = handle
         .child_works(&router_id)
         .into_iter()
-        .find(|w| w.state == "running")
+        .find(|w| w.state == ChildWorkState::Running)
         .unwrap()
         .work_id;
     std::thread::sleep(Duration::from_millis(200));

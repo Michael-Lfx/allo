@@ -10,8 +10,8 @@
 | **§2** | `flowy18_wip` 目标 crate 与文件定位 | ✅ **已于 2026-11-23 核实结案** | 已落在 `flowy-agent-core` / `flowy-agent` / `flowy-studio` / `flowy-i18n` / `flowy-obs` |
 | **§3** | `flowy18_wip` 首次冷构建与二进制入口 | ✅ **已于 2026-11-23 核实结案** | `cargo build -p flowy-desktop --bin flowy-app` |
 | **§4** | 任务 14 全类型硬门：无核验器类型的显式豁免边界 | ✅ **已于 2026-11-25 拍板结案** | 采用推荐方案 A：`.pptx` 强制走核验报告；尚无核验器的已知类型（`csv/pdf/md/txt/json/html`）走显式豁免表（`EXEMPT_NO_VERIFIER_V0`）并写审计事件；未知扩展名默认阻断 |
-| **§5** | V6 外发通道、凭据存储与单向门策略 | 🔴 **硬阻塞（停等拍板）** | **严禁动工**；不接邮件/Webhook/IM 发送，停在本地交付门与卡片层 |
-| **§6** | Super Agent 后续切片排期（#494–#547 已合流 `origin/main@604691e65` · Batch 1+2 `ScrollArea` 全域收口 · `rawScrollAllowlist` 30→1 · Linux/macOS OS 沙箱 CI 与个人自动化 /门禁/缓存治理已落 · Windows AppContainer / 具体 MCP/Skill Provider / `persona.rs` 与 V6 状态） | ✅ **#512–#547 与 `feat/studio-scroll-area` 完成 `ScrollArea` 收口，且 `markdown.rs` 已迁入 `ScrollArea` 清零**（`PR #546` @ `6bc2b231d` 修订 9.23、`PR #547` @ `604691e65` `flowy-app` 17 处清零、Batch 2 `feat/studio-scroll-area` `flowy-studio` 安全 10 处清零；`rawScrollAllowlist` 现仅剩 **1 处显式特例** [`overlays/popover.rs` `popover_with_placement`，`markdown.rs` 已清零]） · 📋 **下一步：Windows AppContainer 强制隔离与具体可执行 Skill `ToolProvider` 接入** · ⏸️ **`persona.rs` 个性化继续暂缓** · 🔴 **V6（§5）仍硬阻塞** | Batch 1（`flowy-app` 17 处，`PR #547` @ `604691e65`）与 Batch 2（`flowy-studio` 10 处，`feat/studio-scroll-area`）已完成低频滚区迁入 `ScrollArea` 与水平/按轴内缩契约硬化，`markdown.rs` 亦已完成 `ScrollArea` 迁移清零；目前 `rawScrollAllowlist` 仅剩 `overlays/popover.rs` 的 `popover_with_placement`（1 处）防弹层双层滚动条；Windows AppContainer 与首个真实 `ToolProvider`（可执行 Skill）顺位接续，`persona.rs` 继续暂缓（「个性化先不做」），V6（§5）仍硬阻塞 |
+| **§5** | V6 外发通道、凭据存储与单向门策略 | 🚫 **已于 2026-12-05 拍板不做** | **V6 外发通道明确不做**（不接邮件 / Webhook / IM 发送），停在本地交付门与卡片层；用户电脑是唯一执行与数据环境（不上云电脑和云任务）；未来自研移动 App 定位为本机出站加密中转映射客户端 |
+| **§6** | Super Agent 后续切片排期（#494–#547 已合流 `origin/main@604691e65`；Batch 1+2 `ScrollArea` 全域收口；`rawScrollAllowlist` 30→1；Linux/macOS OS 沙箱 CI 与个人自动化/门禁/缓存治理已落；Windows AppContainer / 具体 MCP/Skill Provider / `persona.rs` 与 V6/移动 App 边界） | ✅ **#512–#547 与 `feat/studio-scroll-area` 完成 `ScrollArea` 收口，且 `markdown.rs` 已迁入 `ScrollArea` 清零**（`PR #546` @ `6bc2b231d` 修订 9.23、`PR #547` @ `604691e65` `flowy-app` 17 处清零、Batch 2 `feat/studio-scroll-area` `flowy-studio` 安全 10 处清零；`rawScrollAllowlist` 现仅剩 **1 处显式特例** [`overlays/popover.rs` `popover_with_placement`，`markdown.rs` 已清零]）；📋 **下一步：Windows AppContainer 强制隔离、具体可执行 Skill `ToolProvider` 接入与底座契约加固**；⏸️ **`persona.rs` 个性化继续暂缓**；🚫 **V6 外发通道（§5）明确不做；未来自研移动 App 定位为本机出站加密中转映射客户端** | Batch 1（`flowy-app` 17 处，`PR #547` @ `604691e65`）与 Batch 2（`flowy-studio` 10 处，`feat/studio-scroll-area`）已完成低频滚区迁入 `ScrollArea` 与水平/按轴内缩契约硬化，`markdown.rs` 亦已完成 `ScrollArea` 迁移清零；目前 `rawScrollAllowlist` 仅剩 `overlays/popover.rs` 的 `popover_with_placement`（1 处）防弹层双层滚动条；Windows AppContainer 与首个真实 `ToolProvider`（可执行 Skill）顺位接续，`persona.rs` 继续暂缓（「个性化先不做」），V6 外发通道（§5）已拍板明确不做，用户电脑为唯一执行与数据环境（不上云电脑和云任务），未来自研移动 App 定位为本机出站加密中转映射客户端 |
 | **§6 补记（2026-12）** | 用户自配 MCP 客户端 | 🗑️ **已于 2026-12-03 移除本地 stdio MCP**；`flowy-mcp` 仅保留内置联网工具使用的 `remote` 模块。带鉴权的通用远程 MCP 仍不在当前范围 | 历史方案见 [`mcp-client.md`](../mcp-client.md)；后续如加入 `Http` transport，再重新评估用户自配远程 MCP |
 
 ---
@@ -126,14 +126,17 @@ cd flowy18_wip
 
 ---
 
-## 5. 🔴 V6 外发通道、凭据与单向门策略（硬阻塞，2026-11-25）
+## 5. 🚫 V6 外发通道、凭据与单向门策略（已于 2026-12-05 拍板不做）
 
+- **拍板结论（2026-12-05）**：**V6 外发通道明确不做**（不接 SMTP / Webhook / 企业微信 / 飞书 / Discord 发送，停在本地交付门与卡片层）。同时锁定长期架构边界：**用户电脑是唯一执行与数据环境，不上云电脑和云任务；未来自研移动 App 定位为本机出站加密中转映射客户端**。以下保留 2026-11-25 原始背景记录备查。
 - **原因**：对外发送（SMTP / Webhook / 企业微信 / 飞书 / Discord）属于**不可撤回的单向门动作**，涉及真实外部通道选择、凭据存储位置（系统凭据库 vs 环境变量）、收件人白名单与 `submitted / failed / bounced / no_bounce` 四态回执接法（`最终方案.md` §8.5–§8.6）。
 - **纪律**：在需求方明确拍板通道类型、测试沙箱与凭据方案前，**停在任务 18（本地交付门 + override UI + 核验结论卡 + L3 提示），一行外发代码不写**。
 
 ---
 
-## 6. ℹ️ 第二轮 T01–T07 独立专项保留与执行边界（2026-11-29）
+## 6. ℹ️ 第二轮 T01–T07 独立专项保留与执行边界（2026-11-29；2026-12-05 边界同步）
+
+- **2026-12-05 边界同步**：V6 外发通道已由硬阻塞转为**明确不做**；用户电脑保持唯一执行与数据环境（不上云电脑和云任务），未来自研移动 App 定位为本机出站加密中转映射客户端；`persona.rs` 个性化继续暂缓。
 
 - **当前无硬阻塞**：第二轮开发与集成固定在 `.agents/worktrees/fix-flowy-v0-round2`（`fix/flowy-v0-round2-integration` @ `94045ce4c`）。
 - **独立专项暂不并入本轮改动（发现线索即留证）**：① 联网慢专项（已有 `8aab97618` 时延归因）；② 通用运行中指令注入（与本轮任务纠正/插队机制分开治理）；③ 列表内代码围栏样式/空框渲染；④ 既有 `V6` 与 `persona.rs` 暂缓策略保持不变。

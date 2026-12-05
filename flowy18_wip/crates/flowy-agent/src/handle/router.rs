@@ -59,6 +59,50 @@ pub struct StopWorkResult {
     pub committed_artifact_ids: Vec<String>,
 }
 
+/// Lifecycle state of one child Worker (or folded root task) in [`ChildWorkSummary`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildWorkState {
+    Running,
+    Verifying,
+    Stopping,
+    AwaitingApproval,
+    NeedsVerification,
+    Retrying,
+    Queued,
+    Failed,
+    Stopped,
+    Partial,
+    Delivered,
+    Completed,
+    #[default]
+    Idle,
+}
+
+impl ChildWorkState {
+    /// Canonical `snake_case` wire and diagnostic name for this state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Verifying => "verifying",
+            Self::Stopping => "stopping",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::NeedsVerification => "needs_verification",
+            Self::Retrying => "retrying",
+            Self::Queued => "queued",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Partial => "partial",
+            Self::Delivered => "delivered",
+            Self::Completed => "completed",
+            Self::Idle => "idle",
+        }
+    }
+}
+
 /// Authoritative host summary of one Worker child session owned by a Router.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChildWorkSummary {
@@ -68,7 +112,7 @@ pub struct ChildWorkSummary {
     pub access_mode: WorkAccessMode,
     pub origin: SessionOrigin,
     pub workspace_root: Option<PathBuf>,
-    pub state: String,
+    pub state: ChildWorkState,
     pub turn_status: TurnStatus,
     pub contract_revision: Option<u32>,
     pub heartbeat: Option<BranchHeartbeat>,
@@ -1482,13 +1526,13 @@ fn handle_restricted_artifact_read(
         let any_active = input.works.iter().any(|w| {
             source_works.contains(&w.work_id)
                 && matches!(
-                    w.state.as_str(),
-                    "running"
-                        | "queued"
-                        | "retrying"
-                        | "verifying"
-                        | "awaiting_approval"
-                        | "stopping"
+                    w.state,
+                    ChildWorkState::Running
+                        | ChildWorkState::Queued
+                        | ChildWorkState::Retrying
+                        | ChildWorkState::Verifying
+                        | ChildWorkState::AwaitingApproval
+                        | ChildWorkState::Stopping
                 )
         });
         if any_active {
@@ -2110,7 +2154,7 @@ pub(super) fn build_router_system_prompt(
             "- {}|{}|{}|{}|deliv={}|cards={}|objs=[{}]\n",
             work.work_id,
             mode,
-            work.state,
+            work.state.as_str(),
             rev,
             delivered,
             cards,
@@ -2259,7 +2303,10 @@ impl AgentRuntime {
                 .child_works(router_id)
                 .into_iter()
                 .find(|w| w.work_id == existing.worker_id)
-                .map_or_else(|| "queued".to_owned(), |w| w.state);
+                .map_or_else(
+                    || ChildWorkState::Queued.as_str().to_owned(),
+                    |w| w.state.as_str().to_owned(),
+                );
             return Ok(Some(DispatchWorkResult {
                 work_id: existing.worker_id,
                 receipt_id: existing.receipt_id,
@@ -2329,7 +2376,10 @@ impl AgentRuntime {
                     .child_works(router_id)
                     .into_iter()
                     .find(|w| w.work_id == worker.id)
-                    .map_or_else(|| "queued".to_owned(), |w| w.state);
+                    .map_or_else(
+                        || ChildWorkState::Queued.as_str().to_owned(),
+                        |w| w.state.as_str().to_owned(),
+                    );
                 return Ok(Some(DispatchWorkResult {
                     work_id: worker.id,
                     receipt_id: existing.id,
@@ -3122,27 +3172,27 @@ impl AgentRuntime {
                 .iter()
                 .any(|c| matches!(c.status, CorrectionStatus::Registered));
             let state = if !rec.pending_cards.is_empty() {
-                "awaiting_approval"
+                ChildWorkState::AwaitingApproval
             } else if matches!(live_status, TurnStatus::Stopping)
                 || rec.status == TurnState::Stopping
             {
-                "stopping"
+                ChildWorkState::Stopping
             } else if matches!(live_status, TurnStatus::SavingFiles) {
-                "verifying"
+                ChildWorkState::Verifying
             } else if matches!(live_status, TurnStatus::Running)
                 || engine.is_active(&rec.id)
             {
-                "running"
+                ChildWorkState::Running
             } else if has_needs_verification_receipt {
-                "needs_verification"
+                ChildWorkState::NeedsVerification
             } else if has_retrying_receipt {
-                "retrying"
+                ChildWorkState::Retrying
             } else if has_queued_receipt || has_registered_correction {
-                "queued"
+                ChildWorkState::Queued
             } else if matches!(live_status, TurnStatus::Stopped)
                 || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
             {
-                "stopped"
+                ChildWorkState::Stopped
             } else if matches!(
                 live_status,
                 TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
@@ -3156,15 +3206,15 @@ impl AgentRuntime {
                 ))
                 || (has_corrupt_loss && missing_items.is_empty())
             {
-                "failed"
+                ChildWorkState::Failed
             } else if matches!(
                 latest_outcome,
                 Some(SubmissionOutcome::Partial { .. })
             ) || !missing_items.is_empty()
             {
-                "partial"
+                ChildWorkState::Partial
             } else if !delivered_artifact_ids.is_empty() {
-                "delivered"
+                ChildWorkState::Delivered
             } else if matches!(live_status, TurnStatus::Completed)
                 || (!scope_to_active_version
                     && matches!(
@@ -3182,11 +3232,10 @@ impl AgentRuntime {
                         })
                     }))
             {
-                "completed"
+                ChildWorkState::Completed
             } else {
-                "idle"
-            }
-            .to_owned();
+                ChildWorkState::Idle
+            };
             let title = if live_title.is_empty() {
                 rec.title.clone()
             } else {
@@ -3196,7 +3245,7 @@ impl AgentRuntime {
                 &rec,
                 live_verified,
                 overrides.as_ref(),
-                &state,
+                state,
                 contract_revision,
             );
             let objects = rec
@@ -3290,10 +3339,10 @@ fn worker_verification_passed(
     rec: &SessionRecord,
     live_verdict: Option<bool>,
     overrides: Option<&crate::delivery::OverrideIndex>,
-    state: &str,
+    state: ChildWorkState,
     contract_revision: Option<u32>,
 ) -> bool {
-    if !matches!(state, "delivered" | "completed") {
+    if !matches!(state, ChildWorkState::Delivered | ChildWorkState::Completed) {
         return false;
     }
     let scope_to_rev = (!rec.revision_ledger.is_empty()

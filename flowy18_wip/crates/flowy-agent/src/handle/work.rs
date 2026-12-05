@@ -673,19 +673,27 @@ impl AgentHandle {
             for work in self.child_works(root_session_id) {
                 covered_sessions.insert(work.work_id.clone());
                 if matches!(
-                    work.state.as_str(),
-                    "queued"
-                        | "retrying"
-                        | "running"
-                        | "verifying"
-                        | "awaiting_approval"
-                        | "stopping"
+                    work.state,
+                    super::router::ChildWorkState::Queued
+                        | super::router::ChildWorkState::Retrying
+                        | super::router::ChildWorkState::Running
+                        | super::router::ChildWorkState::Verifying
+                        | super::router::ChildWorkState::AwaitingApproval
+                        | super::router::ChildWorkState::Stopping
                 ) {
-                    let status_key = match work.state.as_str() {
-                        "queued" => "chat.bg_work_queued",
-                        "retrying" => "board.receipt_retrying",
-                        "awaiting_approval" => "board.state_needs_approval",
-                        "stopping" => "chat.status_stopping",
+                    let status_key = match work.state {
+                        super::router::ChildWorkState::Queued => {
+                            "chat.bg_work_queued"
+                        }
+                        super::router::ChildWorkState::Retrying => {
+                            "board.receipt_retrying"
+                        }
+                        super::router::ChildWorkState::AwaitingApproval => {
+                            "board.state_needs_approval"
+                        }
+                        super::router::ChildWorkState::Stopping => {
+                            "chat.status_stopping"
+                        }
                         _ => "chat.bg_task_running",
                     };
                     let label = if work.title.trim().is_empty() {
@@ -697,7 +705,8 @@ impl AgentHandle {
                         target: TaskTarget::Session(work.work_id),
                         label,
                         status_key,
-                        stopping: work.state == "stopping",
+                        stopping: work.state
+                            == super::router::ChildWorkState::Stopping,
                         is_root: false,
                     });
                 }
@@ -2155,7 +2164,14 @@ impl AgentRuntime {
                         .child_works(root_session_id)
                         .into_iter()
                         .find(|w| w.work_id == worker_id)
-                        .map_or_else(|| "queued".to_owned(), |w| w.state);
+                        .map_or_else(
+                            || {
+                                super::router::ChildWorkState::Queued
+                                    .as_str()
+                                    .to_owned()
+                            },
+                            |w| w.state.as_str().to_owned(),
+                        );
                     return Ok(DispatchWorkResult {
                         work_id: worker_id.to_owned(),
                         receipt_id: rid.clone(),
@@ -2618,7 +2634,12 @@ pub(super) fn latest_session_submission_id(
         .rev()
         .find(|msg| {
             msg.role == Role::User
-                && !matches!(msg.source, MessageSource::SystemEvent { .. })
+                && !matches!(
+                    msg.source,
+                    MessageSource::SystemEvent { .. }
+                        | MessageSource::AutomationResult(..)
+                        | MessageSource::Reminder { .. }
+                )
                 && (msg.id.starts_with("submission-")
                     || record.submission_outcomes.contains_key(&msg.id)
                     || record.submission_revisions.contains_key(&msg.id))

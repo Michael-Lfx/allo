@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use flowy_agent::{
-    AcceptedMessage, AttentionItem, ChildWorkSummary, ReceiptState, SessionRole,
+    AcceptedMessage, AttentionItem, ChildWorkState, ChildWorkSummary,
+    ReceiptState, SessionRole,
 };
 
 use super::{
@@ -54,7 +55,9 @@ impl StudioPanel {
         &self,
         mut work: ChildWorkSummary,
     ) -> Vec<ChildWorkSummary> {
-        if work.state != "awaiting_approval" || work.pending_cards.len() <= 1 {
+        if work.state != ChildWorkState::AwaitingApproval
+            || work.pending_cards.len() <= 1
+        {
             return vec![work];
         }
         let cards = std::mem::take(&mut work.pending_cards);
@@ -101,8 +104,8 @@ impl StudioPanel {
         let mut collected = Vec::new();
         if role == SessionRole::Router {
             for work in self.agent.child_works(session_id) {
-                let keep = is_work_in_flight(&work.state)
-                    || (is_work_attention(&work.state)
+                let keep = is_work_in_flight(work.state)
+                    || (is_work_attention(work.state)
                         && self.has_active_work_attention(
                             &work.root_session_id,
                             &work.work_id,
@@ -242,24 +245,24 @@ impl StudioPanel {
         }
         current_works.sort_by(|a, b| {
             (
-                work_priority_rank(&a.state),
+                work_priority_rank(a.state),
                 std::cmp::Reverse(a.updated_at),
                 a.work_id.as_str(),
             )
                 .cmp(&(
-                    work_priority_rank(&b.state),
+                    work_priority_rank(b.state),
                     std::cmp::Reverse(b.updated_at),
                     b.work_id.as_str(),
                 ))
         });
         other_works.sort_by(|(_, a), (_, b)| {
             (
-                work_priority_rank(&a.state),
+                work_priority_rank(a.state),
                 std::cmp::Reverse(a.updated_at),
                 a.work_id.as_str(),
             )
                 .cmp(&(
-                    work_priority_rank(&b.state),
+                    work_priority_rank(b.state),
                     std::cmp::Reverse(b.updated_at),
                     b.work_id.as_str(),
                 ))
@@ -477,7 +480,7 @@ impl StudioPanel {
                     access_mode: flowy_agent::WorkAccessMode::ReadWrite,
                     origin: origin.clone(),
                     workspace_root: workspace_root.clone(),
-                    state: "awaiting_approval".to_owned(),
+                    state: ChildWorkState::AwaitingApproval,
                     turn_status: flowy_agent::TurnStatus::WaitingForUser,
                     contract_revision: None,
                     heartbeat: None,
@@ -501,11 +504,12 @@ impl StudioPanel {
     ) -> ChildWorkSummary {
         let turn_status = self.agent.session_status(session_id);
         let state = match turn_status {
-            flowy_agent::TurnStatus::Stopping => "stopping",
-            flowy_agent::TurnStatus::WaitingForUser => "awaiting_approval",
-            _ => "running",
-        }
-        .to_owned();
+            flowy_agent::TurnStatus::Stopping => ChildWorkState::Stopping,
+            flowy_agent::TurnStatus::WaitingForUser => {
+                ChildWorkState::AwaitingApproval
+            }
+            _ => ChildWorkState::Running,
+        };
         let workspace_root = self.agent.session_bound_workspace(session_id);
         let origin = if workspace_root.is_some() {
             flowy_agent::SessionOrigin::Project { project_id: None }

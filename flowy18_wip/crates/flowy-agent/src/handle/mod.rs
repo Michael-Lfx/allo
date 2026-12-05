@@ -96,7 +96,8 @@ use self::observer::{
     extract_session_preview, mark_delivery_failed, persist_index,
 };
 pub use self::router::{
-    ChildWorkSummary, DispatchWorkResult, RoutedPendingCard, StopWorkResult,
+    ChildWorkState, ChildWorkSummary, DispatchWorkResult, RoutedPendingCard,
+    StopWorkResult,
 };
 pub use self::settled_results::SettledSessionResult;
 use self::work::{
@@ -2693,8 +2694,10 @@ impl AgentHandle {
                     !works.is_empty()
                         && works.iter().all(|w| {
                             matches!(
-                                w.state.as_str(),
-                                "completed" | "delivered" | "partial"
+                                w.state,
+                                ChildWorkState::Completed
+                                    | ChildWorkState::Delivered
+                                    | ChildWorkState::Partial
                             )
                         })
                 });
@@ -3952,23 +3955,51 @@ fn build_question_turn_status(
     }
     if !input.works.is_empty() || !input.cards.is_empty() {
         let waiting = !input.cards.is_empty()
-            || input.works.iter().any(|w| w.state == "awaiting_approval");
+            || input
+                .works
+                .iter()
+                .any(|w| w.state == ChildWorkState::AwaitingApproval);
         let running = input.works.iter().find(|w| {
-            matches!(w.state.as_str(), "running" | "stopping" | "verifying")
+            matches!(
+                w.state,
+                ChildWorkState::Running
+                    | ChildWorkState::Stopping
+                    | ChildWorkState::Verifying
+            )
         });
         let phase = if waiting {
             QuestionTurnPhase::WaitingForUser
         } else if running.is_some() {
             QuestionTurnPhase::Running
-        } else if input.works.iter().any(|w| w.state == "retrying") {
+        } else if input
+            .works
+            .iter()
+            .any(|w| w.state == ChildWorkState::Retrying)
+        {
             QuestionTurnPhase::Retrying
-        } else if input.works.iter().any(|w| w.state == "queued") {
+        } else if input
+            .works
+            .iter()
+            .any(|w| w.state == ChildWorkState::Queued)
+        {
             QuestionTurnPhase::Queued
-        } else if input.works.iter().any(|w| w.state == "needs_verification") {
+        } else if input
+            .works
+            .iter()
+            .any(|w| w.state == ChildWorkState::NeedsVerification)
+        {
             QuestionTurnPhase::NeedsVerification
-        } else if input.works.iter().any(|w| w.state == "failed") {
+        } else if input
+            .works
+            .iter()
+            .any(|w| w.state == ChildWorkState::Failed)
+        {
             QuestionTurnPhase::Failed
-        } else if input.works.iter().any(|w| w.state == "stopped") {
+        } else if input
+            .works
+            .iter()
+            .any(|w| w.state == ChildWorkState::Stopped)
+        {
             QuestionTurnPhase::Stopped
         } else {
             QuestionTurnPhase::Completed

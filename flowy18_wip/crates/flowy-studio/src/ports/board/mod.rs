@@ -283,7 +283,7 @@ pub(super) fn extract_agent_context_stats(
             }
             ChatLine::Assistant { text, .. }
             | ChatLine::ArtifactText { text }
-            | ChatLine::AutomationResult { text } => {
+            | ChatLine::AutomationResult { text, .. } => {
                 stats.message_count += 1;
                 stats.assistant_chars += text.chars().count();
             }
@@ -356,7 +356,7 @@ pub struct ChildWorkDelegation {
     pub session_id: String,
     pub title: String,
     pub access_mode: WorkAccessMode,
-    pub state: String,
+    pub state: flowy_agent::ChildWorkState,
     pub is_running: bool,
     pub has_blocker: bool,
     pub has_error: bool,

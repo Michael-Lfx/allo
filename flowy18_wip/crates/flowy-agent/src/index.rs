@@ -67,10 +67,32 @@ pub struct SessionRecord {
     pub active_dispatch_receipt_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Current on-disk schema version written to `sessions/index.json`.
+pub const CURRENT_INDEX_SCHEMA_VERSION: u32 = 1;
+
+const fn default_index_schema_version() -> u32 {
+    CURRENT_INDEX_SCHEMA_VERSION
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionIndex {
+    #[serde(default = "default_index_schema_version")]
+    pub schema_version: u32,
+    #[serde(default = "default_index_schema_version")]
+    pub min_reader_version: u32,
     pub active: Option<String>,
     pub sessions: Vec<SessionRecord>,
+}
+
+impl Default for SessionIndex {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_INDEX_SCHEMA_VERSION,
+            min_reader_version: CURRENT_INDEX_SCHEMA_VERSION,
+            active: None,
+            sessions: Vec::new(),
+        }
+    }
 }
 
 impl SessionIndex {
@@ -91,11 +113,27 @@ impl SessionIndex {
                 return Err(error);
             }
         };
-        serde_json::from_slice(&bytes).map_err(|error| {
+        let index: Self = serde_json::from_slice(&bytes).map_err(|error| {
             let error = io::Error::new(io::ErrorKind::InvalidData, error);
             log_storage_error("parse session index", &path, &error);
             error
-        })
+        })?;
+        if index.min_reader_version > CURRENT_INDEX_SCHEMA_VERSION {
+            let error = io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "session index requires reader version {} (supported <= {})",
+                    index.min_reader_version, CURRENT_INDEX_SCHEMA_VERSION
+                ),
+            );
+            log_storage_error(
+                "check session index schema version",
+                &path,
+                &error,
+            );
+            return Err(error);
+        }
+        Ok(index)
     }
 
     pub fn save(&self, root: &Path) -> io::Result<()> {
@@ -200,6 +238,7 @@ mod tests {
                     let index = SessionIndex {
                         active: Some(format!("writer-{id}")),
                         sessions: Vec::new(),
+                        ..SessionIndex::default()
                     };
                     barrier.wait();
                     index.save(&root)
@@ -265,14 +304,48 @@ mod tests {
                 archived: false,
                 ..SessionRecord::default()
             }],
+            ..SessionIndex::default()
         }
         .save(&root)
         .unwrap();
 
         let loaded = SessionIndex::load(&root).unwrap();
+        assert_eq!(loaded.schema_version, CURRENT_INDEX_SCHEMA_VERSION);
+        assert_eq!(loaded.min_reader_version, CURRENT_INDEX_SCHEMA_VERSION);
         assert_eq!(loaded.sessions[0].workspace.as_ref(), Some(&workspace));
         assert!(loaded.sessions[0].pinned);
         assert!(!loaded.sessions[0].archived);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn index_schema_version_defaults_on_legacy_and_rejects_future_reader() {
+        let fresh = SessionIndex::default();
+        assert_eq!(fresh.schema_version, CURRENT_INDEX_SCHEMA_VERSION);
+        assert_eq!(fresh.min_reader_version, CURRENT_INDEX_SCHEMA_VERSION);
+
+        let root = std::env::temp_dir().join(format!(
+            "flowy-index-schema-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = SessionIndex::path(&root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        fs::write(&path, br#"{"active":null,"sessions":[]}"#).unwrap();
+        let legacy = SessionIndex::load(&root).unwrap();
+        assert_eq!(legacy.schema_version, CURRENT_INDEX_SCHEMA_VERSION);
+        assert_eq!(legacy.min_reader_version, CURRENT_INDEX_SCHEMA_VERSION);
+
+        let future = br#"{"schema_version":99,"min_reader_version":99,"active":null,"sessions":[]}"#;
+        fs::write(&path, future).unwrap();
+        let err = SessionIndex::load(&root).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read(&path).unwrap(), future);
+
         fs::remove_dir_all(root).unwrap();
     }
 }

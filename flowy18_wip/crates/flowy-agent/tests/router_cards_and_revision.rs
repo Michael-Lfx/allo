@@ -16,7 +16,7 @@ use common::{
 use flowy_agent::{
     AcceptanceQueue, AgentHandle, AgentUpdate, AgentWorkspace,
     AttentionTargetResolution, CardAction, CardActionOutcome, CardSelection,
-    ChatLine, MessageSource, PendingCard, SessionRole,
+    ChatLine, ChildWorkState, MessageSource, PendingCard, SessionRole,
 };
 use serde_json::json;
 
@@ -529,8 +529,11 @@ fn disambiguated_worker_revision_preserves_receipt_anchor_across_later_revision_
                 !works.is_empty()
                     && works.iter().all(|w| {
                         !matches!(
-                            w.state.as_str(),
-                            "queued" | "running" | "verifying" | "stopping"
+                            w.state,
+                            ChildWorkState::Queued
+                                | ChildWorkState::Running
+                                | ChildWorkState::Verifying
+                                | ChildWorkState::Stopping
                         )
                     })
             },
@@ -856,8 +859,11 @@ fn override_after_revision_preserves_original_dispatch_receipt_anchor() {
                 !works.is_empty()
                     && works.iter().all(|w| {
                         !matches!(
-                            w.state.as_str(),
-                            "queued" | "running" | "verifying" | "stopping"
+                            w.state,
+                            ChildWorkState::Queued
+                                | ChildWorkState::Running
+                                | ChildWorkState::Verifying
+                                | ChildWorkState::Stopping
                         )
                     })
             },
@@ -1669,7 +1675,8 @@ fn round2_t01_f3_dependency_revision_races_and_pre_publish_stale_artifact_gate()
         Duration::from_secs(6),
         || {
             handle.child_works(&router_id).len() == 1
-                && handle.child_works(&router_id)[0].state == "delivered"
+                && handle.child_works(&router_id)[0].state
+                    == ChildWorkState::Delivered
         },
         "A v1 delivered",
     );
@@ -2108,7 +2115,7 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
         Duration::from_secs(6),
         || {
             !handle.has_busy_session()
-                && handle.child_works(&router_id).iter().any(|w| w.state == "delivered")
+                && handle.child_works(&router_id).iter().any(|w| w.state == ChildWorkState::Delivered)
                 && handle.session_lines(&router_id).iter().any(|l| {
                     matches!(l, ChatLine::Assistant { text, .. } if text.contains("T06_B_DIRECT_OK"))
                 })
@@ -2132,13 +2139,13 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
                 && handle
                     .child_works(&router_id)
                     .first()
-                    .is_some_and(|w| w.state == "failed")
+                    .is_some_and(|w| w.state == ChildWorkState::Failed)
         },
         "T06 v2 settled failed",
     );
     let works_v2 = handle.child_works(&router_id);
     assert_eq!(works_v2[0].contract_revision, Some(2));
-    assert_eq!(works_v2[0].state, "failed");
+    assert_eq!(works_v2[0].state, ChildWorkState::Failed);
     assert!(
         works_v2[0].delivered_artifact_ids.is_empty(),
         "v1 artifacts must not appear on failed v2 ChildWorkSummary: {:?}",
@@ -2158,7 +2165,8 @@ fn round2_t06_revision_state_and_midstream_projection_consistency() {
         || {
             !handle.has_busy_session()
                 && handle.child_works(&router_id).first().is_some_and(|w| {
-                    w.state == "delivered" && w.contract_revision == Some(3)
+                    w.state == ChildWorkState::Delivered
+                        && w.contract_revision == Some(3)
                 })
         },
         "T06 v3 delivered",

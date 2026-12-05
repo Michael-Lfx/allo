@@ -292,11 +292,7 @@ fn a_finished_run_is_written_back_once_into_history_and_the_chat() {
             .messages
             .into_iter()
             .filter(|message| {
-                matches!(
-                    &message.source,
-                    MessageSource::SystemEvent { event_kind }
-                        if event_kind == "automation_result"
-                )
+                matches!(&message.source, MessageSource::AutomationResult(..))
             })
             .collect::<Vec<_>>()
     };
@@ -305,8 +301,8 @@ fn a_finished_run_is_written_back_once_into_history_and_the_chat() {
             .session_lines(&router_id)
             .iter()
             .filter(|line| {
-                matches!(line, ChatLine::AutomationResult { text }
-                    if text.contains("nightly report body"))
+                matches!(line, ChatLine::AutomationResult { text, meta }
+                    if text.contains("nightly report body") && meta.is_some())
             })
             .count()
     };
@@ -360,20 +356,36 @@ fn a_run_without_its_conversation_fails() {
         ..automation(&standard, Access::Read)
     };
     assert_eq!(
-        handle.inner.post_reminder(&reminder, "stand-up"),
-        Err("ROUTER_NOT_FOUND")
+        handle
+            .inner
+            .post_reminder(&reminder, RunId::generate(), "stand-up")
+            .unwrap_err()
+            .to_string(),
+        "ROUTER_NOT_FOUND"
     );
 }
 
 #[test]
 fn work_states_map_to_run_outcomes() {
-    assert_eq!(settled("queued"), None);
-    assert_eq!(settled("running"), None);
-    assert_eq!(settled("completed"), Some(RunOutcome::Succeeded));
-    assert_eq!(settled("delivered"), Some(RunOutcome::Succeeded));
-    assert_eq!(settled("stopped"), Some(RunOutcome::Cancelled));
-    assert!(matches!(settled("failed"), Some(RunOutcome::Failed(_))));
-    assert_eq!(settled("awaiting_approval"), None);
+    assert_eq!(settled(ChildWorkState::Queued), None);
+    assert_eq!(settled(ChildWorkState::Running), None);
+    assert_eq!(
+        settled(ChildWorkState::Completed),
+        Some(RunOutcome::Succeeded)
+    );
+    assert_eq!(
+        settled(ChildWorkState::Delivered),
+        Some(RunOutcome::Succeeded)
+    );
+    assert_eq!(
+        settled(ChildWorkState::Stopped),
+        Some(RunOutcome::Cancelled)
+    );
+    assert!(matches!(
+        settled(ChildWorkState::Failed),
+        Some(RunOutcome::Failed(_))
+    ));
+    assert_eq!(settled(ChildWorkState::AwaitingApproval), None);
 }
 
 #[test]
@@ -383,7 +395,10 @@ fn a_reminder_is_visible_and_survives_reopening_without_a_model_turn() {
     let router = handle.create_router_session().unwrap();
     let task = automation(&router, Access::Read);
 
-    handle.inner.post_reminder(&task, "stand-up").unwrap();
+    handle
+        .inner
+        .post_reminder(&task, RunId::generate(), "stand-up")
+        .unwrap();
     let has_reminder = |handle: &AgentHandle| {
         handle.session_lines(&router).iter().any(|line| {
             matches!(line, ChatLine::Reminder { text, .. } if text.contains("stand-up"))
@@ -446,5 +461,310 @@ fn conversation_automations_report_host_state_for_the_router() {
     assert_eq!(
         handle.inner.conversation_automations(&router_id),
         Vec::<serde_json::Value>::new()
+    );
+}
+
+#[test]
+fn cold_index_rebuild_reconstructs_automation_results_reminders_and_file_changes()
+ {
+    let root = Scratch::new("cold-rebuild-lossless");
+    let handle = echo_handle(&root.0);
+    let router_id = handle.create_router_session().unwrap();
+    let engine = lock(&handle.inner.engine).clone().unwrap();
+
+    // 1. Persist a turn with successful write_file + edit_file (same file folded),
+    //    a second successful write_file, and one FAILED edit_file that must NEVER
+    //    produce a FileChanges entry.
+    for msg in [
+        Message {
+            id: "u-turn-1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("update workspace notes")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+        Message {
+            id: "a-turn-1".into(),
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: "call-w1".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "notes/summary.md",
+                        "content": "line 1\nline 2\nline 3"
+                    })
+                    .to_string(),
+                },
+                ContentBlock::ToolCall {
+                    id: "call-e1".into(),
+                    name: "edit_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "notes/summary.md",
+                        "old_string": "line 2",
+                        "new_string": "line 2a\nline 2b"
+                    })
+                    .to_string(),
+                },
+                ContentBlock::ToolCall {
+                    id: "call-w2".into(),
+                    name: "write_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "notes/second.txt",
+                        "content": "hello world"
+                    })
+                    .to_string(),
+                },
+                ContentBlock::ToolCall {
+                    id: "call-fail".into(),
+                    name: "edit_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "notes/failed.txt",
+                        "old_string": "missing",
+                        "new_string": "replacement"
+                    })
+                    .to_string(),
+                },
+            ],
+            source: MessageSource::Model {
+                provider: "test".into(),
+                model: "m".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+        Message {
+            id: "tr-w1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_call_id: "call-w1".into(),
+                content: vec![ContentBlock::text("wrote notes/summary.md")],
+                is_error: Some(false),
+                artifact: None,
+            }],
+            source: MessageSource::Tool {
+                tool: "write_file".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+        Message {
+            id: "tr-e1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_call_id: "call-e1".into(),
+                content: vec![ContentBlock::text("edited notes/summary.md")],
+                is_error: Some(false),
+                artifact: None,
+            }],
+            source: MessageSource::Tool {
+                tool: "edit_file".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+        Message {
+            id: "tr-w2".into(),
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_call_id: "call-w2".into(),
+                content: vec![ContentBlock::text("wrote notes/second.txt")],
+                is_error: Some(false),
+                artifact: None,
+            }],
+            source: MessageSource::Tool {
+                tool: "write_file".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+        Message {
+            id: "tr-fail".into(),
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_call_id: "call-fail".into(),
+                content: vec![ContentBlock::text("old_string not found")],
+                is_error: Some(true),
+                artifact: None,
+            }],
+            source: MessageSource::Tool {
+                tool: "edit_file".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        },
+    ] {
+        engine.append_message(&router_id, msg).unwrap();
+    }
+
+    // 2. Deliver one normal and one >8,000-char AutomationResult, one legacy
+    //    SystemEvent automation_result, and one Reminder.
+    let task = automation(&router_id, Access::Read);
+    let normal_run = Run {
+        status: RunStatus::Succeeded,
+        output: Some("normal digest body".to_owned()),
+        started_at_ms: Some(1_760_000_000_000),
+        finished_at_ms: Some(1_760_000_042_000),
+        ..Run::started(task.id, 1_760_000_000_000)
+    };
+    assert!(handle.inner.deliver_run(&task, &normal_run).unwrap());
+
+    let huge_body = format!("{}TAIL-UNCLIPPED-END", "X".repeat(8_200));
+    let huge_run = Run {
+        status: RunStatus::Failed,
+        output: None,
+        error: Some(huge_body.clone()),
+        started_at_ms: Some(1_760_000_100_000),
+        finished_at_ms: Some(1_760_000_105_000),
+        ..Run::started(task.id, 1_760_000_100_000)
+    };
+    assert!(handle.inner.deliver_run(&task, &huge_run).unwrap());
+
+    engine
+        .append_message(
+            &router_id,
+            Message {
+                id: "legacy-auto-1".into(),
+                role: Role::User,
+                content: vec![ContentBlock::text(
+                    "[Scheduled automation result]\nLegacy header\n\nlegacy body text",
+                )],
+                source: MessageSource::SystemEvent {
+                    event_kind: "automation_result".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: None,
+                submission: None,
+            },
+        )
+        .unwrap();
+
+    let rem_task = Automation {
+        title: "Morning Standup".to_owned(),
+        action: Action::Reminder {
+            text: "Standup in 5 minutes".to_owned(),
+        },
+        ..automation(&router_id, Access::Read)
+    };
+    assert!(
+        handle
+            .inner
+            .post_reminder(&rem_task, RunId::generate(), "Standup in 5 minutes")
+            .unwrap()
+    );
+
+    drop(handle);
+
+    // 3. Physically delete sessions/index.json to force cold rebuild from history.json.
+    let index_path = crate::index::SessionIndex::path(&root.0);
+    assert!(index_path.exists());
+    std::fs::remove_file(&index_path).unwrap();
+    assert!(!index_path.exists());
+
+    let reopened = echo_handle(&root.0);
+    let lines = reopened.session_lines(&router_id);
+
+    // Verify ONLY the single real user prompt produced ChatLine::User (not
+    // AutomationResult or Reminder).
+    let user_lines: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| match l {
+            ChatLine::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_lines, vec!["update workspace notes"]);
+
+    // Verify AutomationResults: normal (meta.is_some, full_body None),
+    // oversized (meta.is_some, full_body Some & unclipped text), and legacy (meta None).
+    let auto_lines: Vec<(&str, Option<&AutomationResultMetadata>)> = lines
+        .iter()
+        .filter_map(|l| match l {
+            ChatLine::AutomationResult { text, meta } => {
+                Some((text.as_str(), meta.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(auto_lines.len(), 3, "lines={lines:?}");
+
+    let (normal_text, normal_meta) = auto_lines[0];
+    let normal_meta = normal_meta.expect("typed normal AutomationResult meta");
+    assert_eq!(normal_meta.automation_id, task.id.to_string());
+    assert_eq!(normal_meta.run_id, normal_run.id.to_string());
+    assert_eq!(normal_meta.title, task.title);
+    assert_eq!(normal_meta.outcome, AutomationRunOutcome::Succeeded);
+    assert_eq!(normal_meta.started_at_ms, Some(1_760_000_000_000));
+    assert_eq!(normal_meta.duration_secs, Some(42));
+    assert_eq!(normal_meta.prompt, "summarise the notes");
+    assert!(normal_meta.full_body.is_none());
+    assert!(normal_text.contains("normal digest body"));
+
+    let (huge_text, huge_meta) = auto_lines[1];
+    let huge_meta = huge_meta.expect("typed oversized AutomationResult meta");
+    assert_eq!(huge_meta.outcome, AutomationRunOutcome::Failed);
+    assert_eq!(huge_meta.duration_secs, Some(5));
+    assert_eq!(huge_meta.full_body.as_deref(), Some(huge_body.as_str()));
+    assert!(
+        huge_text.contains("TAIL-UNCLIPPED-END"),
+        "cold rebuild must restore unclipped full_body"
+    );
+
+    let (legacy_text, legacy_meta) = auto_lines[2];
+    assert!(legacy_meta.is_none());
+    assert!(legacy_text.contains("**Legacy header**"));
+    assert!(legacy_text.contains("legacy body text"));
+
+    // Verify Reminder survived index.json deletion intact.
+    let reminders: Vec<(&str, &str)> = lines
+        .iter()
+        .filter_map(|l| match l {
+            ChatLine::Reminder { title, text } => {
+                Some((title.as_str(), text.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reminders, vec![("Morning Standup", "Standup in 5 minutes")]);
+
+    // Verify FileChanges reconstructed ONLY the 2 succeeded paths, folded
+    // summary.md across write_file + edit_file, and excluded failed.txt.
+    let file_changes: Vec<&crate::FileEntry> = lines
+        .iter()
+        .filter_map(|l| match l {
+            ChatLine::FileChanges { files } => Some(files.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(file_changes.len(), 2, "file_changes={file_changes:?}");
+    let summary = file_changes
+        .iter()
+        .find(|f| f.path.ends_with("summary.md"))
+        .expect("summary.md present");
+    assert_eq!(summary.change, crate::FileChangeKind::Add);
+    assert_eq!(summary.added, 5); // 3 lines written + 2 inserted
+    assert_eq!(summary.removed, 1); // 1 deleted by edit_file
+    assert!(
+        file_changes.iter().any(|f| f.path.ends_with("second.txt")),
+        "second.txt present"
+    );
+    assert!(
+        !file_changes.iter().any(|f| f.path.ends_with("failed.txt")),
+        "failed edit_file must NEVER produce FileChanges"
     );
 }

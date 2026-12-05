@@ -321,7 +321,7 @@ impl ChatFeed {
             ChatLine::Assistant { text, message_id } => {
                 self.assistant_row(index, line, text, message_id.as_deref(), cx)
             }
-            ChatLine::AutomationResult { text }
+            ChatLine::AutomationResult { text, .. }
             | ChatLine::ArtifactText { text } => {
                 self.assistant_row(index, line, text, None, cx)
             }
