@@ -6321,6 +6321,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
     flowy_agent_core::SessionIndex {
         active: Some(router_id.clone()),
         sessions,
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -8262,6 +8263,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, worker_ok_rec, worker_err_rec],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -8656,6 +8658,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, worker_1_rec, worker_2_rec],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -9040,6 +9043,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, worker_rec],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -9425,6 +9429,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             role: SessionRole::Router,
             ..Default::default()
         }],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -9458,6 +9463,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             role: SessionRole::Router,
             ..Default::default()
         }],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root_unknown)
     .unwrap();

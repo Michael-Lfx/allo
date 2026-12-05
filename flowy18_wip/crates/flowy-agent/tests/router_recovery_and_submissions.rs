@@ -123,6 +123,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
     let core_idx = flowy_agent_core::SessionIndex {
         active: Some("r-leg".into()),
         sessions: vec![router_rec, wait_worker, deliv_worker],
+        ..flowy_agent_core::SessionIndex::default()
     };
     core_idx.save(&root).unwrap();
 
@@ -1172,6 +1173,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         sessions: vec![
             old_router, old_worker, new_router, new_worker, leg_router,
         ],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -1530,6 +1532,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, mk_worker(w1_id), mk_worker(w2_id)],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();

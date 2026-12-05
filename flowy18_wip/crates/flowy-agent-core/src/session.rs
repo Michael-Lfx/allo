@@ -988,7 +988,9 @@ fn is_billable_turn_message(message: &Message) -> bool {
             .turn_id
             .as_deref()
             .is_some_and(|id| !id.trim().is_empty()),
-        crate::types::MessageSource::Model { .. }
+        crate::types::MessageSource::AutomationResult(..)
+        | crate::types::MessageSource::Reminder { .. }
+        | crate::types::MessageSource::Model { .. }
         | crate::types::MessageSource::Tool { .. } => false,
     }
 }
@@ -1107,13 +1109,35 @@ impl SessionRecord {
     }
 }
 
+/// Current on-disk schema version written to `sessions/history.json`.
+pub const CURRENT_HISTORY_SCHEMA_VERSION: u32 = 1;
+
+const fn default_history_schema_version() -> u32 {
+    CURRENT_HISTORY_SCHEMA_VERSION
+}
+
 /// The whole session file.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionIndex {
+    #[serde(default = "default_history_schema_version")]
+    pub schema_version: u32,
+    #[serde(default = "default_history_schema_version")]
+    pub min_reader_version: u32,
     #[serde(default)]
     pub active: Option<String>,
     #[serde(default)]
     pub sessions: Vec<SessionRecord>,
+}
+
+impl Default for SessionIndex {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_HISTORY_SCHEMA_VERSION,
+            min_reader_version: CURRENT_HISTORY_SCHEMA_VERSION,
+            active: None,
+            sessions: Vec::new(),
+        }
+    }
 }
 
 fn log_storage_error(operation: &'static str, path: &Path, error: &io::Error) {
@@ -1146,11 +1170,27 @@ impl SessionIndex {
                 return Err(error);
             }
         };
-        serde_json::from_slice(&bytes).map_err(|error| {
+        let index: Self = serde_json::from_slice(&bytes).map_err(|error| {
             let error = io::Error::new(io::ErrorKind::InvalidData, error);
             log_storage_error("parse structured history", &path, &error);
             error
-        })
+        })?;
+        if index.min_reader_version > CURRENT_HISTORY_SCHEMA_VERSION {
+            let error = io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "structured history requires reader version {} (supported <= {})",
+                    index.min_reader_version, CURRENT_HISTORY_SCHEMA_VERSION
+                ),
+            );
+            log_storage_error(
+                "check structured history schema version",
+                &path,
+                &error,
+            );
+            return Err(error);
+        }
+        Ok(index)
     }
 
     pub fn save(&self, root: &Path) -> io::Result<()> {

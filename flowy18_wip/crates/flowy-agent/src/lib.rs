@@ -773,6 +773,7 @@ mod tests {
                 todos: Vec::new(),
                 ..flowy_agent_core::SessionRecord::default()
             }],
+            ..flowy_agent_core::SessionIndex::default()
         };
         history.save(&root.0).unwrap();
         std::fs::write(crate::index::SessionIndex::path(&root.0), b"{broken")

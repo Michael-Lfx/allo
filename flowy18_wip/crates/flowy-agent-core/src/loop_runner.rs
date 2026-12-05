@@ -1654,8 +1654,13 @@ fn assistant_plain_text(assistant: &AssistantMessage) -> String {
 ///
 /// A tool result must carry its originating tool name via
 /// [`MessageSource::Tool`]; legacy rows that predate that field are skipped so
-/// one stale history entry cannot fail a whole turn.
+/// one stale history entry cannot fail a whole turn. Persisted scheduled
+/// reminders ([`MessageSource::Reminder`]) are UI-only and never enter
+/// outbound model prompts.
 fn to_agent_message(message: &Message) -> Result<Option<AgentMessage>, String> {
+    if matches!(message.source, MessageSource::Reminder { .. }) {
+        return Ok(None);
+    }
     if let Some(tool_result) =
         message.content.iter().find_map(|block| match block {
             ContentBlock::ToolResult {

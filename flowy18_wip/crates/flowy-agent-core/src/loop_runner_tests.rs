@@ -713,3 +713,65 @@ fn breaker_log_target_keeps_targets_of_other_tools() {
     let trip = trip_for("read_file", "src/main.rs");
     assert_eq!(breaker_log_target(&trip), "src/main.rs");
 }
+
+#[test]
+fn to_agent_message_keeps_automation_result_and_skips_reminder() {
+    use crate::types::{AutomationResultMetadata, AutomationRunOutcome};
+
+    let auto_msg = Message {
+        id: "auto-1".into(),
+        role: Role::User,
+        content: vec![ContentBlock::text(
+            "[Scheduled automation result]\nDaily report body",
+        )],
+        source: MessageSource::AutomationResult(Box::new(
+            AutomationResultMetadata {
+                automation_id: "a1".into(),
+                run_id: "r1".into(),
+                title: "Daily".into(),
+                outcome: AutomationRunOutcome::Succeeded,
+                started_at_ms: Some(1_000),
+                duration_secs: Some(5),
+                prompt: "Run daily report".into(),
+                full_body: None,
+            },
+        )),
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    };
+    let converted = to_agent_message(&auto_msg)
+        .expect("automation result conversion succeeds")
+        .expect("automation result must remain in model context");
+    let AgentMessage::User(user_msg) = converted else {
+        panic!("expected user agent message for automation result");
+    };
+    assert_eq!(
+        user_msg.content,
+        rpi_ai::types::UserContent::Text(
+            "[Scheduled automation result]\nDaily report body".into()
+        )
+    );
+
+    let reminder_msg = Message {
+        id: "rem-1".into(),
+        role: Role::User,
+        content: vec![ContentBlock::text("Drink water")],
+        source: MessageSource::Reminder {
+            automation_id: "a2".into(),
+            run_id: "r2".into(),
+            title: "Hydrate".into(),
+        },
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    };
+    assert!(
+        to_agent_message(&reminder_msg)
+            .expect("reminder conversion succeeds")
+            .is_none(),
+        "persisted reminders must never enter outbound LLM prompts"
+    );
+}

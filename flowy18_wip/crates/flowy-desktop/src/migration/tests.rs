@@ -112,6 +112,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
                 ..SessionRecord::default()
             },
         ],
+        ..SessionIndex::default()
     }
     .save(&fixture.old)
     .unwrap();
@@ -686,6 +687,7 @@ fn migrates_through_ancestor_junction_and_rebases_logical_and_canonical_paths()
                 ..SessionRecord::default()
             },
         ],
+        ..SessionIndex::default()
     }
     .save(&real_data)
     .unwrap();
@@ -965,6 +967,7 @@ fn migrates_when_legacy_data_leaf_itself_is_a_chained_junction() {
                 ..SessionRecord::default()
             },
         ],
+        ..SessionIndex::default()
     }
     .save(&real_data)
     .unwrap();
@@ -1369,6 +1372,7 @@ fn records_relocate_prefers_longest_prefix_and_matches_unicode_case() {
                 ..SessionRecord::default()
             },
         ],
+        ..SessionIndex::default()
     }
     .save(&stage.0)
     .unwrap();

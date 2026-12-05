@@ -2523,3 +2523,26 @@ async fn telemetry_persists_aborted_tool_span_when_cancelled_mid_tool() {
     assert_eq!(tool_records[0].status, InvocationTelemetryStatus::Aborted);
     assert_eq!(tool_records[0].tool_name.as_deref(), Some("slow_tool"));
 }
+
+#[test]
+fn engine_open_fails_closed_on_future_history_schema_without_modifying_file() {
+    let scratch = Scratch::new("future-schema-engine-open");
+    let path = SessionIndex::path(&scratch.0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let future_bytes =
+        br#"{"schema_version":99,"min_reader_version":99,"active":"s1","sessions":[]}"#;
+    std::fs::write(&path, future_bytes).unwrap();
+
+    let err = Engine::open(
+        scratch.0.clone(),
+        config(),
+        Arc::new(Recorder::default()),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        future_bytes,
+        "Engine::open must not overwrite, wipe, or quarantine newer history.json"
+    );
+}
