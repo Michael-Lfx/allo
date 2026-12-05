@@ -337,7 +337,7 @@ impl StudioPanel {
                     .flex()
                     .flex_nowrap()
                     .items_baseline()
-                    .gap(px(7.))
+                    .gap(if is_status_value { px(10.) } else { px(7.) })
                     .overflow_hidden()
                     .child(
                         div()

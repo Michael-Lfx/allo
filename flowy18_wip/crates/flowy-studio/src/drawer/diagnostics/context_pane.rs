@@ -83,6 +83,7 @@ impl StudioPanel {
                     SharedString::from(label.clone()),
                     &self.theme,
                 )
+                .px(px(4.))
                 .pb(px(3.))
                 .border_b_2()
                 .border_color(if active {

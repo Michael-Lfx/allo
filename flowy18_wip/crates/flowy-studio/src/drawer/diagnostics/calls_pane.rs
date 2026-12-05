@@ -66,7 +66,7 @@ impl StudioPanel {
                     };
                     theme::interactive(id, label.clone(), &self.theme)
                         .debug_selector(move || id.to_owned())
-                        .px(px(2.))
+                        .px(px(4.))
                         .pb(px(3.))
                         .border_b_2()
                         .border_color(underline)
