@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "为保持流畅仅展示部分工作表、行列数据，请用外部应用查看完整表格。",
   "drawer.preview_office_empty": "此工作表或文档暂无可预览内容。",
   "composer.vision_unsupported_tip": "当前自定义模型不支持识图，点击切换模型",
-  "composer.context_ring_label": "查看上下文占用"
+  "composer.context_ring_label": "查看上下文占用",
+  "composer.add_mention_context": "引用上下文",
+  "composer.add_skills_entry": "挂载技能",
+  "composer.add_skills_back": "返回",
+  "library.send_to_composer": "带入输入框"
 }

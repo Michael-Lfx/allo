@@ -1,4 +1,4 @@
-use crate::app::{FlowyApp, Section, state::ActiveDialog};
+use crate::app::{FlowyApp, Screen, Section, state::ActiveDialog};
 use flowy_studio::library::{
     ArtifactAvailability, Category, LibraryEvent, LibraryItem,
     MAX_LOCAL_PREVIEW_BYTES, PreviewEvent, PreviewPanel,
@@ -17,7 +17,7 @@ type PreviewReadJob = gpui::Task<
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PreviewSource {
     Artifact(String),
-    LocalFile(PathBuf),
+    LocalFile { path: PathBuf, display_name: String },
 }
 
 #[derive(Default)]
@@ -45,6 +45,16 @@ impl ArtifactPreviewState {
             Some(PreviewSource::Artifact(id)) => Some(id.as_str()),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn preview_title(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        self.view
+            .as_ref()
+            .map(|view| view.read(cx).item_title().to_owned())
     }
 }
 
@@ -156,6 +166,7 @@ impl FlowyApp {
         item: LibraryItem,
         source: PreviewSource,
         return_focus: Option<FocusHandle>,
+        allow_send_to_composer: bool,
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(previous) = self.artifact_preview.view.take() {
@@ -172,6 +183,7 @@ impl FlowyApp {
                 self.ui.clone(),
                 cx,
             )
+            .with_send_to_composer(allow_send_to_composer)
         });
         let subscription =
             cx.subscribe(&view, |app, _, event: &PreviewEvent, cx| {
@@ -213,26 +225,33 @@ impl FlowyApp {
             item,
             PreviewSource::Artifact(artifact_id.to_owned()),
             return_focus,
+            true,
             cx,
         );
     }
 
     pub(in crate::app) fn open_local_file_preview(
         &mut self,
-        raw_path: &str,
+        request: &flowy_studio::LocalFilePreviewRequest,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(safe_path) =
-            flowy_studio::ports::resolve_safe_local_file(raw_path)
+            flowy_studio::ports::resolve_safe_local_file(&request.path)
         else {
             self.note("library.error.missing", cx);
             return;
         };
-        let file_name = safe_path
+        let fallback_name = safe_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file")
             .to_owned();
+        let file_name = request
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or(fallback_name, str::to_owned);
         let extension = safe_path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -246,10 +265,22 @@ impl FlowyApp {
                     )
             })
             .map(|meta| meta.len());
+        let store_root = self.studio.read(cx).store_root.clone();
+        let is_managed = flowy_agent::is_under_managed_attachment_dir(
+            &store_root,
+            &safe_path,
+        );
+        let allow_send = request.allow_send_to_composer
+            && (!is_managed
+                || flowy_agent::normalize_vision_image_mime(
+                    "",
+                    Some(&safe_path),
+                )
+                .is_some());
         let item = LibraryItem {
             id: String::new(),
             title: file_name.clone(),
-            original_name: file_name,
+            original_name: file_name.clone(),
             description: String::new(),
             category: category_for_local_ext(&extension),
             date: String::new(),
@@ -272,10 +303,103 @@ impl FlowyApp {
         };
         self.open_preview_panel(
             item,
-            PreviewSource::LocalFile(safe_path),
+            PreviewSource::LocalFile {
+                path: safe_path,
+                display_name: file_name,
+            },
             None,
+            allow_send,
             cx,
         );
+    }
+
+    pub(in crate::app) fn close_artifact_preview_to_composer(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.active_dialog == ActiveDialog::ArtifactPreview {
+            let prompt_fh =
+                self.studio.read(cx).prompt.read(cx).focus_handle(cx);
+            self.artifact_preview.return_focus = Some(prompt_fh);
+            self.active_dialog = ActiveDialog::None;
+        }
+    }
+
+    pub(in crate::app) fn finish_staged_image_to_composer(
+        &mut self,
+        dedup_key: String,
+        mime: &'static str,
+        display_name: String,
+        feedback: Option<ArtifactFeedback>,
+        job: gpui::Task<Result<(PathBuf, u64), &'static str>>,
+        cx: &Context<'_, Self>,
+    ) {
+        self.send_to_composer_generation =
+            self.send_to_composer_generation.wrapping_add(1);
+        let generation = self.send_to_composer_generation;
+        self.send_to_composer_in_flight_key = Some(dedup_key);
+        let origin_section = self.section;
+        let origin_session = self.studio.read(cx).agent.active_session_id();
+        let origin_dialog = self.active_dialog;
+        let mime_owned = mime.to_owned();
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |app, cx| {
+                if generation == app.send_to_composer_generation {
+                    app.send_to_composer_in_flight_key = None;
+                }
+                let stale = generation != app.send_to_composer_generation
+                    || app.screen != Screen::Main
+                    || app.section != origin_section
+                    || app.active_dialog != origin_dialog
+                    || app.studio.read(cx).agent.active_session_id()
+                        != origin_session;
+                if stale {
+                    if let Ok((staged_path, _)) = result {
+                        let _ = std::fs::remove_file(&staged_path);
+                    }
+                    return;
+                }
+                match result {
+                    Ok((staged_path, byte_len)) => {
+                        let attachment = flowy_agent::AttachmentReference {
+                            path: staged_path,
+                            mime: mime_owned,
+                            display_name,
+                            byte_len,
+                            staged: true,
+                        };
+                        app.close_artifact_preview_to_composer(cx);
+                        app.studio.update(cx, |panel, cx| {
+                            panel.attach_staged_file(attachment, cx);
+                        });
+                        if app.section != Section::Studio {
+                            app.push_section(Section::Studio, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(notice) => {
+                        if let Some(feedback) = feedback.as_ref() {
+                            app.report_artifact_feedback(
+                                feedback,
+                                Some(notice),
+                                cx,
+                            );
+                        } else if app.active_dialog
+                            == ActiveDialog::ArtifactPreview
+                            && let Some(view) = &app.artifact_preview.view
+                        {
+                            view.update(cx, |preview, cx| {
+                                preview.set_status(Some(notice), cx);
+                            });
+                        } else {
+                            app.note(notice, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_artifact_preview_event(
@@ -321,10 +445,13 @@ impl FlowyApp {
                         });
                         Self::finish_preview_read(request_id, job, cx);
                     }
-                    Some(PreviewSource::LocalFile(path))
+                    Some(PreviewSource::LocalFile { path, display_name })
                         if artifact_id.is_empty() =>
                     {
-                        let expected = PreviewSource::LocalFile(path.clone());
+                        let expected = PreviewSource::LocalFile {
+                            path: path.clone(),
+                            display_name,
+                        };
                         let job = cx.background_executor().spawn(async move {
                             let result = read_local_preview_bytes(&path);
                             Ok::<_, &'static str>((expected, result))
@@ -357,7 +484,7 @@ impl FlowyApp {
                         cx,
                     );
                 }
-                Some(PreviewSource::LocalFile(path)) => {
+                Some(PreviewSource::LocalFile { path, .. }) => {
                     let result = path
                         .to_str()
                         .ok_or("library.error.open")
@@ -385,6 +512,83 @@ impl FlowyApp {
                     },
                     cx,
                 );
+            }
+            PreviewEvent::SendToComposer => {
+                match self.artifact_preview.source.clone() {
+                    Some(PreviewSource::Artifact(id)) => {
+                        self.send_artifact_to_composer(&id, cx);
+                    }
+                    Some(PreviewSource::LocalFile { path, display_name }) => {
+                        let store_root =
+                            self.studio.read(cx).store_root.clone();
+                        if flowy_agent::is_under_managed_attachment_dir(
+                            &store_root,
+                            &path,
+                        ) {
+                            let Some(mime) =
+                                flowy_agent::normalize_vision_image_mime(
+                                    "",
+                                    Some(&path),
+                                )
+                            else {
+                                if let Some(view) = &self.artifact_preview.view
+                                {
+                                    view.update(cx, |preview, cx| {
+                                        preview.set_status(
+                                            Some("library.preview.unavailable"),
+                                            cx,
+                                        );
+                                    });
+                                }
+                                return;
+                            };
+                            let dedup_key = format!("local:{}", path.display());
+                            if self.send_to_composer_in_flight_key.as_deref()
+                                == Some(dedup_key.as_str())
+                            {
+                                return;
+                            }
+                            let ext = match mime {
+                                "image/jpeg" => "jpg",
+                                "image/webp" => "webp",
+                                _ => "png",
+                            };
+                            let job =
+                                cx.background_executor().spawn(async move {
+                                    let bytes =
+                                        read_local_preview_bytes(&path)?;
+                                    flowy_studio::stage_composer_image_bytes(
+                                        &store_root,
+                                        &bytes,
+                                        ext,
+                                    )
+                                    .map_err(|_| "library.error.read")
+                                });
+                            self.finish_staged_image_to_composer(
+                                dedup_key,
+                                mime,
+                                display_name,
+                                None,
+                                job,
+                                cx,
+                            );
+                        } else {
+                            self.send_to_composer_generation = self
+                                .send_to_composer_generation
+                                .wrapping_add(1);
+                            self.send_to_composer_in_flight_key = None;
+                            self.close_artifact_preview_to_composer(cx);
+                            self.studio.update(cx, |panel, cx| {
+                                panel.insert_local_file_and_focus(path, cx);
+                            });
+                            if self.section != Section::Studio {
+                                self.push_section(Section::Studio, cx);
+                            }
+                            cx.notify();
+                        }
+                    }
+                    None => {}
+                }
             }
         }
     }
@@ -500,13 +704,27 @@ mod tests {
         app.update(cx, |app, cx| {
             app.screen = Screen::Main;
             app.open_local_file_preview(
-                root.join("missing.md").to_str().unwrap(),
+                &flowy_studio::LocalFilePreviewRequest {
+                    path: root
+                        .join("missing.md")
+                        .to_string_lossy()
+                        .into_owned(),
+                    display_name: None,
+                    allow_send_to_composer: true,
+                },
                 cx,
             );
             assert_eq!(app.active_dialog, ActiveDialog::None);
             assert_eq!(app.notice, Some("library.error.missing"));
 
-            app.open_local_file_preview(md_path.to_str().unwrap(), cx);
+            app.open_local_file_preview(
+                &flowy_studio::LocalFilePreviewRequest {
+                    path: md_path.to_string_lossy().into_owned(),
+                    display_name: None,
+                    allow_send_to_composer: true,
+                },
+                cx,
+            );
             assert_eq!(app.active_dialog, ActiveDialog::ArtifactPreview);
         });
         cx.run_until_parked();
@@ -547,7 +765,14 @@ mod tests {
 
         // Open local PDF full-screen, ensure document loads cleanly, then close.
         app.update(cx, |app, cx| {
-            app.open_local_file_preview(pdf_path.to_str().unwrap(), cx);
+            app.open_local_file_preview(
+                &flowy_studio::LocalFilePreviewRequest {
+                    path: pdf_path.to_string_lossy().into_owned(),
+                    display_name: None,
+                    allow_send_to_composer: true,
+                },
+                cx,
+            );
             assert_eq!(app.active_dialog, ActiveDialog::ArtifactPreview);
         });
         cx.run_until_parked();

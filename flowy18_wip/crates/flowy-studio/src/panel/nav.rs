@@ -107,7 +107,7 @@ impl StudioPanel {
                 self.starter_confirm = None;
                 self.home_sparkle_clicks = 0;
                 self.home_recovery_available = false;
-                self.pending_picked_files.clear();
+                self.clear_pending_composer_inputs();
                 if let Some(skill) = skill {
                     let content = self.composer.update(cx, |composer, _| {
                         composer.prepare_skill_prefill_content(&skill, "")
@@ -505,6 +505,8 @@ impl StudioPanel {
                     self.board_state.close_modal();
                 }
                 if !same {
+                    self.close_all_popovers();
+                    self.clear_pending_composer_inputs();
                     self.sync_quote_session();
                     self.starter_confirm = None;
                     self.home_sparkle_clicks = 0;
@@ -691,6 +693,8 @@ impl StudioPanel {
         self.draft_quotes
             .retain(|sid, _| sessions.iter().any(|s| s.id == *sid));
         if self.agent.active_session_id().is_none() {
+            self.close_all_popovers();
+            self.clear_pending_composer_inputs();
             self.active_quote = None;
             self.quote_session = None;
             self.invalidate_submission(cx);
@@ -779,6 +783,7 @@ impl StudioPanel {
             return Err("library.source.unavailable");
         }
         self.draft_workspace = None;
+        self.close_all_popovers();
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
@@ -806,6 +811,7 @@ impl StudioPanel {
             return Err("library.source.unavailable");
         }
         self.draft_workspace = None;
+        self.close_all_popovers();
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();

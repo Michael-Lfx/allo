@@ -4639,7 +4639,7 @@ fn mount_test_feed<'a>(
         })
         .detach();
         cx.subscribe(&feed, move |_, e: &PreviewLocalFile, _| {
-            p.borrow_mut().previews.push(e.0.clone());
+            p.borrow_mut().previews.push(e.0.path.clone());
         })
         .detach();
         cx.subscribe(&feed, move |_, e: &FeedNotice, _| {

@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Chỉ hiển thị một phần giới hạn các trang tính, hàng và cột; mở bằng ứng dụng ngoài để xem toàn bộ sổ tính.",
   "drawer.preview_office_empty": "Không có nội dung có thể xem trước trong trang tính hoặc tài liệu này.",
   "composer.vision_unsupported_tip": "Mô hình tùy chỉnh hiện tại không hỗ trợ hình ảnh; nhấp để chuyển",
-  "composer.context_ring_label": "Xem mức dùng ngữ cảnh"
+  "composer.context_ring_label": "Xem mức dùng ngữ cảnh",
+  "composer.add_mention_context": "Nhắc tới ngữ cảnh",
+  "composer.add_skills_entry": "Gắn kỹ năng",
+  "composer.add_skills_back": "Quay lại",
+  "library.send_to_composer": "Đưa vào khung nhập"
 }

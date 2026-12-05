@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "為保持流暢僅顯示部分工作表同欄列資料，請用外部應用程式查看完整活頁簿。",
   "drawer.preview_office_empty": "此工作表或檔案暫時冇可預覽內容。",
   "composer.vision_unsupported_tip": "目前自訂模型不支援識圖，點擊切換模型",
-  "composer.context_ring_label": "查看上下文佔用"
+  "composer.context_ring_label": "查看上下文佔用",
+  "composer.add_mention_context": "引用上下文",
+  "composer.add_skills_entry": "掛載技能",
+  "composer.add_skills_back": "返回",
+  "library.send_to_composer": "帶入輸入框"
 }

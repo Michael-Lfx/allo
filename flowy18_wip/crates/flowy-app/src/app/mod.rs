@@ -92,6 +92,8 @@ pub struct FlowyApp {
     library: Entity<LibraryPanel>,
     library_generation: u64,
     artifact_navigation_generation: u64,
+    send_to_composer_generation: u64,
+    send_to_composer_in_flight_key: Option<String>,
     artifact_preview: shell::artifact_preview::ArtifactPreviewState,
     session_menu: Option<shell::conversation_actions::SessionMenuState>,
     archive_undo: shell::conversation_actions::ArchiveUndoController,

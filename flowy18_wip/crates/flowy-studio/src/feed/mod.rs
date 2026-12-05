@@ -153,7 +153,7 @@ impl gpui::EventEmitter<BubbleChipActivated> for ChatFeed {}
 
 /// Ask the panel to open the shared local-file / image lightbox preview modal.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreviewLocalFile(pub String);
+pub struct PreviewLocalFile(pub crate::panel::LocalFilePreviewRequest);
 
 impl gpui::EventEmitter<PreviewLocalFile> for ChatFeed {}
 

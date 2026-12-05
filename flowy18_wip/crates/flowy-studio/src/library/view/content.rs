@@ -254,6 +254,38 @@ impl LibraryPanel {
         let menu_item = item.id.clone();
         let menu_anchor = more_id.clone();
         let status_pills = self.item_status_pills(item, t);
+        let send_btn = (item.availability == ArtifactAvailability::Available)
+            .then(|| {
+                let send_item = item.id.clone();
+                let send_sel = format!("library-send-{}", item.id);
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let sel = send_sel.clone();
+                        move || sel
+                    })
+                    .child(
+                        theme::IconButton::new(
+                            SharedString::from(send_sel),
+                            format!(
+                                "{} \u{00b7} {}",
+                                item.title,
+                                self.t("library.send_to_composer")
+                            ),
+                            theme::icons::square_pen().size(px(12.)),
+                        )
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &t,
+                            cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(LibraryEvent::SendToComposerRequested(
+                                    send_item.clone(),
+                                ));
+                            }),
+                        ),
+                    )
+            });
         let more = theme::IconButton::new(
             more_id.clone(),
             format!("{} \u{00b7} {}", item.title, self.t("library.more")),
@@ -376,6 +408,7 @@ impl LibraryPanel {
             .flex_shrink_0(),
         )
         .child(div().w(px(1.)).flex_shrink_0())
+        .children(send_btn)
         .child(theme::anchor_trigger(
             div()
                 .id(format!("{more_id}-anchor"))
@@ -457,6 +490,38 @@ impl LibraryPanel {
             SharedString::from(format!("library-card-more-{}", item.id));
         let menu_anchor = more_id.clone();
         let status_pills = self.item_status_pills(item, t);
+        let card_send_btn =
+            (item.availability == ArtifactAvailability::Available).then(|| {
+                let send_item = item.id.clone();
+                let send_sel = format!("library-card-send-{}", item.id);
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let sel = send_sel.clone();
+                        move || sel
+                    })
+                    .child(
+                        theme::IconButton::new(
+                            SharedString::from(send_sel),
+                            format!(
+                                "{} \u{00b7} {}",
+                                item.title,
+                                self.t("library.send_to_composer")
+                            ),
+                            theme::icons::square_pen().size(px(12.)),
+                        )
+                        .size(theme::ControlSize::Small)
+                        .render(
+                            &t,
+                            cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(LibraryEvent::SendToComposerRequested(
+                                    send_item.clone(),
+                                ));
+                            }),
+                        ),
+                    )
+            });
         let more = theme::IconButton::new(
             more_id.clone(),
             format!("{} \u{00b7} {}", item.title, self.t("library.more")),
@@ -532,17 +597,24 @@ impl LibraryPanel {
                         }),
                 )
                 .child(
-                    div().flex_none().child(theme::anchor_trigger(
-                        div()
-                            .id(format!("{more_id}-anchor"))
-                            .debug_selector({
-                                let selector = format!("library-more-{}", item.id);
-                                move || selector
-                            })
-                            .child(more),
-                        more_id,
-                        &self.ui,
-                    )),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(card_send_btn)
+                        .child(theme::anchor_trigger(
+                            div()
+                                .id(format!("{more_id}-anchor"))
+                                .debug_selector({
+                                    let selector =
+                                        format!("library-more-{}", item.id);
+                                    move || selector
+                                })
+                                .child(more),
+                            more_id,
+                            &self.ui,
+                        )),
                 ),
         )
         .child(

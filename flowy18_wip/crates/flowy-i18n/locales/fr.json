@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Affichage d'un extrait limité de feuilles, lignes et colonnes ; ouvrez le classeur en externe pour tout voir.",
   "drawer.preview_office_empty": "Aucun contenu prévisualisable dans cette feuille ou ce document.",
   "composer.vision_unsupported_tip": "Le modèle personnalisé actuel ne prend pas en charge les images ; cliquez pour changer",
-  "composer.context_ring_label": "Inspecter l'utilisation du contexte"
+  "composer.context_ring_label": "Inspecter l'utilisation du contexte",
+  "composer.add_mention_context": "Mentionner un contexte",
+  "composer.add_skills_entry": "Joindre des compétences",
+  "composer.add_skills_back": "Retour",
+  "library.send_to_composer": "Envoyer dans la saisie"
 }

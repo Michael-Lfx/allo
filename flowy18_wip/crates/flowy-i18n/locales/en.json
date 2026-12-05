@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Showing a bounded subset of sheets, rows, and columns; open externally for the full workbook.",
   "drawer.preview_office_empty": "No previewable content in this sheet or document.",
   "composer.vision_unsupported_tip": "Current custom model doesn't support images; click to switch",
-  "composer.context_ring_label": "Inspect context usage"
+  "composer.context_ring_label": "Inspect context usage",
+  "composer.add_mention_context": "Mention context",
+  "composer.add_skills_entry": "Attach skills",
+  "composer.add_skills_back": "Back",
+  "library.send_to_composer": "Send to composer"
 }

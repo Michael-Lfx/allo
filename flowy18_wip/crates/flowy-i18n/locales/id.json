@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Menampilkan sebagian lembar, baris, dan kolom; buka di aplikasi eksternal untuk buku kerja lengkap.",
   "drawer.preview_office_empty": "Tidak ada konten yang dapat dipratinjau di lembar atau dokumen ini.",
   "composer.vision_unsupported_tip": "Model kustom saat ini tidak mendukung gambar; klik untuk beralih",
-  "composer.context_ring_label": "Lihat penggunaan konteks"
+  "composer.context_ring_label": "Lihat penggunaan konteks",
+  "composer.add_mention_context": "Sebut konteks",
+  "composer.add_skills_entry": "Pasang skill",
+  "composer.add_skills_back": "Kembali",
+  "library.send_to_composer": "Kirim ke kolom input"
 }

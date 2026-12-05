@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "表示速度を保つため一部のシート、行、列のみ表示しています。全体は外部アプリで開いてください。",
   "drawer.preview_office_empty": "このシートまたはドキュメントにはプレビュー可能な内容がありません。",
   "composer.vision_unsupported_tip": "現在のカスタムモデルは画像に対応していません。クリックして切り替え",
-  "composer.context_ring_label": "コンテキスト使用量を確認"
+  "composer.context_ring_label": "コンテキスト使用量を確認",
+  "composer.add_mention_context": "コンテキストを引用",
+  "composer.add_skills_entry": "スキルを追加",
+  "composer.add_skills_back": "戻る",
+  "library.send_to_composer": "入力欄へ送る"
 }

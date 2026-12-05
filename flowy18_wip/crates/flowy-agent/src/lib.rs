@@ -93,6 +93,7 @@ pub use projection::{
     ChatHistory, ChatLine, ChatLineRole, FileChangeKind, FileEntry,
     QuestionTurnPhase, QuestionTurnStatus, TurnStatus, VerificationIssue,
 };
+pub use session_attachments::is_under_managed_attachment_dir;
 pub use title::{
     TITLE_MAX_CHARS, clamp_title, fallback_title, strip_markdown_inline,
 };

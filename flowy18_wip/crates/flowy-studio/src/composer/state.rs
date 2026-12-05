@@ -71,7 +71,7 @@ pub enum ComposerEvent {
     TokenActivated(ContextChipAction),
     /// User clicked an image attachment thumbnail in the tray to open the modal
     /// local-file lightbox.
-    PreviewLocalFile(PathBuf),
+    PreviewLocalFile(crate::panel::LocalFilePreviewRequest),
     /// User clicked the 16px context circular gauge to open read-only
     /// `Diagnostics -> Context` in the right drawer.
     OpenContextDiagnostics,
@@ -457,6 +457,12 @@ impl ComposerHost {
             self.trigger_machine.dismiss(&active);
         }
         self.mention_search.clear();
+    }
+
+    /// Clears `Esc` dismissal memory so an explicit trigger action (e.g.
+    /// `+ -> Mention context`) can reopen completion at the current sigil.
+    pub const fn reset_trigger_dismissal(&mut self) {
+        self.trigger_machine.reset();
     }
 
     /// Closes the popup without recording `Esc` dismissal (for example when a

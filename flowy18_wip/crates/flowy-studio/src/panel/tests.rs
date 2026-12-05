@@ -2981,13 +2981,28 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("composer-add-menu-root").is_some(),
+        "AddMenu must open on fixed Root page"
+    );
+    assert!(
+        vcx.debug_bounds("composer-add-menu-scroll").is_none(),
+        "AddMenu Root must remain scrollbar-free"
+    );
+    panel.update(vcx, |panel, cx| {
+        panel.add_menu_page = crate::panel::AddMenuPage::Skills;
+        cx.notify();
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
     let add_bounds = vcx
         .debug_bounds("composer-add-menu-scroll")
-        .expect("composer-add-menu-scroll bounds");
+        .expect("composer-add-menu-scroll bounds on Skills sub-page");
     assert!(
-        add_bounds.size.height >= gpui::px(200.)
+        add_bounds.size.height >= gpui::px(160.)
             && add_bounds.size.height <= gpui::px(380.)
-            && add_bounds.size.width >= gpui::px(260.),
+            && add_bounds.size.width >= gpui::px(240.)
+            && add_bounds.size.width <= gpui::px(260.),
         "composer-add-menu-scroll bounds invalid: {:?}",
         add_bounds.size
     );

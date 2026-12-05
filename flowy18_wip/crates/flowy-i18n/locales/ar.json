@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "يُعرض جزء محدود من الأوراق والصفوف والأعمدة؛ افتح الملف خارجياً للاطلاع على المصنف بالكامل.",
   "drawer.preview_office_empty": "لا يوجد محتوى قابل للمعاينة في هذه الورقة أو المستند.",
   "composer.vision_unsupported_tip": "النموذج المخصص الحالي لا يدعم الصور؛ انقر لتغيير النموذج",
-  "composer.context_ring_label": "فحص استخدام السياق"
+  "composer.context_ring_label": "فحص استخدام السياق",
+  "composer.add_mention_context": "إشارة إلى سياق",
+  "composer.add_skills_entry": "إرفاق مهارات",
+  "composer.add_skills_back": "رجوع",
+  "library.send_to_composer": "إرسال إلى مربع الإدخال"
 }

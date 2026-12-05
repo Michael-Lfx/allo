@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Zobrazuje se omezená část listů, řádků a sloupců; celý sešit otevřete externě.",
   "drawer.preview_office_empty": "V tomto listu ani dokumentu není žádný obsah k náhledu.",
   "composer.vision_unsupported_tip": "Aktuální vlastní model nepodporuje obrázky; kliknutím přepněte",
-  "composer.context_ring_label": "Zobrazit využití kontextu"
+  "composer.context_ring_label": "Zobrazit využití kontextu",
+  "composer.add_mention_context": "Zmínit kontext",
+  "composer.add_skills_entry": "Připojit dovednosti",
+  "composer.add_skills_back": "Zpět",
+  "library.send_to_composer": "Vložit do vstupu"
 }

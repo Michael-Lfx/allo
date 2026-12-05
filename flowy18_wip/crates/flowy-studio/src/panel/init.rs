@@ -356,10 +356,8 @@ impl StudioPanel {
                     ComposerEvent::TokenActivated(action) => {
                         panel.handle_context_chip_action(action, cx);
                     }
-                    ComposerEvent::PreviewLocalFile(path) => {
-                        cx.emit(StudioEvent::PreviewLocalFile(
-                            path.to_string_lossy().into_owned(),
-                        ));
+                    ComposerEvent::PreviewLocalFile(request) => {
+                        cx.emit(StudioEvent::PreviewLocalFile(request.clone()));
                     }
                     ComposerEvent::OpenContextDiagnostics => {
                         let session_id = panel.agent.active_session_id();
@@ -451,6 +449,7 @@ impl StudioPanel {
             } else {
                 ActivePopover::None
             },
+            add_menu_page: super::AddMenuPage::Root,
             credits_close: None,
             board_snapshot: crate::ports::WorkBoardSnapshot::default(),
             popover_works: crate::router_works::PopoverWorksSnapshot::default(),
@@ -500,6 +499,9 @@ impl StudioPanel {
             starter_confirm: None,
             home_recovery_available,
             pending_picked_files: Vec::new(),
+            pending_staged_attachments: Vec::new(),
+            pending_deliverable_refs: Vec::new(),
+            pending_composer_focus: false,
             board_generation: 0,
             last_board_refresh: None,
             last_popover_works_refresh: None,

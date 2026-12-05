@@ -15,6 +15,7 @@ use flowy_agent::TurnStatus;
 
 pub use banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
 pub use completion::{DeliverableMentionSeed, ThreadMentionSeed};
+pub use persistence::draft_staging::stage_composer_image_bytes;
 pub use state::{
     ComposerEvent, ComposerSurfaceMode, ComposerViewState, ContextRingSnapshot,
     SubmitCommitDisposition,

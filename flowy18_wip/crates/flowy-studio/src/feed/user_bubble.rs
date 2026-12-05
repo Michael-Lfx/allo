@@ -364,7 +364,11 @@ impl ChatFeed {
                             cx.emit(BubbleChipActivated(a.clone()));
                         }
                         ChipTarget::Snip(Some(p)) => cx.emit(PreviewLocalFile(
-                            p.to_string_lossy().into_owned(),
+                            crate::panel::LocalFilePreviewRequest {
+                                path: p.to_string_lossy().into_owned(),
+                                display_name: None,
+                                allow_send_to_composer: false,
+                            },
                         )),
                         ChipTarget::Snip(None) => cx.emit(FeedNotice(
                             "chat.pasted_snippet_unavailable",
@@ -399,6 +403,13 @@ impl ChatFeed {
         if !images.is_empty() {
             let unavail: SharedString =
                 self.t("chat.attachment_missing").into();
+            let name_by_path: std::collections::HashMap<
+                std::path::PathBuf,
+                String,
+            > = images
+                .iter()
+                .map(|att| (att.path.clone(), att.display_name.clone()))
+                .collect();
             let items = images
                 .into_iter()
                 .map(|a| {
@@ -429,9 +440,14 @@ impl ChatFeed {
                 items,
                 t,
                 move |p, _, cx| {
+                    let display_name = name_by_path.get(&p).cloned();
                     let _ = weak.update(cx, |_, cx| {
                         cx.emit(PreviewLocalFile(
-                            p.to_string_lossy().into_owned(),
+                            crate::panel::LocalFilePreviewRequest {
+                                path: p.to_string_lossy().into_owned(),
+                                display_name,
+                                allow_send_to_composer: true,
+                            },
                         ));
                     });
                 },
@@ -441,6 +457,7 @@ impl ChatFeed {
         if !files.is_empty() {
             let chips = files.into_iter().enumerate().map(|(idx, a)| {
                 let path_str = a.path.to_string_lossy().into_owned();
+                let display_name = a.display_name.clone();
                 let icon = file_kind::from_path(&a.display_name).map_or_else(
                     || {
                         theme::icons::file_text()
@@ -478,7 +495,13 @@ impl ChatFeed {
                         .child(format_attachment_size(a.byte_len)),
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PreviewLocalFile(path_str.clone()));
+                    cx.emit(PreviewLocalFile(
+                        crate::panel::LocalFilePreviewRequest {
+                            path: path_str.clone(),
+                            display_name: Some(display_name.clone()),
+                            allow_send_to_composer: true,
+                        },
+                    ));
                 }))
                 .into_any_element()
             });
