@@ -54,18 +54,22 @@ mod tests {
 
     #[test]
     fn temp_test_path_normalizes_duplicate_prefixes_and_is_unique() {
-        let a = temp_test_path("flowy-studio-sample");
-        let b = temp_test_path("flowy-sample");
-        let c = temp_test_path("sample");
-        for path in [&a, &b, &c] {
+        let paths = [
+            temp_test_path("flowy-studio-sample"),
+            temp_test_path("flowy_studio_sample"),
+            temp_test_path("flowy-sample"),
+            temp_test_path("flowy_sample"),
+            temp_test_path("sample"),
+        ];
+        for path in &paths {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap();
             assert!(name.starts_with("flowy-studio-sample-"), "got {name}");
             assert!(
-                !name.starts_with("flowy-studio-flowy-"),
+                !name.starts_with("flowy-studio-flowy"),
                 "doubled prefix leaked: {name}"
             );
         }
-        assert_ne!(a, b);
-        assert_ne!(b, c);
+        let unique: std::collections::HashSet<_> = paths.iter().collect();
+        assert_eq!(unique.len(), paths.len());
     }
 }

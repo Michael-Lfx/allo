@@ -31,6 +31,17 @@ const legacyDocLinkAllowlist = new Map([
   ["docs/plans/conversation-artifact-library.zh.md", 3],
 ]);
 
+// Core living architecture/design docs whose inline backtick `crates/.../*.rs`
+// references must resolve to real files (catches stale paths after module splits).
+const livingDocBacktickPathDocs = new Set([
+  "DESIGN.md",
+  "docs/architecture/README.md",
+  "docs/architecture/router-work-and-tool-extension.md",
+]);
+
+const BACKTICK_RUST_PATH_RE =
+  /`((?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs)(?:#[^`]+|:[0-9:-]+|::[A-Za-z0-9_:]+)?`/g;
+
 export function inspectScrollUsage(path, source) {
   if (path === "flowy-ui/src/components/scroll.rs") return [];
   const production = stripTestCode(source);
@@ -54,7 +65,13 @@ export function inspectScrollUsage(path, source) {
   return issues;
 }
 
-export function inspectMarkdownContent(relPath, rawBytesOrText, baseDir, pathExists = existsSync) {
+export function inspectMarkdownContent(
+  relPath,
+  rawBytesOrText,
+  baseDir,
+  pathExists = existsSync,
+  repoRoot = defaultRoot,
+) {
   const rawBuffer = typeof rawBytesOrText === "string" ? Buffer.from(rawBytesOrText, "utf8") : rawBytesOrText;
   const issues = [];
   if (rawBuffer[0] === 0xef && rawBuffer[1] === 0xbb && rawBuffer[2] === 0xbf) {
@@ -84,6 +101,7 @@ export function inspectMarkdownContent(relPath, rawBytesOrText, baseDir, pathExi
     if (openFence) continue;
 
     const stripped = line.replace(/`[^`]*`/g, "");
+    const brokenLinkResolved = new Set();
     for (const match of stripped.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
       const target = match[1];
       if (/^(?:https?:|mailto:|#|<https?:)/.test(target)) continue;
@@ -95,8 +113,28 @@ export function inspectMarkdownContent(relPath, rawBytesOrText, baseDir, pathExi
       if (!clean) continue;
       let decoded = clean;
       try { decoded = decodeURIComponent(clean); } catch { /* keep literal */ }
-      if (!pathExists(resolve(baseDir, decoded))) {
+      const resolvedLink = resolve(baseDir, decoded);
+      if (!pathExists(resolvedLink)) {
+        brokenLinkResolved.add(resolvedLink);
         linkIssues.push(`${relPath}:${i + 1}: broken relative markdown link: ${target}`);
+      }
+    }
+
+    if (livingDocBacktickPathDocs.has(relPath)) {
+      for (const match of line.matchAll(BACKTICK_RUST_PATH_RE)) {
+        const rawTarget = match[1];
+        const strippedPrefix = rawTarget.startsWith("flowy18_wip/")
+          ? rawTarget.slice("flowy18_wip/".length)
+          : rawTarget;
+        if (strippedPrefix.split("/").includes("..")) {
+          issues.push(`${relPath}:${i + 1}: parent traversal '..' is forbidden in backtick Rust path: \`${rawTarget}\``);
+          continue;
+        }
+        const normTarget = strippedPrefix.startsWith("crates/") ? strippedPrefix : `crates/${strippedPrefix}`;
+        const resolvedTarget = resolve(repoRoot, normTarget);
+        if (!pathExists(resolvedTarget) && !brokenLinkResolved.has(resolvedTarget)) {
+          issues.push(`${relPath}:${i + 1}: broken backtick Rust path in living doc: \`${rawTarget}\``);
+        }
       }
     }
   }
@@ -150,7 +188,7 @@ export function runChecks(root = defaultRoot) {
   ];
   for (const file of mdFiles) {
     const rel = relative(root, file).replaceAll("\\", "/");
-    issues.push(...inspectMarkdownContent(rel, readFileSync(file), dirname(file)));
+    issues.push(...inspectMarkdownContent(rel, readFileSync(file), dirname(file), existsSync, root));
   }
 
   const localeDir = join(root, "crates", "flowy-i18n", "locales");
@@ -195,6 +233,78 @@ export function selfTest() {
   check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[bad](./missing.md)\n", "utf8"), "/repo/docs", memExists).length, 1));
   check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[abs](D:/foo/bar.md)\n", "utf8"), "/repo/docs", memExists).length, 1));
   check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("```\n[skip](./missing.md)\n```\n`[inline](./missing.md)`\n", "utf8"), "/repo/docs", memExists), []));
+
+  const memRepoExists = (p) => p.replaceAll("\\", "/").endsWith("crates/flowy-ui/src/ok.rs");
+  check(() => assert.deepEqual(
+    inspectMarkdownContent(
+      "DESIGN.md",
+      Buffer.from("See `crates/flowy-ui/src/ok.rs`, `flowy-ui/src/ok.rs:42`, and `flowy-ui/src/ok.rs::widget`.\n```\n`crates/flowy-ui/src/missing.rs`\n```\n", "utf8"),
+      "/repo",
+      memRepoExists,
+      "/repo",
+    ),
+    [],
+  ));
+  check(() => assert.equal(
+    inspectMarkdownContent(
+      "DESIGN.md",
+      Buffer.from("Stale ref `crates/flowy-ui/src/deleted.rs`.\n", "utf8"),
+      "/repo",
+      memRepoExists,
+      "/repo",
+    ).length,
+    1,
+  ));
+  check(() => assert.equal(
+    inspectMarkdownContent(
+      "DESIGN.md",
+      Buffer.from("Numeric crate `crates/flowy-i18n/src/deleted.rs`.\n", "utf8"),
+      "/repo",
+      memRepoExists,
+      "/repo",
+    ).length,
+    1,
+  ));
+  check(() => assert.equal(
+    inspectMarkdownContent(
+      "DESIGN.md",
+      Buffer.from("Traversal `crates/flowy-ui/src/../../flowy-ui/src/ok.rs`.\n", "utf8"),
+      "/repo",
+      memRepoExists,
+      "/repo",
+    ).length,
+    1,
+  ));
+  check(() => assert.equal(
+    inspectMarkdownContent(
+      "DESIGN.md",
+      Buffer.from("Stale label [`crates/flowy-ui/src/deleted.rs`](crates/flowy-ui/src/ok.rs).\n", "utf8"),
+      "/repo",
+      memRepoExists,
+      "/repo",
+    ).length,
+    1,
+  ));
+  check(() => assert.equal(
+    inspectMarkdownContent(
+      "DESIGN.md",
+      Buffer.from("Broken link+label [`crates/flowy-ui/src/deleted.rs`](crates/flowy-ui/src/deleted.rs).\n", "utf8"),
+      "/repo",
+      memRepoExists,
+      "/repo",
+    ).length,
+    1,
+  ));
+  check(() => assert.deepEqual(
+    inspectMarkdownContent(
+      "docs/plans/historical.md",
+      Buffer.from("Historical mention `crates/flowy-ui/src/deleted.rs`.\n", "utf8"),
+      "/repo/docs/plans",
+      memRepoExists,
+      "/repo",
+    ),
+    [],
+  ));
 
   check(() => assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []));
   check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));

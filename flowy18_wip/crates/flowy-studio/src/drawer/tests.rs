@@ -2608,7 +2608,7 @@ fn try_create_symlink(
 #[test]
 fn office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely()
 {
-    let dir = scratch("office-loader", "suite");
+    let dir = crate::test_support::temp_test_path("drawer-office-loader-suite");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
 
