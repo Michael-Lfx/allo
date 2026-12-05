@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "{count} diapositives",
   "drawer.preview_xlsx_sheet_fallback": "Feuille {index}",
   "drawer.preview_xlsx_truncated_hint": "Affichage d'un extrait limité de feuilles, lignes et colonnes ; ouvrez le classeur en externe pour tout voir.",
-  "drawer.preview_office_empty": "Aucun contenu prévisualisable dans cette feuille ou ce document."
+  "drawer.preview_office_empty": "Aucun contenu prévisualisable dans cette feuille ou ce document.",
+  "composer.vision_unsupported_tip": "Le modèle personnalisé actuel ne prend pas en charge les images ; cliquez pour changer",
+  "composer.context_ring_label": "Inspecter l'utilisation du contexte"
 }

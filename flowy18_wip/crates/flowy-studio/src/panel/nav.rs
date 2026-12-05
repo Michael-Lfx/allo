@@ -380,8 +380,10 @@ impl StudioPanel {
             self.refresh_board_snapshot();
             cx.notify();
         } else if self.initialized {
+            self.refresh_active_context_reports();
             self.refresh_pending_receipts(cx);
         } else {
+            self.refresh_active_context_reports();
             cx.notify();
         }
     }
@@ -782,6 +784,7 @@ impl StudioPanel {
         self.refresh_active_workspace_availability();
         self.board_state.close_action_drawer();
         self.reset_drawer();
+        self.refresh_active_context_reports();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionOpened(target_root));
@@ -808,6 +811,7 @@ impl StudioPanel {
         self.refresh_active_workspace_availability();
         self.board_state.close_action_drawer();
         self.reset_drawer();
+        self.refresh_active_context_reports();
         self.refresh_trace_cache();
         self.emit_notice(None, cx);
         if let Some(active_id) = self.agent.active_session_id() {

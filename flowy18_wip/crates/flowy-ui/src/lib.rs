@@ -18,6 +18,7 @@ pub use components::button::{
 pub use components::feedback::*;
 pub use components::form_controls::*;
 pub use components::overlays::*;
+pub use components::progress_ring::ProgressRing;
 pub use components::scroll::{
     self, ScrollArea, ScrollbarAxis, ScrollbarMode, install_scrollbar_motion,
     scroll_area, scroll_list_host,

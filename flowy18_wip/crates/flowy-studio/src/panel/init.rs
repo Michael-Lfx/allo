@@ -361,6 +361,19 @@ impl StudioPanel {
                             path.to_string_lossy().into_owned(),
                         ));
                     }
+                    ComposerEvent::OpenContextDiagnostics => {
+                        let session_id = panel.agent.active_session_id();
+                        panel.handle_inspect(
+                            crate::ports::InspectRequest::Diagnostics {
+                                session_id,
+                                sub_view:
+                                    crate::ports::DiagnosticsSubView::Context,
+                                filter: None,
+                                focus: None,
+                            },
+                            cx,
+                        );
+                    }
                 }
             });
         let home_recovery_available =
@@ -451,6 +464,7 @@ impl StudioPanel {
             cached_trace: None,
             cached_diagnostics: None,
             cached_active_context_reports: None,
+            last_context_telemetry_revision: 0,
             diagnostics_sub_view: crate::ports::DiagnosticsSubView::Calls,
             diagnostics_session_id: None,
             diagnostics_context_agent: crate::board::state::ROUTER_AGENT_ID

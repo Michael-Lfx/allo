@@ -681,7 +681,7 @@ impl HostState {
             .remove(session_id)
             .is_some_and(|entries| !entries.is_empty());
         if removed {
-            self.telemetry_revision.fetch_add(1, Ordering::Relaxed);
+            self.telemetry_revision.fetch_add(1, Ordering::Release);
         }
         removed
     }
@@ -704,7 +704,7 @@ impl HostState {
             removed
         };
         if removed_any {
-            self.telemetry_revision.fetch_add(1, Ordering::Relaxed);
+            self.telemetry_revision.fetch_add(1, Ordering::Release);
         }
         removed_any
     }
@@ -1289,7 +1289,7 @@ impl AgentHandle {
     /// Lock-free monotonic counter incremented whenever live telemetry arrives.
     #[must_use]
     pub fn telemetry_revision(&self) -> u64 {
-        self.inner.state.telemetry_revision.load(Ordering::Relaxed)
+        self.inner.state.telemetry_revision.load(Ordering::Acquire)
     }
 
     /// Read-only in-memory telemetry for `session_id` combining persisted
@@ -3188,6 +3188,12 @@ impl AgentHandle {
     #[must_use]
     pub fn can_run_turns(&self) -> bool {
         self.inner.can_run_turns()
+    }
+
+    /// Whether the active LLM configuration supports multimodal image input.
+    #[must_use]
+    pub fn active_llm_supports_vision(&self) -> bool {
+        lock(&self.inner.config).effective_supports_vision()
     }
 
     /// Resolve the top-level root conversation ID for `session_id` (returns

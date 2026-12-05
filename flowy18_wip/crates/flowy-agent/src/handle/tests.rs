@@ -662,6 +662,32 @@ mod background_init_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn active_llm_supports_vision_reflects_effective_config() {
+        for (vision_flag, expected) in
+            [(Some(true), true), (Some(false), false), (None, false)]
+        {
+            let root = std::env::temp_dir()
+                .join(format!("flowy-vision-flag-{}", next_stamp()));
+            let handle = AgentHandle::with_config(
+                root.clone(),
+                LlmConfig {
+                    provider: "openai".into(),
+                    model: "custom-model".into(),
+                    supports_vision: vision_flag,
+                    ..LlmConfig::default()
+                },
+            );
+            assert_eq!(
+                handle.active_llm_supports_vision(),
+                expected,
+                "supports_vision={vision_flag:?}"
+            );
+            drop(handle);
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
     #[tokio::test]
     async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
         let root = std::env::temp_dir()

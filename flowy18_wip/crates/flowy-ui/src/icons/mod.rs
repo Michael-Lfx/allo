@@ -168,6 +168,7 @@ lucide_icons! {
     download => "download.svg",
     ellipsis => "ellipsis.svg",
     eye => "eye.svg",
+    eye_off => "eye-off.svg",
     external_link => "external-link.svg",
     file_plus => "file-plus.svg",
     file_text => "file-text.svg",

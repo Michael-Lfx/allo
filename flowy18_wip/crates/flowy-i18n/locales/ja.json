@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "スライド {count} 枚",
   "drawer.preview_xlsx_sheet_fallback": "シート {index}",
   "drawer.preview_xlsx_truncated_hint": "表示速度を保つため一部のシート、行、列のみ表示しています。全体は外部アプリで開いてください。",
-  "drawer.preview_office_empty": "このシートまたはドキュメントにはプレビュー可能な内容がありません。"
+  "drawer.preview_office_empty": "このシートまたはドキュメントにはプレビュー可能な内容がありません。",
+  "composer.vision_unsupported_tip": "現在のカスタムモデルは画像に対応していません。クリックして切り替え",
+  "composer.context_ring_label": "コンテキスト使用量を確認"
 }

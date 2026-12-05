@@ -4,6 +4,7 @@ pub mod button;
 pub mod feedback;
 pub mod form_controls;
 pub mod overlays;
+pub mod progress_ring;
 pub mod scroll;
 pub mod segmented_tabs;
 pub mod selectable;

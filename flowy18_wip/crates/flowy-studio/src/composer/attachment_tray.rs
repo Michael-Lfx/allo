@@ -48,6 +48,20 @@ impl AttachmentTrayState {
         self.items.iter().any(|item| item.missing_or_unsafe)
     }
 
+    /// Whether the tray contains at least one valid raster image that the
+    /// multimodal vision pipeline will send as an image block (`png`/`jpeg`/`webp`).
+    #[must_use]
+    pub fn has_vision_image(&self) -> bool {
+        self.items.iter().any(|entry| {
+            !entry.missing_or_unsafe
+                && flowy_agent::normalize_vision_image_mime(
+                    &entry.attachment.mime,
+                    Some(&entry.attachment.path),
+                )
+                .is_some()
+        })
+    }
+
     #[must_use]
     pub fn valid_attachments(&self) -> Vec<AttachmentReference> {
         self.items

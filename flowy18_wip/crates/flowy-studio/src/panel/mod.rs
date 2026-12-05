@@ -297,6 +297,10 @@ pub struct StudioPanel {
         String,
         Vec<crate::board::context_report::AgentContextReport>,
     )>,
+    /// Last lock-free `AgentHandle::telemetry_revision()` observed when
+    /// refreshing `cached_active_context_reports` so the composer context ring
+    /// stays fresh mid-turn even while the right drawer is closed.
+    pub(crate) last_context_telemetry_revision: u64,
     pub(crate) diagnostics_sub_view: crate::ports::DiagnosticsSubView,
     pub(crate) diagnostics_session_id: Option<String>,
     pub(crate) diagnostics_context_agent: String,

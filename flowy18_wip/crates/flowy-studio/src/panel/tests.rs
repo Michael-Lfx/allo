@@ -6888,3 +6888,124 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "composer-context-ring");
+    let mut vcx = VisualTestContext::from_window(cx.windows()[0], cx);
+
+    // Home surface must never render the composer context ring.
+    vcx.refresh().expect("render home");
+    assert!(
+        vcx.debug_bounds("composer-context-ring").is_none(),
+        "Home surface must hide composer context ring"
+    );
+
+    // Empty Chat session (0 messages) must still keep the ring hidden.
+    panel.update(&mut vcx, |panel, cx| {
+        let empty_sid = panel
+            .agent
+            .create_router_session()
+            .expect("create router session");
+        panel.open_session(&empty_sid, cx);
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.refresh_board_snapshot();
+        assert!(!panel.agent.has_messages());
+    });
+    vcx.refresh().expect("render empty chat");
+    assert!(
+        vcx.debug_bounds("composer-context-ring").is_none(),
+        "empty Chat session must hide composer context ring"
+    );
+
+    // Submitting a real message transitions to active Chat with messages and
+    // populates the cached Router context report -> ring renders & opens Diagnostics -> Context.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.cloud_ready = true;
+        panel.close_drawer(cx);
+        panel.fill_prompt("summarize quarterly metrics", cx);
+        panel.send_prompt(cx);
+    });
+    vcx.run_until_parked();
+    panel.update(&mut vcx, |panel, cx| {
+        panel.refresh_chat(cx);
+        panel.refresh_board_snapshot();
+        assert_eq!(panel.surface, StudioSurface::Chat);
+        assert!(panel.agent.has_messages());
+        assert!(!panel.drawer_open);
+        assert!(panel.cached_active_context_reports.is_some());
+    });
+    vcx.refresh().expect("render active chat with ring");
+    // Second frame ensures ComposerView repaints after StudioPanel pushes sync_state.
+    vcx.refresh().expect("render composer synced context ring");
+
+    let ring_bounds = vcx
+        .debug_bounds("composer-context-ring")
+        .expect("active Chat with messages must render composer-context-ring");
+    vcx.simulate_click(ring_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    panel.update(&mut vcx, |panel, _| {
+        assert!(
+            panel.drawer_open,
+            "clicking composer context ring must open right drawer"
+        );
+        assert_eq!(
+            *panel.drawer_deck.active(),
+            crate::drawer::DrawerTabId::Diagnostics
+        );
+        assert_eq!(
+            panel.diagnostics_sub_view,
+            crate::ports::DiagnosticsSubView::Context
+        );
+        assert!(
+            panel.cached_active_context_reports.is_some(),
+            "Diagnostics -> Context must keep cached_active_context_reports populated"
+        );
+    });
+
+    // Closed-drawer mid-turn telemetry path: when `telemetry_revision` drifts
+    // ahead of `last_context_telemetry_revision`, a non-structural Session
+    // update with unchanged status must refresh `cached_active_context_reports`
+    // and re-sync the composer context ring even while the drawer stays closed.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.close_drawer(cx);
+        assert!(!panel.drawer_open);
+        let active_sid = panel
+            .agent
+            .active_session_id()
+            .expect("active session id");
+        panel.cached_active_context_reports = None;
+        let gen_before = panel.board_generation;
+        panel.last_context_telemetry_revision =
+            panel.agent.telemetry_revision().wrapping_add(1);
+        panel.process_agent_updates(
+            vec![flowy_agent::AgentUpdate::Session { id: active_sid }],
+            cx,
+        );
+        assert!(
+            panel.board_generation > gen_before,
+            "telemetry revision drift must trigger refresh_board_snapshot while drawer is closed"
+        );
+        assert_eq!(
+            panel.last_context_telemetry_revision,
+            panel.agent.telemetry_revision()
+        );
+        assert!(
+            panel.cached_active_context_reports.is_some(),
+            "closed-drawer telemetry refresh must repopulate cached_active_context_reports"
+        );
+    });
+    vcx.refresh()
+        .expect("re-render composer after telemetry refresh");
+    vcx.refresh().expect("sync refreshed context ring");
+    assert!(
+        vcx.debug_bounds("composer-context-ring").is_some(),
+        "composer context ring must remain mounted after closed-drawer telemetry refresh"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

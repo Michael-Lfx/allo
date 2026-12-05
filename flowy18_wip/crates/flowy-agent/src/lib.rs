@@ -55,6 +55,7 @@ pub use flowy_agent_core::{
     ToolProviderContext, ToolRegistry, ToolRunContext, ToolSource,
     TrackedObject, TrackedObjectKind, VisionDowngradeReason, WorkAccessMode,
     WorkContract, WorkspaceTargetCandidate, is_trusted_flowy_origin,
+    normalize_vision_image_mime,
     tools::{
         SHELL_CONFIRM_REQUIRED, SandboxAvailability, SandboxBackend,
         SandboxPolicy, ShellPolicyDecision, detect_sandbox_availability,
