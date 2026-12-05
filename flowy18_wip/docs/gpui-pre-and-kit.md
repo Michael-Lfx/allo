@@ -98,7 +98,7 @@ panel.set_prompt_text(..)  // 写（入队）
 
 | 缺失能力 | ce 的写法 | 本仓库的替代 |
 | --- | --- | --- |
-| 元素 prepaint 钩子 | `.on_prepaint(..)` | 自定义 `Element` wrapper（见 `components/overlays/popover.rs` 的 `PrepaintBounds`） |
+| 元素 prepaint 钩子 | `.on_prepaint(..)` | 自定义 `Element` wrapper（见 `crates/flowy-ui/src/components/overlays/popover.rs` 的 `PrepaintBounds`） |
 | ARIA 属性 | `.aria_live` `.aria_disabled` `.aria_modal` `.aria_hidden` | 无替代，生产代码中已删 |
 | ARIA 展开/选中/菜单单选态 | `.aria_expanded(...)`、`.aria_toggled(...)`、`.aria_selected(...)`、`Role::MenuItemRadio`、`Role::RadioButton` | **需点击触发的控件禁止添加**：`accesskit_consumer 0.38` 的 `is_invocable()` 要求 `!supports_toggle() && !supports_expand_collapse() && is_selected().is_none()`，而 `gpui-pre 0.3.14` 仅处理 `Click`/`Focus`/`Blur`，加上这些属性会剥夺 Windows UIA `InvokePattern` 导致点击失效。按钮、触发器、菜单项、导航项统一保持 `theme::interactive`（默认 `Role::Button`）并用主题样式传达选中态；`check-ui-contracts.mjs` 已硬拦截 `Role::MenuItemRadio` 与 `.aria_expanded(...)`，标准 `Switch`/`Tab`/`RadioGroup` 仅见 `flowy-ui/src/components/form_controls/selection.rs` |
 | 颜色 trait | `gpui::ColorExt`（`blend` / `fade_out`） | `Hsla::from` + 手动 alpha |
@@ -177,7 +177,7 @@ window.focus_next(cx);   // 兜底
 
 同一个规则，两种正确写法。
 
-
+## 布局陷阱
 
 1. **`w_full()` 在 `justify_center` 的行里会塌成内容宽**。改用 `flex_1().min_w_0()`。
 2. **`scrollbar_width(px(0.))` 会让滚动彻底失效**，不是隐藏滚动条。新界面与重构视口统一使用 [`flowy-ui/src/components/scroll.rs`](../crates/flowy-ui/src/components/scroll.rs) 的 `scroll_area`（支持 `.horizontal()` / `.both_axes()` / `.max_h_viewport()` / `.scrollbar_inset()`）或 `scroll_list_host`（`gpui::list` 宿主），提供仅溢出显示的 4px→6px 主题细胶囊滑块、正常流 `scrollbar_inset` 包装与 Windows UIA `ScrollView` + 合成 `ScrollBar` 暴露；无障碍标签统一使用带「滚动区 / scroll area」区分的 `a11y.scroll_*` 键避免 `AMBIGUOUS_TARGET`，`accesskit_windows` 升级至原生支持 `IScrollProvider` 后即可移除本地 `[patch.crates-io]` 补丁（退出判据见 [`FLOWY_PATCH.md`](../patches/accesskit_windows/FLOWY_PATCH.md)）。
@@ -275,7 +275,7 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    - `gpui-pre 0.3.14` 原生支持在 `svg()` 上挂 `Transformation::rotate(radians)` 与 `with_animation(..., Animation::new(dur).repeat(), ...)`，完全走 GPU 变换而不触发布局抖动。
    - 仓库已通过 `flowy-ui/src/icons/mod.rs` 封装透出，用于 `+ → ×`（45° 旋转）与 `loader_circle` / `refresh_cw` 持续旋转。
 3. **叶级 `with_spring` 与 `#[gpui::test]` 多帧断言**：
-   - 浮层（Popover / Modal）与右侧抽屉的弹簧入场过渡仅挂在**叶级内容节点**（`flowy-ui/src/{tokens/motion,components/overlays}.rs`），绝不包裹外层布局壳，避免破坏 `flex_1().min_w_0()` 收缩或圆角裁切。
+   - 浮层（Popover / Modal）与右侧抽屉的弹簧入场过渡仅挂在**叶级内容节点**（`crates/flowy-ui/src/tokens/motion.rs`、`crates/flowy-ui/src/components/overlays/popover.rs` 与 `crates/flowy-ui/src/components/overlays/modal_shell.rs`），绝不包裹外层布局壳，避免破坏 `flex_1().min_w_0()` 收缩或圆角裁切。
    - 在 `#[gpui::test]` 中验证动效与布局边界时，必须显式调用 `window.draw(cx).clear(cx)` 并推进测试时钟后，再断言 `debug_bounds()` 或状态变化；跳过绘制调用会让 `debug_bounds()` 断言失真。
 
 ## 字体与跨端字重边界（2026-12-03 实测增补）
@@ -285,7 +285,7 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    - 生产 UI 严禁硬编码未探测的裸字体名（如 `.font_family("Inter")`、`.font_family("SF Mono")`），必须统一经 `flowy_ui::typeface::{init_system_fonts, ui_font, ui_font_for_locale, mono_font}` 获取真实存在的 OS 原生字体族（受 `scripts/check-ui-contracts.mjs` 强制门禁约束）。
 2. **`.font(Font)` 覆写字重，而 `fallbacks: None` 走继承**：
    - `gpui::Font` 通过 `Refineable` 合并样式：`.font(ui_font())` 会重置祖先节点的 `font_weight` 为 `NORMAL`，但当 `font.fallbacks` 为 `None` 时会保留祖先已设置的 `font_fallbacks`。
-   - 窗口根容器应调用 `init_system_fonts(cx)` 并挂接 `ui_font_for_locale(...)`（覆盖生产壳、`examples/catalog.rs` 与 `examples/library.rs` 等全部窗口入口）；后代节点仅在需切回 UI/等宽族时调用 `.font(ui_font())` / `.font(mono_font())`，再按需链式追加 `.font_weight(...)`。`init_system_fonts` 须跳过无头/测试环境下空的 `all_font_names()` 探针结果，避免 `OnceLock` 被永久污染。
+   - 窗口根容器应调用 `init_system_fonts(cx)` 并挂接 `ui_font_for_locale(...)`（覆盖生产壳、`crates/flowy-ui/examples/catalog.rs` 与 `crates/flowy-studio/examples/library.rs` 等全部窗口入口）；后代节点仅在需切回 UI/等宽族时调用 `.font(ui_font())` / `.font(mono_font())`，再按需链式追加 `.font_weight(...)`。`init_system_fonts` 须跳过无头/测试环境下空的 `all_font_names()` 探针结果，避免 `OnceLock` 被永久污染。
 3. **Windows DirectWrite 与 `.SystemUIFont` 限制**：
    - DirectWrite 的 `all_font_names()` 仅返回当前 OS 区域设置对应的本地化字体族名（中文 Windows 返回 `"微软雅黑"` 而非 `"Microsoft YaHei"`），因此启动探测需同时兼容英文名与常见本地化名；实际解析字体族时 DirectWrite 仍接受标准英文族名。
    - `gpui-pre` 的 `generate_font_fallbacks` 只查系统字体集合、会忽略 `add_fonts()` 写入的 `custom_font_collection`；且 Windows 下 `.SystemUIFont` 经 `SPI_GETICONTITLELOGFONT` 解析，在中文 Windows 上返回 `Microsoft YaHei UI`（会拉宽拉丁与数字字形）。因此 Windows UI 主族固定用原生 `"Segoe UI"`，并仅对 5 个 CJK locale（`zh-CN`/`zh-TW`/`zh-HK`/`ja`/`ko`）前置对应 OS CJK 回退族。

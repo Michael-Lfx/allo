@@ -31,10 +31,13 @@ const legacyDocLinkAllowlist = new Map([
   ["docs/plans/conversation-artifact-library.zh.md", 3],
 ]);
 
-// Core living architecture/design docs whose inline backtick `crates/.../*.rs`
+// Core living architecture/design/convention docs whose inline backtick `crates/.../*.rs`
 // references must resolve to real files (catches stale paths after module splits).
 const livingDocBacktickPathDocs = new Set([
+  "AGENTS.md",
   "DESIGN.md",
+  "docs/conventions.md",
+  "docs/gpui-pre-and-kit.md",
   "docs/architecture/README.md",
   "docs/architecture/router-work-and-tool-extension.md",
 ]);
@@ -295,6 +298,22 @@ export function selfTest() {
     ).length,
     1,
   ));
+  for (const [docRel, docDir] of [
+    ["AGENTS.md", "/repo"],
+    ["docs/conventions.md", "/repo/docs"],
+    ["docs/gpui-pre-and-kit.md", "/repo/docs"],
+  ]) {
+    check(() => assert.equal(
+      inspectMarkdownContent(
+        docRel,
+        Buffer.from("Stale ref `crates/flowy-ui/src/deleted.rs`.\n", "utf8"),
+        docDir,
+        memRepoExists,
+        "/repo",
+      ).length,
+      1,
+    ));
+  }
   check(() => assert.deepEqual(
     inspectMarkdownContent(
       "docs/plans/historical.md",

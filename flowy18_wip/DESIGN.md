@@ -459,7 +459,7 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
 - Keep `ActiveDialog` in the app layer as business owner and `OverlayHost` as presentation/focus owner.
 - Use `scripts/dev-hotpatch.ps1` (Windows) or `scripts/dev-hotpatch.sh` (macOS) for live layout iteration, and verify tests with `window.draw(cx).clear(cx)` before reading `debug_bounds()` in `#[gpui::test]`.
 - Keep all user-visible labels and `a11y.*` keys localized symmetrically in `crates/flowy-i18n/locales/`.
-- Run `bun scripts/check-ui-contracts.mjs --self-test && bun scripts/check-ui-contracts.mjs`, `bun scripts/check-docs-and-scroll.mjs`, `cargo test -p flowy-ui` (without `--lib`), and dual-theme visual verification (`Light` and `Dark`, `900x640` and `1280x820`) before finalizing UI work.
+- Run `bun scripts/check-fast.mjs` (UI contracts, Docs/ScrollArea/living-doc path gates, and `rustfmt`), `cargo test -p flowy-ui` (without `--lib`, covering all integration tests under `tests/`), and dual-theme visual verification (`Light` and `Dark`, `900x640` and `1280x820`) before finalizing UI work.
 - Use `ResolvedTheme` botanical visualization tokens and `viz_neutral_ramp` for charts, heatmaps, and multi-Work views, obeying the No Glow rule and the `<= 2px` / `>= 1.5s` ambient loop ceiling.
 
 **Don't**

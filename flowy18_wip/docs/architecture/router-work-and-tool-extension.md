@@ -16,7 +16,7 @@
    - 在 [panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs) 中，所有交互新请求一律经 `submit_router_chat_if_active`（或冷启动 `accept_deferred_router` / `accept_deferred_draft(..., SessionRole::Router)`）执行；遗留 `SessionRole::Standard` 会话不再走实时双发送通道。
    - 存量 `Standard` 会话保留完整的历史记录查看、待确认/审批卡处理与在途任务停止（`work_actions.rs::stop_session_turn`），并在输入区提供明确的**「在新对话继续」（Continue in new chat）**交接入口：复用原会话已绑定的工作区目录（目录缺失/不可用时 fail-closed 返回 `project.folder_unavailable` 且不破坏已持久状态）并保留用户已输入的草稿文本切换至全新 `Router` 会话。
    - 在新增延迟队列受理端（[queue.rs::accept_deferred](../../crates/flowy-agent/src/handle/queue.rs)）显式写入 `draft_target`（含 `SessionRole::Router` 与绑定工作目录）并校验目录可用性；**同时严格保留回放兜底分支中 `draft_target == None` 落回 `Standard` 的历史安全语义**，不将迁移前已落盘的历史回执静默改写为 `Router`，且完整保留 `SessionRole::Standard` 反序列化与持久化兼容。
-   - 后台任务弹窗（[router_works.rs](../../crates/flowy-studio/src/router_works/mod.rs)）已撤销独立的 `legacy_running_sessions` / `bg-legacy-*` 并行分支，所有仍在途或待确认的遗留会话统一折叠进共享任务列表接受查看与停止控制，待最后一个遗留任务结案后自然退出活动视图。
+   - 后台任务弹窗（[router_works/mod.rs](../../crates/flowy-studio/src/router_works/mod.rs)）已撤销独立的 `legacy_running_sessions` / `bg-legacy-*` 并行分支，所有仍在途或待确认的遗留会话统一折叠进共享任务列表接受查看与停止控制，待最后一个遗留任务结案后自然退出活动视图。
 2. **`Router` 只有亚秒级控制工具**：`router_tool_registry` 仅注册 4 个控制工具（在后台 `WorkEventBatch` 进度播报轮甚至物理剥离到只剩 `query_work_status` 1 个），不注入 Skills 清单、**零同步调用 `ToolProvider`**（`router_capability_hint()` 在 [`register_tool_provider`](../../crates/flowy-agent/src/handle/mod.rs#L2739-L2776) 时预清洗缓存为 `cached_router_hint`）、不申请目录锁、不占并发池名额、非认领回合结束直跳过 `accept_drain`；Router System Prompt 自动读取缓存拼入 `[WorkerCapabilities]` 只读摘要，引导其将扩展任务派发给 `ReadWrite` Worker。
 3. **`Worker` 按不可升级的 `WorkAccessMode` 物理分档**：
    - `WorkAccessMode::ReadOnly`：白名单保留 `read_file` / `glob` / `grep`，并默认带内置 `web_search` / `web_fetch`（仍无写入与 shell）。`.docx`、`.xlsx`、`.pptx` 仍走 `read_file`，返回 Markdown。持目录共享读锁（允许同项目目录多读并发）；**永不调用任何扩展 `ToolProvider`**（从结构上杜绝漏判 `ReadOnly` 或误写降级代码）。
@@ -397,18 +397,17 @@ impl ToolProvider for AutomationToolProvider {
 开发与提交 PR 时严格遵循 [flowy18_wip/AGENTS.md](../../AGENTS.md#L46-L54) 与全仓规则：
 
 1. **底座与扩展 Crate 内循环（秒级）**：
-   - `cargo test -p flowy-agent-core`
-   - `cargo test -p flowy-agent --lib provider_tests -- --nocapture`
+   - `cargo test -p flowy-agent-core --test <target>`（如 `engine` / `loop_runner` / `session` / `builtin_tools` / `acceptance`，独立集成测试 target 秒级单跑）
+   - `cargo test -p flowy-agent --lib provider_tests -- --nocapture` 或 `cargo test -p flowy-agent --test <target>`（4 个 `router_*` 集成测试文件可独立编译运行）
    - `cargo check -p <your-extension-crate> --lib && cargo test -p <your-extension-crate> -- --nocapture`
 2. **宿主接线与签名验证**：
    - `cargo check -p flowy-desktop`（一次覆盖 `flowy-app` 及全部传递依赖类型签名，跳过链接）
    - `cargo test -p flowy-agent --lib guards -- --nocapture`
 3. **PR 合并前完整门禁（只跑 1 次，同一 worktree 严禁并发多 `cargo`）**：
-   - `bun scripts/check-ui-contracts.mjs --self-test && bun scripts/check-ui-contracts.mjs`（若改过 UI/i18n）
-   - `cargo fmt --all -- --check`
-   - `cargo test -p flowy-agent-core`
-   - `cargo test -p flowy-agent -- --test-threads=1`（Windows 必须单线程防 NTFS `fsync` 抖动触发 300ms 租约单测假红）
-   - `cargo test -p flowy-studio` 及 `cargo test -p flowy-ui`（**`flowy-ui` 禁带 `--lib`**，否则漏跑 `tests/anchor_measurement.rs`）
+   - `bun scripts/check-fast.mjs`（覆盖 `check-ui-contracts`、`check-docs-and-scroll` 含活文档路径门禁与 `cargo fmt --all -- --check`）
+   - `cargo test -p flowy-agent-core --locked`（**禁带 `--lib`**，以免漏跑 `tests/*.rs` 5 个集成测试目标）
+   - `cargo test -p flowy-agent --locked -- --test-threads=1`（**禁带 `--lib`**，以免漏跑 `tests/router_*.rs` 4 个集成测试目标；并发/队列改动另需默认并行对齐 Linux/macOS CI，Windows `--test-threads=1` 防 NTFS `fsync` 抖动）
+   - `cargo test -p flowy-studio --locked` 及 `cargo test -p flowy-ui --locked`（**`flowy-ui` 禁带 `--lib`**，覆盖 `tests/*.rs` 全部集成测试）
    - `cargo clippy -p flowy-agent-core -p flowy-agent -p flowy-studio -p flowy-app -p flowy-desktop --all-targets -- -D warnings`
    - `cargo check -p flowy-desktop --locked`
 
