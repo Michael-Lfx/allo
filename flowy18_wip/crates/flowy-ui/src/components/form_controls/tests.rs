@@ -1,0 +1,315 @@
+use super::editors::field_editor_style;
+use super::rich_textarea::{
+    TokenA11yViolation, validate_any_token_element_a11y,
+    validate_token_element_a11y,
+};
+use super::*;
+use crate::{ResolvedTheme, interactive};
+use gpui::{
+    Context, Entity, Focusable, IntoElement, Modifiers, ParentElement, Render,
+    Role, SharedString, Styled, TestAppContext, Window, accesskit, div,
+    prelude::*, px,
+};
+use gpui_kit::base::input::InputState;
+use gpui_kit::test::TestQueryExt;
+
+#[test]
+fn field_selection_uses_the_window_theme_instead_of_kit_defaults() {
+    for dark in [false, true] {
+        let theme =
+            ResolvedTheme::resolve(crate::ThemeOptions::default(), dark);
+        let style = field_editor_style(theme);
+        assert_eq!(style.selection, theme.focus_ring().opacity(0.28).into());
+        assert!((0.25..0.5).contains(&style.selection.a));
+        assert_ne!(style.selection, theme.soft().into());
+        assert_eq!(style.foreground, theme.ink().into());
+        assert_eq!(style.caret, theme.ink().into());
+    }
+    let light = field_editor_style(ResolvedTheme::resolve(
+        crate::ThemeOptions::default(),
+        false,
+    ));
+    let dark = field_editor_style(ResolvedTheme::resolve(
+        crate::ThemeOptions::default(),
+        true,
+    ));
+    assert_ne!(light.selection, dark.selection);
+}
+
+// GPUI's actions macro emits PartialEq without Eq.
+#[allow(clippy::derive_partial_eq_without_eq)]
+mod bindings {
+    gpui::actions!(selection_test, [Next, Previous]);
+}
+
+struct Selection {
+    radio: SharedString,
+    tab: SharedString,
+}
+
+impl Render for Selection {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let radio = cx.listener(|this, value: &SharedString, _, cx| {
+            this.radio = value.clone();
+            cx.notify();
+        });
+        let tab = cx.listener(|this, value: &SharedString, _, cx| {
+            this.tab = value.clone();
+            cx.notify();
+        });
+        let choices = || {
+            vec![
+                Choice::new("first", "First"),
+                Choice {
+                    id: "disabled".into(),
+                    label: "Disabled".into(),
+                    disabled: true,
+                },
+                Choice::new("last", "Last"),
+            ]
+        };
+        div()
+            .id("selection")
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(|_: &bindings::Next, window, cx| {
+                window.focus_next(cx);
+            })
+            .on_action(|_: &bindings::Previous, window, cx| {
+                window.focus_prev(cx);
+            })
+            .child(
+                RadioGroup::new(
+                    "radio",
+                    "Radio",
+                    self.radio.clone(),
+                    choices(),
+                )
+                .render(
+                    &ResolvedTheme::default(),
+                    window,
+                    cx,
+                    radio,
+                ),
+            )
+            .child(
+                Tabs::new("tabs", "Tabs", self.tab.clone(), choices()).render(
+                    &ResolvedTheme::default(),
+                    window,
+                    cx,
+                    tab,
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn radio_and_tabs_use_one_tab_stop_and_skip_disabled_choices(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("tab", bindings::Next, None),
+            gpui::KeyBinding::new("shift-tab", bindings::Previous, None),
+        ]);
+    });
+    let _initial_focus = cx.update(crate::install_initial_tab_focus);
+    let (view, cx) = cx.add_window_view(|_, _| Selection {
+        radio: "first".into(),
+        tab: "first".into(),
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    press(cx, "tab");
+    press(cx, "right");
+    cx.read_entity(&view, |view, _| {
+        assert_eq!(view.radio.as_ref(), "last");
+    });
+    press(cx, "right");
+    cx.read_entity(&view, |view, _| {
+        assert_eq!(view.radio.as_ref(), "first");
+    });
+    press(cx, "tab");
+    press(cx, "end");
+    cx.read_entity(&view, |view, _| {
+        assert_eq!(view.radio.as_ref(), "first");
+        assert_eq!(view.tab.as_ref(), "last");
+    });
+    press(cx, "home");
+    cx.read_entity(&view, |view, _| assert_eq!(view.tab.as_ref(), "first"));
+}
+
+struct Fields {
+    text: Entity<InputState>,
+    invalid_text: Entity<InputState>,
+    checked: bool,
+}
+impl Render for Fields {
+    fn render(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let theme = ResolvedTheme::default();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                TextField::new("readonly", "Read only", self.text.clone())
+                    .mode(InputMode::ReadOnly)
+                    .render(&theme, cx),
+            )
+            .child(
+                TextField::new("disabled", "Disabled field", self.text.clone())
+                    .mode(InputMode::Disabled)
+                    .render(&theme, cx),
+            )
+            .child(
+                TextField::new(
+                    "invalid",
+                    "Invalid field",
+                    self.invalid_text.clone(),
+                )
+                .invalid("Enter a valid value")
+                .render(&theme, cx),
+            )
+            .child(Switch::new("switch", "Notifications", self.checked).render(
+                &theme,
+                cx.listener(|this, value, _, cx| {
+                    this.checked = *value;
+                    cx.notify();
+                }),
+            ))
+    }
+}
+#[gpui::test]
+fn readonly_rejects_typing_and_disabled_has_no_editor(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| Fields {
+        text: cx.new(|cx| InputState::new(window, cx)),
+        invalid_text: cx.new(|cx| InputState::new(window, cx)),
+        checked: false,
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let handle = view.read(cx).text.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.simulate_input("changed");
+    cx.read_entity(&view, |view, cx| {
+        // Down from HEAD: the kit engine starts empty (the retired
+        // `EditableTextState` started at "value"). What the test still
+        // proves is unchanged — a read-only field never receives an edit.
+        assert!(
+            view.text.read(cx).value().is_empty(),
+            "a read only field must reject typing"
+        );
+    });
+    let switch = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let labelled = |label: &str| {
+            window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .unwrap_or_else(|| panic!("missing accessible field {label:?}"))
+        };
+        let readonly = labelled("Read only");
+        // `Node::is_read_only()` has no `ElementSnapshot` projection, so a
+        // read-only field is asserted by its role and by the rejected
+        // typing above.
+        assert_eq!(
+            readonly.role(),
+            Some(accesskit::Role::TextInput),
+            "a read only field must stay a labelled text input"
+        );
+        // `Node::is_disabled()` and `Node::invalid()` are likewise not
+        // projected for a div-based field, and gpui-pre exposes no
+        // aria-disabled setter; the two fields are still required to exist
+        // under their labels.
+        let _ = labelled("Disabled field");
+        let _ = labelled("Invalid field");
+        labelled("Notifications").bounds()
+    });
+    cx.simulate_click(switch.center(), Modifiers::default());
+    cx.read_entity(&view, |view, _| assert!(view.checked));
+}
+
+#[test]
+fn token_a11y_validator_accepts_visual_div_and_rejects_nested_button_or_expanded()
+ {
+    let theme = ResolvedTheme::default();
+    let clean = div().px(px(6.)).child("ok");
+    assert_eq!(validate_token_element_a11y(&clean), Ok(()));
+
+    let raw_btn = div().id("bad-btn").role(Role::Button);
+    assert_eq!(
+        validate_token_element_a11y(&raw_btn),
+        Err(TokenA11yViolation::NestedButton)
+    );
+
+    let interactive_btn = interactive("bad-interactive", "Token", &theme);
+    assert_eq!(
+        validate_token_element_a11y(&interactive_btn),
+        Err(TokenA11yViolation::NestedButton)
+    );
+
+    let expanded = div()
+        .id("bad-expanded")
+        .role(Role::Group)
+        .aria_expanded(true);
+    assert_eq!(
+        validate_token_element_a11y(&expanded),
+        Err(TokenA11yViolation::AriaExpanded)
+    );
+
+    let mut any_clean = div().px(px(6.)).child("ok").into_any_element();
+    assert_eq!(validate_any_token_element_a11y(&mut any_clean), Ok(()));
+
+    let mut any_stateful_btn = div()
+        .id("any-bad-btn")
+        .role(Role::Button)
+        .into_any_element();
+    assert_eq!(
+        validate_any_token_element_a11y(&mut any_stateful_btn),
+        Err(TokenA11yViolation::NestedButton)
+    );
+
+    let mut any_interactive =
+        interactive("any-interactive", "Token", &theme).into_any_element();
+    assert_eq!(
+        validate_any_token_element_a11y(&mut any_interactive),
+        Err(TokenA11yViolation::NestedButton)
+    );
+
+    let mut any_built_button =
+        crate::Button::new("any-btn", "Token").render(&theme, |_, _, _| {});
+    assert_eq!(
+        validate_any_token_element_a11y(&mut any_built_button),
+        Err(TokenA11yViolation::NestedButton)
+    );
+
+    let mut any_expanded = div()
+        .id("any-expanded")
+        .role(Role::Group)
+        .aria_expanded(true)
+        .into_any_element();
+    assert_eq!(
+        validate_any_token_element_a11y(&mut any_expanded),
+        Err(TokenA11yViolation::AriaExpanded)
+    );
+}

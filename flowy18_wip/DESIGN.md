@@ -394,7 +394,7 @@ Built in [`crates/flowy-ui/src/window/top_bar.rs`](crates/flowy-ui/src/window/to
 
 ### Text Inputs (`TextField`, `TextAreaField`, `SearchField`)
 
-Defined in [`crates/flowy-ui/src/components/form_controls.rs`](crates/flowy-ui/src/components/form_controls.rs). Direct raw `text_input()` calls outside `flowy-ui` are forbidden by static gate (except registered allowlist exceptions such as transparent 6-cell OTP input overlays); shared multiline surfaces use `TextAreaField` or `text_area_with_padding()`.
+Defined in [`crates/flowy-ui/src/components/form_controls/text_fields.rs`](crates/flowy-ui/src/components/form_controls/text_fields.rs). Direct raw `text_input()` calls outside `flowy-ui` are forbidden by static gate (except registered allowlist exceptions such as transparent 6-cell OTP input overlays); shared multiline surfaces use `TextAreaField` or `text_area_with_padding()`.
 
 | Property | `TextField` / `SearchField` (Single-Line) | `TextAreaField` (Multi-Line / Composer / Automation) |
 | --- | --- | --- |
@@ -406,7 +406,7 @@ Defined in [`crates/flowy-ui/src/components/form_controls.rs`](crates/flowy-ui/s
 
 ### Select Control (`SelectField`)
 
-Defined in [`crates/flowy-ui/src/components/form_controls.rs`](crates/flowy-ui/src/components/form_controls.rs) with pixel-isomorphic geometry to `TextField`:
+Defined in [`crates/flowy-ui/src/components/form_controls/selection.rs`](crates/flowy-ui/src/components/form_controls/selection.rs) with pixel-isomorphic geometry to `TextField`:
 
 - Surface `card()` (hover `soft()`), height `32px` (`Medium`) or `36px` (`Large`), `radius_control()` (`8px`), `1px control_border()` (`_hover()` on hover/expanded, `focus_ring()` on keyboard focus), horizontal padding `px(12.)`, explicit `theme.body_size()` vertically centered + trailing `14px` chevron (`chevron_down`), wrapped in `A11yElement::disabled(...)`.
 - Inside right-aligned setting control slots, default width is **`px(220.)`** so vertical control edges stay aligned down the page.
@@ -448,7 +448,7 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
    - `InputState::new(window, cx)` and `TextareaState::new(window, cx)` require `&mut Window` (no `Default`).
    - `set_value` emits **no** `InputEvent`; compute the final value, enqueue the UI write for frame-top drain, and submit the final value directly. Never queue updates onto a field the user is actively typing in because frame-top drain unconditionally replaces text and resets selection.
    - `gpui-base` binds `"Input"` directly on the focused editor, which sits deeper in the keymap tree than any ancestor `.key_context("...")`. Override keys (e.g. multiline `Tab` indent) on `Some("Input")` registered after defaults, or handle bubbled actions (`Enter`) via `on_action`.
-10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live in `flowy-ui/src/components/form_controls.rs` and `TopBarTabStrip` lives in `flowy-ui/src/window/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
+10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live in `flowy-ui/src/components/form_controls/selection.rs` and `TopBarTabStrip` lives in `flowy-ui/src/window/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
 11. **Custom interactive GPUI plots & composited status pills**: Snap pointer coordinates to a discrete item index inside `MouseMoveEvent` using a local `Cell<Option<usize>>` and call `cx.notify()` only when the discrete index changes; always clear hover on `MouseExitEvent`, respect `hitbox.is_hovered(window)` so popovers/scrims are not pierced, filter click triggers to `MouseButton::Left`, and guard all chart geometry against non-finite (`NaN`/`Inf`) inputs and non-positive steps. Give stretched custom columns (such as topology edge layers) `.items_stretch()` on their parent row (never `.items_center()`, which collapses Taffy height to `0px`) and assert non-zero layout bounds in headless `#[gpui::test]`; assert WCAG AA (`>= 4.5:1`) composited luminance for translucent status pills over both `card()` and `canvas()` in Light and Dark themes.
 
 ## Do's and Don'ts
