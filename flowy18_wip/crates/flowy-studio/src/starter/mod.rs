@@ -197,9 +197,7 @@ impl StudioPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::panel::{StudioConfig, StudioPanel};
-    use flowy_agent::{LlmConfig, Model, Plan};
-    use flowy_i18n::I18n;
+    use crate::panel::StudioPanel;
     use flowy_ui::UiContext;
     use gpui::{Entity, TestAppContext};
     use std::path::PathBuf;
@@ -221,23 +219,7 @@ mod tests {
             let ui =
                 UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
             StudioPanel::new(
-                StudioConfig {
-                    product: "Flowy",
-                    i18n: I18n::embedded("Flowy"),
-                    model: Model::Lite,
-                    plan: Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root: root.clone(),
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: LlmConfig {
-                        api_key: None,
-                        base_url: String::new(),
-                        model: String::new(),
-                        provider: String::new(),
-                        ..LlmConfig::default()
-                    },
-                },
+                crate::test_support::test_studio_config(root.clone()),
                 ui,
                 window,
                 cx,

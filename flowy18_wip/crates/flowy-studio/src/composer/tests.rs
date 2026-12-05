@@ -474,15 +474,8 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(store_root)
             };
             let mut panel = crate::StudioPanel::new(config, ui, window, cx);
             panel.cloud_ready = true;
@@ -669,15 +662,8 @@ fn cross_session_and_home_draft_isolation_preserves_disk_drafts_without_reopenin
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(store_root)
             };
             crate::StudioPanel::new(config, ui, window, cx)
         }
@@ -834,15 +820,8 @@ fn queued_prompt_pending_content_preserves_inline_tokens_on_submit_and_switch_be
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(store_root)
             };
             crate::StudioPanel::new(config, ui, window, cx)
         }
@@ -970,15 +949,8 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(store_root)
             };
             crate::StudioPanel::new(config, ui, window, cx)
         }
@@ -1479,15 +1451,8 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(store_root)
             };
             let mut panel = crate::StudioPanel::new(config, ui, window, cx);
             panel.cloud_ready = true;
@@ -2089,15 +2054,8 @@ fn slice4_home_restart_recovery_pill_and_missing_attachment_guard(
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root: root_clone,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(root_clone)
             };
             let mut panel = crate::StudioPanel::new(config, ui, window, cx);
             panel.cloud_ready = true;
@@ -2207,15 +2165,8 @@ fn slice4_session_switch_and_new_task_clear_tray_without_losing_disk_draft(
         let ui =
             theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
         let config = crate::StudioConfig {
-            product: "Flowy",
-            i18n: I18n::embedded("Flowy"),
-            model: Model::Lite,
-            plan: flowy_agent::Plan::Free,
-            model_info_version: String::new(),
-            model_info_open: false,
-            store_root: root_clone,
-            llm: flowy_agent::LlmConfig::default(),
             drawer_width: 340.0,
+            ..crate::test_support::test_studio_config(root_clone)
         };
         let mut panel = crate::StudioPanel::new(config, ui, window, cx);
         panel.cloud_ready = true;
@@ -2494,15 +2445,8 @@ fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
                 cx,
             );
             let config = crate::StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
-                model: Model::Lite,
-                plan: flowy_agent::Plan::Free,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root: root_clone,
-                llm: flowy_agent::LlmConfig::default(),
                 drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(root_clone)
             };
             let mut panel = crate::StudioPanel::new(config, ui, window, cx);
             panel.cloud_ready = true;
@@ -2594,15 +2538,8 @@ fn mount_tray_panel(
         let ui =
             theme::UiContext::new(theme::ThemeOptions::default(), dark, cx);
         let config = crate::StudioConfig {
-            product: "Flowy",
-            i18n: I18n::embedded("Flowy"),
-            model: Model::Lite,
-            plan: flowy_agent::Plan::Free,
-            model_info_version: String::new(),
-            model_info_open: false,
-            store_root,
-            llm: flowy_agent::LlmConfig::default(),
             drawer_width: 340.0,
+            ..crate::test_support::test_studio_config(store_root)
         };
         crate::StudioPanel::new(config, ui, window, cx)
     });

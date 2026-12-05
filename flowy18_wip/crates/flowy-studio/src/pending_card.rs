@@ -2023,14 +2023,8 @@ mod tests {
     fn stopping_and_waiting_statuses_localize_and_cards_render(
         cx: &mut gpui::TestAppContext,
     ) {
-        let root = std::env::temp_dir().join(format!(
-            "flowy-studio-pending-card-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root =
+            crate::test_support::temp_test_path("flowy-studio-pending-card");
         std::fs::create_dir_all(&root).unwrap();
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let ui = theme::UiContext::new(
@@ -2039,17 +2033,7 @@ mod tests {
                 cx,
             );
             StudioPanel::new(
-                crate::StudioConfig {
-                    product: "Flowy",
-                    i18n: flowy_i18n::I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root: root.clone(),
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: flowy_agent::LlmConfig::default(),
-                },
+                crate::test_support::test_studio_config(root.clone()),
                 ui,
                 window,
                 cx,

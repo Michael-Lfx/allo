@@ -549,13 +549,7 @@ fn multi_agent_context_reports_compute_distinct_router_and_worker_numbers() {
 fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-board-full-render-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
+    let root = crate::test_support::temp_test_path("flowy-board-full-render");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -563,15 +557,9 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
         let ui = UiContext::new(ThemeOptions::default(), false, cx);
         StudioPanel::new(
             StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
                 model: Model::Standard,
                 plan: Plan::Pro,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root: root.clone(),
-                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                llm: LlmConfig::default(),
+                ..crate::test_support::test_studio_config(root.clone())
             },
             ui,
             window,
@@ -965,13 +953,7 @@ fn status_pills_meet_wcag_aa_contrast_in_light_and_dark_over_card_and_canvas() {
 fn errored_and_running_workers_with_prior_deliverable_never_show_passed_chip_and_edges_stretch(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-board-topo-edge-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
+    let root = crate::test_support::temp_test_path("flowy-board-topo-edge");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -979,15 +961,9 @@ fn errored_and_running_workers_with_prior_deliverable_never_show_passed_chip_and
         let ui = UiContext::new(ThemeOptions::default(), false, cx);
         StudioPanel::new(
             StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
                 model: Model::Standard,
                 plan: Plan::Pro,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root: root.clone(),
-                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                llm: LlmConfig::default(),
+                ..crate::test_support::test_studio_config(root.clone())
             },
             ui,
             window,
@@ -1079,13 +1055,7 @@ fn errored_and_running_workers_with_prior_deliverable_never_show_passed_chip_and
 fn router_direct_turn_and_unassigned_queue_drawers_expose_wired_actions(
     cx: &mut TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-board-router-drawer-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
+    let root = crate::test_support::temp_test_path("flowy-board-router-drawer");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create test root");
 
@@ -1093,15 +1063,9 @@ fn router_direct_turn_and_unassigned_queue_drawers_expose_wired_actions(
         let ui = UiContext::new(ThemeOptions::default(), false, cx);
         StudioPanel::new(
             StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
                 model: Model::Standard,
                 plan: Plan::Pro,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root: root.clone(),
-                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                llm: LlmConfig::default(),
+                ..crate::test_support::test_studio_config(root.clone())
             },
             ui,
             window,
@@ -1297,15 +1261,9 @@ fn build_board_modal_host(
     let panel = cx.new(|cx| {
         StudioPanel::new(
             StudioConfig {
-                product: "Flowy",
-                i18n: I18n::embedded("Flowy"),
                 model: Model::Standard,
                 plan: Plan::Pro,
-                model_info_version: String::new(),
-                model_info_open: false,
-                store_root: root_panel,
-                drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                llm: LlmConfig::default(),
+                ..crate::test_support::test_studio_config(root_panel)
             },
             ui,
             window,

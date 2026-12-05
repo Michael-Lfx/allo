@@ -83,6 +83,9 @@ pub use types::{
 };
 
 #[cfg(test)]
+extern crate self as flowy_agent_core;
+
+#[cfg(test)]
 mod router_core_tests {
     use super::*;
     use std::path::PathBuf;
