@@ -29,7 +29,7 @@
 
 | 避免（模糊 / 敷衍） | 推荐（领域职责清晰） |
 | --- | --- |
-| `controls.rs` / `chrome.rs` / `more.rs` | `form_controls.rs` / `segmented_tabs.rs` / 拆至 `auth/`、`notifications/` |
+| `controls.rs` / `chrome.rs` / `more.rs` | `form_controls/` / `segmented_tabs.rs` / 拆至 `auth/`、`notifications/` |
 | `io_helpers.rs` / `search/common.rs` | `file_open_guard.rs` / `search/query_normalization.rs` |
 | `board_part2.rs` / `view_extra.rs` | `board/global/filter_bar.rs` / `board/session/timeline.rs` |
 | `struct SessionManager` / `struct SkillData` | `struct SessionRegistry` / `struct SkillCatalogSnapshot` |
