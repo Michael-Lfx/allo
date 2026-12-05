@@ -100,12 +100,15 @@ impl ComposerTokenCatalog {
             .with_label(metadata.display_label.clone())
     }
 
-    /// Returns unique mounted inline Skill IDs from `content` in document order.
+    /// Returns unique mounted inline Skill IDs from `tokens` in document order.
     #[must_use]
-    pub fn mounted_skill_ids(&self, content: &InputContent) -> Vec<String> {
+    pub fn mounted_skill_ids(
+        &self,
+        tokens: &[flowy_ui::InlineTokenSpan],
+    ) -> Vec<String> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for span in content.tokens() {
+        for span in tokens {
             if let Some(id) = skill_id_for_token(span.token(), self)
                 && seen.insert(id.clone())
             {
@@ -148,7 +151,9 @@ impl ComposerTokenCatalog {
             return SkillInsertOutcome::FocusedExisting(token_id);
         }
 
-        if self.mounted_skill_ids(&content).len() >= MAX_SKILL_INVOCATIONS {
+        if self.mounted_skill_ids(content.tokens()).len()
+            >= MAX_SKILL_INVOCATIONS
+        {
             if let Some(range) = replace_range {
                 remove_byte_range_preserving_tokens(
                     prompt, range, None, window, cx,

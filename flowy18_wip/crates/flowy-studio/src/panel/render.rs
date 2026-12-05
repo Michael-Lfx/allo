@@ -313,9 +313,8 @@ impl Render for StudioPanel {
             legacy_standard_session,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
-            active_model_supports_vision: self
-                .agent
-                .active_llm_supports_vision(),
+            active_model_supports_vision: self.model != Model::Flex
+                || self.agent.active_llm_supports_vision(),
             context_ring,
             show_workspace_picker,
             workspace_menu_open: self.is_workspace_menu_open(),
@@ -340,7 +339,7 @@ impl Render for StudioPanel {
         });
         self.apply_prompt_pending(window, cx);
         self.apply_drawer_search_pending(window, cx);
-        self.apply_pending_picked_files(window, cx);
+        self.apply_pending_composer_inputs(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
         self.studio_shell(window, cx)
     }

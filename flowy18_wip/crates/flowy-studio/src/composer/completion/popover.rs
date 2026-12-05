@@ -6,8 +6,8 @@ use flowy_ui as theme;
 use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Context,
-    EntityInputHandler as _, Focusable as _, FontWeight, Global, Hsla,
-    KeyBinding, Window, anchored, deferred, div, point, prelude::*, px,
+    EntityInputHandler as _, FontWeight, Global, Hsla, KeyBinding, Window,
+    anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::composer::completion::mention_search::{
@@ -137,8 +137,7 @@ impl ComposerView {
         };
         match outcome {
             CompletionAcceptOutcome::InsertedToken => {
-                let fh = self.prompt.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
+                self.focus_prompt(window, cx);
                 let content =
                     theme::RichTextarea::read_content(&self.prompt, cx);
                 self.host.record_draft_edit(
@@ -148,8 +147,7 @@ impl ComposerView {
                 self.schedule_debounced_draft_save(cx);
             }
             CompletionAcceptOutcome::FocusedExistingSkill(token_id) => {
-                let fh = self.prompt.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
+                self.focus_prompt(window, cx);
                 self.pulse_token(token_id);
                 let content =
                     theme::RichTextarea::read_content(&self.prompt, cx);
@@ -160,8 +158,7 @@ impl ComposerView {
                 self.schedule_debounced_draft_save(cx);
             }
             CompletionAcceptOutcome::SkillLimitReached => {
-                let fh = self.prompt.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
+                self.focus_prompt(window, cx);
                 cx.emit(ComposerEvent::SkillLimitReached);
             }
             CompletionAcceptOutcome::DeferredByEditor => {}

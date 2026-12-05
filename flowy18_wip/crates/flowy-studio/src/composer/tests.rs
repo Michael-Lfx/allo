@@ -1648,10 +1648,16 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
             p.composer.update(cx, |c, cx| {
                 c.host.dismiss_popup();
                 assert!(!c.host.is_popup_open());
+                let before_retrigger = c.prompt.read(cx).value().to_string();
                 c.trigger_at_mention(window, cx);
                 assert!(
                     c.host.is_popup_open(),
                     "explicit trigger_at_mention must clear Esc dismissal memory"
+                );
+                assert_eq!(
+                    c.prompt.read(cx).value().as_ref(),
+                    before_retrigger,
+                    "re-triggering @ right after existing @ must not duplicate sigil"
                 );
                 c.prompt.update(cx, |ed, cx| {
                     ed.set_value("alice@", window, cx);
@@ -3214,22 +3220,31 @@ fn vision_unsupported_cue_gates_strictly_on_flex_non_vision_with_valid_image(
         staged: false,
     };
 
+    let sync_and_draw =
+        |vcx: &mut gpui::VisualTestContext,
+         model: Model,
+         supports_vision: bool,
+         legacy_ro: bool,
+         att: Option<AttachmentReference>| {
+            vcx.update(|window, cx| {
+                composer.update(cx, |view, cx| {
+                    if let Some(a) = att {
+                        view.host.attachment_tray_mut().clear();
+                        view.host.attachment_tray_mut().add_verified(a);
+                    }
+                    let mut state =
+                        test_state(ComposerSurfaceMode::ActiveChat, legacy_ro);
+                    state.model = model;
+                    state.active_model_supports_vision = supports_vision;
+                    view.sync_state(state, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+        };
+
     // Negative matrix: managed tiers never trigger even with !supports_vision + image.
     for managed in [Model::Lite, Model::Standard, Model::Max] {
-        vcx.update(|window, cx| {
-            composer.update(cx, |view, cx| {
-                view.host.attachment_tray_mut().clear();
-                view.host
-                    .attachment_tray_mut()
-                    .add_verified(valid_image.clone());
-                let mut state =
-                    test_state(ComposerSurfaceMode::ActiveChat, false);
-                state.model = managed;
-                state.active_model_supports_vision = false;
-                view.sync_state(state, cx);
-            });
-            window.draw(cx).clear(cx);
-        });
+        sync_and_draw(vcx, managed, false, false, Some(valid_image.clone()));
         assert!(
             vcx.debug_bounds("composer-vision-unsupported").is_none(),
             "managed tier {managed:?} must never show BYOK vision-unsupported cue"
@@ -3237,37 +3252,16 @@ fn vision_unsupported_cue_gates_strictly_on_flex_non_vision_with_valid_image(
     }
 
     // Flex + vision-capable + image -> hidden.
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, cx| {
-            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
-            state.model = Model::Flex;
-            state.active_model_supports_vision = true;
-            view.sync_state(state, cx);
-        });
-        window.draw(cx).clear(cx);
-    });
+    sync_and_draw(vcx, Model::Flex, true, false, None);
     assert!(vcx.debug_bounds("composer-vision-unsupported").is_none());
 
     // Flex + non-vision + non-image / non-vision-raster attachments (pdf/svg/gif) -> hidden.
     for non_vision in [non_image, svg_image, gif_image] {
-        vcx.update(|window, cx| {
-            composer.update(cx, |view, cx| {
-                view.host.attachment_tray_mut().clear();
-                view.host
-                    .attachment_tray_mut()
-                    .add_verified(non_vision.clone());
-                let mut state =
-                    test_state(ComposerSurfaceMode::ActiveChat, false);
-                state.model = Model::Flex;
-                state.active_model_supports_vision = false;
-                view.sync_state(state, cx);
-            });
-            window.draw(cx).clear(cx);
-        });
+        let name = non_vision.display_name.clone();
+        sync_and_draw(vcx, Model::Flex, false, false, Some(non_vision));
         assert!(
             vcx.debug_bounds("composer-vision-unsupported").is_none(),
-            "attachment {} is not compiled as a vision block and must not trigger cue",
-            non_vision.display_name
+            "attachment {name} is not compiled as a vision block and must not trigger cue",
         );
     }
 
@@ -3293,31 +3287,11 @@ fn vision_unsupported_cue_gates_strictly_on_flex_non_vision_with_valid_image(
     assert!(vcx.debug_bounds("composer-vision-unsupported").is_none());
 
     // Flex + non-vision + valid image + legacy read-only session -> hidden.
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, cx| {
-            view.host.attachment_tray_mut().clear();
-            view.host
-                .attachment_tray_mut()
-                .add_verified(valid_image.clone());
-            let mut state = test_state(ComposerSurfaceMode::ActiveChat, true);
-            state.model = Model::Flex;
-            state.active_model_supports_vision = false;
-            view.sync_state(state, cx);
-        });
-        window.draw(cx).clear(cx);
-    });
+    sync_and_draw(vcx, Model::Flex, false, true, Some(valid_image));
     assert!(vcx.debug_bounds("composer-vision-unsupported").is_none());
 
     // Positive path: Flex + non-vision + valid image -> visible, click opens ModelMenu.
-    vcx.update(|window, cx| {
-        composer.update(cx, |view, cx| {
-            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
-            state.model = Model::Flex;
-            state.active_model_supports_vision = false;
-            view.sync_state(state, cx);
-        });
-        window.draw(cx).clear(cx);
-    });
+    sync_and_draw(vcx, Model::Flex, false, false, None);
     let cue_bounds = vcx.debug_bounds("composer-vision-unsupported").expect(
         "Flex non-vision with image must render vision-unsupported cue",
     );

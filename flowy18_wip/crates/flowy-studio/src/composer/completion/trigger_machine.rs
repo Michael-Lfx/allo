@@ -128,7 +128,7 @@ pub fn detect_trigger(
     caret_byte: usize,
     existing_token_ranges: &[Range<usize>],
 ) -> Option<TriggerMatch> {
-    let caret = clamp_to_char_boundary(text, caret_byte);
+    let caret = text.floor_char_boundary(caret_byte);
     if caret == 0 || caret > text.len() {
         return None;
     }
@@ -222,14 +222,6 @@ pub fn detect_trigger(
         query: query.to_owned(),
         at_prompt_start,
     })
-}
-
-fn clamp_to_char_boundary(text: &str, byte_idx: usize) -> usize {
-    let mut idx = byte_idx.min(text.len());
-    while idx > 0 && !text.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
 }
 
 /// Returns `true` when `prefix` ends inside an unclosed fenced code block

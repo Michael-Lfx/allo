@@ -626,10 +626,13 @@ impl ComposerHost {
         }
     }
 
-    /// Returns unique mounted inline Skill IDs from `content` in document order.
+    /// Returns unique mounted inline Skill IDs from `tokens` in document order.
     #[must_use]
-    pub fn mounted_skill_ids(&self, content: &InputContent) -> Vec<String> {
-        self.token_catalog.mounted_skill_ids(content)
+    pub fn mounted_skill_ids(
+        &self,
+        tokens: &[flowy_ui::InlineTokenSpan],
+    ) -> Vec<String> {
+        self.token_catalog.mounted_skill_ids(tokens)
     }
 
     /// Shared inline Skill insertion path for `/` completion, `+` menu,

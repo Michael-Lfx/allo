@@ -170,7 +170,7 @@ pub fn render_thumbnail_grid(
     id_prefix: SharedString,
     items: Vec<ThumbnailGridItem>,
     t: theme::ResolvedTheme,
-    on_preview: impl Fn(PathBuf, &mut Window, &mut App) + 'static,
+    on_preview: impl Fn(PathBuf, SharedString, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (width, height, radius) = if items.len() == 1 {
         (px(220.), px(148.), t.radius_card())
@@ -188,11 +188,12 @@ pub fn render_thumbnail_grid(
         .items_center()
         .gap(px(6.))
         .children(items.into_iter().enumerate().map(|(idx, item)| {
-            let (path, cb) = (item.path, Rc::clone(&on_preview));
+            let (path, display_name, cb) =
+                (item.path, item.display_name, Rc::clone(&on_preview));
             let fallback_label = if item.state.is_unavailable() {
                 item.unavailable_label
             } else {
-                item.display_name
+                display_name.clone()
             };
             let sel = format!("{id_prefix}-tile-{idx}");
             let spec = ThumbnailTileSpec {
@@ -209,7 +210,9 @@ pub fn render_thumbnail_grid(
             render_thumbnail_tile(
                 spec,
                 t,
-                Some(Box::new(move |_, w, cx| cb(path.clone(), w, cx))),
+                Some(Box::new(move |_, w, cx| {
+                    cb(path.clone(), display_name.clone(), w, cx);
+                })),
             )
         }))
         .into_any_element()
@@ -227,7 +230,7 @@ mod tests {
     struct Harness(
         theme::ResolvedTheme,
         Vec<ThumbnailGridItem>,
-        Rc<RefCell<Vec<PathBuf>>>,
+        Rc<RefCell<Vec<(PathBuf, SharedString)>>>,
     );
     impl Render for Harness {
         fn render(
@@ -240,7 +243,7 @@ mod tests {
                 "test-media".into(),
                 self.1.clone(),
                 self.0,
-                move |p, _, _| out.borrow_mut().push(p),
+                move |p, name, _, _| out.borrow_mut().push((p, name)),
             ))
         }
     }
@@ -283,7 +286,10 @@ mod tests {
         vcx.run_until_parked();
         assert_eq!(
             clicked.borrow().as_slice(),
-            &[PathBuf::from("/tmp/hero.png")]
+            &[(
+                PathBuf::from("/tmp/hero.png"),
+                SharedString::from("hero.png")
+            )]
         );
 
         vcx.update(|w, cx| {

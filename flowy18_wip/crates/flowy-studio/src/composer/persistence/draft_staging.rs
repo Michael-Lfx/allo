@@ -72,21 +72,32 @@ pub fn ensure_safe_staged_dir(store_root: &Path) -> io::Result<PathBuf> {
     })
 }
 
+fn write_staged_bytes(
+    store_root: &Path,
+    prefix: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> io::Result<(String, PathBuf)> {
+    let dir = ensure_safe_staged_dir(store_root)?;
+    let staging_id = next_staging_id(prefix);
+    let file_path = dir.join(format!("{staging_id}.{ext}"));
+    if path_is_link_or_reparse(&file_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing symlink or reparse staged target",
+        ));
+    }
+    flowy_core::persistence::atomic_write(&file_path, bytes)?;
+    Ok((staging_id, file_path))
+}
+
 /// Lazily stages large pasted UTF-8 text into `<store_root>/composer_staged/<id>.txt`.
 pub fn stage_pasted_text(
     store_root: &Path,
     text: &str,
 ) -> io::Result<(String, PathBuf, usize, usize)> {
-    let dir = ensure_safe_staged_dir(store_root)?;
-    let staging_id = next_staging_id("paste");
-    let file_path = dir.join(format!("{staging_id}.txt"));
-    if path_is_link_or_reparse(&file_path) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing symlink or reparse staged text target",
-        ));
-    }
-    flowy_core::persistence::atomic_write(&file_path, text.as_bytes())?;
+    let (staging_id, file_path) =
+        write_staged_bytes(store_root, "paste", "txt", text.as_bytes())?;
     let byte_len = text.len();
     let line_count = text.lines().count().max(1);
     Ok((staging_id, file_path, byte_len, line_count))
@@ -99,16 +110,8 @@ pub fn stage_clipboard_image(
     clipboard_image: &gpui::Image,
 ) -> io::Result<(String, PathBuf, u64)> {
     let png_bytes = encode_clipboard_image_as_png(clipboard_image)?;
-    let dir = ensure_safe_staged_dir(store_root)?;
-    let staging_id = next_staging_id("img");
-    let file_path = dir.join(format!("{staging_id}.png"));
-    if path_is_link_or_reparse(&file_path) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing symlink or reparse staged image target",
-        ));
-    }
-    flowy_core::persistence::atomic_write(&file_path, &png_bytes)?;
+    let (staging_id, file_path) =
+        write_staged_bytes(store_root, "img", "png", &png_bytes)?;
     Ok((staging_id, file_path, png_bytes.len() as u64))
 }
 
@@ -143,16 +146,7 @@ pub fn stage_composer_image_bytes(
             "empty image payload cannot be staged",
         ));
     }
-    let dir = ensure_safe_staged_dir(store_root)?;
-    let staging_id = next_staging_id("art");
-    let file_path = dir.join(format!("{staging_id}.{ext}"));
-    if path_is_link_or_reparse(&file_path) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing symlink or reparse staged image target",
-        ));
-    }
-    flowy_core::persistence::atomic_write(&file_path, bytes)?;
+    let (_, file_path) = write_staged_bytes(store_root, "art", ext, bytes)?;
     Ok((file_path, bytes.len() as u64))
 }
 

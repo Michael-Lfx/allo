@@ -37,14 +37,6 @@ use crate::context_chips::{ContextChipAction, ContextChipKind};
 use crate::ports::SkillChip;
 use crate::quote::{ActiveQuote, truncate_quote_excerpt};
 
-fn clamp_char_boundary(text: &str, byte_offset: usize) -> usize {
-    let mut idx = byte_offset.min(text.len());
-    while idx > 0 && !text.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
 impl ComposerView {
     pub(super) fn pulse_token(&mut self, token_id: String) {
         self.token_pulse_epoch = self.token_pulse_epoch.wrapping_add(1);
@@ -69,8 +61,7 @@ impl ComposerView {
         match &outcome {
             SkillInsertOutcome::Inserted => {
                 if focus_editor {
-                    let fh = self.prompt.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
+                    self.focus_prompt(window, cx);
                 }
                 let content =
                     theme::RichTextarea::read_content(&self.prompt, cx);
@@ -82,8 +73,7 @@ impl ComposerView {
             }
             SkillInsertOutcome::FocusedExisting(token_id) => {
                 if focus_editor {
-                    let fh = self.prompt.read(cx).focus_handle(cx);
-                    window.focus(&fh, cx);
+                    self.focus_prompt(window, cx);
                 }
                 self.pulse_token(token_id.clone());
             }
@@ -112,8 +102,7 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let fh = self.prompt.read(cx).focus_handle(cx);
-        window.focus(&fh, cx);
+        self.focus_prompt(window, cx);
         self.host.reset_trigger_dismissal();
         let has_ime = self.prompt.update(cx, |editor, cx| {
             editor.marked_text_range(window, cx).is_some()
@@ -131,7 +120,7 @@ impl ComposerView {
             }
             (content.text().to_owned(), editor.selected_range(), ranges)
         };
-        let sel_start = clamp_char_boundary(&value, selected.start);
+        let sel_start = value.floor_char_boundary(selected.start);
         let prev_char = value[..sel_start].chars().next_back();
         if selected.is_empty()
             && prev_char == Some('@')
@@ -227,26 +216,24 @@ impl ComposerView {
             ),
             attachment: None,
         };
-        let (needs_leading_space, needs_trailing_space) = {
-            let editor = self.prompt.read(cx);
-            let value = editor.value().to_string();
-            let sel = editor.selected_range();
-            let insert_at = clamp_char_boundary(&value, sel.end);
-            let prev = value[..insert_at].chars().next_back();
-            let next = value[insert_at..].chars().next();
-            (
-                prev.is_some_and(|ch| !ch.is_whitespace()),
-                next.is_none_or(|ch| !ch.is_whitespace()),
-            )
-        };
-        self.prompt.update(cx, |editor, cx| {
-            let value = editor.value().to_string();
-            let insert_at =
-                clamp_char_boundary(&value, editor.selected_range().end);
+        let needs_trailing_space = self.prompt.update(cx, |editor, cx| {
+            let (insert_at, needs_leading, needs_trailing) = {
+                let value = editor.value();
+                let insert_at =
+                    value.floor_char_boundary(editor.selected_range().end);
+                let prev = value[..insert_at].chars().next_back();
+                let next = value[insert_at..].chars().next();
+                (
+                    insert_at,
+                    prev.is_some_and(|ch| !ch.is_whitespace()),
+                    next.is_none_or(|ch| !ch.is_whitespace()),
+                )
+            };
             editor.set_selected_range(insert_at..insert_at, cx);
-            if needs_leading_space {
+            if needs_leading {
                 editor.replace_text_in_range(None, " ", window, cx);
             }
+            needs_trailing
         });
         let token =
             ComposerTokenCatalog::build_inline_token(&token_id, &token_meta);
