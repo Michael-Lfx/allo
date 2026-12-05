@@ -1329,12 +1329,47 @@ pub fn sanitize_user_facing_bubble(
     flowy_agent::sanitize_user_facing_text(text)
 }
 
-/// Sanitize and redact user-facing summary/preview text (Board cards and
-/// Dock preview) so leaked i18n keys, suspension tokens, runtime jargon, and
-/// secrets/long payloads never render raw.
+/// Sanitize and redact user-facing summary/preview text.
+///
+/// Strips leaked i18n keys, suspension tokens, raw Markdown markers, runtime
+/// jargon, and secrets before rendering in Board cards, Notification Center
+/// rows, or Dock previews.
 pub fn sanitize_user_facing_summary(
     raw: &str,
     t: &dyn Fn(&str) -> String,
 ) -> String {
-    crate::ports::redact_trace_text(&sanitize_user_facing_bubble(raw, t))
+    let bubble = sanitize_user_facing_bubble(raw, t);
+    let plain = flowy_agent::strip_markdown_inline(&bubble);
+    crate::ports::redact_trace_text(&plain)
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::sanitize_user_facing_summary;
+
+    #[test]
+    fn summary_strips_markdown_headings_emphasis_links_and_redacts_secrets() {
+        let out = sanitize_user_facing_summary(
+            "## Summary\n\n- **Done** see [report](https://example.com) in `main.rs` with token=sk-1234567890abcdef",
+            &|k| k.to_owned(),
+        );
+        assert!(
+            !out.contains("##")
+                && !out.contains("**")
+                && !out.contains("https://example.com")
+                && !out.contains('`'),
+            "raw markdown leaked in summary: {out}"
+        );
+        assert!(
+            out.contains("Summary")
+                && out.contains("Done")
+                && out.contains("report")
+                && out.contains("main.rs"),
+            "plain text content lost in summary: {out}"
+        );
+        assert!(
+            !out.contains("sk-1234567890abcdef"),
+            "secret must remain redacted: {out}"
+        );
+    }
 }

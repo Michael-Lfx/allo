@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} actief",
   "board.kpi_signed_out_desc": "Meld je aan voor verbruik en check-ins",
   "board.kpi_tasks_sub": "actieve taken",
+  "board.kpi_tasks_sub_one": "actieve taak",
   "board.kpi_tasks_title": "Taken en wachtrij",
   "board.kpi_verified_n": "{count} geverifieerd",
   "board.kpi_works_title": "Onderliggende Work-delegaties",

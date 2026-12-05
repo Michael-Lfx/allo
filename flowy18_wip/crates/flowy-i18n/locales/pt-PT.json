@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} a decorrer",
   "board.kpi_signed_out_desc": "Inicie sessão para ver gastos e registos",
   "board.kpi_tasks_sub": "tarefas ativas",
+  "board.kpi_tasks_sub_one": "tarefa ativa",
   "board.kpi_tasks_title": "Tarefas e fila",
   "board.kpi_verified_n": "{count} verificadas",
   "board.kpi_works_title": "Delegações de sub-Works",

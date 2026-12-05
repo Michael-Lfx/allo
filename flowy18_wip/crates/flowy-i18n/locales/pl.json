@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} działa",
   "board.kpi_signed_out_desc": "Zaloguj się, aby zobaczyć zużycie i zameldowania",
   "board.kpi_tasks_sub": "aktywnych zadań",
+  "board.kpi_tasks_sub_one": "aktywne zadanie",
   "board.kpi_tasks_title": "Zadania i kolejka",
   "board.kpi_verified_n": "{count} zweryfik.",
   "board.kpi_works_title": "Delegacje pod-Work",

@@ -51,7 +51,7 @@ pub struct Preferences {
 }
 
 #[derive(Serialize, Deserialize)]
-struct File {
+struct PreferencesFile {
     version: u32,
     locale: String,
     #[serde(default)]
@@ -170,31 +170,32 @@ impl Preferences {
         let Some(text) = text else {
             return Self::default();
         };
-        let file: File = serde_json::from_str(&text).unwrap_or_else(|_| File {
-            version: VERSION,
-            locale: Locale::ZhCn.code().to_string(),
-            send_mode: SendMode::Quiet,
-            notify_browser: true,
-            sound: true,
-            early_access: true,
-            plan: Plan::Free,
-            model: Model::Lite,
-            model_id: String::new(),
-            model_account: String::new(),
-            model_info_version: String::new(),
-            theme: ThemeMode::Auto,
-            accent: Accent::Default,
-            font_size: default_font_size(),
-            density: Density::Compact,
-            activity: false,
-            telemetry_opt_out: false,
-            launch_at_login: false,
-            flex_provider: None,
-            flex_api_key: String::new(),
-            skills: Vec::new(),
-            dock_width: default_dock_width(),
-            drawer_width: default_drawer_width(),
-        });
+        let file: PreferencesFile =
+            serde_json::from_str(&text).unwrap_or_else(|_| PreferencesFile {
+                version: VERSION,
+                locale: Locale::ZhCn.code().to_string(),
+                send_mode: SendMode::Quiet,
+                notify_browser: true,
+                sound: true,
+                early_access: true,
+                plan: Plan::Free,
+                model: Model::Lite,
+                model_id: String::new(),
+                model_account: String::new(),
+                model_info_version: String::new(),
+                theme: ThemeMode::Auto,
+                accent: Accent::Default,
+                font_size: default_font_size(),
+                density: Density::Compact,
+                activity: false,
+                telemetry_opt_out: false,
+                launch_at_login: false,
+                flex_provider: None,
+                flex_api_key: String::new(),
+                skills: Vec::new(),
+                dock_width: default_dock_width(),
+                drawer_width: default_drawer_width(),
+            });
         if !(MIN_SUPPORTED_VERSION..=VERSION).contains(&file.version) {
             return Self::default();
         }
@@ -251,7 +252,7 @@ impl Preferences {
     }
 
     pub fn save_checked(&self, root: &Path) -> std::io::Result<()> {
-        let file = File {
+        let file = PreferencesFile {
             version: VERSION,
             locale: self.locale.code().to_string(),
             send_mode: self.send_mode,
@@ -295,14 +296,15 @@ mod tests {
         for tier in ["lite", "standard", "max", "flex"] {
             let value = serde_json::json!({"version":1,"locale":"en","send_mode":"quiet",
                 "notify_browser":true,"sound":true,"early_access":false,"model":tier});
-            let file: super::File = serde_json::from_value(value).unwrap();
+            let file: super::PreferencesFile =
+                serde_json::from_value(value).unwrap();
             assert_eq!(file.model_id, "");
             assert_eq!(file.model_account, "");
             assert_eq!(file.locale, "en");
             let mut saved = file;
             saved.model_id = "cloud-selected".into();
             saved.model_account = "https://example.com/claw:42".into();
-            let restored: super::File =
+            let restored: super::PreferencesFile =
                 serde_json::from_str(&serde_json::to_string(&saved).unwrap())
                     .unwrap();
             assert_eq!(restored.model_id, "cloud-selected");

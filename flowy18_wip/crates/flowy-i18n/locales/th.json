@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} กำลังทำงาน",
   "board.kpi_signed_out_desc": "เข้าสู่ระบบเพื่อดูการใช้จ่ายและการเช็กอิน",
   "board.kpi_tasks_sub": "งานที่ทำงานอยู่",
+  "board.kpi_tasks_sub_one": "งานที่ทำงานอยู่",
   "board.kpi_tasks_title": "งานและคิว",
   "board.kpi_verified_n": "{count} ตรวจแล้ว",
   "board.kpi_works_title": "การมอบหมาย Work ย่อย",

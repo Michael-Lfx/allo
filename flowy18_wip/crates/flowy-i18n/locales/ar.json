@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} قيد التشغيل",
   "board.kpi_signed_out_desc": "سجّل الدخول لعرض المصروفات وتسجيل الحضور",
   "board.kpi_tasks_sub": "مهام نشطة",
+  "board.kpi_tasks_sub_one": "مهمة نشطة",
   "board.kpi_tasks_title": "المهام وقائمة الانتظار",
   "board.kpi_verified_n": "{count} تم التحقق",
   "board.kpi_works_title": "تفويضات Work الفرعية",

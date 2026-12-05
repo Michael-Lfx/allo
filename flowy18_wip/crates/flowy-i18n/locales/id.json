@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} berjalan",
   "board.kpi_signed_out_desc": "Masuk untuk melihat pemakaian dan check-in",
   "board.kpi_tasks_sub": "tugas aktif",
+  "board.kpi_tasks_sub_one": "tugas aktif",
   "board.kpi_tasks_title": "Tugas dan antrean",
   "board.kpi_verified_n": "{count} terverifikasi",
   "board.kpi_works_title": "Delegasi Work anak",

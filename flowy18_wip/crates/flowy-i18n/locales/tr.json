@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} çalışıyor",
   "board.kpi_signed_out_desc": "Harcamaları ve yoklamaları görmek için oturum açın",
   "board.kpi_tasks_sub": "etkin görev",
+  "board.kpi_tasks_sub_one": "etkin görev",
   "board.kpi_tasks_title": "Görevler ve kuyruk",
   "board.kpi_verified_n": "{count} doğrulandı",
   "board.kpi_works_title": "Alt Work atamaları",

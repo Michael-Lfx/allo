@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count} aktiv",
   "board.kpi_signed_out_desc": "Anmelden für Verbrauch und Check-ins",
   "board.kpi_tasks_sub": "aktive Aufgaben",
+  "board.kpi_tasks_sub_one": "aktive Aufgabe",
   "board.kpi_tasks_title": "Aufgaben und Warteschlange",
   "board.kpi_verified_n": "{count} geprüft",
   "board.kpi_works_title": "Unter-Work-Delegationen",

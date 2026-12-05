@@ -1098,6 +1098,7 @@
   "board.kpi_running_n": "{count}건 실행 중",
   "board.kpi_signed_out_desc": "로그인하여 사용량 및 자동 출석 보기",
   "board.kpi_tasks_sub": "활성 작업",
+  "board.kpi_tasks_sub_one": "활성 작업",
   "board.kpi_tasks_title": "작업 및 대기열",
   "board.kpi_verified_n": "{count}건 검증됨",
   "board.kpi_works_title": "하위 Work 위임 및 완료",
