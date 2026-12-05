@@ -2513,6 +2513,9 @@ pub(super) fn schedule_router_inbox_flush(
                     skip_contract_evolve: true,
                     skip_push_user_line: false,
                     bypass_busy_queue: true,
+                    expected_pending_followup_id: Some(
+                        followup.submission_id.clone(),
+                    ),
                     structured_submission: followup.submission.clone(),
                     ..ResumedSubmission::default()
                 }),
@@ -2525,6 +2528,12 @@ pub(super) fn schedule_router_inbox_flush(
                     err,
                     "deferred durable router follow-up remained queued"
                 );
+                if err == super::RECEIPT_SUPERSEDED_ERR {
+                    // The peeked follow-up was cancelled/pulled-back before
+                    // dispatch acquired the lock; immediately flush any next
+                    // queued follow-up or pending work-event announcement.
+                    schedule_router_inbox_flush(&harness, &router_id);
+                }
             }
             return;
         }

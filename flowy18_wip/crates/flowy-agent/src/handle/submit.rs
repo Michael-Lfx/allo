@@ -326,6 +326,21 @@ impl AgentRuntime {
             state.report_storage_error();
         }
         let core_session = engine.session(&id).ok_or("notice.agent_failed")?;
+        // Re-verify queued follow-up liveness inside `dispatch` so a concurrent
+        // `cancel_router_followup` between peek and submit never dispatches a
+        // cancelled or pulled-back prompt.
+        if let Some(expected_id) = resumed
+            .as_ref()
+            .and_then(|item| item.expected_pending_followup_id.as_deref())
+        {
+            let still_queued = core_session
+                .pending_router_followups
+                .iter()
+                .any(|item| item.submission_id == expected_id);
+            if !still_queued {
+                return Err(RECEIPT_SUPERSEDED_ERR);
+            }
+        }
         self.validate_session_workspace_by_record(&id, &core_session)?;
         if let Some(expected_ver) =
             pending_claim.as_ref().and_then(|c| c.expected_task_version)

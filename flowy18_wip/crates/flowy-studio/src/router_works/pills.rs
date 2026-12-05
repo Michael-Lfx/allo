@@ -1,14 +1,12 @@
-//! Compact background-task pill summary, queued follow-up badge,
-//! two-section background popover, and composer Stop chooser.
+//! Compact background-task pill summary, two-section background popover,
+//! and composer Stop chooser.
 
 use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
-    SessionRole,
 };
 use flowy_ui as theme;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, div,
-    prelude::*, px,
+    Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
 };
 
 use super::{BgPillSummary, BgPillTone};
@@ -156,54 +154,6 @@ impl StudioPanel {
             count: total,
             detail: None,
         })
-    }
-
-    /// Calm indicator for persisted `pending_router_followups` waiting behind an
-    /// active Router reply (Q5).
-    pub(crate) fn router_followup_badge(&self) -> Option<AnyElement> {
-        let active_id = self.agent.active_session_id()?;
-        if self.agent.session_role(&active_id) != SessionRole::Router {
-            return None;
-        }
-        let followups = self.agent.pending_router_followups(&active_id);
-        if followups.is_empty() {
-            return None;
-        }
-        let label = self.tf(
-            "chat.router_followup_queued",
-            &[("count", &followups.len().to_string())],
-        );
-        let preview = followups.first().map(|item| {
-            let safe = crate::ports::redact_trace_text(&item.text);
-            crate::ports::clip_label(&safe, 24)
-        });
-        let display = match preview.as_deref() {
-            Some(text) if !text.is_empty() => {
-                format!("{label} \u{00b7} {text}")
-            }
-            _ => label.clone(),
-        };
-        Some(
-            div()
-                .id("router-followup-pill")
-                .role(gpui::Role::Status)
-                .aria_label(label)
-                .px(self.theme.space(8.))
-                .py(px(3.))
-                .rounded(self.theme.radius_pill())
-                .border_1()
-                .border_color(self.theme.hairline())
-                .bg(self.theme.soft())
-                .font(theme::ui_font())
-                .text_size(self.theme.helper_size())
-                .text_color(self.theme.muted())
-                .max_w(px(260.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .truncate()
-                .child(crate::selectable::label(display))
-                .into_any_element(),
-        )
     }
 
     /// Two-section background works popover: `This conversation` + `Other

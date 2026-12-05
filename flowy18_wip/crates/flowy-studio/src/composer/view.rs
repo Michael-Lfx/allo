@@ -6,9 +6,9 @@ use flowy_agent::Model;
 use flowy_i18n::I18n;
 use flowy_ui as theme;
 use gpui::{
-    Anchor, Bounds, BoxShadow, Context, Edges, Entity, EventEmitter,
-    ExternalPaths, Focusable as _, Pixels, Render, Subscription, Task, Window,
-    anchored, deferred, div, point, prelude::*, px,
+    Anchor, Bounds, BoxShadow, Context, Edges, Entity, EntityInputHandler as _,
+    EventEmitter, ExternalPaths, Focusable as _, Pixels, Render, Subscription,
+    Task, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use gpui_kit::base::input::{
     Copy as EditorCopy, Cut as EditorCut, Enter as EditorEnter,
@@ -17,8 +17,8 @@ use gpui_kit::base::input::{
 };
 
 use crate::composer::banners::{
-    home_draft_recovery_banner, legacy_handoff_banner, quote_banner,
-    revision_banner,
+    home_draft_recovery_banner, legacy_handoff_banner, queued_followups_banner,
+    quote_banner, revision_banner,
 };
 use crate::composer::completion::popover::{
     ComposerHistoryNext, ComposerHistoryPrev, ComposerPasteRaw,
@@ -415,6 +415,44 @@ impl ComposerView {
                     }),
                 ))
             })
+            .when(
+                self.state.surface_mode == ComposerSurfaceMode::ActiveChat
+                    && !self.state.queued_followups.is_empty(),
+                |card| {
+                    let has_ime = self.prompt.update(cx, |editor, cx| {
+                        editor.marked_text_range(window, cx).is_some()
+                    });
+                    let can_pull_back = !self.state.submission_pending
+                        && self.is_editor_empty(cx)
+                        && self.state.active_quote.is_none()
+                        && self.state.revision_target.is_none()
+                        && !has_ime;
+                    let view = cx.entity().downgrade();
+                    let view_cancel = view.clone();
+                    card.child(queued_followups_banner(
+                        &self.state.queued_followups,
+                        can_pull_back,
+                        self.theme,
+                        &self.i18n,
+                        move |sub_id, _, cx| {
+                            let id = sub_id.to_owned();
+                            let _ = view.update(cx, |_, cx| {
+                                cx.emit(ComposerEvent::PullBackQueuedFollowup(
+                                    id,
+                                ));
+                            });
+                        },
+                        move |sub_id, _, cx| {
+                            let id = sub_id.to_owned();
+                            let _ = view_cancel.update(cx, |_, cx| {
+                                cx.emit(ComposerEvent::CancelQueuedFollowup(
+                                    id,
+                                ));
+                            });
+                        },
+                    ))
+                },
+            )
             .children(tray_el)
             .child(editor_shell)
             .child(

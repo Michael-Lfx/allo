@@ -393,7 +393,7 @@ mod router_core_tests {
             .start_with_config(
                 "r-1".into(),
                 PromptTurn::plain("second question"),
-                config,
+                config.clone(),
                 Some(echo_stream_fn("answered".into())),
                 Some(42),
             )
@@ -406,6 +406,73 @@ mod router_core_tests {
         let outcome = rt.block_on(fut).unwrap();
         assert_eq!(outcome, LoopOutcome::Completed);
         assert_eq!(reopened.submitted_session(42).as_deref(), Some("r-1"));
+
+        // Atomic removal by submission_id persists across reload and preserves FIFO order.
+        let keep = PendingRouterFollowup {
+            submission_id: "submission-keep".into(),
+            text: "keep me".into(),
+            reply_to_object_id: None,
+            created_at_ms: 10,
+            submission: None,
+        };
+        let drop_me = PendingRouterFollowup {
+            submission_id: "submission-drop".into(),
+            text: "drop me".into(),
+            reply_to_object_id: None,
+            created_at_ms: 11,
+            submission: None,
+        };
+        assert_eq!(
+            reopened
+                .enqueue_router_followup("r-1", keep.clone(), 4)
+                .unwrap(),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            reopened
+                .enqueue_router_followup("r-1", drop_me.clone(), 4)
+                .unwrap(),
+            EnqueueOutcome::Enqueued
+        );
+        assert_eq!(
+            reopened
+                .remove_router_followup("r-1", "submission-drop")
+                .unwrap(),
+            Some(drop_me)
+        );
+        assert_eq!(
+            reopened
+                .remove_router_followup("r-1", "submission-drop")
+                .unwrap(),
+            None
+        );
+        let reloaded =
+            Engine::open(scratch.0.clone(), config, Arc::new(NoopObserver))
+                .unwrap();
+        assert_eq!(
+            reloaded.pending_router_followups("r-1"),
+            vec![keep.clone()]
+        );
+
+        // Storage save failure must roll back both FIFO item and updated_at cleanly.
+        let index_path = SessionIndex::path(&scratch.0);
+        let prev_updated = reloaded
+            .with_session("r-1", |rec| rec.updated_at)
+            .expect("session exists");
+        std::fs::remove_file(&index_path).expect("remove index file");
+        std::fs::create_dir_all(&index_path).expect("replace index with dir");
+        std::fs::write(index_path.join("blocker"), b"x")
+            .expect("populate blocker dir");
+        let err = reloaded
+            .remove_router_followup("r-1", "submission-keep")
+            .expect_err("storage error must fail closed");
+        assert!(matches!(err, RunError::Storage(_)));
+        assert_eq!(reloaded.pending_router_followups("r-1"), vec![keep]);
+        assert_eq!(
+            reloaded.with_session("r-1", |rec| rec.updated_at),
+            Some(prev_updated)
+        );
+        let _ = std::fs::remove_dir_all(&index_path);
     }
 
     #[test]

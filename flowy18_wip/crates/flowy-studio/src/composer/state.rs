@@ -13,7 +13,9 @@ use gpui::{App, Entity, Rgba, SharedString, Window};
 use gpui_kit::base::input::TextareaState;
 
 use crate::composer::attachment_tray::AttachmentTrayState;
-use crate::composer::banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
+use crate::composer::banners::{
+    ActiveRevisionTarget, DraftRecoveryBannerSpec, QueuedFollowupBannerItem,
+};
 use crate::composer::completion::mention_search::{
     BuiltinSlashAction, ConversationThreadMentionSource,
     DeliverableArtifactMentionSource, DeliverableMentionSeed,
@@ -77,6 +79,11 @@ pub enum ComposerEvent {
     /// User clicked the 16px context circular gauge to open read-only
     /// `Diagnostics -> Context` in the right drawer.
     OpenContextDiagnostics,
+    /// User clicked Cancel on a queued Router follow-up in the composer banner.
+    CancelQueuedFollowup(String),
+    /// User clicked Edit / Pull-back on a queued Router follow-up to restore it
+    /// into an empty composer for editing.
+    PullBackQueuedFollowup(String),
 }
 
 /// Compact read-only context utilization snapshot rendered as a 16px circular
@@ -158,6 +165,8 @@ pub struct ComposerViewState {
     pub(crate) active_quote: Option<ActiveQuote>,
     pub(crate) revision_target: Option<ActiveRevisionTarget>,
     pub(crate) draft_recovery: Option<DraftRecoveryBannerSpec>,
+    pub(crate) queued_followups: Arc<[QueuedFollowupBannerItem]>,
+    pub(crate) submission_pending: bool,
     pub add_menu_open: bool,
 }
 
@@ -190,6 +199,8 @@ impl ComposerViewState {
             active_quote: None,
             revision_target: None,
             draft_recovery: None,
+            queued_followups: Arc::from([]),
+            submission_pending: false,
             add_menu_open: false,
         }
     }
@@ -665,6 +676,19 @@ impl ComposerHost {
     ) -> InputContent {
         self.token_catalog
             .prepare_skill_prefill_content(skill, prompt_body)
+    }
+
+    pub fn prepare_submission_prefill_content(
+        &mut self,
+        fallback_text: &str,
+        submission: Option<&PromptSubmission>,
+        pasted_label: &str,
+    ) -> InputContent {
+        self.token_catalog.prepare_submission_prefill_content(
+            fallback_text,
+            submission,
+            pasted_label,
+        )
     }
 
     /// Registers newly auto-detected inline token metadata (e.g. L1 link pills).

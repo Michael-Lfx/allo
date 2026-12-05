@@ -18,7 +18,8 @@ use gpui_kit::base::input::TextareaState;
 use serde::{Deserialize, Serialize};
 
 use crate::context_chips::{
-    ContextChipAction, ContextChipKind, ContextChipStyle, render_context_chip,
+    ContextChipAction, ContextChipKind, ContextChipStyle,
+    context_reference_chip_parts, render_context_chip,
     resolve_context_reference_action, resolve_context_reference_tooltip,
 };
 use crate::ports::SkillChip;
@@ -209,6 +210,254 @@ impl ComposerTokenCatalog {
             .with_token(0..canonical_len, token)
             .unwrap_or_else(|_| InputContent::new(prompt_body.to_owned()))
     }
+
+    /// Rebuilds an [`InputContent`] from a queued [`flowy_agent::PromptSubmission`]
+    /// (preserving mounted skills, in-place context references with canonical
+    /// token IDs, and cleaned prompt text) so pulling a queued follow-up back
+    /// into the composer is lossless and idempotent across repeated edits.
+    pub fn prepare_submission_prefill_content(
+        &mut self,
+        fallback_text: &str,
+        submission: Option<&flowy_agent::PromptSubmission>,
+        pasted_label: &str,
+    ) -> InputContent {
+        let body = crate::quote::strip_leading_skill_commands(
+            &crate::quote::clean_user_message_body(fallback_text, submission),
+        );
+        let Some(sub) = submission else {
+            return InputContent::new(body);
+        };
+        if sub.skills.is_empty() && sub.references.is_empty() {
+            return InputContent::new(body);
+        }
+        let trimmed_body = body.trim();
+        let mut occupied: Vec<Range<usize>> = Vec::new();
+        let mut in_place_refs: Vec<(
+            Range<usize>,
+            String,
+            ComposerTokenMetadata,
+        )> = Vec::new();
+        let mut prepended_refs: Vec<(String, ComposerTokenMetadata)> =
+            Vec::new();
+
+        for reference in &sub.references {
+            let (token_id, mut meta, needles) =
+                reference_token_spec(reference, pasted_label);
+            if let Some(range) =
+                find_non_overlapping_needle(trimmed_body, &needles, &occupied)
+            {
+                trimmed_body[range.clone()]
+                    .clone_into(&mut meta.canonical_text);
+                occupied.push(range.clone());
+                in_place_refs.push((range, token_id, meta));
+            } else {
+                prepended_refs.push((token_id, meta));
+            }
+        }
+
+        let mut text = String::new();
+        let mut spans: Vec<(Range<usize>, InlineToken)> = Vec::new();
+        for skill in &sub.skills {
+            let (token_id, meta) =
+                skill_token_metadata(&skill.skill_id, &skill.display_label);
+            let token = Self::build_inline_token(&token_id, &meta);
+            let start = text.len();
+            text.push_str(&meta.canonical_text);
+            let end = text.len();
+            text.push(' ');
+            self.register(token_id, meta);
+            spans.push((start..end, token));
+        }
+        for (token_id, meta) in prepended_refs {
+            let token = Self::build_inline_token(&token_id, &meta);
+            let start = text.len();
+            text.push_str(&meta.canonical_text);
+            let end = text.len();
+            text.push(' ');
+            self.register(token_id, meta);
+            spans.push((start..end, token));
+        }
+        let body_offset = text.len();
+        if !trimmed_body.is_empty() {
+            text.push_str(trimmed_body);
+        }
+        in_place_refs.sort_by_key(|(range, _, _)| range.start);
+        for (range, token_id, meta) in in_place_refs {
+            let token = Self::build_inline_token(&token_id, &meta);
+            self.register(token_id, meta);
+            spans.push((
+                (body_offset + range.start)..(body_offset + range.end),
+                token,
+            ));
+        }
+        let mut content = InputContent::new(text);
+        for (range, token) in spans {
+            if let Ok(next) = content.clone().with_token(range, token) {
+                content = next;
+            }
+        }
+        content
+    }
+}
+
+fn reference_token_spec(
+    reference: &ContextReference,
+    pasted_label: &str,
+) -> (String, ComposerTokenMetadata, Vec<String>) {
+    let (kind, _, _) = context_reference_chip_parts(reference);
+    let summary = reference.summary_label();
+    let (token_id, display_label, canonical_text, mut needles) = match reference
+    {
+        ContextReference::WorkspaceFile { path, .. } => {
+            let display = crate::ports::display_path(path);
+            let slashed = display.replace('\\', "/");
+            let key = crate::ports::canonical_path_key(&display);
+            let mut candidates: Vec<String> = Vec::new();
+            let segments: Vec<&str> =
+                slashed.split('/').filter(|seg| !seg.is_empty()).collect();
+            let max_depth = segments.len().min(8);
+            for depth in (1..=max_depth).rev() {
+                let suffix = segments[segments.len() - depth..].join("/");
+                candidates.push(format!("@{suffix}"));
+            }
+            if !display.is_empty() {
+                candidates.push(display);
+            }
+            candidates.push(format!("@{summary}"));
+            (
+                format!("file:{key}"),
+                summary.clone(),
+                format!("@{summary}"),
+                candidates,
+            )
+        }
+        ContextReference::DeliverableArtifact { artifact_id, .. } => (
+            format!("artifact:{artifact_id}"),
+            summary.clone(),
+            format!("@{summary}"),
+            vec![
+                format!("flowy://deliverable/{artifact_id}"),
+                format!("flowy://artifact/{artifact_id}"),
+                format!("@{summary}"),
+            ],
+        ),
+        ContextReference::ConversationThread { session_id, .. } => (
+            format!("thread:{session_id}"),
+            summary.clone(),
+            format!("@{summary}"),
+            vec![
+                format!("flowy://thread/{session_id}"),
+                format!("flowy://session/{session_id}"),
+                format!("@{summary}"),
+            ],
+        ),
+        ContextReference::ExternalUrl { url, .. } => (
+            format!("url:{url}"),
+            summary,
+            url.clone(),
+            vec![url.clone()],
+        ),
+        ContextReference::PastedSnippet {
+            staging_id,
+            line_count,
+            ..
+        } => {
+            let base = if pasted_label.trim().is_empty() {
+                "Pasted"
+            } else {
+                pasted_label.trim()
+            };
+            let label = if *line_count > 0 {
+                format!("{base} ({line_count})")
+            } else {
+                base.to_owned()
+            };
+            let canonical = format!("[pasted:{staging_id}]");
+            (
+                format!("pasted:{staging_id}"),
+                label,
+                canonical.clone(),
+                vec![canonical],
+            )
+        }
+        ContextReference::ConnectorResource {
+            connector_id,
+            resource_id,
+            ..
+        } => (
+            format!("connector:{connector_id}:{resource_id}"),
+            summary.clone(),
+            format!("@{summary}"),
+            vec![format!("@{summary}")],
+        ),
+        ContextReference::KnowledgeEntry { entry_id, .. } => (
+            format!("knowledge:{entry_id}"),
+            summary.clone(),
+            format!("@{summary}"),
+            vec![format!("@{summary}")],
+        ),
+    };
+    needles.retain(|needle| !needle.is_empty());
+    needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
+    needles.dedup();
+    let meta = ComposerTokenMetadata {
+        kind,
+        display_label,
+        canonical_text,
+        skill: None,
+        reference: Some(reference.clone()),
+        attachment: None,
+    };
+    (token_id, meta, needles)
+}
+
+fn find_non_overlapping_needle(
+    haystack: &str,
+    needles: &[String],
+    occupied: &[Range<usize>],
+) -> Option<Range<usize>> {
+    fn is_clean_left_boundary(haystack: &str, start: usize) -> bool {
+        let Some(prev) = haystack[..start].chars().next_back() else {
+            return true;
+        };
+        !prev.is_ascii_alphanumeric() && !matches!(prev, '_' | '-' | '/' | '\\')
+    }
+
+    fn is_clean_right_boundary(haystack: &str, end: usize) -> bool {
+        let Some(next) = haystack[end..].chars().next() else {
+            return true;
+        };
+        if next == '.' {
+            return haystack[end + 1..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace);
+        }
+        !next.is_ascii_alphanumeric()
+            && !matches!(next, '_' | '-' | '/' | '\\' | '.')
+    }
+
+    for needle in needles {
+        let mut search_from = 0_usize;
+        while let Some(rel) = haystack[search_from..].find(needle.as_str()) {
+            let start = search_from + rel;
+            let end = start + needle.len();
+            let overlaps = occupied
+                .iter()
+                .any(|used| start < used.end && end > used.start);
+            if !overlaps
+                && is_clean_left_boundary(haystack, start)
+                && is_clean_right_boundary(haystack, end)
+            {
+                return Some(start..end);
+            }
+            let Some(ch) = haystack[start..].chars().next() else {
+                break;
+            };
+            search_from = start + ch.len_utf8();
+        }
+    }
+    None
 }
 
 /// Canonical token ID and metadata for an inline Skill invocation pill.

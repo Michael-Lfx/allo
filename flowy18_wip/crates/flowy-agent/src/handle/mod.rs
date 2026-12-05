@@ -434,6 +434,11 @@ struct ResumedSubmission {
     pub(super) prompt_source: MessageSource,
     pub(super) is_router_announcement: bool,
     pub(super) bypass_busy_queue: bool,
+    /// When set, `submit_message_targeted_with_staged` verifies inside the
+    /// `dispatch` mutex that this `submission_id` is still queued in
+    /// `pending_router_followups`, preventing TOCTOU dispatch of a cancelled
+    /// follow-up.
+    pub(super) expected_pending_followup_id: Option<String>,
     pub(super) dispatch_receipt_id: Option<String>,
     pub(super) origin_message_id: Option<String>,
     pub(super) dispatch_identity: Option<String>,
@@ -456,6 +461,7 @@ impl Default for ResumedSubmission {
             prompt_source: MessageSource::User,
             is_router_announcement: false,
             bypass_busy_queue: false,
+            expected_pending_followup_id: None,
             dispatch_receipt_id: None,
             origin_message_id: None,
             dispatch_identity: None,
@@ -1166,6 +1172,94 @@ impl AgentHandle {
     ) -> Vec<PendingRouterFollowup> {
         let engine = lock(&self.inner.engine).clone();
         engine.map_or_default(|eng| eng.pending_router_followups(router_id))
+    }
+
+    /// Atomically cancels one queued Router follow-up under the `dispatch`
+    /// mutex so a concurrent inbox flush cannot dispatch it after removal.
+    /// Returns `Ok(Some(removed))` when the item was still queued and removed,
+    /// or `Ok(None)` if it had already been dispatched or cancelled.
+    pub fn cancel_router_followup(
+        &self,
+        router_id: &str,
+        submission_id: &str,
+    ) -> Result<Option<PendingRouterFollowup>, &'static str> {
+        if self.is_initializing() {
+            return Err("library.loading");
+        }
+        if *lock(&self.inner.state.load_failed) {
+            return Err("notice.session_storage_failed");
+        }
+        let dispatch = lock(&self.inner.state.dispatch);
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        let removed = engine
+            .remove_router_followup(router_id, submission_id)
+            .map_err(|error| {
+            if let flowy_agent_core::RunError::Storage(io_err) = error {
+                log_storage_io_error(
+                    "cancel router follow-up",
+                    &flowy_agent_core::SessionIndex::path(
+                        &self.inner.state.root,
+                    ),
+                    &io_err,
+                );
+            }
+            self.inner.state.report_storage_error();
+            "notice.session_storage_failed"
+        })?;
+        if removed.is_some() {
+            {
+                let mut live = lock(&self.inner.state.live);
+                if let Some(session) = live.get_mut(router_id) {
+                    session.updated_at = now_ms();
+                }
+            }
+            if persist_index(&self.inner.state).is_err() {
+                self.inner.state.report_storage_error();
+            }
+            self.inner.state.push_update(AgentUpdate::Session {
+                id: router_id.to_owned(),
+            });
+            drop(dispatch);
+            work_events::schedule_router_inbox_flush(&self.inner, router_id);
+        } else {
+            drop(dispatch);
+        }
+        Ok(removed)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enqueue_router_followup_for_test(
+        &self,
+        router_id: &str,
+        item: PendingRouterFollowup,
+    ) -> Result<(), &'static str> {
+        let _dispatch = lock(&self.inner.state.dispatch);
+        let engine = lock(&self.inner.engine)
+            .clone()
+            .ok_or("notice.agent_failed")?;
+        engine
+            .enqueue_router_followup(
+                router_id,
+                item,
+                work_events::MAX_ROUTER_FOLLOWUPS,
+            )
+            .map(|_| ())
+            .map_err(|_| "notice.session_storage_failed")
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_session_running_heartbeat_for_test(
+        &self,
+        session_id: &str,
+        heartbeat: BranchHeartbeat,
+    ) {
+        if let Some(live) = lock(&self.inner.state.live).get_mut(session_id) {
+            live.status = TurnStatus::Running;
+            live.turn_started_at.get_or_insert_with(now_ms);
+            live.heartbeat = Some(heartbeat);
+        }
     }
 
     pub fn active_session_id(&self) -> Option<String> {

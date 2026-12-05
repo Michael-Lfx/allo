@@ -10901,3 +10901,109 @@ impl flowy_agent_core::ToolProvider for TimeoutWriteToolProvider {
         Some("Write external records".into())
     }
 }
+
+#[test]
+fn cancel_router_followup_blocks_toctou_dispatch_and_text_updates_heartbeat() {
+    use flowy_agent_core::TurnObserver as _;
+
+    let h = Phase2Harness::new("pr4-cancel-toctou", Some("hold first"));
+    let ha = h.open(true);
+    let rid = ha.create_router_session().unwrap();
+
+    // 1. UiObserver::text clears stale tool/thinking heartbeat to "writing" and bumps updated_at.
+    {
+        let mut live = lock(&ha.inner.state.live);
+        let session = live.get_mut(&rid).expect("live router");
+        session.updated_at = 1;
+        session.heartbeat = Some(BranchHeartbeat {
+            current_action: "web_fetch: https://example.com".into(),
+            last_completed: Some("read_file".into()),
+            next_check_hint: Some("awaiting result of web_fetch".into()),
+            awaiting_evidence: true,
+            ..BranchHeartbeat::default()
+        });
+        drop(live);
+    }
+    let observer = super::observer::UiObserver {
+        state: Arc::clone(&ha.inner.state),
+    };
+    observer.text(&rid, "streaming answer");
+    let (hb, updated_at) = {
+        let live = lock(&ha.inner.state.live);
+        let session = live.get(&rid).expect("live router");
+        let res = (
+            session.heartbeat.clone().expect("heartbeat"),
+            session.updated_at,
+        );
+        drop(live);
+        res
+    };
+    assert_eq!(hb.current_action, "writing");
+    assert_eq!(hb.next_check_hint, None);
+    assert!(!hb.awaiting_evidence);
+    assert!(updated_at > 1);
+
+    // 2. Hold turn 1 busy, enqueue 2 follow-ups, cancel #1 atomically, verify TOCTOU rejection.
+    Phase2Harness::chat(&ha, 94000, &rid, "hold first");
+    h.wait_hold();
+    Phase2Harness::chat(&ha, 94001, &rid, "cancel me");
+    Phase2Harness::chat(&ha, 94002, &rid, "keep running me");
+    let queued = ha.pending_router_followups(&rid);
+    assert_eq!(queued.len(), 2);
+    let cancel_id = queued[0].submission_id.clone();
+    let keep_id = queued[1].submission_id.clone();
+
+    let removed = ha
+        .cancel_router_followup(&rid, &cancel_id)
+        .expect("cancel #1")
+        .expect("removed #1");
+    assert_eq!(removed.text, "cancel me");
+    assert_eq!(
+        ha.cancel_router_followup(&rid, &cancel_id)
+            .expect("idempotent"),
+        None
+    );
+    assert_eq!(
+        ha.pending_router_followups(&rid)
+            .iter()
+            .map(|f| f.submission_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![keep_id.as_str()]
+    );
+
+    // 3. Simulated TOCTOU: inbox flush that peeked #1 before cancellation MUST be rejected
+    // inside `dispatch` once #1 is gone from `pending_router_followups`.
+    let toctou = ha.inner.submit_message_targeted(
+        Some(&rid),
+        "cancel me",
+        Some(94001),
+        None,
+        None,
+        Some(ResumedSubmission {
+            skip_contract_evolve: true,
+            bypass_busy_queue: true,
+            expected_pending_followup_id: Some(cancel_id),
+            ..ResumedSubmission::default()
+        }),
+    );
+    assert_eq!(toctou, Err(RECEIPT_SUPERSEDED_ERR));
+
+    // 4. Release hold -> #2 drains and runs cleanly; #1 is never committed.
+    h.release();
+    Phase2Harness::drain(&ha, &rid, 0);
+    assert_eq!(
+        ha.cancel_router_followup(&rid, &keep_id)
+            .expect("already dispatched"),
+        None
+    );
+    let history = ha.chat_history();
+    assert!(
+        history
+            .rows
+            .iter()
+            .any(|row| matches!(row, ChatLine::User { text, .. } if text == "keep running me"))
+    );
+    assert!(!history.rows.iter().any(
+        |row| matches!(row, ChatLine::User { text, .. } if text == "cancel me")
+    ));
+}

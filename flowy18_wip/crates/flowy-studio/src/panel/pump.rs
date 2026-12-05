@@ -377,6 +377,60 @@ impl StudioPanel {
         }
     }
 
+    pub(super) fn refresh_queued_followups_cache(
+        &mut self,
+        session: Option<&str>,
+    ) -> bool {
+        let next_vec: Vec<crate::composer::QueuedFollowupBannerItem> =
+            if let Some(sid) = session
+                && self.agent.session_role(sid)
+                    == flowy_agent::SessionRole::Router
+            {
+                let items = self.agent.pending_router_followups(sid);
+                if items.is_empty() {
+                    Vec::new()
+                } else {
+                    let fallback = self.t("chat.queued_message_fallback");
+                    items
+                        .into_iter()
+                        .map(|item| {
+                            let body =
+                                crate::quote::strip_leading_skill_commands(
+                                    &crate::quote::clean_user_message_body(
+                                        &item.text,
+                                        item.submission.as_ref(),
+                                    ),
+                                );
+                            let raw = if body.trim().is_empty() {
+                                item.text.trim()
+                            } else {
+                                body.trim()
+                            };
+                            let safe = crate::ports::redact_trace_text(raw);
+                            let trimmed = safe.trim();
+                            let preview = if trimmed.is_empty() {
+                                fallback.clone()
+                            } else {
+                                crate::ports::clip_label(trimmed, 80)
+                            };
+                            crate::composer::QueuedFollowupBannerItem {
+                                submission_id: item.submission_id,
+                                preview,
+                            }
+                        })
+                        .collect()
+                }
+            } else {
+                Vec::new()
+            };
+        if self.cached_queued_followups.as_ref() == next_vec.as_slice() {
+            false
+        } else {
+            self.cached_queued_followups = next_vec.into();
+            true
+        }
+    }
+
     fn refresh_chat_using_state(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -402,6 +456,8 @@ impl StudioPanel {
             session.as_deref(),
             &history.rows,
         );
+        let queued_changed =
+            self.refresh_queued_followups_cache(session.as_deref());
         let status = history.status.clone();
         let suppress_trailing_stopped = session
             .as_deref()
@@ -435,7 +491,31 @@ impl StudioPanel {
             feed.sync_history(session, history, cx);
         });
         self.sync_drawer_files(cx);
-        if status != self.status {
+        if status == self.status {
+            if self.status.is_busy() {
+                // Propagate mid-turn tool/reasoning/writing heartbeat changes
+                // immediately instead of waiting for the 1s elapsed-timer tick.
+                // `WorkingIndicator::set_label` deduplicates unchanged text.
+                self.refresh_working(cx);
+            }
+            if queued_changed {
+                cx.notify();
+            }
+            if settle_stale_claim
+                && !self.agent.autonomous_drain()
+                && !self.status.is_busy()
+                && self.agent.has_active_claim()
+                && self
+                    .agent
+                    .claimed_session_status()
+                    .is_none_or(|claimed| !claimed.is_busy())
+            {
+                // When a fast local turn transitions Idle -> Running -> Completed
+                // before the first post-drain refresh, the subsequent refresh_chat
+                // sees an unchanged Completed status and must still settle the claim.
+                self.refresh_pending_receipts(cx);
+            }
+        } else {
             let was_busy = self.status.is_busy();
             self.status = status;
             self.refresh_working(cx);
@@ -450,19 +530,6 @@ impl StudioPanel {
                 }
                 cx.emit(StudioEvent::TurnFinished);
             }
-        } else if settle_stale_claim
-            && !self.agent.autonomous_drain()
-            && !self.status.is_busy()
-            && self.agent.has_active_claim()
-            && self
-                .agent
-                .claimed_session_status()
-                .is_none_or(|claimed| !claimed.is_busy())
-        {
-            // When a fast local turn transitions Idle -> Running -> Completed
-            // before the first post-drain refresh, the subsequent refresh_chat
-            // sees an unchanged Completed status and must still settle the claim.
-            self.refresh_pending_receipts(cx);
         }
         if !self.agent.autonomous_drain() && self.has_settled_claim() {
             // Re-check the settled level as well as the busy-to-idle edge above:
@@ -497,19 +564,31 @@ impl StudioPanel {
         let retry = !self.submission_pending
             && self.retrying_delivery.is_none()
             && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);
-        let retry_label = self.t("chat.retry_delivery");
-        let copy_error_label = self.t("chat.copy_error");
-        let copied_label = self.t("chat.copied");
-        let inspect_error_label = self.t("chat.inspect_error_detail");
+        let retry_label = if retry {
+            self.t("chat.retry_delivery")
+        } else {
+            String::new()
+        };
+        let error_actions = error.then(|| {
+            (
+                self.t("chat.copy_error"),
+                self.t("chat.copied"),
+                self.t("chat.inspect_error_detail"),
+            )
+        });
         self.working.update(cx, |working, cx| {
             working.set_label(label, visible, error, cx);
             working.set_retry(retry, retry_label, cx);
-            working.set_error_actions(
-                copy_error_label,
-                copied_label,
-                inspect_error_label,
-                cx,
-            );
+            if let Some((copy_error_label, copied_label, inspect_error_label)) =
+                error_actions
+            {
+                working.set_error_actions(
+                    copy_error_label,
+                    copied_label,
+                    inspect_error_label,
+                    cx,
+                );
+            }
         });
     }
 }

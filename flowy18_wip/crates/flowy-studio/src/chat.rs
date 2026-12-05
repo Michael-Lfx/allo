@@ -128,7 +128,6 @@ impl crate::panel::StudioPanel {
 
     fn bg_tasks_dock_slot(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let pill = self.router_bg_pill_summary();
-        let followup_badge = self.router_followup_badge();
         let scale = crate::motion::travel_scale(self.theme.motion_policy());
         let left = div()
             .flex()
@@ -137,8 +136,7 @@ impl crate::panel::StudioPanel {
             .min_w_0()
             .when_some(pill, |slot, summary| {
                 slot.child(self.bg_tasks_pill_trigger(summary, scale, cx))
-            })
-            .children(followup_badge);
+            });
         let row = div()
             .flex_1()
             .min_w_0()

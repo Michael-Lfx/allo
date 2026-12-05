@@ -66,6 +66,8 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
         active_quote: None,
         revision_target: None,
         draft_recovery: None,
+        queued_followups: std::sync::Arc::from([]),
+        submission_pending: false,
         add_menu_open: false,
     }
 }
@@ -4300,5 +4302,238 @@ fn composer_empty_box_up_down_recall_respects_multiline_ime_quotes_and_suppresse
         assert!(view.host().is_popup_open());
         let first = view.host().popup_candidates().first().expect("skill row");
         assert_eq!(first.hint.as_deref(), Some("<pr-number>"));
+    });
+}
+
+#[gpui::test]
+fn queued_followups_banner_gates_pullback_on_empty_editor_and_emits_events(
+    cx: &mut gpui::TestAppContext,
+) {
+    let events: Rc<RefCell<Vec<ComposerEvent>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let events_sub = Rc::clone(&events);
+    let queued: std::sync::Arc<[QueuedFollowupBannerItem]> =
+        std::sync::Arc::from([
+            QueuedFollowupBannerItem {
+                submission_id: "sub-1".into(),
+                preview: "follow up one".into(),
+            },
+            QueuedFollowupBannerItem {
+                submission_id: "sub-2".into(),
+                preview: "follow up two".into(),
+            },
+        ]);
+
+    let (composer, vcx) = cx.add_window_view({
+        let queued = std::sync::Arc::clone(&queued);
+        move |window, cx| {
+            let ui = theme::UiContext::new(
+                theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            let prompt = cx.new(|cx| TextareaState::new(window, cx));
+            let mut view = ComposerView::new(
+                ui,
+                prompt,
+                I18n::embedded("Flowy"),
+                Model::Lite,
+                None,
+                cx,
+            );
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.queued_followups = std::sync::Arc::clone(&queued);
+            view.sync_state(state, cx);
+            cx.subscribe(&cx.entity(), move |_, _, ev: &ComposerEvent, _| {
+                events_sub.borrow_mut().push(ev.clone());
+            })
+            .detach();
+            view
+        }
+    });
+
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("composer-queued-followups-banner")
+            .is_some(),
+        "ActiveChat with queued follow-ups must render queued banner"
+    );
+
+    // Empty editor -> Edit (pull-back) click emits PullBackQueuedFollowup("sub-1").
+    let edit_bounds = vcx
+        .debug_bounds("composer-queued-edit-0")
+        .expect("edit button");
+    vcx.simulate_click(edit_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .contains(&ComposerEvent::PullBackQueuedFollowup(
+                "sub-1".to_owned()
+            ))
+    );
+
+    // Non-empty editor -> Edit button is disabled (clicking emits nothing), while Cancel still works!
+    events.borrow_mut().clear();
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.apply_programmatic_content(
+                theme::InputContent::new("unsent draft"),
+                window,
+                cx,
+            );
+        });
+        window.draw(cx).clear(cx);
+    });
+    let edit_disabled = vcx
+        .debug_bounds("composer-queued-edit-0")
+        .expect("disabled edit button");
+    vcx.simulate_click(edit_disabled.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|ev| matches!(ev, ComposerEvent::PullBackQueuedFollowup(_))),
+        "non-empty composer must disable pull-back click"
+    );
+
+    let cancel_bounds = vcx
+        .debug_bounds("composer-queued-cancel-1")
+        .expect("cancel button");
+    vcx.simulate_click(cancel_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .contains(&ComposerEvent::CancelQueuedFollowup("sub-2".to_owned()))
+    );
+
+    // Clear editor but arm revision_target -> Edit button MUST stay disabled.
+    events.borrow_mut().clear();
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.apply_programmatic_content(
+                theme::InputContent::new(""),
+                window,
+                cx,
+            );
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.queued_followups = std::sync::Arc::clone(&queued);
+            state.revision_target = Some(ActiveRevisionTarget {
+                root_session_id: "r-1".into(),
+                work_id: "w-1".into(),
+                label: "Worker 1".into(),
+            });
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let edit_blocked_by_revision = vcx
+        .debug_bounds("composer-queued-edit-0")
+        .expect("edit button disabled by revision_target");
+    vcx.simulate_click(
+        edit_blocked_by_revision.center(),
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|ev| matches!(ev, ComposerEvent::PullBackQueuedFollowup(_))),
+        "armed revision_target must disable pull-back click"
+    );
+}
+
+#[gpui::test]
+fn pullback_roundtrip_preserves_in_place_references_and_pasted_preview_without_duplication(
+    cx: &mut gpui::TestAppContext,
+) {
+    use flowy_agent::{ContextReference, PromptSubmission, SkillInvocationRef};
+
+    let (composer, vcx) = cx.add_window_view(|window, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        ComposerView::new(
+            ui,
+            prompt,
+            I18n::embedded("Flowy"),
+            Model::Lite,
+            None,
+            cx,
+        )
+    });
+
+    let initial_sub = PromptSubmission {
+        text: "Check @Q3.xlsx and https://example.com/a plus [pasted:clip-1]"
+            .into(),
+        display_text: Some(
+            "/skill:flowy/excel Check @Q3.xlsx and https://example.com/a plus @Pasted (12)"
+                .into(),
+        ),
+        skills: vec![SkillInvocationRef {
+            skill_id: "flowy/excel".into(),
+            display_label: "Excel".into(),
+        }],
+        references: vec![
+            ContextReference::DeliverableArtifact {
+                artifact_id: "art-1".into(),
+                display_name: Some("Q3.xlsx".into()),
+            },
+            ContextReference::ExternalUrl {
+                url: "https://example.com/a".into(),
+                display_label: None,
+            },
+            ContextReference::PastedSnippet {
+                staging_id: "clip-1".into(),
+                staged_path: None,
+                byte_len: 240,
+                line_count: 12,
+                preview: Some("excerpt body".into()),
+            },
+        ],
+        attachments: Vec::new(),
+        quote: None,
+    };
+
+    // Round-trip 1 + 2: pull back -> compile -> pull back -> compile must be 100% idempotent.
+    let mut current = initial_sub.clone();
+    for _ in 0..2 {
+        let rebuilt = composer.update(vcx, |view, _| {
+            view.prepare_submission_prefill_content(
+                &current.text,
+                Some(&current),
+                None,
+            )
+        });
+        vcx.update(|window, cx| {
+            composer.update(cx, |view, cx| {
+                view.apply_programmatic_content(rebuilt, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        current = composer
+            .read_with(vcx, |view, cx| view.compile_submission(None, None, cx));
+        assert_eq!(
+            current.text,
+            "Check @Q3.xlsx and https://example.com/a plus [pasted:clip-1]",
+            "in-place pull-back must never duplicate references or corrupt URL/pasted canonical text"
+        );
+        assert_eq!(current.skills, initial_sub.skills);
+        assert_eq!(current.references, initial_sub.references);
+    }
+
+    // Clicking the pulled-back PastedSnippet pill must find `pasted:clip-1` in catalog.
+    composer.update(vcx, |view, cx| {
+        view.open_pasted_snippet_preview("clip-1", cx);
+        let preview = view
+            .active_snippet_preview
+            .as_ref()
+            .expect("pasted preview opened");
+        assert_eq!(preview.line_count, 12);
+        assert_eq!(preview.byte_len, 240);
+        assert_eq!(preview.body, "excerpt body");
     });
 }

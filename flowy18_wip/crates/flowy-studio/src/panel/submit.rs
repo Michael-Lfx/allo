@@ -777,6 +777,123 @@ impl StudioPanel {
         self.fill_prompt(&text, cx);
     }
 
+    pub(crate) fn cancel_queued_followup(
+        &mut self,
+        submission_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(active_id) = self.agent.active_session_id() else {
+            return;
+        };
+        match self.agent.cancel_router_followup(&active_id, submission_id) {
+            Ok(_) => {
+                self.refresh_chat(cx);
+                cx.notify();
+            }
+            Err(key) => {
+                self.emit_notice(Some(key), cx);
+            }
+        }
+    }
+
+    /// Single source of truth for whether the composer can safely accept a
+    /// pulled-back queued Router follow-up without clobbering user draft state
+    /// or colliding with an armed revision target / in-flight submission.
+    #[must_use]
+    pub(super) fn can_accept_followup_pull_back(&self, cx: &gpui::App) -> bool {
+        self.composer.read(cx).is_editor_empty(cx)
+            && self.active_quote.is_none()
+            && self.revision_target.is_none()
+            && !self.submission_pending
+            && self
+                .prompt_pending
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+            && self.prompt_pending_content.as_ref().is_none_or(|content| {
+                content.text().trim().is_empty() && content.tokens().is_empty()
+            })
+            && self.pending_composer_inputs.is_empty()
+    }
+
+    /// Atomically removes a queued Router follow-up and restores its content
+    /// into the composer ONLY when the composer is completely empty (preventing
+    /// accidental draft clobbering and TOCTOU loss).
+    pub(crate) fn pull_back_queued_followup(
+        &mut self,
+        submission_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.can_accept_followup_pull_back(cx) {
+            return;
+        }
+        let Some(active_id) = self.agent.active_session_id() else {
+            return;
+        };
+        match self.agent.cancel_router_followup(&active_id, submission_id) {
+            Ok(Some(removed)) => {
+                let restored_quote = removed
+                    .submission
+                    .as_ref()
+                    .and_then(|sub| sub.quote.as_ref())
+                    .map(crate::quote::ActiveQuote::from_prompt_quote);
+                let content = self.composer.update(cx, |composer, _| {
+                    composer.prepare_submission_prefill_content(
+                        &removed.text,
+                        removed.submission.as_ref(),
+                        restored_quote.clone(),
+                    )
+                });
+                if let Some(quote) = restored_quote {
+                    self.active_quote = Some(quote);
+                    self.quote_session = Some(active_id);
+                }
+                let mut skipped_invalid_attachment = false;
+                if let Some(sub) = removed.submission.as_ref() {
+                    for att in &sub.attachments {
+                        let safe = crate::ports::resolve_safe_local_file(
+                            &att.path.to_string_lossy(),
+                        )
+                        .and_then(|p| {
+                            let meta = std::fs::symlink_metadata(&p).ok()?;
+                            (meta.is_file()
+                                && !meta.file_type().is_symlink()
+                                && !crate::ports::is_link_or_unsafe_reparse(
+                                    &p, &meta,
+                                ))
+                            .then_some((p, meta.len()))
+                        });
+                        if let Some((safe_path, byte_len)) = safe {
+                            let mut verified = att.clone();
+                            verified.path = safe_path;
+                            verified.byte_len = byte_len;
+                            self.pending_composer_inputs.push(
+                                super::PendingComposerInput::StagedAttachment(
+                                    verified,
+                                ),
+                            );
+                        } else {
+                            skipped_invalid_attachment = true;
+                        }
+                    }
+                }
+                self.set_prompt_content(content, cx);
+                self.pending_composer_focus = true;
+                self.refresh_chat(cx);
+                if skipped_invalid_attachment {
+                    self.emit_notice(Some("composer.attachment_invalid"), cx);
+                }
+                cx.notify();
+            }
+            Ok(None) => {
+                self.refresh_chat(cx);
+                cx.notify();
+            }
+            Err(key) => {
+                self.emit_notice(Some(key), cx);
+            }
+        }
+    }
+
     pub(crate) fn mount_composer_skill(
         &self,
         skill: flowy_agent::SkillInvocationRef,
