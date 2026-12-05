@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Згадати контекст",
   "composer.add_skills_entry": "Додати навички",
   "composer.add_skills_back": "Назад",
-  "library.send_to_composer": "Надіслати в поле вводу"
+  "library.send_to_composer": "Надіслати в поле вводу",
+  "composer.mention_tab_all": "Усе",
+  "composer.mention_tab_files": "Файли",
+  "composer.mention_tab_deliverables": "Бібліотека",
+  "composer.mention_tab_threads": "Чати",
+  "composer.mention_tab_knowledge": "Знання",
+  "composer.mention_group_knowledge": "Знання",
+  "composer.mention_dir_drill_hint": "Tab — відкрити"
 }

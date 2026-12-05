@@ -21,9 +21,9 @@ use crate::composer::banners::{
     revision_banner,
 };
 use crate::composer::completion::popover::{
-    ComposerPasteRaw, ComposerPopupConfirm, ComposerPopupDismiss,
-    ComposerPopupNext, ComposerPopupPrev, ComposerPopupTabConfirm,
-    install_composer_keybindings,
+    ComposerPasteRaw, ComposerPopupConfirm, ComposerPopupCycleCategory,
+    ComposerPopupDismiss, ComposerPopupNext, ComposerPopupPrev,
+    ComposerPopupTabConfirm, install_composer_keybindings,
 };
 use crate::composer::input::auto_link_detector::LinkConversionTrigger;
 use crate::composer::input::paste_drop::SnippetPreviewState;
@@ -187,6 +187,12 @@ impl ComposerView {
             );
             self.running = next.running;
             self.state = next;
+            if self.host.is_popup_open() {
+                let prev = self.current_highlight_top();
+                self.host
+                    .clamp_popup_filter_tab(!self.state.knowledge.is_empty());
+                self.update_highlight_target(prev);
+            }
             cx.notify();
         }
     }
@@ -543,9 +549,21 @@ impl ComposerView {
             .on_action(cx.listener(
                 |this, _: &ComposerPopupTabConfirm, window, cx| {
                     if this.host.is_popup_open() {
-                        this.confirm_popup_selection(None, window, cx);
+                        this.handle_popup_tab(window, cx);
                     } else {
                         window.focus_next(cx);
+                    }
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &ComposerPopupCycleCategory, _, cx| {
+                    if this.host.is_popup_open() {
+                        let prev = this.current_highlight_top();
+                        this.host.cycle_popup_filter_tab(
+                            !this.state.knowledge.is_empty(),
+                        );
+                        this.update_highlight_target(prev);
+                        cx.notify();
                     }
                 },
             ))

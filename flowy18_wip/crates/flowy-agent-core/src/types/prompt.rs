@@ -58,6 +58,20 @@ pub enum ContextReference {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_label: Option<String>,
     },
+    /// Lightweight metadata reference to an explicitly `@`-mentioned personal
+    /// knowledge entry; full body is never persisted inside drafts or history
+    /// and is resolved only at turn compilation time by `entry_id`.
+    KnowledgeEntry {
+        entry_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        excerpt: Option<String>,
+    },
 }
 
 impl ContextReference {
@@ -110,6 +124,12 @@ impl ContextReference {
                     || format!("{connector_id}:{resource_id}"),
                     str::to_owned,
                 ),
+            Self::KnowledgeEntry { entry_id, name, .. } => name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(entry_id.as_str())
+                .to_owned(),
         }
     }
 }

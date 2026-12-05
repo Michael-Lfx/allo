@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "إشارة إلى سياق",
   "composer.add_skills_entry": "إرفاق مهارات",
   "composer.add_skills_back": "رجوع",
-  "library.send_to_composer": "إرسال إلى مربع الإدخال"
+  "library.send_to_composer": "إرسال إلى مربع الإدخال",
+  "composer.mention_tab_all": "الكل",
+  "composer.mention_tab_files": "الملفات",
+  "composer.mention_tab_deliverables": "المكتبة",
+  "composer.mention_tab_threads": "المحادثات",
+  "composer.mention_tab_knowledge": "المعرفة",
+  "composer.mention_group_knowledge": "المعرفة الشخصية",
+  "composer.mention_dir_drill_hint": "Tab للفتح"
 }

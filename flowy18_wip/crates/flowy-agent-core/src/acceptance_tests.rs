@@ -70,6 +70,13 @@ fn sample_structured_submission() -> crate::PromptSubmission {
                 resource_id: "doc-99".to_owned(),
                 display_label: Some("Roadmap".to_owned()),
             },
+            ContextReference::KnowledgeEntry {
+                entry_id: "local-kb-1".to_owned(),
+                source_kind: Some("profile_local".to_owned()),
+                name: Some("Release Checklist".to_owned()),
+                usage: Some("Before shipping".to_owned()),
+                excerpt: Some("Verify CI and changelog.".to_owned()),
+            },
         ],
         attachments: vec![
             AttachmentReference {
@@ -89,6 +96,31 @@ fn sample_structured_submission() -> crate::PromptSubmission {
         ],
         quote: None,
     }
+}
+
+#[test]
+fn knowledge_entry_serde_omits_body_and_accepts_minimal_payload() {
+    use crate::ContextReference;
+    let full = ContextReference::KnowledgeEntry {
+        entry_id: "kb-42".to_owned(),
+        source_kind: Some("wiki".to_owned()),
+        name: Some("Style".to_owned()),
+        usage: Some("Docs".to_owned()),
+        excerpt: Some("Keep it concise.".to_owned()),
+    };
+    let json = serde_json::to_string(&full).expect("serialize KnowledgeEntry");
+    assert!(!json.contains("\"body\""));
+    let roundtrip: ContextReference =
+        serde_json::from_str(&json).expect("roundtrip KnowledgeEntry");
+    assert_eq!(roundtrip, full);
+    assert_eq!(roundtrip.summary_label(), "Style");
+
+    // Backward-compatible minimal deserialization (all optional fields omitted).
+    let minimal: ContextReference = serde_json::from_str(
+        r#"{"kind":"knowledge_entry","entry_id":"kb-legacy"}"#,
+    )
+    .expect("deserialize minimal KnowledgeEntry");
+    assert_eq!(minimal.summary_label(), "kb-legacy");
 }
 
 #[test]

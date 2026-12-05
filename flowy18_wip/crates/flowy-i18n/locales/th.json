@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "อ้างอิงบริบท",
   "composer.add_skills_entry": "แนบทักษะ",
   "composer.add_skills_back": "กลับ",
-  "library.send_to_composer": "ส่งไปยังช่องป้อนข้อมูล"
+  "library.send_to_composer": "ส่งไปยังช่องป้อนข้อมูล",
+  "composer.mention_tab_all": "ทั้งหมด",
+  "composer.mention_tab_files": "ไฟล์",
+  "composer.mention_tab_deliverables": "คลังไฟล์",
+  "composer.mention_tab_threads": "แชต",
+  "composer.mention_tab_knowledge": "คลังความรู้",
+  "composer.mention_group_knowledge": "ความรู้ส่วนตัว",
+  "composer.mention_dir_drill_hint": "Tab เพื่อเปิด"
 }

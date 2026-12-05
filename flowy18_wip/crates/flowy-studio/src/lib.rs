@@ -35,7 +35,9 @@ mod work_actions;
 mod workspace_picker;
 pub mod workspaces;
 
-pub use composer::{SubmitComposer, stage_composer_image_bytes};
+pub use composer::{
+    KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
+};
 pub use panel::{
     LocalFilePreviewRequest, StudioConfig, StudioEvent, StudioPanel,
     StudioSurface, TierView,

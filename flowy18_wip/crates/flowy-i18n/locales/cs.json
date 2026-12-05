@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Zmínit kontext",
   "composer.add_skills_entry": "Připojit dovednosti",
   "composer.add_skills_back": "Zpět",
-  "library.send_to_composer": "Vložit do vstupu"
+  "library.send_to_composer": "Vložit do vstupu",
+  "composer.mention_tab_all": "Vše",
+  "composer.mention_tab_files": "Soubory",
+  "composer.mention_tab_deliverables": "Knihovna",
+  "composer.mention_tab_threads": "Chaty",
+  "composer.mention_tab_knowledge": "Znalosti",
+  "composer.mention_group_knowledge": "Znalosti",
+  "composer.mention_dir_drill_hint": "Tab pro otevření"
 }

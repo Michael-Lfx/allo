@@ -1,14 +1,19 @@
-//! `@` mention search engine, extensible [`MentionSource`] trait, three
+//! `@` mention search engine, extensible [`MentionSource`] trait, four
 //! first-party sources (`WorkspaceFiles`, `DeliverableArtifacts`,
-//! `ConversationThreads`), slash catalog matching, debounce sequence tracking,
-//! stale-result selection lock, and Home unbound-workspace guide row support.
+//! `ConversationThreads`, `KnowledgeEntries`), slash catalog matching, debounce
+//! sequence tracking, stale-result selection lock, and Home unbound-workspace
+//! guide row support.
 
 use std::collections::VecDeque;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use flowy_agent::{ContextReference, SkillInvocationRef};
 
+use crate::composer::completion::trigger_machine::{
+    TriggerKind, detect_trigger,
+};
 use crate::composer::input::inline_tokens::{
     ComposerTokenMetadata, skill_token_metadata,
 };
@@ -35,6 +40,7 @@ pub enum MentionCategory {
     WorkspaceFiles,
     DeliverableArtifacts,
     ConversationThreads,
+    KnowledgeEntries,
     /// Reserved extension point for Slice 3/4 connector & MCP resources.
     #[allow(dead_code)]
     ConnectorResources,
@@ -49,10 +55,64 @@ impl MentionCategory {
             Self::WorkspaceFiles => "composer.mention_group_files",
             Self::DeliverableArtifacts => "composer.mention_group_deliverables",
             Self::ConversationThreads => "composer.mention_group_threads",
+            Self::KnowledgeEntries => "composer.mention_group_knowledge",
             Self::ConnectorResources => "composer.add_connectors_heading",
             Self::SlashSkill => "composer.add_skills_heading",
             Self::SlashCommand => "composer.slash_group_commands",
         }
+    }
+}
+
+/// Interactive category filter pill bar shown at the top of the `@` popover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MentionFilterTab {
+    #[default]
+    All,
+    Files,
+    Deliverables,
+    Threads,
+    Knowledge,
+}
+
+impl MentionFilterTab {
+    #[must_use]
+    pub const fn label_i18n_key(self) -> &'static str {
+        match self {
+            Self::All => "composer.mention_tab_all",
+            Self::Files => "composer.mention_tab_files",
+            Self::Deliverables => "composer.mention_tab_deliverables",
+            Self::Threads => "composer.mention_tab_threads",
+            Self::Knowledge => "composer.mention_tab_knowledge",
+        }
+    }
+
+    #[must_use]
+    pub const fn matches_category(self, category: MentionCategory) -> bool {
+        match self {
+            Self::All => true,
+            Self::Files => matches!(category, MentionCategory::WorkspaceFiles),
+            Self::Deliverables => {
+                matches!(category, MentionCategory::DeliverableArtifacts)
+            }
+            Self::Threads => {
+                matches!(category, MentionCategory::ConversationThreads)
+            }
+            Self::Knowledge => {
+                matches!(category, MentionCategory::KnowledgeEntries)
+            }
+        }
+    }
+
+    /// Returns visible tabs in display order; hides `Knowledge` when no
+    /// knowledge entries are available from the host catalog.
+    #[must_use]
+    pub fn visible_tabs(has_knowledge: bool) -> Vec<Self> {
+        let mut tabs =
+            vec![Self::All, Self::Files, Self::Deliverables, Self::Threads];
+        if has_knowledge {
+            tabs.push(Self::Knowledge);
+        }
+        tabs
     }
 }
 
@@ -124,9 +184,9 @@ impl MentionSource for WorkspaceFileMentionSource {
         let Some(safe_root) = crate::ports::resolve_safe_local_dir(root) else {
             return Vec::new();
         };
-        let needle = query.trim().to_lowercase();
+        let (walk_root, needle) = resolve_subdir_anchor(&safe_root, query);
         let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
-        queue.push_back((safe_root.clone(), 0));
+        queue.push_back((walk_root.clone(), 0));
         let mut scanned = 0_usize;
         let mut scored: Vec<(u8, String, MentionCandidate)> = Vec::new();
 
@@ -163,7 +223,7 @@ impl MentionSource for WorkspaceFileMentionSource {
                     continue;
                 }
                 let is_dir = meta.is_dir();
-                if is_dir && SKIPPED_WORKSPACE_DIRS.contains(&name) {
+                if is_dir && is_skipped_workspace_dir(name) {
                     continue;
                 }
                 scanned += 1;
@@ -172,7 +232,8 @@ impl MentionSource for WorkspaceFileMentionSource {
                 }
 
                 let rel = relative_display(&safe_root, &path);
-                let Some(rank) = match_rank(&needle, name, &rel) else {
+                let local_rel = relative_display(&walk_root, &path);
+                let Some(rank) = match_rank(&needle, name, &local_rel) else {
                     continue;
                 };
                 let display_label = name.to_owned();
@@ -209,6 +270,102 @@ impl MentionSource for WorkspaceFileMentionSource {
             .map(|(_, _, item)| item)
             .collect()
     }
+}
+
+fn is_skipped_workspace_dir(name: &str) -> bool {
+    SKIPPED_WORKSPACE_DIRS
+        .iter()
+        .any(|skipped| skipped.eq_ignore_ascii_case(name))
+}
+
+/// Resolves a safe workspace-relative directory prefix from `query` (e.g.
+/// `"src/nested/ma"` -> `(<safe_root>/src/nested, "ma")`) so BFS starts inside
+/// the target directory and is unaffected by the 256-entry root walk cap.
+/// Fails closed on `..`, hidden/skipped directories, or symlink/reparse escapes.
+fn resolve_subdir_anchor(safe_root: &Path, query: &str) -> (PathBuf, String) {
+    let normalized = query.trim().replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+    let Some(last_slash) = trimmed.rfind('/') else {
+        return (safe_root.to_path_buf(), trimmed.to_lowercase());
+    };
+    let dir_part = &trimmed[..last_slash];
+    let leaf_part = &trimmed[last_slash + 1..];
+    if dir_part.is_empty() {
+        return (safe_root.to_path_buf(), leaf_part.to_lowercase());
+    }
+    let mut candidate = safe_root.to_path_buf();
+    for segment in dir_part.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.starts_with('.')
+            || is_skipped_workspace_dir(segment)
+            || flowy_agent::has_reserved_device_component(Path::new(segment))
+        {
+            return (safe_root.to_path_buf(), trimmed.to_lowercase());
+        }
+        let mut comps = Path::new(segment).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => {
+                candidate.push(segment);
+                let Ok(meta) = fs::symlink_metadata(&candidate) else {
+                    return (safe_root.to_path_buf(), trimmed.to_lowercase());
+                };
+                if meta.file_type().is_symlink()
+                    || crate::ports::is_link_or_unsafe_reparse(
+                        &candidate, &meta,
+                    )
+                    || !meta.is_dir()
+                {
+                    return (safe_root.to_path_buf(), trimmed.to_lowercase());
+                }
+            }
+            _ => return (safe_root.to_path_buf(), trimmed.to_lowercase()),
+        }
+    }
+    if let Some(safe_subdir) = crate::ports::resolve_safe_local_dir(&candidate)
+        && safe_subdir.starts_with(safe_root)
+    {
+        return (safe_subdir, leaf_part.to_lowercase());
+    }
+    (safe_root.to_path_buf(), trimmed.to_lowercase())
+}
+
+/// Validates whether `candidate` is a workspace directory that can safely be
+/// drilled into via `Tab` under `kind` without breaking trigger parsing.
+///
+/// Rejects whitespace, control characters, backticks, and any directory name
+/// that fails a round-trip through [`detect_trigger`] under `kind`.
+#[must_use]
+pub fn drillable_directory_text(
+    kind: TriggerKind,
+    candidate: &MentionCandidate,
+) -> Option<String> {
+    if !kind.is_mention_search() {
+        return None;
+    }
+    if !matches!(
+        candidate.reference,
+        Some(ContextReference::WorkspaceFile { is_dir: true, .. })
+    ) {
+        return None;
+    }
+    let rel_dir = candidate
+        .id
+        .strip_prefix("file:")
+        .unwrap_or(&candidate.title)
+        .trim_end_matches('/');
+    if rel_dir.is_empty()
+        || rel_dir
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '`')
+    {
+        return None;
+    }
+    let drill_text = format!("{}{rel_dir}/", kind.sigil());
+    detect_trigger(&drill_text, drill_text.len(), &[])
+        .filter(|matched| matched.kind == kind && matched.trigger_byte == 0)
+        .map(|_| drill_text)
 }
 
 /// Lightweight UI-projected deliverable entry for `@` mention search.
@@ -340,74 +497,254 @@ impl MentionSource for ConversationThreadMentionSource {
     }
 }
 
-/// Builds `/` completion candidates combining installed skills and built-in
-/// composer commands (`/new`, `/clear`).
+/// Lightweight host-projected personal knowledge entry for `@` mention search.
+/// Carries only bounded display metadata (`excerpt` <= 160 chars) so 120fps
+/// composer renders never clone full knowledge bodies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnowledgeMentionSeed {
+    pub entry_id: String,
+    pub source_kind: String,
+    pub name: String,
+    pub usage: Option<String>,
+    pub excerpt: String,
+}
+
+/// First-party source 4: pluggable personal knowledge entries (`@knowledge`).
+#[derive(Clone, Debug, Default)]
+pub struct KnowledgeMentionSource {
+    entries: Arc<[KnowledgeMentionSeed]>,
+}
+
+impl KnowledgeMentionSource {
+    #[must_use]
+    pub const fn new(entries: Arc<[KnowledgeMentionSeed]>) -> Self {
+        Self { entries }
+    }
+}
+
+impl MentionSource for KnowledgeMentionSource {
+    fn category(&self) -> MentionCategory {
+        MentionCategory::KnowledgeEntries
+    }
+
+    fn search(&self, query: &str, limit: usize) -> Vec<MentionCandidate> {
+        let needle = query.trim().to_lowercase();
+        let mut name_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for entry in self.entries.iter() {
+            *name_counts
+                .entry(entry.name.trim().to_lowercase())
+                .or_insert(0) += 1;
+        }
+        let mut scored: Vec<(u8, usize, MentionCandidate)> = Vec::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let usage = entry
+                .usage
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let excerpt_owned = clamp_knowledge_excerpt(&entry.excerpt);
+            let excerpt = excerpt_owned.as_str();
+            let secondary = match (usage, excerpt.is_empty()) {
+                (Some(u), false) => format!("{u} {excerpt}"),
+                (Some(u), true) => u.to_owned(),
+                (None, false) => excerpt.to_owned(),
+                (None, true) => String::new(),
+            };
+            let Some(rank) = match_rank(&needle, &entry.name, &secondary)
+            else {
+                continue;
+            };
+            let duplicate_name = name_counts
+                .get(&entry.name.trim().to_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let subtitle = match (usage, excerpt.is_empty(), duplicate_name) {
+                (Some(u), _, false) => Some(u.to_owned()),
+                (Some(u), _, true) => {
+                    let short_id: String =
+                        entry.entry_id.chars().take(12).collect();
+                    Some(format!("{u} · {short_id}"))
+                }
+                (None, false, false) => Some(excerpt.to_owned()),
+                (None, false, true) => {
+                    let short_id: String =
+                        entry.entry_id.chars().take(12).collect();
+                    Some(format!("{excerpt} · {short_id}"))
+                }
+                (None, true, true) => Some(entry.entry_id.clone()),
+                (None, true, false) => None,
+            };
+            let id = format!("knowledge:{}", entry.entry_id);
+            scored.push((
+                rank,
+                idx,
+                MentionCandidate {
+                    id,
+                    category: MentionCategory::KnowledgeEntries,
+                    title: entry.name.clone(),
+                    subtitle,
+                    token_kind: ContextChipKind::KnowledgeEntry,
+                    display_label: entry.name.clone(),
+                    canonical_text: format!("@{}", entry.name),
+                    reference: Some(ContextReference::KnowledgeEntry {
+                        entry_id: entry.entry_id.clone(),
+                        source_kind: (!entry.source_kind.trim().is_empty())
+                            .then(|| entry.source_kind.clone()),
+                        name: Some(entry.name.clone()),
+                        usage: usage.map(str::to_owned),
+                        excerpt: (!excerpt.is_empty())
+                            .then(|| excerpt.to_owned()),
+                    }),
+                    skill: None,
+                    builtin_action: None,
+                },
+            ));
+        }
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, item)| item)
+            .collect()
+    }
+}
+
+/// Builds `/` completion candidates combining installed skills and optional
+/// built-in composer commands (`/new`, `/clear`).
+///
+/// Built-in commands are emitted ONLY when `allow_commands` is true (leading `/`
+/// at prompt start). Skills and commands always remain in contiguous category
+/// groups (never interleaved, preventing split headers in the popover). On empty
+/// query, skills precede destructive/session commands so pressing `Enter`
+/// immediately never clears or replaces the active draft.
 #[must_use]
 pub fn search_slash_candidates(
     query: &str,
+    allow_commands: bool,
     installed_skills: &[SkillChip],
     new_label: &str,
     clear_label: &str,
 ) -> Vec<MentionCandidate> {
     let needle = query.trim().to_lowercase();
-    let mut results = Vec::new();
-    for skill in installed_skills {
-        if match_rank(&needle, &skill.title, &skill.id).is_none()
-            && match_rank(&needle, &skill.summary, "").is_none()
-        {
+    let mut skill_scored: Vec<(u8, usize, MentionCandidate)> = Vec::new();
+    for (idx, skill) in installed_skills.iter().enumerate() {
+        let rank = match_rank(&needle, &skill.title, &skill.id)
+            .or_else(|| match_rank(&needle, &skill.summary, ""));
+        let Some(rank) = rank else {
             continue;
-        }
+        };
         let (id, meta) = skill_token_metadata(&skill.id, &skill.title);
-        results.push(MentionCandidate {
-            id,
-            category: MentionCategory::SlashSkill,
-            title: meta.display_label.clone(),
-            subtitle: (!skill.summary.trim().is_empty())
-                .then(|| skill.summary.clone()),
-            token_kind: meta.kind,
-            display_label: meta.display_label,
-            canonical_text: meta.canonical_text,
-            reference: None,
-            skill: meta.skill,
-            builtin_action: None,
+        skill_scored.push((
+            rank,
+            idx,
+            MentionCandidate {
+                id,
+                category: MentionCategory::SlashSkill,
+                title: meta.display_label.clone(),
+                subtitle: (!skill.summary.trim().is_empty())
+                    .then(|| skill.summary.clone()),
+                token_kind: meta.kind,
+                display_label: meta.display_label,
+                canonical_text: meta.canonical_text,
+                reference: None,
+                skill: meta.skill,
+                builtin_action: None,
+            },
+        ));
+    }
+    skill_scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut cmd_scored: Vec<(u8, usize, bool, MentionCandidate)> = Vec::new();
+    if allow_commands {
+        let builtins = [
+            ("cmd:new", "/new", new_label, BuiltinSlashAction::NewTask),
+            (
+                "cmd:clear",
+                "/clear",
+                clear_label,
+                BuiltinSlashAction::ClearDraft,
+            ),
+        ];
+        for (idx, (id, cmd, desc, action)) in builtins.into_iter().enumerate() {
+            let cmd_name = cmd.trim_start_matches('/');
+            if let Some(rank) = match_rank(&needle, cmd_name, desc) {
+                let exact = !needle.is_empty() && cmd_name == needle;
+                cmd_scored.push((
+                    rank,
+                    idx,
+                    exact,
+                    MentionCandidate {
+                        id: id.to_owned(),
+                        category: MentionCategory::SlashCommand,
+                        title: cmd.to_owned(),
+                        subtitle: Some(desc.to_owned()),
+                        token_kind: ContextChipKind::Skill,
+                        display_label: cmd.to_owned(),
+                        canonical_text: cmd.to_owned(),
+                        reference: None,
+                        skill: None,
+                        builtin_action: Some(action),
+                    },
+                ));
+            }
+        }
+        cmd_scored.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
         });
     }
 
-    let builtins = [
-        ("cmd:new", "/new", new_label, BuiltinSlashAction::NewTask),
-        (
-            "cmd:clear",
-            "/clear",
-            clear_label,
-            BuiltinSlashAction::ClearDraft,
-        ),
-    ];
-    for (id, cmd, desc, action) in builtins {
-        if match_rank(&needle, cmd.trim_start_matches('/'), desc).is_some() {
-            results.push(MentionCandidate {
-                id: id.to_owned(),
-                category: MentionCategory::SlashCommand,
-                title: cmd.to_owned(),
-                subtitle: Some(desc.to_owned()),
-                token_kind: ContextChipKind::Skill,
-                display_label: cmd.to_owned(),
-                canonical_text: cmd.to_owned(),
-                reference: None,
-                skill: None,
-                builtin_action: Some(action),
-            });
-        }
+    let commands_first = !needle.is_empty()
+        && !cmd_scored.is_empty()
+        && (cmd_scored[0].2
+            || skill_scored
+                .first()
+                .is_none_or(|best_skill| cmd_scored[0].0 < best_skill.0));
+
+    let mut out = Vec::with_capacity(skill_scored.len() + cmd_scored.len());
+    if commands_first {
+        out.extend(cmd_scored.into_iter().map(|(_, _, _, item)| item));
+        out.extend(skill_scored.into_iter().map(|(_, _, item)| item));
+    } else {
+        out.extend(skill_scored.into_iter().map(|(_, _, item)| item));
+        out.extend(cmd_scored.into_iter().map(|(_, _, _, item)| item));
     }
-    results
+    out
 }
 
-/// Pure-Rust mention search coordinator with sequence ordering, Home
-/// unbound-workspace guide state, and stale-result selection lock.
+const MAX_PORT_KNOWLEDGE_EXCERPT_CHARS: usize = 160;
+
+fn clamp_knowledge_excerpt(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars
+        .by_ref()
+        .take(MAX_PORT_KNOWLEDGE_EXCERPT_CHARS)
+        .collect();
+    if chars.next().is_some() {
+        let mut trimmed: String = head
+            .chars()
+            .take(MAX_PORT_KNOWLEDGE_EXCERPT_CHARS.saturating_sub(1))
+            .collect();
+        trimmed.push('\u{2026}');
+        trimmed
+    } else {
+        head
+    }
+}
+
+/// Pure-Rust mention search coordinator with sequence ordering, category
+/// filtering, Home unbound-workspace guide state, and stale-result selection lock.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MentionSearchMachine {
     query_seq: u64,
     active_query: String,
+    raw_candidates: Vec<MentionCandidate>,
     candidates: Vec<MentionCandidate>,
+    filter_tab: MentionFilterTab,
     selected_index: usize,
     locked_selection_id: Option<String>,
     user_navigated: bool,
@@ -426,6 +763,16 @@ impl MentionSearchMachine {
     }
 
     #[must_use]
+    pub fn raw_candidates(&self) -> &[MentionCandidate] {
+        &self.raw_candidates
+    }
+
+    #[must_use]
+    pub const fn filter_tab(&self) -> MentionFilterTab {
+        self.filter_tab
+    }
+
+    #[must_use]
     pub const fn selected_index(&self) -> usize {
         self.selected_index
     }
@@ -438,6 +785,61 @@ impl MentionSearchMachine {
     #[must_use]
     pub const fn show_bind_workspace_guide(&self) -> bool {
         self.show_bind_workspace_guide
+            && matches!(
+                self.filter_tab,
+                MentionFilterTab::All | MentionFilterTab::Files
+            )
+    }
+
+    /// Updates the active `@` category filter tab and re-projects visible
+    /// candidates immediately without discarding async workspace results.
+    pub fn set_filter_tab(&mut self, tab: MentionFilterTab) {
+        if self.filter_tab == tab {
+            return;
+        }
+        self.filter_tab = tab;
+        self.reproject_filtered();
+    }
+
+    /// Cycles to the next visible `@` category filter tab (`Ctrl+Tab`).
+    pub fn cycle_filter_tab(&mut self, has_knowledge: bool) {
+        let tabs = MentionFilterTab::visible_tabs(has_knowledge);
+        let cur = tabs.iter().position(|t| *t == self.filter_tab).unwrap_or(0);
+        let next = tabs[(cur + 1) % tabs.len()];
+        self.set_filter_tab(next);
+    }
+
+    /// Ensures `Knowledge` tab resets cleanly to `All` if the knowledge catalog
+    /// becomes empty while the popover is open.
+    pub fn clamp_filter_tab(&mut self, has_knowledge: bool) {
+        if !has_knowledge && self.filter_tab == MentionFilterTab::Knowledge {
+            self.set_filter_tab(MentionFilterTab::All);
+        }
+    }
+
+    fn reproject_filtered(&mut self) {
+        self.candidates = self
+            .raw_candidates
+            .iter()
+            .filter(|item| self.filter_tab.matches_category(item.category))
+            .cloned()
+            .collect();
+        if self.candidates.is_empty() {
+            self.selected_index = 0;
+            self.locked_selection_id = None;
+            return;
+        }
+        if let Some(locked) = self.locked_selection_id.as_deref()
+            && let Some(pos) =
+                self.candidates.iter().position(|item| item.id == locked)
+        {
+            self.selected_index = pos;
+            return;
+        }
+        self.selected_index = 0;
+        self.locked_selection_id =
+            self.candidates.first().map(|item| item.id.clone());
+        self.user_navigated = false;
     }
 
     /// Starts a new search sequence for `query`, returning the sequence token
@@ -500,23 +902,8 @@ impl MentionSearchMachine {
         if seq < self.query_seq {
             return false;
         }
-        self.candidates = next_candidates;
-        if self.candidates.is_empty() {
-            self.selected_index = 0;
-            self.locked_selection_id = None;
-            return true;
-        }
-        if let Some(locked) = self.locked_selection_id.as_deref()
-            && let Some(pos) =
-                self.candidates.iter().position(|item| item.id == locked)
-        {
-            self.selected_index = pos;
-            return true;
-        }
-        self.selected_index = 0;
-        self.locked_selection_id =
-            self.candidates.first().map(|item| item.id.clone());
-        self.user_navigated = false;
+        self.raw_candidates = next_candidates;
+        self.reproject_filtered();
         true
     }
 
@@ -546,7 +933,9 @@ impl MentionSearchMachine {
 
     pub fn clear(&mut self) {
         self.active_query.clear();
+        self.raw_candidates.clear();
         self.candidates.clear();
+        self.filter_tab = MentionFilterTab::All;
         self.selected_index = 0;
         self.locked_selection_id = None;
         self.user_navigated = false;
@@ -689,5 +1078,260 @@ mod tests {
             machine.selected_candidate().map(|c| c.id.as_str()),
             Some("b")
         );
+    }
+
+    #[test]
+    fn slash_splits_leading_vs_mid_text_and_keeps_empty_query_safe() {
+        let skills = vec![SkillChip {
+            id: "flowy/summary".into(),
+            title: "Summary".into(),
+            summary: "Summarize text".into(),
+            official: true,
+        }];
+        // Leading empty `/` places installed skills BEFORE `/new` and `/clear`.
+        let leading_empty =
+            search_slash_candidates("", true, &skills, "New", "Clear");
+        assert_eq!(leading_empty.len(), 3);
+        assert_eq!(leading_empty[0].category, MentionCategory::SlashSkill);
+        assert_eq!(leading_empty[1].id, "cmd:new");
+        assert_eq!(leading_empty[2].id, "cmd:clear");
+
+        // Leading `/new` ranks `/new` first.
+        let leading_new =
+            search_slash_candidates("new", true, &skills, "New", "Clear");
+        assert_eq!(leading_new.first().map(|c| c.id.as_str()), Some("cmd:new"));
+
+        // Mid-text `/` omits built-in commands even when typing `new` or empty.
+        let mid_empty =
+            search_slash_candidates("", false, &skills, "New", "Clear");
+        assert_eq!(mid_empty.len(), 1);
+        assert_eq!(mid_empty[0].category, MentionCategory::SlashSkill);
+        let mid_new =
+            search_slash_candidates("new", false, &skills, "New", "Clear");
+        assert_eq!(mid_new.len(), 0);
+
+        // Non-empty `/c` with multiple skills MUST keep SlashSkill contiguous
+        // (zero duplicate category headers in the popover).
+        let multi_skills = vec![
+            SkillChip {
+                id: "flowy/code-review".into(),
+                title: "Code Review".into(),
+                summary: "Review code".into(),
+                official: true,
+            },
+            SkillChip {
+                id: "flowy/doc-check".into(),
+                title: "Doc Check".into(),
+                summary: "Check docs".into(),
+                official: true,
+            },
+            SkillChip {
+                id: "flowy/newsletter".into(),
+                title: "Newsletter".into(),
+                summary: "Write newsletter".into(),
+                official: true,
+            },
+        ];
+        let query_c =
+            search_slash_candidates("c", true, &multi_skills, "New", "Clear");
+        let transitions = query_c
+            .windows(2)
+            .filter(|w| w[0].category != w[1].category)
+            .count();
+        assert!(
+            transitions <= 1,
+            "slash categories must stay contiguous without split headers: {:?}",
+            query_c
+                .iter()
+                .map(|c| (&c.id, c.category))
+                .collect::<Vec<_>>()
+        );
+
+        // Exact `/new` outranks prefix skill `Newsletter`.
+        let exact_new =
+            search_slash_candidates("new", true, &multi_skills, "New", "Clear");
+        assert_eq!(exact_new.first().map(|c| c.id.as_str()), Some("cmd:new"));
+    }
+
+    #[test]
+    fn workspace_subdir_anchored_bfs_bypasses_256_root_cap_with_300_siblings() {
+        let root = make_temp_dir("300-siblings");
+        for i in 0..300 {
+            fs::write(root.join(format!("a_{i:03}.txt")), "x")
+                .expect("write sibling");
+        }
+        let target_dir = root.join("z_nested").join("deep");
+        fs::create_dir_all(&target_dir).expect("create z_nested/deep");
+        fs::write(target_dir.join("target_module.rs"), "fn main() {}")
+            .expect("write target");
+        let build_dir = root.join("target").join("debug");
+        fs::create_dir_all(&build_dir).expect("create target/debug");
+        fs::write(build_dir.join("artifact.bin"), "bin").expect("write bin");
+
+        let source = WorkspaceFileMentionSource::new(Some(root.clone()));
+        let direct = source.search("z_nested/deep/target", 6);
+        assert!(
+            direct
+                .iter()
+                .any(|c| c.id == "file:z_nested/deep/target_module.rs"),
+            "subdir-anchored BFS must bypass 256 root cap: {direct:?}"
+        );
+        let listing = source.search("z_nested/", 6);
+        assert!(
+            listing.iter().any(|c| c.id == "file:z_nested/deep"),
+            "trailing slash subdir query must list immediate children: {listing:?}"
+        );
+
+        // Path traversal, reserved Windows device names, and case-insensitive
+        // SKIPPED_WORKSPACE_DIRS (`Target/`) must fail closed.
+        let traversal = source.search("../target_module", 6);
+        assert_eq!(traversal.len(), 0);
+        let skipped_upper = source.search("Target/debug/artifact", 6);
+        assert_eq!(skipped_upper.len(), 0);
+        let reserved = source.search("CON/foo", 6);
+        assert_eq!(reserved.len(), 0);
+
+        // Symlink / NTFS junction directory escaping root must fail closed.
+        let outside = make_temp_dir("300-siblings-outside");
+        fs::write(outside.join("secret.txt"), "top-secret")
+            .expect("write outside secret");
+        let link_path = root.join("linked_outside");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_path.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &link_path).is_ok();
+        assert!(
+            linked,
+            "test fixture must create symlink/NTFS junction at {link_path:?}"
+        );
+        let escaped = source.search("linked_outside/secret", 6);
+        assert_eq!(
+            escaped.len(),
+            0,
+            "symlink/junction subdir must fail closed: {escaped:?}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn drillable_directory_text_rejects_spaces_backticks_and_invalid_dollar_dirs()
+     {
+        let mk_dir = |rel: &str| MentionCandidate {
+            id: format!("file:{rel}"),
+            category: MentionCategory::WorkspaceFiles,
+            title: rel.to_owned(),
+            subtitle: None,
+            token_kind: ContextChipKind::WorkspaceFile,
+            display_label: rel.to_owned(),
+            canonical_text: format!("@{rel}"),
+            reference: Some(ContextReference::WorkspaceFile {
+                path: PathBuf::from(rel),
+                display_label: Some(rel.to_owned()),
+                is_dir: true,
+            }),
+            skill: None,
+            builtin_action: None,
+        };
+        assert_eq!(
+            drillable_directory_text(TriggerKind::Mention, &mk_dir("src/ui")),
+            Some("@src/ui/".to_owned())
+        );
+        assert_eq!(
+            drillable_directory_text(
+                TriggerKind::Mention,
+                &mk_dir("My Reports")
+            ),
+            None
+        );
+        assert_eq!(
+            drillable_directory_text(
+                TriggerKind::Mention,
+                &mk_dir("2026 季度报告")
+            ),
+            None
+        );
+        assert_eq!(
+            drillable_directory_text(TriggerKind::Mention, &mk_dir("a`b")),
+            None
+        );
+        assert_eq!(
+            drillable_directory_text(TriggerKind::DollarAlias, &mk_dir("2026")),
+            None
+        );
+        assert_eq!(
+            drillable_directory_text(TriggerKind::DollarAlias, &mk_dir("docs")),
+            Some("$docs/".to_owned())
+        );
+    }
+
+    #[test]
+    fn knowledge_source_disambiguates_duplicates_and_filter_tabs_preserve_raw()
+    {
+        let seeds: Arc<[KnowledgeMentionSeed]> = Arc::from([
+            KnowledgeMentionSeed {
+                entry_id: "kb-1".into(),
+                source_kind: "wiki".into(),
+                name: "Architecture".into(),
+                usage: Some("Backend".into()),
+                excerpt: "Axum backend notes".into(),
+            },
+            KnowledgeMentionSeed {
+                entry_id: "kb-2".into(),
+                source_kind: "wiki".into(),
+                name: "Architecture".into(),
+                usage: Some("Frontend".into()),
+                excerpt: "GPUI frontend notes".into(),
+            },
+        ]);
+        let kb = KnowledgeMentionSource::new(seeds);
+        let deliverables = DeliverableArtifactMentionSource::new(vec![
+            DeliverableMentionSeed {
+                artifact_id: "art-1".into(),
+                display_name: "Architecture.pdf".into(),
+                subtitle: None,
+            },
+        ]);
+
+        assert_eq!(
+            MentionFilterTab::visible_tabs(false),
+            vec![
+                MentionFilterTab::All,
+                MentionFilterTab::Files,
+                MentionFilterTab::Deliverables,
+                MentionFilterTab::Threads,
+            ]
+        );
+        assert_eq!(
+            MentionFilterTab::visible_tabs(true).last(),
+            Some(&MentionFilterTab::Knowledge)
+        );
+
+        let mut machine = MentionSearchMachine::new();
+        machine.search_sources_sync("arch", false, &[&deliverables, &kb], 6);
+        assert_eq!(machine.candidates().len(), 3);
+
+        machine.set_filter_tab(MentionFilterTab::Knowledge);
+        assert_eq!(machine.candidates().len(), 2);
+        assert_ne!(machine.candidates()[0].id, machine.candidates()[1].id);
+        assert_ne!(
+            machine.candidates()[0].subtitle,
+            machine.candidates()[1].subtitle
+        );
+
+        // Cycling back to All restores deliverables from raw_candidates without re-querying.
+        machine.cycle_filter_tab(true);
+        assert_eq!(machine.filter_tab(), MentionFilterTab::All);
+        assert_eq!(machine.candidates().len(), 3);
     }
 }

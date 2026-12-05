@@ -548,6 +548,7 @@ impl FlowyApp {
         self.set_textarea_text(&self.persona.knowledge_body, "", cx);
         self.active_dialog = super::state::ActiveDialog::None;
         self.write_profile(cx);
+        self.sync_studio_knowledge_catalog(cx);
         self.notice = Some("more.knowledge_saved");
         self.sync_studio_surface(cx);
         cx.notify();
@@ -557,8 +558,20 @@ impl FlowyApp {
         if index < self.persona.knowledge.len() {
             self.persona.knowledge.remove(index);
             self.write_profile(cx);
+            self.sync_studio_knowledge_catalog(cx);
             cx.notify();
         }
+    }
+
+    pub(in crate::app) fn sync_studio_knowledge_catalog(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (entries, bodies) =
+            project_knowledge_catalog(&self.persona.knowledge);
+        self.studio.update(cx, |panel, cx| {
+            panel.set_knowledge_catalog(entries, bodies, cx);
+        });
     }
 
     fn write_profile(&self, cx: &Context<'_, Self>) {
@@ -627,6 +640,82 @@ struct CountedAreaSpec {
     placeholder: String,
     count: String,
     height: f32,
+}
+
+const KNOWLEDGE_EXCERPT_MAX_CHARS: usize = 160;
+const LOCAL_KNOWLEDGE_SOURCE_KIND: &str = "profile_local";
+
+fn fnv1a_64(parts: &[&str]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for &byte in part.as_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn compact_knowledge_excerpt(body: &str) -> String {
+    let collapsed = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let excerpt: String =
+        chars.by_ref().take(KNOWLEDGE_EXCERPT_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        let mut trimmed: String = excerpt
+            .chars()
+            .take(KNOWLEDGE_EXCERPT_MAX_CHARS.saturating_sub(1))
+            .collect();
+        trimmed.push('\u{2026}');
+        trimmed
+    } else {
+        excerpt
+    }
+}
+
+/// Thin read-only adapter projecting `profile.json` personal knowledge into
+/// `flowy-studio`'s pluggable `@knowledge` mention catalog + on-demand body map.
+///
+/// Generates deterministic, deletion-stable IDs keyed on `(name, usage, occurrence)`
+/// without altering `profile.json` format or auto-injecting system prompts.
+pub(in crate::app) fn project_knowledge_catalog(
+    items: &[Knowledge],
+) -> (
+    std::sync::Arc<[flowy_studio::KnowledgeMentionSeed]>,
+    std::sync::Arc<std::collections::HashMap<String, String>>,
+) {
+    let mut seen_keys: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let mut seeds = Vec::with_capacity(items.len());
+    let mut bodies = std::collections::HashMap::with_capacity(items.len());
+    for item in items {
+        let name = item.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let usage_trimmed = item.usage.trim();
+        let key = (name.to_owned(), usage_trimmed.to_owned());
+        let occurrence =
+            seen_keys.entry(key).and_modify(|n| *n += 1).or_insert(0);
+        let occ_str = occurrence.to_string();
+        let hash = fnv1a_64(&[name, usage_trimmed, &occ_str]);
+        let entry_id = format!("local-{hash:016x}");
+        let excerpt = compact_knowledge_excerpt(&item.body);
+        if !item.body.trim().is_empty() {
+            bodies.insert(entry_id.clone(), item.body.clone());
+        }
+        seeds.push(flowy_studio::KnowledgeMentionSeed {
+            entry_id,
+            source_kind: LOCAL_KNOWLEDGE_SOURCE_KIND.to_owned(),
+            name: name.to_owned(),
+            usage: (!usage_trimmed.is_empty())
+                .then(|| usage_trimmed.to_owned()),
+            excerpt,
+        });
+    }
+    (std::sync::Arc::from(seeds), std::sync::Arc::new(bodies))
 }
 
 fn dialog_fields() -> gpui::Div {
@@ -873,5 +962,51 @@ mod tests {
 
         drop(app);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn knowledge_catalog_projection_is_stable_bounded_and_disambiguates_duplicates()
+     {
+        use super::{
+            KNOWLEDGE_EXCERPT_MAX_CHARS, Knowledge, project_knowledge_catalog,
+        };
+        let long_body = "中文知识正文内容，包含换行。\n".repeat(30);
+        let items = vec![
+            Knowledge {
+                name: "Brand Style".into(),
+                usage: "Marketing".into(),
+                body: long_body.clone(),
+            },
+            Knowledge {
+                name: "Brand Style".into(),
+                usage: "Engineering".into(),
+                body: "Use strict technical precision.".into(),
+            },
+            Knowledge {
+                name: "Brand Style".into(),
+                usage: "Engineering".into(),
+                body: "Second engineering note.".into(),
+            },
+        ];
+        let (seeds, bodies) = project_knowledge_catalog(&items);
+        assert_eq!(seeds.len(), 3);
+        assert_eq!(bodies.len(), 3);
+        assert_ne!(seeds[0].entry_id, seeds[1].entry_id);
+        assert_ne!(seeds[1].entry_id, seeds[2].entry_id);
+        assert!(
+            seeds[0].excerpt.chars().count() <= KNOWLEDGE_EXCERPT_MAX_CHARS
+        );
+        assert!(seeds[0].excerpt.ends_with('\u{2026}'));
+        assert!(!seeds[0].excerpt.contains('\n'));
+        assert_eq!(
+            bodies.get(&seeds[0].entry_id).map(String::as_str),
+            Some(long_body.as_str())
+        );
+
+        // Deleting entry 0 must NOT shift or corrupt entry 1's deterministic entry_id.
+        let (after_delete, _) = project_knowledge_catalog(&items[1..]);
+        assert_eq!(after_delete.len(), 2);
+        assert_eq!(after_delete[0].entry_id, seeds[1].entry_id);
+        assert_eq!(after_delete[1].entry_id, seeds[2].entry_id);
     }
 }
