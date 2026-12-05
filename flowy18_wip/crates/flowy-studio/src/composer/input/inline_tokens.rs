@@ -250,6 +250,8 @@ pub fn infer_token_kind(token_id: &str) -> ContextChipKind {
         ContextChipKind::PastedSnippet
     } else if token_id.starts_with("connector:") {
         ContextChipKind::ConnectorResource
+    } else if token_id.starts_with("knowledge:") {
+        ContextChipKind::KnowledgeEntry
     } else {
         ContextChipKind::WorkspaceFile
     }
@@ -329,7 +331,7 @@ pub fn resolve_token_tooltip(
         .map(|skill| format!("/skill:{}", skill.skill_id))
 }
 
-/// Removes a byte range from `TextareaState` while preserving all surrounding
+/// Removes `remove_range` from `prompt` while keeping all non-overlapping
 /// `InlineToken` spans cleanly shifted by the removed byte delta.
 pub fn remove_byte_range_preserving_tokens(
     prompt: &Entity<TextareaState>,
@@ -338,20 +340,43 @@ pub fn remove_byte_range_preserving_tokens(
     window: &mut Window,
     cx: &mut App,
 ) {
+    replace_byte_range_preserving_tokens(
+        prompt,
+        remove_range,
+        "",
+        focus_after,
+        window,
+        cx,
+    );
+}
+
+/// Replaces `replace_range` with plain `replacement` text while preserving all
+/// non-overlapping `InlineToken` spans shifted by the exact UTF-8 byte delta.
+pub fn replace_byte_range_preserving_tokens(
+    prompt: &Entity<TextareaState>,
+    replace_range: Range<usize>,
+    replacement: &str,
+    focus_after: Option<Range<usize>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     prompt.update(cx, |editor, cx| {
         let current = editor.content();
         let text = current.text();
-        let start = remove_range.start.min(text.len());
-        let end = remove_range.end.min(text.len());
+        let start = replace_range.start.min(text.len());
+        let end = replace_range.end.min(text.len());
         if start > end
             || !text.is_char_boundary(start)
             || !text.is_char_boundary(end)
         {
-            return;
+            return false;
         }
-        let delta = end - start;
-        let mut next_text = String::with_capacity(text.len() - delta);
+        let removed_len = end - start;
+        let inserted_len = replacement.len();
+        let mut next_text =
+            String::with_capacity(text.len() - removed_len + inserted_len);
         next_text.push_str(&text[..start]);
+        next_text.push_str(replacement);
         next_text.push_str(&text[end..]);
 
         let mut next_content = InputContent::new(next_text);
@@ -364,28 +389,32 @@ pub fn remove_byte_range_preserving_tokens(
                     next_content = updated;
                 }
             } else if sr.start >= end {
-                let shifted = (sr.start - delta)..(sr.end - delta);
-                if let Ok(updated) = next_content
-                    .clone()
-                    .with_token(shifted, span.token().clone())
-                {
+                let shifted_start = sr.start - removed_len + inserted_len;
+                let shifted_end = sr.end - removed_len + inserted_len;
+                if let Ok(updated) = next_content.clone().with_token(
+                    shifted_start..shifted_end,
+                    span.token().clone(),
+                ) {
                     next_content = updated;
                 }
             }
         }
         editor.set_value(next_content, window, cx);
-        let sel = match focus_after {
-            Some(target) => {
-                if target.start >= end {
-                    (target.start - delta)..(target.end - delta)
-                } else {
-                    target
-                }
+        let sel = if let Some(target) = focus_after {
+            if target.start >= end {
+                let s = target.start - removed_len + inserted_len;
+                let e = target.end - removed_len + inserted_len;
+                s..e
+            } else {
+                target
             }
-            None => start..start,
+        } else {
+            let caret = start + inserted_len;
+            caret..caret
         };
         editor.set_selected_range(sel, cx);
-    });
+        true
+    })
 }
 
 fn skill_id_for_token(

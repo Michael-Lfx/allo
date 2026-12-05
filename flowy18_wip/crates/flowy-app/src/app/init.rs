@@ -483,6 +483,7 @@ impl FlowyApp {
             "→ refresh_models / refresh_credits"
         );
         app.sync_studio_shell_nav(cx);
+        app.sync_studio_knowledge_catalog(cx);
         app.sync_billing_mode(cx);
         app.refresh_models(cx);
         app.refresh_credits(cx);

@@ -458,6 +458,7 @@ impl StudioPanel {
             workspace_height_px: 0.0,
             cached_mention_deliverables: Vec::new(),
             cached_mention_threads: Vec::new(),
+            knowledge_catalog: std::sync::Arc::from([]),
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,

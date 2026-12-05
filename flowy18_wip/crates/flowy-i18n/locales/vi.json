@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Nhắc tới ngữ cảnh",
   "composer.add_skills_entry": "Gắn kỹ năng",
   "composer.add_skills_back": "Quay lại",
-  "library.send_to_composer": "Đưa vào khung nhập"
+  "library.send_to_composer": "Đưa vào khung nhập",
+  "composer.mention_tab_all": "Tất cả",
+  "composer.mention_tab_files": "Tệp",
+  "composer.mention_tab_deliverables": "Thư viện",
+  "composer.mention_tab_threads": "Trò chuyện",
+  "composer.mention_tab_knowledge": "Kiến thức",
+  "composer.mention_group_knowledge": "Kiến thức cá nhân",
+  "composer.mention_dir_drill_hint": "Tab để mở"
 }

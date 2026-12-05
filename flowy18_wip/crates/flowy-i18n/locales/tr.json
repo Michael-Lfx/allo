@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Bağlamdan bahset",
   "composer.add_skills_entry": "Yetenek ekle",
   "composer.add_skills_back": "Geri",
-  "library.send_to_composer": "Giriş kutusuna gönder"
+  "library.send_to_composer": "Giriş kutusuna gönder",
+  "composer.mention_tab_all": "Tümü",
+  "composer.mention_tab_files": "Dosyalar",
+  "composer.mention_tab_deliverables": "Kitaplık",
+  "composer.mention_tab_threads": "Sohbetler",
+  "composer.mention_tab_knowledge": "Bilgi",
+  "composer.mention_group_knowledge": "Bilgi",
+  "composer.mention_dir_drill_hint": "Açmak için Tab"
 }

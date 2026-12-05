@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Mentionner un contexte",
   "composer.add_skills_entry": "Joindre des compétences",
   "composer.add_skills_back": "Retour",
-  "library.send_to_composer": "Envoyer dans la saisie"
+  "library.send_to_composer": "Envoyer dans la saisie",
+  "composer.mention_tab_all": "Tout",
+  "composer.mention_tab_files": "Fichiers",
+  "composer.mention_tab_deliverables": "Bibliothèque",
+  "composer.mention_tab_threads": "Discussions",
+  "composer.mention_tab_knowledge": "Connaissances",
+  "composer.mention_group_knowledge": "Connaissances",
+  "composer.mention_dir_drill_hint": "Tab pour ouvrir"
 }

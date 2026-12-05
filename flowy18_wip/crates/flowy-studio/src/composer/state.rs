@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use flowy_agent::{Model, PromptSubmission, SkillInvocationRef};
@@ -15,16 +16,17 @@ use crate::composer::attachment_tray::AttachmentTrayState;
 use crate::composer::banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
 use crate::composer::completion::mention_search::{
     BuiltinSlashAction, ConversationThreadMentionSource,
-    DeliverableArtifactMentionSource, DeliverableMentionSeed, MentionCandidate,
-    MentionCategory, MentionSearchMachine, MentionSource, ThreadMentionSeed,
-    search_slash_candidates,
+    DeliverableArtifactMentionSource, DeliverableMentionSeed,
+    KnowledgeMentionSeed, KnowledgeMentionSource, MentionCandidate,
+    MentionFilterTab, MentionSearchMachine, MentionSource, ThreadMentionSeed,
+    drillable_directory_text, search_slash_candidates,
 };
 use crate::composer::completion::trigger_machine::{
     TriggerKind, TriggerMatch, TriggerStateMachine,
 };
 use crate::composer::input::inline_tokens::{
     ComposerTokenCatalog, ComposerTokenMetadata, SkillInsertOutcome,
-    remove_byte_range_preserving_tokens,
+    remove_byte_range_preserving_tokens, replace_byte_range_preserving_tokens,
 };
 use crate::composer::persistence::draft_staging::gc_orphan_staged_files;
 use crate::composer::persistence::draft_store::{
@@ -151,6 +153,7 @@ pub struct ComposerViewState {
     pub installed_skills: Vec<SkillChip>,
     pub deliverables: Vec<DeliverableMentionSeed>,
     pub threads: Vec<ThreadMentionSeed>,
+    pub knowledge: Arc<[KnowledgeMentionSeed]>,
     pub(crate) active_quote: Option<ActiveQuote>,
     pub(crate) revision_target: Option<ActiveRevisionTarget>,
     pub(crate) draft_recovery: Option<DraftRecoveryBannerSpec>,
@@ -181,6 +184,7 @@ impl ComposerViewState {
             installed_skills: Vec::new(),
             deliverables: Vec::new(),
             threads: Vec::new(),
+            knowledge: Arc::from([]),
             active_quote: None,
             revision_target: None,
             draft_recovery: None,
@@ -321,23 +325,78 @@ impl ComposerHost {
         seq: u64,
         workspace_files: Vec<MentionCandidate>,
     ) -> bool {
-        if self.active_trigger.is_none() {
-            return false;
-        }
-        let mut combined = workspace_files;
-        combined.extend(
-            self.mention_search
-                .candidates()
-                .iter()
-                .filter(|item| item.category != MentionCategory::WorkspaceFiles)
-                .cloned(),
-        );
-        self.mention_search.apply_results(seq, combined)
+        self.is_mention_popup_open()
+            && self
+                .mention_search
+                .apply_workspace_results(seq, workspace_files)
     }
 
     #[must_use]
     pub const fn is_popup_open(&self) -> bool {
         self.active_trigger.is_some()
+    }
+
+    #[must_use]
+    pub fn active_trigger_kind(&self) -> Option<TriggerKind> {
+        self.active_trigger.as_ref().map(|t| t.kind)
+    }
+
+    #[must_use]
+    pub fn is_mention_popup_open(&self) -> bool {
+        self.active_trigger_kind()
+            .is_some_and(TriggerKind::is_mention_search)
+    }
+
+    /// Selects a specific `@` mention category filter pill.
+    pub fn set_popup_filter_tab(&mut self, tab: MentionFilterTab) {
+        if self.is_mention_popup_open() {
+            self.mention_search.set_filter_tab(tab);
+        }
+    }
+
+    /// Cycles the active `@` mention category filter pill (`Ctrl+Tab`).
+    pub fn cycle_popup_filter_tab(&mut self, has_knowledge: bool) {
+        if self.is_mention_popup_open() {
+            self.mention_search.cycle_filter_tab(has_knowledge);
+        }
+    }
+
+    /// Clamps the active filter tab if the knowledge catalog becomes empty while
+    /// the `@` popover is open.
+    pub fn clamp_popup_filter_tab(&mut self, has_knowledge: bool) {
+        if self.is_mention_popup_open() {
+            self.mention_search.clamp_filter_tab(has_knowledge);
+        }
+    }
+
+    /// If the currently highlighted `@` candidate is a drillable workspace
+    /// directory, drills into it by replacing the trigger span with `@<rel_dir>/`
+    /// while keeping the popover open. Returns `false` for non-directory or
+    /// non-drillable candidates so callers can confirm them as chips.
+    pub fn drill_down_selected_directory(
+        &self,
+        prompt: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(active) = self.active_trigger.as_ref() else {
+            return false;
+        };
+        let Some(candidate) = self.mention_search.selected_candidate() else {
+            return false;
+        };
+        let Some(drill_text) = drillable_directory_text(active.kind, candidate)
+        else {
+            return false;
+        };
+        replace_byte_range_preserving_tokens(
+            prompt,
+            active.replace_range.clone(),
+            &drill_text,
+            None,
+            window,
+            cx,
+        )
     }
 
     #[must_use]
@@ -408,13 +467,17 @@ impl ComposerHost {
         let mut pending_workspace_scan = None;
         match matched.kind {
             TriggerKind::Mention | TriggerKind::DollarAlias => {
+                self.mention_search
+                    .clamp_filter_tab(!state.knowledge.is_empty());
                 let deliverables = DeliverableArtifactMentionSource::new(
                     state.deliverables.clone(),
                 );
                 let threads =
                     ConversationThreadMentionSource::new(state.threads.clone());
-                let sources: [&dyn MentionSource; 2] =
-                    [&deliverables, &threads];
+                let knowledge =
+                    KnowledgeMentionSource::new(Arc::clone(&state.knowledge));
+                let sources: [&dyn MentionSource; 3] =
+                    [&deliverables, &threads, &knowledge];
                 let seq = self.mention_search.search_sources_sync(
                     &matched.query,
                     show_guide,
@@ -427,10 +490,12 @@ impl ComposerHost {
                 }
             }
             TriggerKind::Slash => {
+                self.mention_search.set_filter_tab(MentionFilterTab::All);
                 let seq =
                     self.mention_search.begin_query(&matched.query, false);
                 let results = search_slash_candidates(
                     &matched.query,
+                    matched.at_prompt_start,
                     &state.installed_skills,
                     new_cmd_label,
                     clear_cmd_label,

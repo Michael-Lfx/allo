@@ -616,6 +616,9 @@ struct HostState {
     artifact_store: OnceLock<ArtifactStore>,
     /// Backs the Worker automation tools; `None` hides them.
     automation: Mutex<Option<Arc<flowy_automation::AutomationService>>>,
+    /// Read-only knowledge entry bodies keyed by `entry_id`, consulted only
+    /// when the user explicitly `@`-mentions a `ContextReference::KnowledgeEntry`.
+    knowledge_bodies: Mutex<Arc<HashMap<String, String>>>,
     initializing: Mutex<bool>,
     context_generation: AtomicU64,
     semantic_verify_enabled: AtomicBool,
@@ -764,6 +767,7 @@ impl HostState {
             origin_for_new_sessions: Mutex::new(SessionOrigin::Unknown),
             artifact_store: store_slot,
             automation: Mutex::new(None),
+            knowledge_bodies: Mutex::new(Arc::new(HashMap::new())),
             initializing: Mutex::new(true),
             context_generation: AtomicU64::new(0),
             semantic_verify_enabled: AtomicBool::new(
@@ -1004,6 +1008,13 @@ impl AgentHandle {
 
     pub fn is_initializing(&self) -> bool {
         *lock(&self.inner.state.initializing)
+    }
+
+    /// Replaces the host-supplied read-only knowledge body map (`entry_id -> body`).
+    /// Entries are never injected automatically into prompts; they are resolved
+    /// strictly when explicitly referenced by `ContextReference::KnowledgeEntry`.
+    pub fn set_knowledge_bodies(&self, bodies: Arc<HashMap<String, String>>) {
+        *lock(&self.inner.state.knowledge_bodies) = bodies;
     }
 
     fn uninitialized(store_root: PathBuf, config: LlmConfig) -> Self {
@@ -4520,6 +4531,7 @@ fn append_submission_context_to_prompt(
     data_root: &Path,
     owner_session_id: &str,
     submission: &PromptSubmission,
+    knowledge_bodies: &HashMap<String, String>,
 ) {
     let mut lines = Vec::new();
     for reference in &submission.references {
@@ -4634,6 +4646,46 @@ fn append_submission_context_to_prompt(
                 lines.push(format!(
                     "- connector_resource: connector={connector_id} resource={resource_id} label={label}"
                 ));
+            }
+            ContextReference::KnowledgeEntry {
+                entry_id,
+                source_kind,
+                name,
+                usage,
+                excerpt,
+            } => {
+                let sanitize_inline = |s: &str| {
+                    s.split_whitespace().collect::<Vec<_>>().join(" ")
+                };
+                let inline_opt = |opt: &Option<String>| {
+                    opt.as_deref()
+                        .map(sanitize_inline)
+                        .filter(|s| !s.is_empty())
+                };
+                let safe_id = sanitize_inline(entry_id);
+                let label = inline_opt(name).unwrap_or_else(|| safe_id.clone());
+                let source = inline_opt(source_kind)
+                    .unwrap_or_else(|| "knowledge".to_owned());
+                let mut line = format!(
+                    "- knowledge_entry: id={safe_id} source={source} name={label}"
+                );
+                if let Some(u) = inline_opt(usage) {
+                    line.push_str(" usage=");
+                    line.push_str(&u);
+                }
+                fn non_empty(s: Option<&str>) -> Option<&str> {
+                    s.map(str::trim).filter(|v| !v.is_empty())
+                }
+                if let Some(body) = non_empty(
+                    knowledge_bodies.get(entry_id).map(String::as_str),
+                )
+                .or_else(|| non_empty(excerpt.as_deref()))
+                {
+                    let bounded: String = body.chars().take(2000).collect();
+                    line.push_str("\n  ");
+                    line.push_str(&bounded.replace('\n', "\n  "));
+                }
+                lines.push(line);
             }
         }
     }

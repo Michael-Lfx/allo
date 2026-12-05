@@ -5,13 +5,14 @@ use flowy_agent::ContextReference;
 use flowy_ui as theme;
 use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, Context, Focusable as _,
-    FontWeight, Global, Hsla, KeyBinding, Window, anchored, deferred, div,
-    point, prelude::*, px,
+    Anchor, Animation, AnimationExt, AnyElement, App, Context,
+    EntityInputHandler as _, Focusable as _, FontWeight, Global, Hsla,
+    KeyBinding, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use crate::composer::completion::mention_search::{
-    BuiltinSlashAction, MentionCandidate, MentionCategory,
+    BuiltinSlashAction, MentionCandidate, MentionCategory, MentionFilterTab,
+    drillable_directory_text,
 };
 use crate::composer::state::{CompletionAcceptOutcome, ComposerEvent};
 use crate::composer::view::ComposerView;
@@ -33,6 +34,10 @@ pub struct ComposerPopupConfirm;
 #[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
 #[action(namespace = flowy_studio)]
 pub struct ComposerPopupTabConfirm;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
+#[action(namespace = flowy_studio)]
+pub struct ComposerPopupCycleCategory;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
 #[action(namespace = flowy_studio)]
@@ -64,6 +69,7 @@ pub fn install_composer_keybindings(cx: &mut App) {
         KeyBinding::new("down", ComposerPopupNext, ctx),
         KeyBinding::new("enter", ComposerPopupConfirm, ctx),
         KeyBinding::new("tab", ComposerPopupTabConfirm, ctx),
+        KeyBinding::new("ctrl-tab", ComposerPopupCycleCategory, ctx),
         KeyBinding::new("escape", ComposerPopupDismiss, ctx),
         KeyBinding::new("escape", ComposerPopupDismiss, snippet_ctx),
         KeyBinding::new("ctrl-shift-v", ComposerPasteRaw, Some("Input")),
@@ -226,6 +232,8 @@ impl ComposerView {
         let show_guide = self.host.mention_search().show_bind_workspace_guide();
         let candidates = self.host.popup_candidates().to_vec();
         let selected_idx = self.host.mention_search().selected_index();
+        let is_mention = self.host.is_mention_popup_open();
+        let category_bar = is_mention.then(|| self.mention_category_bar(cx));
 
         let mut list_content = div().relative().w_full().flex().flex_col();
 
@@ -303,6 +311,9 @@ impl ComposerView {
             .border_color(self.theme.modal_border())
             .bg(self.theme.card())
             .shadow(self.composer_card_shadow(true))
+            .when_some(category_bar, |card, bar| {
+                card.child(bar).child(theme::h_divider(&self.theme))
+            })
             .child(scroll_body);
 
         deferred(
@@ -313,6 +324,96 @@ impl ComposerView {
                 .child(card),
         )
         .into_any_element()
+    }
+
+    pub(in crate::composer) fn handle_popup_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let has_ime = self.prompt.update(cx, |editor, cx| {
+            editor.marked_text_range(window, cx).is_some()
+        });
+        if has_ime {
+            return;
+        }
+        self.suppress_programmatic_change = true;
+        let drilled =
+            self.host
+                .drill_down_selected_directory(&self.prompt, window, cx);
+        self.suppress_programmatic_change = false;
+        if drilled {
+            let prompt = self.prompt.clone();
+            self.handle_prompt_change(&prompt, cx);
+            cx.notify();
+            return;
+        }
+        self.confirm_popup_selection(None, window, cx);
+    }
+
+    fn mention_category_bar(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let active_tab = self.host.mention_search().filter_tab();
+        let tabs =
+            MentionFilterTab::visible_tabs(!self.state.knowledge.is_empty());
+        let soft = self.theme.soft();
+        let ink = self.theme.ink();
+        let active_bg = self.theme.status_active_bg();
+        let active_fg = self.theme.status_active();
+        let muted = self.theme.muted();
+        let mut bar = div()
+            .id("composer-mention-category-bar")
+            .debug_selector(|| "composer-mention-category-bar".to_owned())
+            .w_full()
+            .px(px(8.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(4.));
+        for (idx, &tab) in tabs.iter().enumerate() {
+            let is_active = tab == active_tab;
+            let key_slug = match tab {
+                MentionFilterTab::All => "all",
+                MentionFilterTab::Files => "files",
+                MentionFilterTab::Deliverables => "deliverables",
+                MentionFilterTab::Threads => "threads",
+                MentionFilterTab::Knowledge => "knowledge",
+            };
+            bar = bar.child(
+                div()
+                    .id(("composer-mention-tab", idx as u64))
+                    .debug_selector(move || {
+                        format!("composer-mention-tab-{key_slug}")
+                    })
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(self.theme.radius_pill())
+                    .cursor_pointer()
+                    .font(theme::ui_font())
+                    .text_size(self.theme.caption_size())
+                    .when(is_active, |el| {
+                        el.bg(active_bg)
+                            .text_color(active_fg)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!is_active, |el| {
+                        el.text_color(muted)
+                            .hover(move |s| s.bg(soft).text_color(ink))
+                    })
+                    .child(self.t(tab.label_i18n_key()))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let prev = this.current_highlight_top();
+                            this.host.set_popup_filter_tab(tab);
+                            this.update_highlight_target(prev);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        bar.into_any_element()
     }
 
     fn bind_workspace_guide_row(
@@ -389,12 +490,40 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let (glyph, icon_color) = self.candidate_glyph(item);
-        let subtitle = item.subtitle.clone();
         let policy = self.theme.motion_policy();
-        let icon_id = ("composer-popup-row-icon", index as u64);
-        let icon_ctrl = DrawnIconController::use_for(icon_id, window, cx);
-        let hover_ctrl = icon_ctrl.clone();
+        let (leading_icon, hover_ctrl) = if let Some((glyph, icon_color)) =
+            self.candidate_glyph(item)
+        {
+            let icon_id = ("composer-popup-row-icon", index as u64);
+            let icon_ctrl = DrawnIconController::use_for(icon_id, window, cx);
+            let hover_ctrl = icon_ctrl.clone();
+            (
+                DrawnIcon::new(icon_id, glyph)
+                    .size(px(13.))
+                    .color(icon_color)
+                    .policy(policy)
+                    .controller(icon_ctrl)
+                    .into_any_element(),
+                Some(hover_ctrl),
+            )
+        } else {
+            (
+                theme::icons::book()
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(self.theme.status_active())
+                    .into_any_element(),
+                None,
+            )
+        };
+        let subtitle = if selected
+            && self.host.active_trigger_kind().is_some_and(|kind| {
+                drillable_directory_text(kind, item).is_some()
+            }) {
+            Some(self.t("composer.mention_dir_drill_hint"))
+        } else {
+            item.subtitle.clone()
+        };
         div()
             .id(("composer-popup-row", index as u64))
             .debug_selector(move || format!("composer-popup-row-{index}"))
@@ -407,13 +536,7 @@ impl ComposerView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                DrawnIcon::new(icon_id, glyph)
-                    .size(px(13.))
-                    .color(icon_color)
-                    .policy(policy)
-                    .controller(icon_ctrl),
-            )
+            .child(leading_icon)
             .child(
                 div()
                     .flex_1()
@@ -452,7 +575,9 @@ impl ComposerView {
                     }),
             )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                hover_ctrl.set_hovered(*hovered, cx);
+                if let Some(ctrl) = &hover_ctrl {
+                    ctrl.set_hovered(*hovered, cx);
+                }
                 if *hovered {
                     let prev = this.current_highlight_top();
                     this.host.select_popup_index(index);
@@ -469,14 +594,17 @@ impl ComposerView {
             )
     }
 
-    fn candidate_glyph(&self, item: &MentionCandidate) -> (StrokeGlyph, Hsla) {
+    fn candidate_glyph(
+        &self,
+        item: &MentionCandidate,
+    ) -> Option<(StrokeGlyph, Hsla)> {
         let is_sheet = matches!(
             file_kind::from_path(&item.title),
             Some(FileKind::Spreadsheet)
         );
         match item.token_kind {
             ContextChipKind::Skill => {
-                (StrokeGlyph::Sparkles, self.theme.status_active().into())
+                Some((StrokeGlyph::Sparkles, self.theme.status_active().into()))
             }
             ContextChipKind::WorkspaceFile => {
                 let is_dir = matches!(
@@ -490,28 +618,30 @@ impl ComposerView {
                 } else {
                     StrokeGlyph::FileText
                 };
-                (glyph, self.theme.status_active().into())
+                Some((glyph, self.theme.status_active().into()))
             }
-            ContextChipKind::DeliverableArtifact => (
+            ContextChipKind::DeliverableArtifact => Some((
                 if is_sheet {
                     StrokeGlyph::Table
                 } else {
                     StrokeGlyph::FileText
                 },
                 self.theme.status_verified().into(),
-            ),
+            )),
             ContextChipKind::ConversationThread => {
-                (StrokeGlyph::MessageSquare, self.theme.muted().into())
+                Some((StrokeGlyph::MessageSquare, self.theme.muted().into()))
             }
             ContextChipKind::ExternalUrl => {
-                (StrokeGlyph::Link2, self.theme.status_active().into())
+                Some((StrokeGlyph::Link2, self.theme.status_active().into()))
             }
-            ContextChipKind::PastedSnippet => {
-                (StrokeGlyph::FileText, self.theme.status_attention().into())
-            }
+            ContextChipKind::PastedSnippet => Some((
+                StrokeGlyph::FileText,
+                self.theme.status_attention().into(),
+            )),
             ContextChipKind::ConnectorResource => {
-                (StrokeGlyph::Plug, self.theme.muted().into())
+                Some((StrokeGlyph::Plug, self.theme.muted().into()))
             }
+            ContextChipKind::KnowledgeEntry => None,
         }
     }
 }

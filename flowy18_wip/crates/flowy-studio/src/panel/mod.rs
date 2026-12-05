@@ -385,6 +385,8 @@ pub struct StudioPanel {
     pub(crate) cached_mention_deliverables:
         Vec<crate::composer::DeliverableMentionSeed>,
     pub(crate) cached_mention_threads: Vec<crate::composer::ThreadMentionSeed>,
+    pub(crate) knowledge_catalog:
+        std::sync::Arc<[crate::composer::KnowledgeMentionSeed]>,
     pub(crate) board_generation: u64,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,

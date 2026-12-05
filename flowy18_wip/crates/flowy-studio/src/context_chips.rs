@@ -23,6 +23,7 @@ pub enum ContextChipKind {
     ExternalUrl,
     PastedSnippet,
     ConnectorResource,
+    KnowledgeEntry,
 }
 
 /// Domain action dispatched when a user clicks a context chip.
@@ -116,6 +117,9 @@ pub fn context_reference_chip_parts(
         ContextReference::ConnectorResource { .. } => {
             (ContextChipKind::ConnectorResource, false, None)
         }
+        ContextReference::KnowledgeEntry { .. } => {
+            (ContextChipKind::KnowledgeEntry, false, None)
+        }
     }
 }
 
@@ -174,6 +178,9 @@ pub fn render_chip_icon(
         }
         ContextChipKind::ConnectorResource => {
             (icons::plug().size(px(11.)), theme.muted())
+        }
+        ContextChipKind::KnowledgeEntry => {
+            (icons::book().size(px(11.)), theme.status_active())
         }
     };
     icon.flex_none().text_color(icon_color).into_any_element()
@@ -248,7 +255,8 @@ pub fn resolve_context_reference_action(
         ContextReference::PastedSnippet { staging_id, .. } => {
             Some(ContextChipAction::InspectPastedSnippet(staging_id.clone()))
         }
-        ContextReference::ConnectorResource { .. } => None,
+        ContextReference::ConnectorResource { .. }
+        | ContextReference::KnowledgeEntry { .. } => None,
     }
 }
 
@@ -279,6 +287,24 @@ pub fn resolve_context_reference_tooltip(
         } => format!("{line_count} lines · {byte_len} B"),
         ContextReference::ConnectorResource { resource_id, .. } => {
             resource_id.clone()
+        }
+        ContextReference::KnowledgeEntry {
+            entry_id,
+            name,
+            usage,
+            excerpt,
+            ..
+        } => {
+            fn non_empty(opt: Option<&str>) -> Option<&str> {
+                opt.map(str::trim).filter(|s| !s.is_empty())
+            }
+            let title = non_empty(name.as_deref()).unwrap_or(entry_id.as_str());
+            match non_empty(usage.as_deref())
+                .or_else(|| non_empty(excerpt.as_deref()))
+            {
+                Some(sub) => format!("{title} · {sub}"),
+                None => title.to_owned(),
+            }
         }
     }
 }

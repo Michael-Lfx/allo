@@ -45,6 +45,9 @@ pub struct TriggerMatch {
     pub replace_range: Range<usize>,
     /// Text typed after the sigil up to the caret.
     pub query: String,
+    /// Whether this trigger sits at the start of the composer input (only
+    /// optional whitespace before it and zero preceding inline tokens).
+    pub at_prompt_start: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,8 +144,11 @@ pub fn detect_trigger(
         return None;
     }
 
-    // Scan backward within the current non-whitespace segment to find the
-    // nearest trigger sigil (`@`, `/`, or `$`).
+    // Scan backward within the current non-whitespace / non-token segment.
+    // A `/` inside an `@path/to/file` or `$path/to/file` mention is a path
+    // separator rather than a slash command trigger, so keep scanning past `/`
+    // to prefer an enclosing `@` or `$` trigger in the same segment.
+    let mut slash_candidate: Option<usize> = None;
     let mut trigger: Option<(TriggerKind, usize)> = None;
     for (idx, ch) in prefix.char_indices().rev() {
         if ch.is_whitespace() {
@@ -155,19 +161,26 @@ pub fn detect_trigger(
         {
             break;
         }
-        let kind = match ch {
-            '@' => Some(TriggerKind::Mention),
-            '/' => Some(TriggerKind::Slash),
-            '$' => Some(TriggerKind::DollarAlias),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            trigger = Some((kind, idx));
-            break;
+        match ch {
+            '@' => {
+                trigger = Some((TriggerKind::Mention, idx));
+                break;
+            }
+            '$' => {
+                trigger = Some((TriggerKind::DollarAlias, idx));
+                break;
+            }
+            '/' if slash_candidate.is_none() => {
+                slash_candidate = Some(idx);
+            }
+            _ => {}
         }
     }
 
-    let (kind, trigger_byte) = trigger?;
+    let (kind, trigger_byte) = match trigger {
+        Some(found) => found,
+        None => (TriggerKind::Slash, slash_candidate?),
+    };
     if inside_code_context(&text[..trigger_byte]) {
         return None;
     }
@@ -197,11 +210,17 @@ pub fn detect_trigger(
         return None;
     }
 
+    let at_prompt_start = text[..trigger_byte].trim().is_empty()
+        && existing_token_ranges
+            .iter()
+            .all(|range| range.start >= trigger_byte);
+
     Some(TriggerMatch {
         kind,
         trigger_byte,
         replace_range: trigger_byte..caret,
         query: query.to_owned(),
+        at_prompt_start,
     })
 }
 
@@ -468,5 +487,77 @@ mod tests {
             machine.evaluate(text, text.len(), std::slice::from_ref(&(4..12))),
             None
         );
+    }
+
+    #[test]
+    fn tracks_slash_prompt_start_and_preserves_at_subdir_paths() {
+        let mut machine = TriggerStateMachine::new();
+        let lead = "/new";
+        let m_lead = machine
+            .evaluate(lead, lead.len(), &[])
+            .expect("leading /new");
+        assert_eq!(m_lead.kind, TriggerKind::Slash);
+        assert!(m_lead.at_prompt_start);
+
+        let spaced_lead = "   /";
+        let m_spaced = machine
+            .evaluate(spaced_lead, spaced_lead.len(), &[])
+            .expect("whitespace-only leading /");
+        assert!(m_spaced.at_prompt_start);
+
+        let mid_zh = "请用/总结";
+        let m_mid = machine
+            .evaluate(mid_zh, mid_zh.len(), &[])
+            .expect("mid-text CJK slash");
+        assert_eq!(m_mid.kind, TriggerKind::Slash);
+        assert!(!m_mid.at_prompt_start);
+
+        // A preceding inline token disqualifies at_prompt_start.
+        let after_tok = "\u{fffc} /new";
+        let tok_len = '\u{fffc}'.len_utf8();
+        let m_after_tok = machine
+            .evaluate(
+                after_tok,
+                after_tok.len(),
+                std::slice::from_ref(&(0..tok_len)),
+            )
+            .expect("slash after token");
+        assert!(!m_after_tok.at_prompt_start);
+
+        // Multiline second-line `/` is NOT at_prompt_start.
+        let multiline = "line1\n/new";
+        let m_multi = machine
+            .evaluate(multiline, multiline.len(), &[])
+            .expect("second-line slash");
+        assert_eq!(m_multi.kind, TriggerKind::Slash);
+        assert!(!m_multi.at_prompt_start);
+
+        // False-positive path/email/currency/URL inputs stay suppressed.
+        for suppressed in [
+            "alice@foo/bar",
+            "$100/month",
+            "https://a.b/@c/d",
+            "/usr/local/bin",
+            "//foo",
+        ] {
+            assert_eq!(
+                machine.evaluate(suppressed, suppressed.len(), &[]),
+                None,
+                "must suppress {suppressed:?}"
+            );
+        }
+
+        // `/` inside `@subdir/file` stays a Mention trigger.
+        for (input, expected_query) in [
+            ("@src/", "src/"),
+            ("@src/nested/main.rs", "src/nested/main.rs"),
+            ("帮我看看@文档/季度报告.md", "文档/季度报告.md"),
+        ] {
+            let m = machine
+                .evaluate(input, input.len(), &[])
+                .unwrap_or_else(|| panic!("expected mention for {input:?}"));
+            assert_eq!(m.kind, TriggerKind::Mention);
+            assert_eq!(m.query, expected_query);
+        }
     }
 }
