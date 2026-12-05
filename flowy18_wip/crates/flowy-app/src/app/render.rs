@@ -1,0 +1,594 @@
+//! Root window `Render` implementation, main canvas layout, and appearance sync.
+
+use flowy_studio::StudioSurface;
+use gpui::{Context, Window, WindowAppearance, div, prelude::*, px};
+use gpui_kit::base::input::Copy;
+
+use super::{
+    FlowyApp, FocusNext, FocusPrevious, InsertIndent, NavigateBack,
+    NavigateForward, OpenSearch, Screen, Section, ToggleDock, settings, state,
+};
+use crate::prefs::Preferences;
+
+/// Horizontal offset from the bell trigger's outer edge: clears the 15px dock
+/// footer inset + resize handle + sidebar divider while leaving ~7px breathing room.
+const BELL_POPOVER_GAP: gpui::Pixels = px(22.);
+
+impl FlowyApp {
+    fn main_canvas(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let mut canvas = div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_row()
+            .bg(self.theme.canvas())
+            .text_color(self.theme.ink());
+        if self.dock_visible {
+            canvas = canvas.child(self.dock(window, cx));
+        }
+        canvas = if self.section == Section::More {
+            canvas.child(self.more_canvas(window, cx))
+        } else if self.section == Section::Skills {
+            canvas.child(self.skills_canvas(window, cx))
+        } else if self.section == Section::MySkills {
+            canvas.child(self.my_skills_canvas(window, cx))
+        } else if self.section == Section::Library {
+            let library_actions = self
+                .library
+                .update(cx, |panel, cx| panel.render_top_bar_actions(cx));
+            canvas.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.section_top_bar(
+                        "library-top-bar",
+                        self.t("dock.library"),
+                        Some(library_actions),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.library.clone()),
+                    ),
+            )
+        } else {
+            canvas.child(self.studio.clone())
+        };
+        if self.dock_resize.is_some() {
+            canvas = canvas.child(flowy_ui::panel_resize_capture(
+                cx.listener(|app, event, _, cx| {
+                    app.update_dock_resize(event, cx);
+                }),
+                cx.listener(|app, _event, _, cx| {
+                    app.finish_dock_resize(cx);
+                }),
+            ));
+        }
+        canvas
+    }
+}
+
+impl Render for FlowyApp {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let custom_caption_bar = flowy_ui::should_render_custom_caption_bar(
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "windows"),
+            window.window_decorations(),
+        );
+        if self.custom_caption_bar != custom_caption_bar {
+            self.custom_caption_bar = custom_caption_bar;
+            self.sync_studio_shell_nav(cx);
+        }
+        self.apply_pending_input_text(window, cx);
+        let board_modal_scope = (self.screen == Screen::Main
+            && matches!(self.section, Section::Board | Section::Studio))
+        .then(|| self.studio.read(cx).active_board_modal_scope())
+        .flatten()
+        .map(gpui::SharedString::from);
+        let dialog_modal = self
+            .active_dialog
+            .scope()
+            .map(gpui::SharedString::from)
+            .or_else(|| {
+                (self.screen == Screen::Main
+                    && self.section == Section::Library)
+                    .then(|| self.library.read(cx).modal_scope())
+                    .flatten()
+            })
+            .or_else(|| board_modal_scope.clone());
+        let drawer_modal = (self.screen == Screen::Main
+            && self.section != Section::More
+            && self.section != Section::Library
+            && self.studio.read(cx).has_board_drawer())
+        .then(|| gpui::SharedString::from("board-inspector-drawer"));
+        let (modal, capture_backdrop) = if let Some(scope) = dialog_modal {
+            (Some(scope), true)
+        } else if let Some(scope) = drawer_modal {
+            (Some(scope), false)
+        } else {
+            (None, true)
+        };
+        let modal_open = modal.is_some();
+        let studio_popup_scope = self.studio.read(cx).active_popup_scope();
+        let studio_surface_active =
+            !matches!(
+                self.section,
+                Section::More
+                    | Section::Skills
+                    | Section::MySkills
+                    | Section::Library
+            ) && !self.studio.read(cx).has_board_drawer()
+                && self.studio.read(cx).surface != StudioSurface::Automation;
+        let popup = match self.settings.picker {
+            settings::Picker::Language => Some("language-menu"),
+            settings::Picker::Accent => Some("accent-menu"),
+            settings::Picker::Density => Some("density-menu"),
+            settings::Picker::None if !modal_open && self.user_menu => {
+                Some("user-menu")
+            }
+            settings::Picker::None
+                if !modal_open && self.notification_popover =>
+            {
+                Some("notification-popover")
+            }
+            settings::Picker::None if self.session_menu.is_some() => {
+                Some("task-menu")
+            }
+            settings::Picker::None
+                if !modal_open && self.skills.create_menu =>
+            {
+                Some("skills-create-menu")
+            }
+            settings::Picker::None
+                if !modal_open
+                    && self.screen == Screen::Main
+                    && (studio_surface_active
+                        || studio_popup_scope
+                            == Some("env-status-popover")) =>
+            {
+                studio_popup_scope
+            }
+            settings::Picker::None => None,
+        }
+        .map(gpui::SharedString::from)
+        .or_else(|| {
+            (!modal_open
+                && self.screen == Screen::Main
+                && self.section == Section::Library)
+                .then(|| self.library.read(cx).popup_scope())
+                .flatten()
+        });
+        let modal_restore = (self.active_dialog
+            == state::ActiveDialog::ArtifactPreview
+            || (modal.is_none() && self.artifact_preview.has_view()))
+        .then(|| self.artifact_preview.return_focus())
+        .flatten();
+        self.ui.overlays.update(cx, |host, cx| {
+            host.begin_frame(window);
+            host.set_modal_with_options(
+                modal,
+                modal_restore,
+                capture_backdrop,
+                window,
+                cx,
+            );
+            host.set_popup(popup, window, cx);
+        });
+        self.reconcile_artifact_preview(window, cx);
+        window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
+        if self.screen == Screen::Main && !self.ota.checked {
+            self.ota.checked = true;
+            if !flowy_shell::is_isolated_e2e() {
+                self.start_update_check(cx);
+            }
+        }
+        // Window-scoped text selection / copy for `SelectableText` (gpui-base).
+        // Mount as the root's first child, matching `gpui_kit::Root`. The
+        // desktop shell owns its own window instead of using `open_window`.
+        let mut root = div()
+            .id("flowy")
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(self.theme.canvas())
+            .font(flowy_ui::ui_font_for_locale(self.i18n.locale().code()))
+            .child(gpui_kit::base::TextSelectionLayer)
+            .on_action(|_: &Copy, window, cx| {
+                let text =
+                    gpui_kit::base::TextSelection::selected_text(window, cx)
+                        .trim()
+                        .to_string();
+                if text.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            })
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|app, _: &InsertIndent, window, cx| {
+                // Reached from every "Input" context, so find the focused
+                // field explicitly. A single-line field falls through to the
+                // usual focus move instead of swallowing the key.
+                let focused = window.focused(cx);
+                for field in [
+                    &app.persona.about,
+                    &app.persona.instructions,
+                    &app.persona.import_paste,
+                    &app.persona.knowledge_body,
+                ] {
+                    let presentation = field.read(cx).presentation();
+                    if Some(presentation.focus_handle()) == focused.as_ref() {
+                        if presentation.is_disabled()
+                            || presentation.is_readonly()
+                        {
+                            return;
+                        }
+                        field.update(cx, |state, cx| {
+                            state.insert("    ", window, cx);
+                        });
+                        cx.notify();
+                        return;
+                    }
+                }
+                window.focus_next(cx);
+            }))
+            .on_action(cx.listener(|app, _: &ToggleDock, _, cx| {
+                if app.ui.overlays.read(cx).modal_active() {
+                    return;
+                }
+                app.toggle_dock(cx);
+            }))
+            .on_action(cx.listener(|app, _: &NavigateBack, _, cx| {
+                if app.ui.overlays.read(cx).modal_active() {
+                    return;
+                }
+                app.navigate_back(cx);
+            }))
+            .on_action(cx.listener(|app, _: &NavigateForward, _, cx| {
+                if app.ui.overlays.read(cx).modal_active() {
+                    return;
+                }
+                app.navigate_forward(cx);
+            }))
+            .on_action(cx.listener(|app, _: &OpenSearch, _, cx| {
+                if app.active_dialog != state::ActiveDialog::None
+                    && app.active_dialog != state::ActiveDialog::QuickSearch
+                {
+                    return;
+                }
+                app.open_search(cx);
+            }));
+        if self.custom_caption_bar {
+            root = root.child(self.window_caption_bar(window, cx));
+        }
+        let background = if self.screen == Screen::Login {
+            let login_root = div()
+                .id("login-root")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .relative();
+            #[cfg(target_os = "macos")]
+            let login_root = login_root
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("login-drag-strip")
+                        .w_full()
+                        .h(px(flowy_ui::TOP_BAR_HEIGHT))
+                        .flex_shrink_0()
+                        .window_control_area(gpui::WindowControlArea::Drag)
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            |event, window, _cx| {
+                                if event.click_count == 2 {
+                                    window.titlebar_double_click();
+                                }
+                            },
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.login_canvas(window, cx)),
+                );
+            #[cfg(not(target_os = "macos"))]
+            let login_root = login_root.child(self.login_canvas(window, cx));
+            login_root
+        } else {
+            div()
+                .id("main-background")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.main_canvas(window, cx))
+        };
+        // gpui-pre has no `aria_hidden`; the modal layer still covers the
+        // background, it just cannot hide it from the accessibility tree.
+        root = root.child(background);
+        root = match self.active_dialog {
+            state::ActiveDialog::None => root,
+            state::ActiveDialog::Settings => {
+                root.child(self.settings_layer(window, cx))
+            }
+            state::ActiveDialog::RemoteSkill => {
+                root.child(self.skill_shelf_layer(window, cx))
+            }
+            state::ActiveDialog::Skill(_)
+            | state::ActiveDialog::SkillUnlock(_)
+            | state::ActiveDialog::SkillDocs(_) => {
+                let mut root = root.child(self.skill_layer(window, cx));
+                if matches!(
+                    self.active_dialog,
+                    state::ActiveDialog::SkillUnlock(_)
+                ) {
+                    root = root.child(self.skill_unlock_layer(window, cx));
+                }
+                if matches!(
+                    self.active_dialog,
+                    state::ActiveDialog::SkillDocs(_)
+                ) {
+                    root = root.child(self.skill_docs_layer(window, cx));
+                }
+                root
+            }
+            state::ActiveDialog::SkillScriptConfirm => {
+                root.child(self.skill_script_confirm_layer(window, cx))
+            }
+            state::ActiveDialog::Invite => {
+                root.child(self.invite_layer(window, cx))
+            }
+            state::ActiveDialog::Import | state::ActiveDialog::Knowledge => {
+                root.child(self.more_layer(window, cx))
+            }
+            state::ActiveDialog::Legal(_) => {
+                root.child(self.legal_layer(window, cx))
+            }
+            state::ActiveDialog::ArtifactPreview => {
+                root.child(self.artifact_preview_layer(cx))
+            }
+            state::ActiveDialog::ConversationDelete => {
+                root.child(self.conversation_delete_layer(window, cx))
+            }
+            state::ActiveDialog::ConversationRename => {
+                root.child(self.conversation_rename_layer(window, cx))
+            }
+            state::ActiveDialog::QuickSearch => {
+                root.child(self.quick_search_layer(window, cx))
+            }
+        };
+        if self.active_dialog == state::ActiveDialog::None
+            && board_modal_scope.is_some()
+            && let Some(board_modal) =
+                self.studio.read(cx).board_modal_layer(&self.studio, cx)
+        {
+            root = root.child(board_modal);
+        }
+        let menu = match self.settings.picker {
+            settings::Picker::Language => Some((
+                "language-menu",
+                "language-button",
+                self.language_menu(cx).into_any_element(),
+            )),
+            settings::Picker::Accent => Some((
+                "accent-menu",
+                "accent-button",
+                self.accent_menu(cx).into_any_element(),
+            )),
+            settings::Picker::Density => Some((
+                "density-menu",
+                "density-button",
+                self.density_menu(cx).into_any_element(),
+            )),
+            settings::Picker::None if !modal_open && self.user_menu => Some((
+                "user-menu",
+                "dock-user",
+                self.user_menu_content(cx).into_any_element(),
+            )),
+            settings::Picker::None
+                if !modal_open && self.notification_popover =>
+            {
+                Some((
+                    "notification-popover",
+                    "dock-bell",
+                    self.notification_popover_content(cx).into_any_element(),
+                ))
+            }
+            settings::Picker::None
+                if !modal_open && self.skills.create_menu =>
+            {
+                Some((
+                    "skills-create-menu",
+                    "skills-create",
+                    self.skills_create_menu(cx).into_any_element(),
+                ))
+            }
+            settings::Picker::None => None,
+        };
+        let library_popup_open = self.section == Section::Library
+            && self.library.read(cx).popup_scope().is_some();
+        let app_popover_open =
+            menu.is_some() || self.session_menu.is_some() || library_popup_open;
+        if let Some((id, anchor, content)) = menu {
+            let popover = if id == "user-menu" {
+                flowy_ui::popover_above(
+                    id,
+                    anchor,
+                    content,
+                    &self.ui,
+                    window,
+                    cx,
+                    self.i18n.locale().is_rtl(),
+                )
+            } else if id == "notification-popover" {
+                flowy_ui::popover_beside(
+                    id,
+                    anchor,
+                    content,
+                    BELL_POPOVER_GAP,
+                    &self.ui,
+                    window,
+                    cx,
+                    self.i18n.locale().is_rtl(),
+                )
+            } else {
+                flowy_ui::popover(
+                    id,
+                    anchor,
+                    content,
+                    &self.ui,
+                    window,
+                    cx,
+                    self.i18n.locale().is_rtl(),
+                )
+            };
+            root = root.child(popover);
+        }
+        if let Some(menu) = &self.session_menu {
+            root = root.child(flowy_ui::popover(
+                "task-menu",
+                menu.anchor_id.clone(),
+                self.session_menu_content(&menu.session_id, window, cx),
+                &self.ui,
+                window,
+                cx,
+                self.i18n.locale().is_rtl(),
+            ));
+        }
+        if self.screen == Screen::Main
+            && !modal_open
+            && !app_popover_open
+            && let Some(popover) = self.studio.update(cx, |panel, cx| {
+                panel.render_global_status_popover(window, cx)
+            })
+        {
+            root = root.child(popover);
+        }
+        if self.prefs.activity && self.screen == Screen::Main {
+            root = root.child(self.activity_floater());
+        }
+        if self.screen == Screen::Main
+            && !self.ui.overlays.read(cx).modal_active()
+            && let Some(banner) = self.archive_undo_banner(cx)
+        {
+            root = root.child(banner);
+        }
+        if self.storage_error
+            && self.screen == Screen::Main
+            && !self.ui.overlays.read(cx).modal_active()
+        {
+            let dismiss = self.t("model.got_it");
+            root = root.child(
+                div()
+                    .id("session-storage-error")
+                    .role(gpui::Role::Alert)
+                    .absolute()
+                    .top(px(16.))
+                    .right(px(16.))
+                    .max_w(px(480.))
+                    .p_3()
+                    .rounded(self.theme.radius_card())
+                    .bg(self.theme.card())
+                    .border_1()
+                    .border_color(self.theme.danger())
+                    .font(flowy_ui::ui_font())
+                    .text_size(self.theme.body_size())
+                    .line_height(self.theme.control_line_height())
+                    .text_color(self.theme.ink())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(self.t("notice.session_storage_failed")),
+                    )
+                    .child(
+                        flowy_ui::Button::new(
+                            "dismiss-session-storage-error",
+                            dismiss,
+                        )
+                        .variant(flowy_ui::ControlVariant::Secondary)
+                        .size(flowy_ui::ControlSize::Small)
+                        .render(
+                            &self.theme,
+                            cx.listener(|app, _, _, cx| {
+                                app.dismiss_storage_error(cx);
+                            }),
+                        ),
+                    ),
+            );
+        }
+        root
+    }
+}
+
+impl FlowyApp {
+    pub(super) const fn theme_options(
+        prefs: &Preferences,
+    ) -> flowy_ui::ThemeOptions {
+        flowy_ui::ThemeOptions {
+            mode: prefs.theme,
+            accent: prefs.accent,
+            density: prefs.density,
+            font_size: prefs.font_size,
+        }
+    }
+
+    pub(super) fn apply_appearance(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let forced = match self.prefs.theme {
+            crate::prefs::ThemeMode::Light => Some(WindowAppearance::Light),
+            crate::prefs::ThemeMode::Dark => Some(WindowAppearance::Dark),
+            crate::prefs::ThemeMode::Auto => None,
+        };
+        if !self.appearance.known || self.appearance.forced != forced {
+            self.appearance.known = true;
+            self.appearance.forced = forced;
+            cx.set_window_appearance(forced);
+        }
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let dark = match self.prefs.theme {
+            crate::prefs::ThemeMode::Dark => true,
+            crate::prefs::ThemeMode::Light => false,
+            crate::prefs::ThemeMode::Auto => system_dark,
+        };
+        let options = Self::theme_options(&self.prefs);
+        self.ui
+            .theme
+            .update(cx, |state, cx| state.update(options, dark, cx));
+        self.theme = self.ui.theme.read(cx).resolved();
+        flowy_ui::sync_native_titlebar_appearance(window, &self.theme);
+        flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
+        window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
+    }
+}
