@@ -290,6 +290,27 @@ impl StudioPanel {
         self.refresh_diagnostics_cache_for(&session_id);
     }
 
+    /// Returns the cached Router (or primary) context report for `active_sid`
+    /// without touching `AgentHandle` locks during render.
+    #[must_use]
+    pub(crate) fn active_router_context_report(
+        &self,
+        active_sid: Option<&str>,
+    ) -> Option<&crate::board::context_report::AgentContextReport> {
+        let sid = active_sid?;
+        self.cached_active_context_reports
+            .as_ref()
+            .filter(|(cached_sid, _)| cached_sid == sid)
+            .and_then(|(_, reports)| {
+                reports
+                    .iter()
+                    .find(|report| {
+                        report.agent_id == crate::board::state::ROUTER_AGENT_ID
+                    })
+                    .or_else(|| reports.first())
+            })
+    }
+
     /// Recomputes the dirty-cached context reports for the active conversation
     /// so `Render::render` never allocates or recomputes context estimates.
     pub(crate) fn refresh_active_context_reports(&mut self) {
@@ -1135,6 +1156,7 @@ impl StudioPanel {
     /// the Board — never per-token or inside `Render::render`.
     pub(crate) fn refresh_board_snapshot(&mut self) {
         use crate::ports::BoardDataSource as _;
+        let observed_telemetry_rev = self.agent.telemetry_revision();
         self.board_generation = self.board_generation.wrapping_add(1);
         let default_label = self.t("studio.space_default_sub");
         let unassigned_title = self.t("chat.bg_tasks_title");
@@ -1283,6 +1305,7 @@ impl StudioPanel {
             self.board_state.close_modal();
         }
         self.refresh_popover_snapshot();
+        self.last_context_telemetry_revision = observed_telemetry_rev;
         self.refresh_active_context_reports();
         self.refresh_trace_cache();
         self.last_board_refresh = Some(std::time::Instant::now());

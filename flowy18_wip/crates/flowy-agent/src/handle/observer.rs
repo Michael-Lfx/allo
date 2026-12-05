@@ -700,7 +700,7 @@ impl TurnObserver for UiObserver {
         );
         self.state
             .telemetry_revision
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         self.state.stream_changed(session);
         self.notify_root_if_worker(session);
     }

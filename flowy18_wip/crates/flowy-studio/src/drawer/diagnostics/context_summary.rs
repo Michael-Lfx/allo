@@ -9,7 +9,6 @@ use crate::board::context_report::{
     ContextCategoryKind, context_pressure_color, format_tokens_with_accuracy,
     format_window_k,
 };
-use crate::board::state::ROUTER_AGENT_ID;
 use crate::panel::StudioPanel;
 use crate::ports::{ContextAccuracy, DiagnosticsSubView};
 
@@ -21,16 +20,8 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let active_sid = self.agent.active_session_id();
-        let router_report = self
-            .cached_active_context_reports
-            .as_ref()
-            .filter(|(sid, _)| active_sid.as_deref() == Some(sid.as_str()))
-            .and_then(|(_, reports)| {
-                reports
-                    .iter()
-                    .find(|r| r.agent_id == ROUTER_AGENT_ID)
-                    .or_else(|| reports.first())
-            });
+        let router_report =
+            self.active_router_context_report(active_sid.as_deref());
 
         let ctx_label = self.t("diag.hub_ctx_label");
         let Some(report) = router_report else {

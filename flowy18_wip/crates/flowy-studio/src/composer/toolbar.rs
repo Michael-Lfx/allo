@@ -3,14 +3,39 @@
 
 use std::f32::consts::FRAC_PI_4;
 
+use flowy_agent::Model;
+use flowy_i18n::I18n;
 use flowy_ui as theme;
 use gpui::{
-    AnimationExt, Context, SharedString, SpringAnimation, Transformation,
-    Window, div, prelude::*, px, radians,
+    AnimationExt, AnyElement, Context, SharedString, SpringAnimation,
+    Transformation, Window, div, prelude::*, px, radians,
 };
 
-use crate::composer::state::ComposerEvent;
+use crate::board::context_report::{
+    format_tokens_with_accuracy, format_window_k,
+};
+use crate::composer::state::{
+    ComposerEvent, ComposerSurfaceMode, ContextRingSnapshot,
+};
 use crate::composer::view::ComposerView;
+use crate::ports::ContextAccuracy;
+
+pub(super) fn format_context_ring_tooltip(
+    snapshot: ContextRingSnapshot,
+    i18n: &I18n,
+) -> String {
+    let accuracy_label = match snapshot.accuracy {
+        ContextAccuracy::Estimated => i18n.t("diag.ctx_estimated"),
+        ContextAccuracy::ProviderReported => i18n.t("diag.ctx_reported"),
+    };
+    format!(
+        "{} \u{00b7} {} / {} ({}%) \u{00b7} {accuracy_label}",
+        i18n.t("diag.hub_ctx_label"),
+        format_tokens_with_accuracy(snapshot.used_tokens, snapshot.accuracy),
+        format_window_k(snapshot.window_tokens),
+        snapshot.usage_pct,
+    )
+}
 
 impl ComposerView {
     pub(crate) fn composer_model_label(&self) -> String {
@@ -305,6 +330,107 @@ impl ComposerView {
                 })),
             "composer-model-trigger",
             &self.ui,
+        )
+    }
+
+    pub(super) fn vision_unsupported_indicator(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let should_show = !self.state.legacy_standard_session
+            && self.state.model == Model::Flex
+            && !self.state.active_model_supports_vision
+            && self.host.attachment_tray().has_vision_image();
+        if !should_show {
+            return None;
+        }
+        let side = self.theme.control_height(theme::ControlSize::Small);
+        let tip = self.t("composer.vision_unsupported_tip");
+        let fg = self.theme.status_attention();
+        let bg = self.theme.status_attention_bg();
+        let hover_bg = fg.opacity(if self.theme.dark { 0.22 } else { 0.18 });
+        let trigger = theme::interactive(
+            "composer-vision-unsupported",
+            tip.clone(),
+            &self.theme,
+        )
+        .debug_selector(|| "composer-vision-unsupported".to_owned())
+        .w(side)
+        .h(side)
+        .rounded(self.theme.radius_pill())
+        .bg(bg)
+        .text_color(fg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .child(theme::icons::eye_off().size(px(14.)).text_color(fg))
+        .on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(ComposerEvent::ModelMenu);
+        }));
+        Some(
+            theme::tooltip_trigger(
+                "composer-vision-unsupported-tip",
+                trigger,
+                tip,
+                &self.ui,
+                window,
+                cx,
+                self.i18n.locale().is_rtl(),
+            )
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn context_ring_trigger(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        if self.state.surface_mode != ComposerSurfaceMode::ActiveChat {
+            return None;
+        }
+        let snapshot = self.state.context_ring?;
+        let side = self.theme.control_height(theme::ControlSize::Small);
+        let tip = format_context_ring_tooltip(snapshot, &self.i18n);
+        let ring = theme::ProgressRing::new(
+            16.0,
+            2.0,
+            snapshot.fill_fraction(),
+            self.theme.control_border(),
+            snapshot.ring_color(self.theme),
+        );
+        let trigger = theme::interactive(
+            "composer-context-ring",
+            self.t("composer.context_ring_label"),
+            &self.theme,
+        )
+        .debug_selector(|| "composer-context-ring".to_owned())
+        .w(side)
+        .h(side)
+        .rounded(self.theme.radius_pill())
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|style| style.bg(self.theme.soft()))
+        .child(ring)
+        .on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(ComposerEvent::OpenContextDiagnostics);
+        }));
+        Some(
+            theme::tooltip_trigger(
+                "composer-context-ring-tip",
+                trigger,
+                tip,
+                &self.ui,
+                window,
+                cx,
+                self.i18n.locale().is_rtl(),
+            )
+            .into_any_element(),
         )
     }
 

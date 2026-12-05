@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "{count} diapositive",
   "drawer.preview_xlsx_sheet_fallback": "Foglio {index}",
   "drawer.preview_xlsx_truncated_hint": "Visualizzazione limitata di fogli, righe e colonne; apri esternamente per la cartella di lavoro completa.",
-  "drawer.preview_office_empty": "Nessun contenuto visualizzabile in anteprima in questo foglio o documento."
+  "drawer.preview_office_empty": "Nessun contenuto visualizzabile in anteprima in questo foglio o documento.",
+  "composer.vision_unsupported_tip": "Il modello personalizzato attuale non supporta le immagini; fai clic per cambiare",
+  "composer.context_ring_label": "Ispeziona uso del contesto"
 }

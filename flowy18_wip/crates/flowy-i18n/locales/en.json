@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "{count} slides",
   "drawer.preview_xlsx_sheet_fallback": "Sheet {index}",
   "drawer.preview_xlsx_truncated_hint": "Showing a bounded subset of sheets, rows, and columns; open externally for the full workbook.",
-  "drawer.preview_office_empty": "No previewable content in this sheet or document."
+  "drawer.preview_office_empty": "No previewable content in this sheet or document.",
+  "composer.vision_unsupported_tip": "Current custom model doesn't support images; click to switch",
+  "composer.context_ring_label": "Inspect context usage"
 }

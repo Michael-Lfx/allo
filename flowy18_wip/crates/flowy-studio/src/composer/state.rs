@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 use flowy_agent::{Model, PromptSubmission, SkillInvocationRef};
-use flowy_ui::{InputContent, RichTextarea};
-use gpui::{App, Entity, SharedString, Window};
+use flowy_ui::{InputContent, ResolvedTheme, RichTextarea};
+use gpui::{App, Entity, Rgba, SharedString, Window};
 use gpui_kit::base::input::TextareaState;
 
 use crate::composer::attachment_tray::AttachmentTrayState;
@@ -72,6 +72,59 @@ pub enum ComposerEvent {
     /// User clicked an image attachment thumbnail in the tray to open the modal
     /// local-file lightbox.
     PreviewLocalFile(PathBuf),
+    /// User clicked the 16px context circular gauge to open read-only
+    /// `Diagnostics -> Context` in the right drawer.
+    OpenContextDiagnostics,
+}
+
+/// Compact read-only context utilization snapshot rendered as a 16px circular
+/// gauge next to the composer send button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextRingSnapshot {
+    pub usage_pct: u8,
+    pub used_tokens: u64,
+    pub window_tokens: u64,
+    pub accuracy: crate::ports::ContextAccuracy,
+}
+
+impl ContextRingSnapshot {
+    #[must_use]
+    pub const fn from_report(
+        report: &crate::board::context_report::AgentContextReport,
+    ) -> Self {
+        Self {
+            usage_pct: report.usage_pct,
+            used_tokens: report.used_tokens,
+            window_tokens: report.context_window_tokens,
+            accuracy: report.accuracy,
+        }
+    }
+
+    /// Fractional sweep (`0.0..=1.0`), ensuring non-empty usage renders at
+    /// least a faint visible sliver on 16×16 pixels.
+    #[must_use]
+    pub fn fill_fraction(self) -> f32 {
+        let denom = self.window_tokens.max(1) as f32;
+        let raw = (self.used_tokens as f32 / denom).clamp(0.0, 1.0);
+        if self.used_tokens > 0 {
+            raw.max(0.03)
+        } else {
+            0.0
+        }
+    }
+
+    /// Semantic pressure tier for the composer gauge (`<75%` neutral,
+    /// `75..=89%` amber warning, `>=90%` danger).
+    #[must_use]
+    pub fn ring_color(self, palette: ResolvedTheme) -> Rgba {
+        if self.usage_pct >= 90 {
+            palette.viz_danger()
+        } else if self.usage_pct >= 75 {
+            palette.viz_warn()
+        } else {
+            palette.viz_ctx_normal()
+        }
+    }
 }
 
 /// Pushed read-only snapshot from `StudioPanel` so `ComposerView` stays
@@ -87,6 +140,8 @@ pub struct ComposerViewState {
     pub legacy_standard_session: bool,
     pub model_label: SharedString,
     pub cloud_ready: bool,
+    pub active_model_supports_vision: bool,
+    pub context_ring: Option<ContextRingSnapshot>,
     pub show_workspace_picker: bool,
     pub workspace_menu_open: bool,
     pub workspace_label: SharedString,
@@ -115,6 +170,8 @@ impl ComposerViewState {
             legacy_standard_session: false,
             model_label: SharedString::default(),
             cloud_ready: false,
+            active_model_supports_vision: true,
+            context_ring: None,
             show_workspace_picker: true,
             workspace_menu_open: false,
             workspace_label: SharedString::default(),

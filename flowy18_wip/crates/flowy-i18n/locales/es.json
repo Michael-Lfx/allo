@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "{count} diapositivas",
   "drawer.preview_xlsx_sheet_fallback": "Hoja {index}",
   "drawer.preview_xlsx_truncated_hint": "Se muestra un subconjunto limitado de hojas, filas y columnas; abre el archivo externamente para ver el libro completo.",
-  "drawer.preview_office_empty": "No hay contenido previsualizable en esta hoja o documento."
+  "drawer.preview_office_empty": "No hay contenido previsualizable en esta hoja o documento.",
+  "composer.vision_unsupported_tip": "El modelo personalizado actual no admite imágenes; haz clic para cambiar",
+  "composer.context_ring_label": "Ver uso de contexto"
 }

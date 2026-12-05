@@ -36,6 +36,8 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
         legacy_standard_session: legacy,
         model_label: gpui::SharedString::from("Lite"),
         cloud_ready: true,
+        active_model_supports_vision: true,
+        context_ring: None,
         show_workspace_picker: mode == ComposerSurfaceMode::HomeDraft,
         workspace_menu_open: false,
         workspace_label: gpui::SharedString::default(),
@@ -2936,4 +2938,350 @@ fn home_submit_clears_tray_after_active_draft_key_transitions_to_new_session() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn vision_unsupported_cue_gates_strictly_on_flex_non_vision_with_valid_image(
+    cx: &mut gpui::TestAppContext,
+) {
+    use flowy_agent::AttachmentReference;
+
+    cx.update(gpui_kit::base::init);
+    let root = crate::test_support::temp_test_path("composer-vision-cue");
+    std::fs::create_dir_all(&root).expect("create temp dir");
+    let image_path = root.join("shot.png");
+    let svg_path = root.join("diagram.svg");
+    let gif_path = root.join("anim.gif");
+    let doc_path = root.join("notes.pdf");
+    std::fs::write(&image_path, b"png-bytes").expect("write png");
+    std::fs::write(&svg_path, b"<svg/>").expect("write svg");
+    std::fs::write(&gif_path, b"GIF89a").expect("write gif");
+    std::fs::write(&doc_path, b"pdf-bytes").expect("write pdf");
+
+    let events: Rc<RefCell<Vec<ComposerEvent>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let events_sub = Rc::clone(&events);
+    let (composer, vcx) = cx.add_window_view(|window, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        let i18n = I18n::embedded("Flowy");
+        ComposerView::new(ui, prompt, i18n, Model::Flex, None, cx)
+    });
+    vcx.update(|_, cx| {
+        cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+            events_sub.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+
+    let valid_image = AttachmentReference {
+        path: image_path,
+        mime: "image/png".into(),
+        display_name: "shot.png".into(),
+        byte_len: 9,
+        staged: false,
+    };
+    let non_image = AttachmentReference {
+        path: doc_path,
+        mime: "application/pdf".into(),
+        display_name: "notes.pdf".into(),
+        byte_len: 9,
+        staged: false,
+    };
+    let svg_image = AttachmentReference {
+        path: svg_path,
+        mime: "image/svg+xml".into(),
+        display_name: "diagram.svg".into(),
+        byte_len: 6,
+        staged: false,
+    };
+    let gif_image = AttachmentReference {
+        path: gif_path,
+        mime: "image/gif".into(),
+        display_name: "anim.gif".into(),
+        byte_len: 6,
+        staged: false,
+    };
+
+    // Negative matrix: managed tiers never trigger even with !supports_vision + image.
+    for managed in [Model::Lite, Model::Standard, Model::Max] {
+        vcx.update(|window, cx| {
+            composer.update(cx, |view, cx| {
+                view.host.attachment_tray_mut().clear();
+                view.host
+                    .attachment_tray_mut()
+                    .add_verified(valid_image.clone());
+                let mut state =
+                    test_state(ComposerSurfaceMode::ActiveChat, false);
+                state.model = managed;
+                state.active_model_supports_vision = false;
+                view.sync_state(state, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("composer-vision-unsupported").is_none(),
+            "managed tier {managed:?} must never show BYOK vision-unsupported cue"
+        );
+    }
+
+    // Flex + vision-capable + image -> hidden.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.model = Model::Flex;
+            state.active_model_supports_vision = true;
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-vision-unsupported").is_none());
+
+    // Flex + non-vision + non-image / non-vision-raster attachments (pdf/svg/gif) -> hidden.
+    for non_vision in [non_image, svg_image, gif_image] {
+        vcx.update(|window, cx| {
+            composer.update(cx, |view, cx| {
+                view.host.attachment_tray_mut().clear();
+                view.host
+                    .attachment_tray_mut()
+                    .add_verified(non_vision.clone());
+                let mut state =
+                    test_state(ComposerSurfaceMode::ActiveChat, false);
+                state.model = Model::Flex;
+                state.active_model_supports_vision = false;
+                view.sync_state(state, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("composer-vision-unsupported").is_none(),
+            "attachment {} is not compiled as a vision block and must not trigger cue",
+            non_vision.display_name
+        );
+    }
+
+    // Flex + non-vision + missing/unsafe image -> hidden.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.host.attachment_tray_mut().restore_records(&[
+                draft_store::DraftAttachmentRecord {
+                    path: root.join("deleted.png"),
+                    mime: "image/png".into(),
+                    display_name: "deleted.png".into(),
+                    byte_len: 0,
+                    staged: false,
+                },
+            ]);
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.model = Model::Flex;
+            state.active_model_supports_vision = false;
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-vision-unsupported").is_none());
+
+    // Flex + non-vision + valid image + legacy read-only session -> hidden.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.host.attachment_tray_mut().clear();
+            view.host
+                .attachment_tray_mut()
+                .add_verified(valid_image.clone());
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, true);
+            state.model = Model::Flex;
+            state.active_model_supports_vision = false;
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-vision-unsupported").is_none());
+
+    // Positive path: Flex + non-vision + valid image -> visible, click opens ModelMenu.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.model = Model::Flex;
+            state.active_model_supports_vision = false;
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let cue_bounds = vcx.debug_bounds("composer-vision-unsupported").expect(
+        "Flex non-vision with image must render vision-unsupported cue",
+    );
+    vcx.simulate_click(cue_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, ComposerEvent::ModelMenu)),
+        "clicking vision-unsupported cue must emit ComposerEvent::ModelMenu"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn context_ring_visibility_colors_tooltip_and_click_event(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ports::ContextAccuracy;
+
+    cx.update(gpui_kit::base::init);
+    for dark in [false, true] {
+        let palette =
+            theme::ResolvedTheme::resolve(theme::ThemeOptions::default(), dark);
+        let make_snap = |pct: u8| ContextRingSnapshot {
+            usage_pct: pct,
+            used_tokens: u64::from(pct) * 1_000,
+            window_tokens: 100_000,
+            accuracy: ContextAccuracy::ProviderReported,
+        };
+        assert_eq!(make_snap(0).ring_color(palette), palette.viz_ctx_normal());
+        assert_eq!(make_snap(74).ring_color(palette), palette.viz_ctx_normal());
+        assert_eq!(make_snap(75).ring_color(palette), palette.viz_warn());
+        assert_eq!(make_snap(89).ring_color(palette), palette.viz_warn());
+        assert_eq!(make_snap(90).ring_color(palette), palette.viz_danger());
+        assert_eq!(make_snap(100).ring_color(palette), palette.viz_danger());
+    }
+
+    assert_eq!(
+        ContextRingSnapshot {
+            usage_pct: 0,
+            used_tokens: 0,
+            window_tokens: 256_000,
+            accuracy: ContextAccuracy::Estimated,
+        }
+        .fill_fraction(),
+        0.0
+    );
+    assert!(
+        ContextRingSnapshot {
+            usage_pct: 0,
+            used_tokens: 100,
+            window_tokens: 256_000,
+            accuracy: ContextAccuracy::Estimated,
+        }
+        .fill_fraction()
+            >= 0.03
+    );
+    assert_eq!(
+        ContextRingSnapshot {
+            usage_pct: 100,
+            used_tokens: 500_000,
+            window_tokens: 256_000,
+            accuracy: ContextAccuracy::ProviderReported,
+        }
+        .fill_fraction(),
+        1.0
+    );
+
+    // Dual-locale tooltip formatting: zero raw key / brace leakage, honest ~ prefix.
+    for locale in [flowy_i18n::Locale::ZhCn, flowy_i18n::Locale::En] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let estimated = super::toolbar::format_context_ring_tooltip(
+            ContextRingSnapshot {
+                usage_pct: 12,
+                used_tokens: 30_720,
+                window_tokens: 256_000,
+                accuracy: ContextAccuracy::Estimated,
+            },
+            &i18n,
+        );
+        let reported = super::toolbar::format_context_ring_tooltip(
+            ContextRingSnapshot {
+                usage_pct: 48,
+                used_tokens: 122_880,
+                window_tokens: 256_000,
+                accuracy: ContextAccuracy::ProviderReported,
+            },
+            &i18n,
+        );
+        for tip in [&estimated, &reported] {
+            assert!(!tip.contains("diag."), "raw key leaked: {tip}");
+            assert!(!tip.contains('{'), "unexpanded placeholder: {tip}");
+            assert!(tip.contains("256K"), "missing window label: {tip}");
+        }
+        assert!(
+            estimated.contains('~'),
+            "estimated tip must keep ~: {estimated}"
+        );
+        assert!(
+            !reported.contains('~'),
+            "reported tip must omit ~: {reported}"
+        );
+        assert!(estimated.contains("(12%)"));
+        assert!(reported.contains("(48%)"));
+    }
+
+    let events: Rc<RefCell<Vec<ComposerEvent>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let events_sub = Rc::clone(&events);
+    let (composer, vcx) = cx.add_window_view(|window, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        let i18n = I18n::embedded("Flowy");
+        ComposerView::new(ui, prompt, i18n, Model::Lite, None, cx)
+    });
+    vcx.update(|_, cx| {
+        cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+            events_sub.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+
+    let sample_ring = ContextRingSnapshot {
+        usage_pct: 36,
+        used_tokens: 92_000,
+        window_tokens: 256_000,
+        accuracy: ContextAccuracy::ProviderReported,
+    };
+
+    // HomeDraft must keep the ring hidden even if a snapshot is provided.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::HomeDraft, false);
+            state.context_ring = Some(sample_ring);
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-context-ring").is_none());
+
+    // ActiveChat with None hides the ring.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-context-ring").is_none());
+
+    // ActiveChat with snapshot renders the ring and click emits OpenContextDiagnostics.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.context_ring = Some(sample_ring);
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let ring_bounds = vcx
+        .debug_bounds("composer-context-ring")
+        .expect("ActiveChat with context snapshot must render context ring");
+    vcx.simulate_click(ring_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        events.borrow().iter().any(|event| matches!(
+            event,
+            ComposerEvent::OpenContextDiagnostics
+        )),
+        "clicking context ring must emit ComposerEvent::OpenContextDiagnostics"
+    );
 }

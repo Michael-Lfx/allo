@@ -46,6 +46,7 @@ impl StudioPanel {
         self.model = model;
         self.plan = plan;
         self.model_info_version = model_info_version;
+        self.refresh_active_context_reports();
         cx.notify();
     }
 
@@ -278,6 +279,13 @@ impl Render for StudioPanel {
             )
         })
         .flatten();
+        let context_ring = (self.surface == StudioSurface::Chat
+            && self.agent.has_messages())
+        .then(|| {
+            self.active_router_context_report(active_sid.as_deref())
+                .map(crate::composer::ContextRingSnapshot::from_report)
+        })
+        .flatten();
         let composer_state = crate::composer::ComposerViewState {
             surface_mode,
             active_session_id: active_sid,
@@ -291,6 +299,10 @@ impl Render for StudioPanel {
             legacy_standard_session,
             model_label: gpui::SharedString::from(model_label),
             cloud_ready: can_submit,
+            active_model_supports_vision: self
+                .agent
+                .active_llm_supports_vision(),
+            context_ring,
             show_workspace_picker,
             workspace_menu_open: self.is_workspace_menu_open(),
             workspace_label: gpui::SharedString::from(workspace_label),

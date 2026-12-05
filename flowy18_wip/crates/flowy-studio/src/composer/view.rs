@@ -427,6 +427,10 @@ impl ComposerView {
                             .items_center()
                             .gap(px(6.))
                             .child(self.model_selector(cx))
+                            .children(
+                                self.vision_unsupported_indicator(window, cx),
+                            )
+                            .children(self.context_ring_trigger(window, cx))
                             .child(
                                 self.composer_submit(running, has_draft, cx),
                             ),

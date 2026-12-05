@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "{count} สไลด์",
   "drawer.preview_xlsx_sheet_fallback": "แผ่นงาน {index}",
   "drawer.preview_xlsx_truncated_hint": "แสดงเพียงบางส่วนของแผ่นงาน แถว และคอลัมน์ โปรดเปิดด้วยแอปภายนอกเพื่อดูเวิร์กบุ๊กทั้งหมด",
-  "drawer.preview_office_empty": "ไม่มีเนื้อหาที่สามารถแสดงตัวอย่างได้ในแผ่นงานหรือเอกสารนี้"
+  "drawer.preview_office_empty": "ไม่มีเนื้อหาที่สามารถแสดงตัวอย่างได้ในแผ่นงานหรือเอกสารนี้",
+  "composer.vision_unsupported_tip": "โมเดลที่กำหนดเองปัจจุบันไม่รองรับรูปภาพ คลิกเพื่อเปลี่ยน",
+  "composer.context_ring_label": "ตรวจสอบการใช้บริบท"
 }

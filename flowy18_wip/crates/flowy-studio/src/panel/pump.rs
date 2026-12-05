@@ -190,10 +190,17 @@ impl StudioPanel {
         let prev_status = self.status.clone();
         self.refresh_chat_using_state(cx, structural_update, false);
         let status_changed = self.status != prev_status;
-        if structural_update || status_changed {
+        let telemetry_changed = self.agent.telemetry_revision()
+            != self.last_context_telemetry_revision;
+        if structural_update || status_changed || telemetry_changed {
             self.refresh_board_snapshot();
-            self.refresh_mention_threads();
+            if structural_update || status_changed {
+                self.refresh_mention_threads();
+            }
             self.last_trace_refresh = Some(std::time::Instant::now());
+            if !status_changed {
+                cx.notify();
+            }
         } else {
             let active_sid = self.agent.active_session_id();
             let background_session_updated = updates.iter().any(|update| {

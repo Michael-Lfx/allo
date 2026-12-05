@@ -1318,5 +1318,7 @@
   "drawer.preview_pptx_slides_count": "Total de {count} slides",
   "drawer.preview_xlsx_sheet_fallback": "Planilha {index}",
   "drawer.preview_xlsx_truncated_hint": "Exibindo um subconjunto limitado de planilhas, linhas e colunas; abra externamente para ver a pasta de trabalho completa.",
-  "drawer.preview_office_empty": "Não há conteúdo disponível para pré-visualização nesta planilha ou documento."
+  "drawer.preview_office_empty": "Não há conteúdo disponível para pré-visualização nesta planilha ou documento.",
+  "composer.vision_unsupported_tip": "O modelo personalizado atual não suporta imagens; clique para trocar",
+  "composer.context_ring_label": "Ver uso de contexto"
 }
