@@ -98,6 +98,23 @@ impl ComposerView {
         self.host.prepare_skill_prefill_content(skill, prompt_body)
     }
 
+    pub(crate) fn prepare_submission_prefill_content(
+        &mut self,
+        fallback_text: &str,
+        submission: Option<&PromptSubmission>,
+        active_quote: Option<ActiveQuote>,
+    ) -> theme::InputContent {
+        let pasted_label = self.t("composer.pasted_label");
+        let content = self.host.prepare_submission_prefill_content(
+            fallback_text,
+            submission,
+            &pasted_label,
+        );
+        self.host.record_draft_edit(&content, active_quote);
+        self.host.flush_drafts();
+        content
+    }
+
     /// Focuses the composer editor and programmatically opens the `@` mention
     /// completion popover without losing existing inline tokens or IME preedit.
     pub(crate) fn trigger_at_mention(

@@ -400,6 +400,9 @@ pub struct StudioPanel {
     /// for empty-composer `Up`/`Down` recall (zero per-frame locks/clones).
     cached_sent_prompts: Arc<[String]>,
     cached_sent_prompts_key: Option<(Option<String>, usize, u64)>,
+    /// Event-driven cached queued Router follow-ups for the active chat so
+    /// `Render::render` never acquires `engine` locks per frame.
+    cached_queued_followups: Arc<[crate::composer::QueuedFollowupBannerItem]>,
     pub(crate) board_generation: u64,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,

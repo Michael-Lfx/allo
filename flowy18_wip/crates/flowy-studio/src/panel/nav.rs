@@ -149,6 +149,7 @@ impl StudioPanel {
             self.sync_quote_session();
             self.invalidate_submission(cx);
             self.revision_target = None;
+            self.cached_queued_followups = std::sync::Arc::from([]);
             self.board_state.close_modal();
             self.reset_drawer();
         }

@@ -13,7 +13,9 @@ mod view;
 
 use flowy_agent::TurnStatus;
 
-pub use banners::{ActiveRevisionTarget, DraftRecoveryBannerSpec};
+pub use banners::{
+    ActiveRevisionTarget, DraftRecoveryBannerSpec, QueuedFollowupBannerItem,
+};
 pub use completion::{
     DeliverableMentionSeed, KnowledgeMentionSeed, ThreadMentionSeed,
 };

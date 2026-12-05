@@ -7225,3 +7225,299 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refresh(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::{
+        AttachmentReference, BranchHeartbeat, ContextReference,
+        PendingRouterFollowup, PromptQuote, PromptQuoteRole, PromptSubmission,
+        SkillInvocationRef,
+    };
+
+    let root =
+        crate::test_support::temp_test_path("pr4-panel-followup-pullback");
+    std::fs::create_dir_all(&root).expect("create test root");
+    let att_file = root.join("sample.txt");
+    std::fs::write(&att_file, "hello").expect("write attachment");
+    let (panel, vcx) = cx.add_window_view({
+        let root = root.clone();
+        move |window, cx| {
+            let ui =
+                UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+            let config = StudioConfig {
+                drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(root)
+            };
+            StudioPanel::new(config, ui, window, cx)
+        }
+    });
+    vcx.run_until_parked();
+
+    let (router_id, sub1, sub2) = panel.update(vcx, |panel, cx| {
+        let rid = panel.agent.create_router_session().expect("router session");
+        panel.open_session(&rid, cx);
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.agent.set_session_running_heartbeat_for_test(
+            &rid,
+            BranchHeartbeat::default(),
+        );
+        let rich_sub = PromptSubmission {
+            text: "check attached summary".into(),
+            display_text: None,
+            skills: vec![SkillInvocationRef {
+                skill_id: "flowy/excel".into(),
+                display_label: "Excel".into(),
+            }],
+            references: vec![ContextReference::DeliverableArtifact {
+                artifact_id: "art-1".into(),
+                display_name: Some("Q3.xlsx".into()),
+            }],
+            attachments: vec![
+                AttachmentReference {
+                    path: att_file.clone(),
+                    display_name: "sample.txt".into(),
+                    mime: "text/plain".into(),
+                    byte_len: 999,
+                    staged: true,
+                },
+                AttachmentReference {
+                    path: root.join("deleted.txt"),
+                    display_name: "deleted.txt".into(),
+                    mime: "text/plain".into(),
+                    byte_len: 12,
+                    staged: true,
+                },
+            ],
+            quote: Some(PromptQuote {
+                role: PromptQuoteRole::Assistant,
+                excerpt: "prior conclusion".into(),
+                source_message_id: None,
+                attachment_summary: None,
+                preview_image: None,
+            }),
+        };
+        let sub1 = "submission-00000000000000000000000000000001".to_owned();
+        let sub2 = "submission-00000000000000000000000000000002".to_owned();
+        panel
+            .agent
+            .enqueue_router_followup_for_test(
+                &rid,
+                PendingRouterFollowup {
+                    submission_id: sub1.clone(),
+                    text: "check attached summary".into(),
+                    reply_to_object_id: None,
+                    created_at_ms: 100,
+                    submission: Some(rich_sub),
+                },
+            )
+            .expect("enqueue #1");
+        panel
+            .agent
+            .enqueue_router_followup_for_test(
+                &rid,
+                PendingRouterFollowup {
+                    submission_id: sub2.clone(),
+                    text: "second queued ask".into(),
+                    reply_to_object_id: None,
+                    created_at_ms: 101,
+                    submission: None,
+                },
+            )
+            .expect("enqueue #2");
+        panel.refresh_chat(cx);
+        assert_eq!(panel.cached_queued_followups.len(), 2);
+        (rid, sub1, sub2)
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 1. Non-empty draft blocks pull-back without cancelling #1!
+    panel.update(vcx, |panel, cx| {
+        panel.fill_prompt("in-progress draft", cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.update(vcx, |panel, cx| {
+        panel.pull_back_queued_followup(&sub1, cx);
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "non-empty draft must keep queued follow-up intact"
+        );
+    });
+
+    // 1b. Armed revision_target and submission_pending both block pull-back even on empty editor.
+    panel.update(vcx, |panel, cx| {
+        panel.set_prompt_text("", cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.update(vcx, |panel, cx| {
+        panel.revision_target = Some(crate::composer::ActiveRevisionTarget {
+            root_session_id: router_id.clone(),
+            work_id: "w-1".into(),
+            label: "Worker 1".into(),
+        });
+        panel.pull_back_queued_followup(&sub1, cx);
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "armed revision_target must block pull-back"
+        );
+        panel.revision_target = None;
+
+        panel.submission_pending = true;
+        panel.pull_back_queued_followup(&sub1, cx);
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "in-flight submission_pending must block pull-back"
+        );
+        panel.submission_pending = false;
+    });
+
+    // 2. Real UI click on `composer-queued-edit-0` right after clearing draft
+    // (with NO extra StudioPanel::notify after TextareaState clears) must work —
+    // verifying Edit button is never stuck disabled after post-send or Backspace clear!
+    vcx.update(|window, cx| {
+        let prompt = panel.read(cx).prompt.clone();
+        prompt.update(cx, |editor, cx| {
+            editor.set_value("typed then deleted", window, cx);
+        });
+    });
+    vcx.refresh().expect("draw non-empty draft");
+    let edit_disabled_bounds =
+        vcx.debug_bounds("composer-queued-edit-0").expect(
+            "composer-queued-edit-0 must render disabled while draft non-empty",
+        );
+    vcx.simulate_click(edit_disabled_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, _| {
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "clicking disabled edit button while draft non-empty must not cancel"
+        );
+    });
+    vcx.update(|window, cx| {
+        let prompt = panel.read(cx).prompt.clone();
+        prompt.update(cx, |editor, cx| {
+            editor.set_value("", window, cx);
+        });
+    });
+    vcx.refresh()
+        .expect("draw cleared editor without StudioPanel notify");
+    let edit_bounds = vcx.debug_bounds("composer-queued-edit-0").expect(
+        "composer-queued-edit-0 must render enabled after editor clears",
+    );
+    vcx.simulate_click(edit_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, _| {
+        assert_eq!(panel.agent.pending_router_followups(&router_id).len(), 1);
+        assert_eq!(
+            panel.active_quote.as_ref().map(|q| q.excerpt.as_str()),
+            Some("prior conclusion")
+        );
+        assert_eq!(
+            panel.notice,
+            Some("composer.attachment_invalid"),
+            "missing queued attachment must surface notice rather than silently vanishing"
+        );
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.read_with(vcx, |panel, cx| {
+        let compiled = panel.composer.read(cx).compile_submission(
+            None,
+            panel.active_quote.as_ref(),
+            cx,
+        );
+        assert!(compiled.text.contains("check attached summary"));
+        assert_eq!(compiled.skills.len(), 1);
+        assert_eq!(compiled.skills[0].skill_id, "flowy/excel");
+        assert_eq!(compiled.references.len(), 1);
+        assert_eq!(compiled.attachments.len(), 1);
+        assert_eq!(compiled.attachments[0].display_name, "sample.txt");
+        assert_eq!(
+            compiled.attachments[0].byte_len, 5,
+            "pulled-back attachment byte_len must refresh from disk metadata"
+        );
+    });
+
+    // 2b. Attachment-free pull-back of #2 durably flushes to composer_drafts.json!
+    panel.update(vcx, |panel, cx| {
+        panel.active_quote = None;
+        panel.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+        });
+        panel.set_prompt_text("", cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.update(vcx, |panel, cx| {
+        panel.pull_back_queued_followup(&sub2, cx);
+        assert_eq!(panel.agent.pending_router_followups(&router_id).len(), 0);
+        assert_eq!(panel.cached_queued_followups.len(), 0);
+        let persisted = panel
+            .composer
+            .update(cx, |composer, _| composer.restore_chat_draft(&router_id));
+        let (draft_content, _) =
+            persisted.expect("attachment-free pulled-back draft must persist");
+        assert_eq!(draft_content.text(), "second queued ask");
+    });
+
+    // 3. Re-enqueue #2 and cancel removes it and clears banner cache.
+    panel.update(vcx, |panel, cx| {
+        panel
+            .agent
+            .enqueue_router_followup_for_test(
+                &router_id,
+                PendingRouterFollowup {
+                    submission_id: sub2.clone(),
+                    text: "third queued ask".into(),
+                    reply_to_object_id: None,
+                    created_at_ms: 102,
+                    submission: None,
+                },
+            )
+            .expect("enqueue #3");
+        panel.refresh_chat(cx);
+        assert_eq!(panel.cached_queued_followups.len(), 1);
+        panel.cancel_queued_followup(&sub2, cx);
+        assert_eq!(panel.agent.pending_router_followups(&router_id).len(), 0);
+        assert_eq!(panel.cached_queued_followups.len(), 0);
+    });
+
+    // 4. Mid-turn WorkingIndicator refreshes immediately on heartbeat change
+    // while status remains TurnStatus::Running (no 1s lag).
+    panel.update(vcx, |panel, cx| {
+        panel.agent.set_session_running_heartbeat_for_test(
+            &router_id,
+            BranchHeartbeat {
+                current_action: "web_fetch: https://example.com".into(),
+                ..BranchHeartbeat::default()
+            },
+        );
+        panel.refresh_chat(cx);
+        let web_label = panel.working.read(cx).label_for_test().to_owned();
+        assert!(
+            web_label.contains(&panel.t("chat.progress_fetching_web")),
+            "expected web_fetch progress label, got {web_label:?}"
+        );
+
+        panel.agent.set_session_running_heartbeat_for_test(
+            &router_id,
+            BranchHeartbeat {
+                current_action: "writing".into(),
+                ..BranchHeartbeat::default()
+            },
+        );
+        panel.refresh_chat(cx);
+        let writing_label = panel.working.read(cx).label_for_test().to_owned();
+        assert!(
+            writing_label.contains(&panel.t("chat.status_running")),
+            "expected immediate writing->status_running refresh without waiting 1s, got {writing_label:?}"
+        );
+        assert_ne!(writing_label, web_label);
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

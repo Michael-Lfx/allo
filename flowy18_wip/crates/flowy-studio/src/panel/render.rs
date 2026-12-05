@@ -45,6 +45,8 @@ impl StudioPanel {
             .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
         self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));
         self.refresh_working(cx);
+        let active_sid = self.agent.active_session_id();
+        self.refresh_queued_followups_cache(active_sid.as_deref());
         self.refresh_mention_threads();
         self.refresh_board_snapshot();
         cx.notify();
@@ -332,6 +334,10 @@ impl Render for StudioPanel {
             active_quote: self.active_quote.clone(),
             revision_target: self.revision_target.clone(),
             draft_recovery,
+            queued_followups: std::sync::Arc::clone(
+                &self.cached_queued_followups,
+            ),
+            submission_pending: self.submission_pending,
             add_menu_open: self.is_add_menu_open(),
         };
         // Synchronize composer surface/session draft key BEFORE applying any

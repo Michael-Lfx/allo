@@ -4232,6 +4232,28 @@ fn s2_t3a_colloquial_process_and_preserved_reply_surface_zh_and_en(
         }
 
         assert_eq!(
+            crate::pending_card::public_tool_stage_key("web_fetch"),
+            Some("chat.progress_fetching_web")
+        );
+        assert_eq!(
+            crate::pending_card::sanitize_public_progress_segment(
+                "web_fetch: https://example.com",
+                &t,
+            )
+            .as_deref(),
+            Some(i18n.t("chat.progress_fetching_web").as_str())
+        );
+        let writing_hb = flowy_agent::BranchHeartbeat {
+            current_action: "writing".into(),
+            ..flowy_agent::BranchHeartbeat::default()
+        };
+        assert_eq!(
+            crate::pending_card::localize_heartbeat_action(&writing_hb, &t)
+                .as_deref(),
+            Some(i18n.t("chat.status_running").as_str())
+        );
+
+        assert_eq!(
             crate::pending_card::sanitize_public_progress_segment(
                 "manage_work",
                 &t

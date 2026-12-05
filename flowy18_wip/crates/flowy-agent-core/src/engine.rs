@@ -554,6 +554,41 @@ impl Engine {
         .flatten()
     }
 
+    /// Atomically removes one queued durable follow-up matching `submission_id`
+    /// from `router_id` and persists the session index. Returns `Ok(None)` when
+    /// the session or follow-up is no longer present (e.g. already dispatched
+    /// or cancelled), and rolls back in-memory state if persistence fails.
+    pub fn remove_router_followup(
+        &self,
+        router_id: &str,
+        submission_id: &str,
+    ) -> Result<Option<PendingRouterFollowup>, RunError> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(router_id) else {
+            return Ok(None);
+        };
+        let Some(pos) = record
+            .pending_router_followups
+            .iter()
+            .position(|item| item.submission_id == submission_id)
+        else {
+            return Ok(None);
+        };
+        let prev_updated = record.updated_at;
+        let removed = record.pending_router_followups.remove(pos);
+        record.updated_at = now_ms();
+        if let Err(error) = inner.index.save(&self.root) {
+            if let Some(record) = inner.index.get_mut(router_id) {
+                record.pending_router_followups.insert(pos, removed);
+                record.updated_at = prev_updated;
+            }
+            drop(inner);
+            return Err(RunError::Storage(error));
+        }
+        drop(inner);
+        Ok(Some(removed))
+    }
+
     /// Mutate `open_goals` on `router_id` and persist when `update` returns true.
     ///
     /// The closure must only change `open_goals`. A failed save restores that field.

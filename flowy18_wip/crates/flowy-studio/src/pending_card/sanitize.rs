@@ -22,7 +22,9 @@ pub fn public_tool_stage_key(raw: &str) -> Option<&'static str> {
             Some("chat.progress_checking_deliverables")
         }
         "publish_file" => Some("chat.status_saving_files"),
-        "web_search" | "fetch_url" => Some("chat.progress_fetching_web"),
+        "web_search" | "web_fetch" | "fetch_url" => {
+            Some("chat.progress_fetching_web")
+        }
         "powershell" | "bash" | "shell" | "curl" => {
             if lower.contains("http://")
                 || lower.contains("https://")
@@ -195,6 +197,7 @@ pub fn localize_heartbeat_action(
             }
         }
         "thinking" | "reasoning" => Some(t("chat.thinking")),
+        "writing" => Some(t("chat.status_running")),
         "saving_files" => Some(t("chat.status_saving_files")),
         "waiting_for_user" => Some(t("chat.status_waiting_for_user")),
         "stopping" => Some(t("chat.status_stopping")),

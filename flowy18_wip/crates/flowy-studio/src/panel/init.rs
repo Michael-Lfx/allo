@@ -387,6 +387,12 @@ impl StudioPanel {
                             cx,
                         );
                     }
+                    ComposerEvent::CancelQueuedFollowup(submission_id) => {
+                        panel.cancel_queued_followup(submission_id, cx);
+                    }
+                    ComposerEvent::PullBackQueuedFollowup(submission_id) => {
+                        panel.pull_back_queued_followup(submission_id, cx);
+                    }
                 }
             });
         let home_recovery_available =
@@ -477,6 +483,7 @@ impl StudioPanel {
             knowledge_catalog: std::sync::Arc::from([]),
             cached_sent_prompts: std::sync::Arc::from([]),
             cached_sent_prompts_key: None,
+            cached_queued_followups: std::sync::Arc::from([]),
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,

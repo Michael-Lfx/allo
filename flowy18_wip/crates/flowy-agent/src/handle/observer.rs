@@ -220,6 +220,16 @@ impl TurnObserver for UiObserver {
                 return;
             }
             live.projection.apply_text(delta);
+            if !delta.trim().is_empty() {
+                let hb =
+                    live.heartbeat.get_or_insert_with(BranchHeartbeat::default);
+                if hb.current_action != "writing" {
+                    "writing".clone_into(&mut hb.current_action);
+                    hb.next_check_hint = None;
+                    hb.awaiting_evidence = false;
+                }
+                live.updated_at = now_ms();
+            }
         }
         self.state.stream_changed(session);
     }

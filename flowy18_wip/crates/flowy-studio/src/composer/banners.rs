@@ -1,11 +1,13 @@
 //! Composer top banners: legacy handoff, revision target, reply quote, and
 //! an extension slot for Slice 4 Home draft recovery.
 
+use std::rc::Rc;
+
 use flowy_i18n::I18n;
 use flowy_ui as theme;
 use gpui::{
-    AnyElement, ClickEvent, FontWeight, IntoElement, Window, div, prelude::*,
-    px,
+    AnyElement, ClickEvent, FontWeight, IntoElement, SharedString, Window, div,
+    prelude::*, px,
 };
 
 use crate::media::{
@@ -20,6 +22,15 @@ pub struct ActiveRevisionTarget {
     pub work_id: String,
     pub label: String,
 }
+
+/// One queued durable Router follow-up projected for the composer top banner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedFollowupBannerItem {
+    pub submission_id: String,
+    pub preview: String,
+}
+
+const MAX_VISIBLE_QUEUED_FOLLOWUPS: usize = 3;
 
 /// Optional recovery banner descriptor for Home restart draft recovery so
 /// `view.rs` stays free of ad-hoc conditionals.
@@ -399,4 +410,190 @@ pub fn home_draft_recovery_banner(
                 ),
         )
         .into_any_element()
+}
+
+/// Compact interactive banner for durable `pending_router_followups` waiting
+/// behind an active Router turn, allowing atomic cancel or safe empty-box
+/// pull-back into the composer for editing.
+pub fn queued_followups_banner(
+    items: &[QueuedFollowupBannerItem],
+    can_pull_back: bool,
+    theme: theme::ResolvedTheme,
+    i18n: &I18n,
+    on_pull_back: impl Fn(&str, &mut Window, &mut gpui::App) + 'static,
+    on_cancel: impl Fn(&str, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let on_pull_back = Rc::new(on_pull_back);
+    let on_cancel = Rc::new(on_cancel);
+    let edit_verb = i18n.t("auto.edit");
+    let cancel_verb = i18n.t("chat.bg_work_cancel_queue");
+    let total_label = i18n.tf(
+        "chat.router_followup_queued",
+        &[("count", &items.len().to_string())],
+    );
+    let mut card = div()
+        .id("composer-queued-followups-banner")
+        .debug_selector(|| "composer-queued-followups-banner".to_owned())
+        .role(gpui::Role::Status)
+        .aria_label(total_label.clone())
+        .w_full()
+        .px(theme.space(12.))
+        .py(px(6.))
+        .rounded(theme.radius_control())
+        .border_1()
+        .border_color(theme.hairline())
+        .bg(theme.soft().opacity(0.65))
+        .flex()
+        .flex_col()
+        .gap(px(4.));
+
+    for (idx, item) in
+        items.iter().take(MAX_VISIBLE_QUEUED_FOLLOWUPS).enumerate()
+    {
+        let sub_id_edit = item.submission_id.clone();
+        let sub_id_cancel = item.submission_id.clone();
+        let on_pull_back_cb = Rc::clone(&on_pull_back);
+        let on_cancel_cb = Rc::clone(&on_cancel);
+        let edit_a11y = i18n.tf(
+            "a11y.task_action_titled",
+            &[
+                ("action", edit_verb.as_str()),
+                ("title", item.preview.as_str()),
+            ],
+        );
+        let cancel_a11y = i18n.tf(
+            "a11y.task_action_titled",
+            &[
+                ("action", cancel_verb.as_str()),
+                ("title", item.preview.as_str()),
+            ],
+        );
+        let badge_label = if idx == 0 {
+            total_label.clone()
+        } else {
+            format!("#{}", idx + 1)
+        };
+        let row = div()
+            .id(("composer-queued-row", idx as u64))
+            .debug_selector(move || format!("composer-queued-row-{idx}"))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme.space(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(theme.radius_pill())
+                            .border_1()
+                            .border_color(theme.hairline())
+                            .bg(theme.card())
+                            .font(theme::ui_font())
+                            .text_size(theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted())
+                            .child(badge_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .font(theme::ui_font())
+                            .text_size(theme.helper_size())
+                            .text_color(theme.ink())
+                            .child(crate::selectable::label(
+                                item.preview.clone(),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .debug_selector(move || {
+                                format!("composer-queued-edit-{idx}")
+                            })
+                            .child(
+                                theme::IconButton::new(
+                                    SharedString::from(format!(
+                                        "composer-queued-edit-{idx}"
+                                    )),
+                                    edit_a11y,
+                                    theme::icons::square_pen().size(px(12.)),
+                                )
+                                .extent(px(22.))
+                                .disabled(!can_pull_back)
+                                .render(
+                                    &theme,
+                                    move |_event, window, cx| {
+                                        on_pull_back_cb(
+                                            &sub_id_edit,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || {
+                                format!("composer-queued-cancel-{idx}")
+                            })
+                            .child(
+                                theme::IconButton::new(
+                                    SharedString::from(format!(
+                                        "composer-queued-cancel-{idx}"
+                                    )),
+                                    cancel_a11y,
+                                    theme::icons::x().size(px(12.)),
+                                )
+                                .extent(px(22.))
+                                .render(
+                                    &theme,
+                                    move |_event, window, cx| {
+                                        on_cancel_cb(
+                                            &sub_id_cancel,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            ),
+                    ),
+            );
+        card = card.child(row);
+    }
+
+    if items.len() > MAX_VISIBLE_QUEUED_FOLLOWUPS {
+        let more = items.len() - MAX_VISIBLE_QUEUED_FOLLOWUPS;
+        card = card.child(
+            div()
+                .font(theme::ui_font())
+                .text_size(theme.caption_size())
+                .text_color(theme.muted())
+                .child(
+                    i18n.tf("chat.pending_more", &[("n", &more.to_string())]),
+                ),
+        );
+    }
+
+    card.into_any_element()
 }
