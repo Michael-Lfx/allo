@@ -655,7 +655,9 @@ impl StudioPanel {
                     theme::ControlVariant::Ghost,
                     move |_, _, cx| {
                         cx.emit(StudioEvent::PreviewLocalFile(
-                            fullscreen_path.clone(),
+                            crate::panel::LocalFilePreviewRequest::new(
+                                fullscreen_path.clone(),
+                            ),
                         ));
                     },
                     window,
@@ -979,7 +981,9 @@ impl StudioPanel {
                                     &self.theme,
                                     cx.listener(move |_, _, _, cx| {
                                         cx.emit(StudioEvent::PreviewLocalFile(
-                                            full_path.clone(),
+                                            crate::panel::LocalFilePreviewRequest::new(
+                                                full_path.clone(),
+                                            ),
                                         ));
                                     }),
                                 ),
@@ -1124,7 +1128,9 @@ impl StudioPanel {
                                             cx.listener(move |_, _, _, cx| {
                                                 cx.emit(
                                                     StudioEvent::PreviewLocalFile(
-                                                        full_path.clone(),
+                                                        crate::panel::LocalFilePreviewRequest::new(
+                                                            full_path.clone(),
+                                                        ),
                                                     ),
                                                 );
                                             }),
@@ -1378,7 +1384,9 @@ impl StudioPanel {
                                             cx.listener(move |_, _, _, cx| {
                                                 cx.emit(
                                                     StudioEvent::PreviewLocalFile(
-                                                        full_path.clone(),
+                                                        crate::panel::LocalFilePreviewRequest::new(
+                                                            full_path.clone(),
+                                                        ),
                                                     ),
                                                 );
                                             }),

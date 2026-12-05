@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "원활한 표시를 위해 일부 시트, 행 및 열만 표시합니다. 전체 통합 문서는 외부 앱에서 열어 확인하세요.",
   "drawer.preview_office_empty": "이 시트 또는 문서에는 미리 볼 수 있는 내용이 없습니다.",
   "composer.vision_unsupported_tip": "현재 사용자 지정 모델은 이미지를 지원하지 않습니다. 클릭하여 전환",
-  "composer.context_ring_label": "컨텍스트 사용량 확인"
+  "composer.context_ring_label": "컨텍스트 사용량 확인",
+  "composer.add_mention_context": "컨텍스트 언급",
+  "composer.add_skills_entry": "스킬 추가",
+  "composer.add_skills_back": "뒤로",
+  "library.send_to_composer": "입력창으로 보내기"
 }

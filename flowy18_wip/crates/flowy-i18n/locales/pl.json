@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Wyświetlany jest ograniczony zakres arkuszy, wierszy i kolumn; otwórz plik zewnętrznie, aby zobaczyć cały skoroszyt.",
   "drawer.preview_office_empty": "Ten arkusz lub dokument nie zawiera treści do podglądu.",
   "composer.vision_unsupported_tip": "Bieżący model niestandardowy nie obsługuje obrazów; kliknij, aby zmienić",
-  "composer.context_ring_label": "Sprawdź zużycie kontekstu"
+  "composer.context_ring_label": "Sprawdź zużycie kontekstu",
+  "composer.add_mention_context": "Wspomnij kontekst",
+  "composer.add_skills_entry": "Dołącz umiejętności",
+  "composer.add_skills_back": "Wstecz",
+  "library.send_to_composer": "Wyślij do pola wprowadzania"
 }

@@ -286,6 +286,14 @@ impl OverlayHost {
         }
     }
 
+    /// Overrides the focus target restored when the currently active popup
+    /// closes. Has no effect when no popup scope is active.
+    pub fn set_popup_restore_focus(&mut self, focus: &FocusHandle) {
+        if let Some(popup) = self.popup.as_mut() {
+            popup.restore = Some(focus.downgrade());
+        }
+    }
+
     /// Synchronizes a focus-taking menu/popover. Information-only hover cards
     /// need only [`popover`] and should leave this scope empty.
     pub fn set_popup(

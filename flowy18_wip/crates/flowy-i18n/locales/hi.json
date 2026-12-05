@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "शीट, पंक्तियों और कॉलम का सीमित भाग दिखाया जा रहा है; पूरी वर्कबुक के लिए बाहरी ऐप में खोलें।",
   "drawer.preview_office_empty": "इस शीट या दस्तावेज़ में पूर्वावलोकन योग्य कोई सामग्री नहीं है।",
   "composer.vision_unsupported_tip": "वर्तमान कस्टम मॉडल चित्रों का समर्थन नहीं करता; बदलने के लिए क्लिक करें",
-  "composer.context_ring_label": "संदर्भ उपयोग देखें"
+  "composer.context_ring_label": "संदर्भ उपयोग देखें",
+  "composer.add_mention_context": "संदर्भ उल्लेख करें",
+  "composer.add_skills_entry": "स्किल्स संलग्न करें",
+  "composer.add_skills_back": "वापस",
+  "library.send_to_composer": "कंपोज़र में भेजें"
 }

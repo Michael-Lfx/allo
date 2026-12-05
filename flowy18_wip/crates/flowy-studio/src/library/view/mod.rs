@@ -27,6 +27,7 @@ pub enum LibraryEvent {
         session_id: String,
         artifact_id: String,
     },
+    SendToComposerRequested(String),
     SetFavoriteRequested {
         artifact_id: String,
         favorite: bool,
@@ -394,6 +395,11 @@ impl LibraryPanel {
                             cx.emit(LibraryEvent::OpenWithDefaultRequested(
                                 id.clone(),
                             ));
+                        }
+                    }
+                    PreviewEvent::SendToComposer => {
+                        if let Some(id) = panel.preview.take() {
+                            cx.emit(LibraryEvent::SendToComposerRequested(id));
                         }
                     }
                 }

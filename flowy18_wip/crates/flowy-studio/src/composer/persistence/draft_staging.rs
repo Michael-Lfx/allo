@@ -112,6 +112,50 @@ pub fn stage_clipboard_image(
     Ok((staging_id, file_path, png_bytes.len() as u64))
 }
 
+/// Stages raw raster image bytes under `<store_root>/composer_staged/`.
+///
+/// Validates an explicit extension allowlist (`png`, `jpg`, `jpeg`, `webp`)
+/// and fails closed on symlinks or NTFS reparse points.
+pub fn stage_composer_image_bytes(
+    store_root: &Path,
+    bytes: &[u8],
+    extension: &str,
+) -> io::Result<(PathBuf, u64)> {
+    let ext = match extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported raster image extension for composer staging",
+            ));
+        }
+    };
+    if bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty image payload cannot be staged",
+        ));
+    }
+    let dir = ensure_safe_staged_dir(store_root)?;
+    let staging_id = next_staging_id("art");
+    let file_path = dir.join(format!("{staging_id}.{ext}"));
+    if path_is_link_or_reparse(&file_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing symlink or reparse staged image target",
+        ));
+    }
+    flowy_core::persistence::atomic_write(&file_path, bytes)?;
+    Ok((file_path, bytes.len() as u64))
+}
+
 fn encode_clipboard_image_as_png(
     clipboard_image: &gpui::Image,
 ) -> io::Result<Vec<u8>> {

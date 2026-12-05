@@ -41,6 +41,27 @@ pub struct TierView {
     pub selected: bool,
 }
 
+/// Structured request to open a local file in the modal Lightbox preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalFilePreviewRequest {
+    pub path: String,
+    pub display_name: Option<String>,
+    /// True when opened from a sent bubble or drawer preview (safe to send
+    /// into composer); false when opened from the composer attachment tray.
+    pub allow_send_to_composer: bool,
+}
+
+impl LocalFilePreviewRequest {
+    #[must_use]
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            display_name: None,
+            allow_send_to_composer: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum StudioEvent {
     Notice(Option<&'static str>),
@@ -65,7 +86,7 @@ pub enum StudioEvent {
     SessionOpened(String),
     ArtifactsChanged,
     PreviewArtifact(String),
-    PreviewLocalFile(String),
+    PreviewLocalFile(LocalFilePreviewRequest),
     SaveArtifact(String),
     LocateArtifactSource {
         session_id: String,
@@ -134,6 +155,14 @@ const fn working_line_visible(status: &flowy_agent::TurnStatus) -> bool {
                 | flowy_agent::TurnStatus::Error { .. }
                 | flowy_agent::TurnStatus::DeliveryFailed
         )
+}
+
+/// Sub-page displayed inside the unified `+` composer popover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddMenuPage {
+    #[default]
+    Root,
+    Skills,
 }
 
 /// Mutually exclusive transient popover open on [`StudioPanel`].
@@ -273,6 +302,7 @@ pub struct StudioPanel {
     pub credits: crate::CreditsViewState,
     pub board_credits: crate::BoardCreditsSnapshot,
     pub(crate) popover: ActivePopover,
+    pub(crate) add_menu_page: AddMenuPage,
     pub(crate) credits_close: Option<Task<()>>,
     pub(crate) board_snapshot: crate::ports::WorkBoardSnapshot,
     /// Event-driven cached Router child-Works / background-tasks snapshot so
@@ -346,6 +376,10 @@ pub struct StudioPanel {
     pub(crate) starter_confirm: Option<usize>,
     pub(crate) home_recovery_available: bool,
     pub(crate) pending_picked_files: Vec<PathBuf>,
+    pub(crate) pending_staged_attachments:
+        Vec<flowy_agent::AttachmentReference>,
+    pub(crate) pending_deliverable_refs: Vec<(String, String)>,
+    pub(crate) pending_composer_focus: bool,
     /// Event-driven cached `@` mention seeds so `Render::render` never scans
     /// `AgentHandle::list_sessions()` or clones feed artifacts per frame.
     pub(crate) cached_mention_deliverables:

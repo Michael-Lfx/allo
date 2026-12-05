@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Sayfaların, satırların ve sütunların sınırlı bir bölümü gösteriliyor; tam çalışma kitabı için harici olarak açın.",
   "drawer.preview_office_empty": "Bu sayfada veya belgede önizlenebilir içerik yok.",
   "composer.vision_unsupported_tip": "Mevcut özel model görselleri desteklemiyor; değiştirmek için tıklayın",
-  "composer.context_ring_label": "Bağlam kullanımını incele"
+  "composer.context_ring_label": "Bağlam kullanımını incele",
+  "composer.add_mention_context": "Bağlamdan bahset",
+  "composer.add_skills_entry": "Yetenek ekle",
+  "composer.add_skills_back": "Geri",
+  "library.send_to_composer": "Giriş kutusuna gönder"
 }

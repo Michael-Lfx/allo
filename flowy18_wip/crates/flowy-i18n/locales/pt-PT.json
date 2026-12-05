@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "A mostrar um subconjunto limitado de folhas, linhas e colunas; abra externamente para ver o livro completo.",
   "drawer.preview_office_empty": "Não existe conteúdo pré-visualizável nesta folha ou neste documento.",
   "composer.vision_unsupported_tip": "O modelo personalizado atual não suporta imagens; clique para mudar",
-  "composer.context_ring_label": "Ver utilização do contexto"
+  "composer.context_ring_label": "Ver utilização do contexto",
+  "composer.add_mention_context": "Mencionar contexto",
+  "composer.add_skills_entry": "Anexar competências",
+  "composer.add_skills_back": "Voltar",
+  "library.send_to_composer": "Enviar para a entrada"
 }

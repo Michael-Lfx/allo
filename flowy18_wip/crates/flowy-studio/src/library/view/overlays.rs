@@ -138,10 +138,24 @@ impl LibraryPanel {
                     && !item.source_unavailable
                     && !item.source_session_id.is_empty();
                 let save_id = id.clone();
+                let send_id = id.clone();
                 let open_id = id.clone();
                 let favorite_id = id.clone();
                 let next_favorite = !item.favorite;
                 if is_available {
+                    menu = menu.child(Self::action_menu_row(
+                        "library-menu-send-to-composer",
+                        self.t("library.send_to_composer"),
+                        theme::icons::square_pen().size(px(16.)),
+                        t,
+                        cx.listener(move |panel, _, _, cx| {
+                            cx.emit(LibraryEvent::SendToComposerRequested(
+                                send_id.clone(),
+                            ));
+                            panel.popup = None;
+                            cx.notify();
+                        }),
+                    ));
                     menu = menu.child(Self::action_menu_row(
                         "library-menu-save-as",
                         self.t("library.save_as"),

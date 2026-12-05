@@ -1,6 +1,7 @@
 use super::{StudioEvent, StudioPanel, StudioSurface};
 use flowy_agent::{AgentWorkspace, SessionOrigin};
-use gpui::{Context, Window};
+use gpui::{Context, Focusable as _, Window};
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -783,8 +784,24 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         self.composer.update(cx, |composer, cx| {
-            composer.mount_skill(&skill, window, cx);
+            composer.mount_skill(&skill, false, window, cx);
         });
+    }
+
+    pub(crate) fn open_composer_mention_trigger(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let prompt_fh = self.prompt.read(cx).focus_handle(cx);
+        self.ui.overlays.update(cx, |host, _| {
+            host.set_popup_restore_focus(&prompt_fh);
+        });
+        self.close_all_popovers();
+        self.composer.update(cx, |composer, cx| {
+            composer.trigger_at_mention(window, cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn pick_composer_local_files(&self, cx: &Context<'_, Self>) {
@@ -810,17 +827,108 @@ impl StudioPanel {
         .detach();
     }
 
+    /// Queues a pre-verified staged attachment (e.g. a Library raster image
+    /// staged under `composer_staged/`) and focuses the composer on next render.
+    pub fn attach_staged_file(
+        &mut self,
+        attachment: flowy_agent::AttachmentReference,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.pending_staged_attachments.push(attachment);
+        self.pending_composer_focus = true;
+        cx.notify();
+    }
+
+    /// Queues an inline `@deliverable` reference chip and focuses the composer
+    /// on next render.
+    pub fn insert_deliverable_reference(
+        &mut self,
+        artifact_id: String,
+        display_name: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.pending_deliverable_refs
+            .push((artifact_id, display_name));
+        self.pending_composer_focus = true;
+        cx.notify();
+    }
+
+    /// Queues a safe local file path for smart routing into the composer and
+    /// focuses the editor on next render.
+    pub fn insert_local_file_and_focus(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.pending_picked_files.push(path);
+        self.pending_composer_focus = true;
+        cx.notify();
+    }
+
+    pub(super) fn clear_pending_composer_inputs(&mut self) {
+        self.pending_picked_files.clear();
+        self.pending_staged_attachments.clear();
+        self.pending_deliverable_refs.clear();
+        self.pending_composer_focus = false;
+    }
+
+    /// Compiles the current composer draft into a [`flowy_agent::PromptSubmission`]
+    /// snapshot without mutating editor state.
+    #[must_use]
+    pub fn compiled_draft_submission(
+        &self,
+        cx: &gpui::App,
+    ) -> flowy_agent::PromptSubmission {
+        self.composer.read(cx).compile_submission(
+            None,
+            self.active_quote.as_ref(),
+            cx,
+        )
+    }
+
+    /// Whether the composer inline `@` / `/` completion popover is currently open.
+    #[must_use]
+    pub fn is_composer_completion_open(&self, cx: &gpui::App) -> bool {
+        self.composer.read(cx).is_completion_open()
+    }
+
     pub(super) fn apply_pending_picked_files(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.pending_picked_files.is_empty() {
-            return;
+        if !self.pending_picked_files.is_empty() {
+            let paths = std::mem::take(&mut self.pending_picked_files);
+            self.composer.update(cx, |composer, cx| {
+                composer.insert_local_files(paths, window, cx);
+            });
         }
-        let paths = std::mem::take(&mut self.pending_picked_files);
-        self.composer.update(cx, |composer, cx| {
-            composer.insert_local_files(paths, window, cx);
-        });
+        if !self.pending_staged_attachments.is_empty() {
+            let attachments =
+                std::mem::take(&mut self.pending_staged_attachments);
+            self.composer.update(cx, |composer, cx| {
+                for attachment in attachments {
+                    composer.insert_staged_attachment(attachment, window, cx);
+                }
+            });
+        }
+        if !self.pending_deliverable_refs.is_empty() {
+            let refs = std::mem::take(&mut self.pending_deliverable_refs);
+            self.composer.update(cx, |composer, cx| {
+                for (artifact_id, display_name) in refs {
+                    composer.insert_deliverable_token(
+                        &artifact_id,
+                        &display_name,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }
+        if std::mem::take(&mut self.pending_composer_focus) {
+            self.composer.update(cx, |composer, cx| {
+                composer.focus_prompt(window, cx);
+            });
+        }
     }
 }

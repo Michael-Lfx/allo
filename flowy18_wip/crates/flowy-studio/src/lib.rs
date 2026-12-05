@@ -35,9 +35,10 @@ mod work_actions;
 mod workspace_picker;
 pub mod workspaces;
 
-pub use composer::SubmitComposer;
+pub use composer::{SubmitComposer, stage_composer_image_bytes};
 pub use panel::{
-    StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
+    LocalFilePreviewRequest, StudioConfig, StudioEvent, StudioPanel,
+    StudioSurface, TierView,
 };
 pub use ports::{SkillChip, WorkBoardSnapshot};
 pub use work_actions::{AttentionNavTarget, open_safe_local_file};

@@ -2754,8 +2754,8 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     let events_sink = fullscreen_events.clone();
     let sub = cx.update(|_, cx| {
         cx.subscribe(&panel, move |_, event, _| {
-            if let crate::panel::StudioEvent::PreviewLocalFile(path) = event {
-                events_sink.borrow_mut().push(path.clone());
+            if let crate::panel::StudioEvent::PreviewLocalFile(req) = event {
+                events_sink.borrow_mut().push(req.path.clone());
             }
         })
     });

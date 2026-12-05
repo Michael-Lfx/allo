@@ -536,11 +536,13 @@ impl StudioPanel {
     /// cockpit menus cannot be missed by navigation or dialog transitions.
     pub fn close_all_popovers(&mut self) {
         self.popover = ActivePopover::None;
+        self.add_menu_page = crate::panel::AddMenuPage::Root;
         self.credits_close = None;
     }
 
     pub(crate) fn toggle_popover(&mut self, next: ActivePopover) {
         self.credits_close = None;
+        self.add_menu_page = crate::panel::AddMenuPage::Root;
         self.popover = if self.popover == next {
             ActivePopover::None
         } else {
@@ -553,6 +555,7 @@ impl StudioPanel {
 
     pub(crate) fn open_popover(&mut self, next: ActivePopover) {
         self.credits_close = None;
+        self.add_menu_page = crate::panel::AddMenuPage::Root;
         self.popover = next;
         if matches!(self.popover, ActivePopover::WorkspacePicker) {
             self.refresh_recent_workspace_availability();

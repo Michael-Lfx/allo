@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Es wird nur ein begrenzter Teil der Blätter, Zeilen und Spalten angezeigt; für die ganze Arbeitsmappe extern öffnen.",
   "drawer.preview_office_empty": "Dieses Blatt oder Dokument enthält keinen vorschaubaren Inhalt.",
   "composer.vision_unsupported_tip": "Das aktuelle benutzerdefinierte Modell unterstützt keine Bilder; zum Wechseln klicken",
-  "composer.context_ring_label": "Kontextauslastung prüfen"
+  "composer.context_ring_label": "Kontextauslastung prüfen",
+  "composer.add_mention_context": "Kontext erwähnen",
+  "composer.add_skills_entry": "Skills anhängen",
+  "composer.add_skills_back": "Zurück",
+  "library.send_to_composer": "In Eingabe übernehmen"
 }

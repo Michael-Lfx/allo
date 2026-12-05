@@ -399,7 +399,9 @@ impl ComposerView {
             // interactive preview button kept strictly as a sibling of the
             // remove button (ZERO nested `Role::Button`).
             let content_region = if is_image && !invalid {
-                let preview_path = item.attachment.path.clone();
+                let preview_path =
+                    item.attachment.path.to_string_lossy().into_owned();
+                let preview_display_name = item.attachment.display_name.clone();
                 let preview_label = SharedString::from(format!(
                     "{}: {}",
                     self.t("library.preview"),
@@ -423,7 +425,11 @@ impl ComposerView {
                 .child(label_area)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(ComposerEvent::PreviewLocalFile(
-                        preview_path.clone(),
+                        crate::panel::LocalFilePreviewRequest {
+                            path: preview_path.clone(),
+                            display_name: Some(preview_display_name.clone()),
+                            allow_send_to_composer: false,
+                        },
                     ));
                 }))
                 .into_any_element()

@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Toont een beperkt deel van de werkbladen, rijen en kolommen; open extern voor de volledige werkmap.",
   "drawer.preview_office_empty": "Dit werkblad of document bevat geen inhoud voor voorvertoning.",
   "composer.vision_unsupported_tip": "Het huidige aangepaste model ondersteunt geen afbeeldingen; klik om te wisselen",
-  "composer.context_ring_label": "Contextgebruik bekijken"
+  "composer.context_ring_label": "Contextgebruik bekijken",
+  "composer.add_mention_context": "Context vermelden",
+  "composer.add_skills_entry": "Skills koppelen",
+  "composer.add_skills_back": "Terug",
+  "library.send_to_composer": "Naar invoer sturen"
 }

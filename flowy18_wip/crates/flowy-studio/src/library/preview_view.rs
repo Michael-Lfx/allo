@@ -22,6 +22,7 @@ pub enum PreviewEvent {
         session_id: String,
         artifact_id: String,
     },
+    SendToComposer,
 }
 
 pub struct PreviewPanel {
@@ -49,6 +50,7 @@ pub struct PreviewPanel {
     scroll: gpui::ScrollHandle,
     focus: gpui::FocusHandle,
     stage_size: Option<(f32, f32)>,
+    allow_send_to_composer: bool,
 }
 
 impl std::fmt::Debug for PreviewPanel {
@@ -105,7 +107,14 @@ impl PreviewPanel {
             scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             stage_size: None,
+            allow_send_to_composer: true,
         }
+    }
+
+    #[must_use]
+    pub const fn with_send_to_composer(mut self, allow: bool) -> Self {
+        self.allow_send_to_composer = allow;
+        self
     }
     pub fn set_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n;
@@ -126,6 +135,10 @@ impl PreviewPanel {
     #[must_use]
     pub const fn load_error(&self) -> Option<&'static str> {
         self.error
+    }
+    #[must_use]
+    pub fn item_title(&self) -> &str {
+        &self.item.title
     }
     pub fn set_item(&mut self, item: LibraryItem, cx: &mut Context<'_, Self>) {
         if item.id == self.item.id {
@@ -661,6 +674,25 @@ impl Render for PreviewPanel {
             self.item.source_title.clone()
         };
         let mut header_actions = div().flex().items_center().gap(px(8.));
+        if self.allow_send_to_composer
+            && self.item.availability == ArtifactAvailability::Available
+        {
+            header_actions = header_actions.child(super::test_control(
+                "preview-send-to-composer",
+                ui::IconButton::new(
+                    "preview-send-to-composer",
+                    self.t("library.send_to_composer"),
+                    ui::icons::square_pen(),
+                )
+                .size(ui::ControlSize::Small)
+                .render(
+                    &t,
+                    cx.listener(|_, _, _, cx| {
+                        cx.emit(PreviewEvent::SendToComposer);
+                    }),
+                ),
+            ));
+        }
         if !self.item.source_deleted
             && !self.item.source_unavailable
             && !self.item.source_session_id.is_empty()

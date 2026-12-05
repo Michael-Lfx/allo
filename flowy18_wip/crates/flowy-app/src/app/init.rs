@@ -366,6 +366,8 @@ impl FlowyApp {
             library,
             library_generation: 0,
             artifact_navigation_generation: 0,
+            send_to_composer_generation: 0,
+            send_to_composer_in_flight_key: None,
             artifact_preview:
                 shell::artifact_preview::ArtifactPreviewState::default(),
             session_menu: None,

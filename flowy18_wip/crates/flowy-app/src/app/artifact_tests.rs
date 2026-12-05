@@ -8,7 +8,8 @@ use flowy_agent::{
     ArtifactStore, DeliveryCommit, PrepareArtifact, SessionOrigin,
 };
 use flowy_studio::library::LibraryEvent;
-use gpui::{Entity, TestAppContext};
+use gpui::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::test::TestQueryExt as _;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -492,4 +493,299 @@ fn default_info_log_records_acceptance_verify_and_delivery_without_secrets() {
         !combined_logs.contains(secret),
         "secret credentials must never appear in logs"
     );
+}
+
+#[gpui::test]
+fn library_send_to_composer_stages_vision_image_inserts_non_image_and_preserves_lightbox_title(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+
+    // Also publish a real PNG deliverable in the same ArtifactStore.
+    let img_dir = fixture.root.join("turn-output");
+    let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    fs::write(img_dir.join("chart.png"), png_bytes).expect("write png");
+    let png_receipt = fixture
+        .store
+        .prepare(PrepareArtifact {
+            source_root: img_dir,
+            relative_path: "chart.png".into(),
+            source_relative_path: "chart.png".into(),
+            conversation_import: false,
+            session_id: "picker-session".into(),
+            submission_id: "picker-submission-img".into(),
+            tool_call_id: "picker-call-img".into(),
+            delivery_key: "png-chart".into(),
+            display_name: Some("架构对比.png".into()),
+            origin: SessionOrigin::Home,
+        })
+        .expect("prepare png artifact");
+    fixture
+        .store
+        .recover_commits(&[DeliveryCommit {
+            session_id: png_receipt.session_id.clone(),
+            submission_id: png_receipt.submission_id.clone(),
+            artifact_ids: vec![png_receipt.artifact_id.clone()],
+            completed_successfully: true,
+            committed_at_ms: png_receipt.created_at_ms,
+            origin: SessionOrigin::Home,
+            origin_title_snapshot: "PNG chart fixture".into(),
+            dependency: None,
+        }])
+        .expect("commit png artifact");
+
+    let (app, vcx) = cx.add_window_view(|window, cx| {
+        let mut app = FlowyApp::new(
+            SessionStore::new(fixture.root.clone()),
+            false,
+            window,
+            cx,
+        );
+        app.screen = Screen::Main;
+        app.section = Section::Library;
+        app.active_dialog = ActiveDialog::None;
+        app.ota.checked = true;
+        app
+    });
+    vcx.run_until_parked();
+
+    // 1. Non-image CSV deliverable -> canonical `artifact:` @deliverable chip
+    //    preserving existing draft text + compiling DeliverableArtifact ref.
+    vcx.update(|window, cx| {
+        let prompt = app.read(cx).studio.read(cx).prompt.clone();
+        prompt.update(cx, |ed, cx| {
+            ed.set_value("Analyze report", window, cx);
+            ed.set_selected_range(0..7, cx);
+        });
+    });
+    app.update(vcx, |app, cx| {
+        app.library_event(
+            &LibraryEvent::SendToComposerRequested(fixture.artifact_id.clone()),
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&app, |app, cx| {
+        assert_eq!(app.section, Section::Studio);
+        let studio = app.studio.read(cx);
+        let prompt = studio.prompt.read(cx);
+        assert!(
+            prompt.value().contains("Analyze"),
+            "deliverable insertion must preserve highlighted draft text"
+        );
+        assert!(
+            prompt
+                .tokens()
+                .iter()
+                .any(|span| {
+                    span.token().id().as_ref()
+                        == format!("artifact:{}", fixture.artifact_id)
+                }),
+            "deliverable chip must use canonical `artifact:<id>` token ID"
+        );
+        let compiled = studio.compiled_draft_submission(cx);
+        assert!(
+            compiled.references.iter().any(|r| matches!(
+                r,
+                flowy_agent::ContextReference::DeliverableArtifact {
+                    artifact_id,
+                    ..
+                } if artifact_id == &fixture.artifact_id
+            )),
+            "compiled submission must include DeliverableArtifact reference: {:?}",
+            compiled.references
+        );
+    });
+
+    // 2. Raster PNG deliverable (including rapid double-click) -> stages once
+    //    into composer_staged/*.png with staged=true and lands in tray.
+    app.update(vcx, |app, cx| {
+        app.section = Section::Library;
+        app.library_event(
+            &LibraryEvent::SendToComposerRequested(
+                png_receipt.artifact_id.clone(),
+            ),
+            cx,
+        );
+        // Immediate duplicate click while first read is in flight must dedup.
+        app.library_event(
+            &LibraryEvent::SendToComposerRequested(
+                png_receipt.artifact_id.clone(),
+            ),
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&app, |app, cx| {
+        assert_eq!(app.section, Section::Studio);
+        let staged_dir = fixture.root.join("composer_staged");
+        let staged_pngs: Vec<PathBuf> = fs::read_dir(&staged_dir)
+            .expect("composer_staged created")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("png"))
+            .collect();
+        assert_eq!(
+            staged_pngs.len(),
+            1,
+            "vision PNG artifact must stage once (double-click deduped)"
+        );
+        assert_eq!(
+            fs::read(&staged_pngs[0]).expect("read staged png"),
+            png_bytes
+        );
+        let compiled = app.studio.read(cx).compiled_draft_submission(cx);
+        assert_eq!(
+            compiled.attachments.len(),
+            1,
+            "staged PNG must land in composer attachment tray"
+        );
+        let att = &compiled.attachments[0];
+        assert!(att.staged, "Library staged image must carry staged=true");
+        assert_eq!(att.display_name, "架构对比.png");
+        assert_eq!(att.mime, "image/png");
+    });
+
+    // 3. LocalFilePreviewRequest passes display_name through to Lightbox title
+    //    and respects allow_send_to_composer = false.
+    let opaque_file = fixture.root.join("img-opaque-999.png");
+    fs::write(&opaque_file, png_bytes).expect("write opaque file");
+    app.update(vcx, |app, cx| {
+        app.open_local_file_preview(
+            &flowy_studio::LocalFilePreviewRequest {
+                path: opaque_file.to_string_lossy().into_owned(),
+                display_name: Some("季度图表.png".into()),
+                allow_send_to_composer: false,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&app, |app, cx| {
+        assert_eq!(app.active_dialog, ActiveDialog::ArtifactPreview);
+        assert_eq!(
+            app.artifact_preview.preview_title(cx).as_deref(),
+            Some("季度图表.png"),
+            "Lightbox title must reflect original display_name"
+        );
+    });
+    assert!(
+        vcx.debug_bounds("preview-send-to-composer").is_none(),
+        "Lightbox opened with allow_send_to_composer=false must hide send button"
+    );
+
+    // 4. Managed session_attachments raster image in Lightbox re-stages safely
+    //    with staged=true & preserved display_name; managed paste-*.txt hides send.
+    let managed_dir = fixture.root.join("session_attachments").join("sess-old");
+    fs::create_dir_all(&managed_dir).expect("create managed dir");
+    let managed_img = managed_dir.join("img-history-1.png");
+    fs::write(&managed_img, png_bytes).expect("write managed png");
+    let managed_txt = managed_dir.join("paste-history-1.txt");
+    fs::write(&managed_txt, b"pasted snippet").expect("write managed txt");
+
+    app.update(vcx, |app, cx| {
+        app.open_local_file_preview(
+            &flowy_studio::LocalFilePreviewRequest {
+                path: managed_txt.to_string_lossy().into_owned(),
+                display_name: Some("snippet.txt".into()),
+                allow_send_to_composer: true,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("preview-send-to-composer").is_none(),
+        "non-image file under session_attachments must hide Send-to-Composer"
+    );
+
+    app.update(vcx, |app, cx| {
+        app.open_local_file_preview(
+            &flowy_studio::LocalFilePreviewRequest {
+                path: managed_img.to_string_lossy().into_owned(),
+                display_name: Some("历史截图.png".into()),
+                allow_send_to_composer: true,
+            },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let send_btn = vcx
+        .debug_bounds("preview-send-to-composer")
+        .expect("managed vision PNG in Lightbox must expose Send-to-Composer");
+    vcx.simulate_click(send_btn.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&app, |app, cx| {
+        assert_eq!(app.active_dialog, ActiveDialog::None);
+        assert_eq!(app.section, Section::Studio);
+        let compiled = app.studio.read(cx).compiled_draft_submission(cx);
+        let re_staged = compiled
+            .attachments
+            .iter()
+            .find(|a| a.display_name == "历史截图.png")
+            .expect("managed PNG must land in tray with preserved display_name");
+        assert!(
+            re_staged.staged,
+            "re-staged managed PNG must set staged=true so agent sandbox accepts it"
+        );
+        assert!(
+            re_staged.path.starts_with(fixture.root.join("composer_staged")),
+            "re-staged managed PNG must live under composer_staged/, got {:?}",
+            re_staged.path
+        );
+    });
+
+    // 5. Full FlowyApp OverlayHost focus test: opening `+` while focus is NOT
+    //    on prompt and clicking Mention context must NOT lose `@` popup on Frame N+1.
+    vcx.update(|window, cx| {
+        window.blur(cx);
+        window.draw(cx).clear(cx);
+    });
+    let add_trigger = vcx
+        .debug_bounds("composer-add-trigger")
+        .expect("composer + trigger button");
+    vcx.simulate_click(add_trigger.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    for _ in 0..40 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        let pending = vcx.update(gpui::Window::simulate_next_frame);
+        vcx.run_until_parked();
+        if pending == 0 {
+            break;
+        }
+    }
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let mention_center = vcx.update(|window, cx| {
+        let lbl = app.read(cx).i18n.t("composer.add_mention_context");
+        window
+            .find_all_by_role(gpui::Role::Button)
+            .into_iter()
+            .find(|b| b.label().is_some_and(|l| l == lbl))
+            .expect("Mention context button in FlowyApp + menu")
+            .bounds()
+            .center()
+    });
+    vcx.simulate_click(mention_center, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&app, |app, cx| {
+        assert!(
+            app.studio.read(cx).is_composer_completion_open(cx),
+            "OverlayHost popup close must NOT steal focus and close @ completion on Frame N+1"
+        );
+    });
+
+    drop(app);
+    vcx.run_until_parked();
 }

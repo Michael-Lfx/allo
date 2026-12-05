@@ -730,3 +730,117 @@ fn grid_card_more_trigger_stays_top_right_inside_card(cx: &mut TestAppContext) {
         "expected more trigger {more:?} in top-right quadrant of {card:?}"
     );
 }
+
+#[gpui::test]
+fn library_send_to_composer_gates_on_availability_and_emits_without_preview(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = cx.add_window_view(|_, cx| LibraryHarness::new(cx));
+    let panel = cx.read_entity(&host, |host, _| host.panel.clone());
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = events.clone();
+    let _sub = host.update(cx, |_, cx| {
+        cx.subscribe(&panel, move |_, _, event: &LibraryEvent, _| {
+            captured
+                .lock()
+                .expect("capture library events")
+                .push(event.clone());
+        })
+    });
+
+    let avail_id = "avail-item";
+    let missing_id = "missing-item";
+    let corrupt_id = "corrupt-item";
+    panel.update(cx, |panel, cx| {
+        let base = panel.model.items.first().expect("fixture has item").clone();
+        let mut avail = base.clone();
+        avail.id = avail_id.to_owned();
+        avail.availability = ArtifactAvailability::Available;
+        let mut missing = base.clone();
+        missing.id = missing_id.to_owned();
+        missing.availability = ArtifactAvailability::Missing;
+        let mut corrupt = base;
+        corrupt.id = corrupt_id.to_owned();
+        corrupt.availability = ArtifactAvailability::Corrupt;
+        panel.set_items(vec![avail, missing, corrupt], cx);
+    });
+    draw(cx);
+
+    assert!(painted(cx, &format!("library-send-{avail_id}")));
+    assert!(!painted(cx, &format!("library-send-{missing_id}")));
+    assert!(!painted(cx, &format!("library-send-{corrupt_id}")));
+
+    activate(cx, &format!("library-send-{avail_id}"));
+    let list = events.lock().expect("read captured events").clone();
+    assert_eq!(
+        list,
+        vec![LibraryEvent::SendToComposerRequested(avail_id.to_owned())],
+        "row send button must stop propagation and emit SendToComposerRequested only"
+    );
+
+    // Grid view mirrors exact Available-only gating.
+    activate(cx, "library-view-grid");
+    draw(cx);
+    assert!(painted(cx, &format!("library-card-send-{avail_id}")));
+    assert!(!painted(cx, &format!("library-card-send-{missing_id}")));
+    assert!(!painted(cx, &format!("library-card-send-{corrupt_id}")));
+}
+
+#[gpui::test]
+fn preview_panel_hides_send_to_composer_when_disabled_and_emits_when_enabled(
+    cx: &mut TestAppContext,
+) {
+    let items: Vec<LibraryItem> = serde_json::from_str(include_str!(
+        "../../../examples/fixtures/library.json"
+    ))
+    .expect("fixture json");
+    let mut item = items.into_iter().next().expect("fixture item");
+    item.availability = ArtifactAvailability::Available;
+
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = events.clone();
+    let (preview_enabled, vcx_enabled) = cx.add_window_view({
+        let item = item.clone();
+        move |_, cx| {
+            let ui = theme::UiContext::new(
+                theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            PreviewPanel::new(item, 1, I18n::embedded("Flowy"), ui, cx)
+                .with_send_to_composer(true)
+        }
+    });
+    vcx_enabled.update(|_, cx| {
+        cx.subscribe(&preview_enabled, move |_, ev: &PreviewEvent, _| {
+            captured.lock().expect("lock").push(ev.clone());
+        })
+        .detach();
+    });
+    draw(vcx_enabled);
+    assert!(
+        painted(vcx_enabled, "preview-send-to-composer"),
+        "enabled Lightbox must render preview-send-to-composer"
+    );
+    activate(vcx_enabled, "preview-send-to-composer");
+    assert!(
+        events
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|ev| matches!(ev, PreviewEvent::SendToComposer)),
+        "clicking preview-send-to-composer must emit PreviewEvent::SendToComposer"
+    );
+
+    let (_preview_disabled, vcx_disabled) = cx.add_window_view(move |_, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        PreviewPanel::new(item, 2, I18n::embedded("Flowy"), ui, cx)
+            .with_send_to_composer(false)
+    });
+    draw(vcx_disabled);
+    assert!(
+        !painted(vcx_disabled, "preview-send-to-composer"),
+        "Lightbox opened from composer tray must hide preview-send-to-composer"
+    );
+}

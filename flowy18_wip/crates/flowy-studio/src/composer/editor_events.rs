@@ -16,12 +16,15 @@ use gpui_kit::base::input::TextareaState;
 use crate::composer::completion::mention_search::{
     MENTION_SEARCH_DEBOUNCE_MS, MentionSource as _, WorkspaceFileMentionSource,
 };
+use crate::composer::completion::trigger_machine::{
+    TriggerKind, detect_trigger,
+};
 use crate::composer::input::auto_link_detector::{
     LinkConversionTrigger, plan_link_pills,
 };
 use crate::composer::input::inline_tokens::{
-    SkillInsertOutcome, render_composer_token, resolve_token_click,
-    resolve_token_tooltip,
+    ComposerTokenCatalog, ComposerTokenMetadata, SkillInsertOutcome,
+    render_composer_token, resolve_token_click, resolve_token_tooltip,
 };
 use crate::composer::persistence::draft_store::DRAFT_SAVE_DEBOUNCE_MS;
 use crate::composer::persistence::submission_compiler::serialize_selection_for_clipboard;
@@ -30,9 +33,17 @@ use crate::composer::state::{
     SubmitCommitDisposition,
 };
 use crate::composer::view::ComposerView;
-use crate::context_chips::ContextChipAction;
+use crate::context_chips::{ContextChipAction, ContextChipKind};
 use crate::ports::SkillChip;
 use crate::quote::{ActiveQuote, truncate_quote_excerpt};
+
+fn clamp_char_boundary(text: &str, byte_offset: usize) -> usize {
+    let mut idx = byte_offset.min(text.len());
+    while idx > 0 && !text.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
 
 impl ComposerView {
     pub(super) fn pulse_token(&mut self, token_id: String) {
@@ -40,10 +51,11 @@ impl ComposerView {
         self.pulsed_token = Some((token_id, self.token_pulse_epoch));
     }
 
-    /// Shared inline Skill insertion path for `+` menu and external callers.
+    /// Shared inline Skill insertion path for `+ -> Skills` and external callers.
     pub(crate) fn mount_skill(
         &mut self,
         skill: &SkillInvocationRef,
+        focus_editor: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> SkillInsertOutcome {
@@ -56,8 +68,10 @@ impl ComposerView {
         );
         match &outcome {
             SkillInsertOutcome::Inserted => {
-                let fh = self.prompt.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
+                if focus_editor {
+                    let fh = self.prompt.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
                 let content =
                     theme::RichTextarea::read_content(&self.prompt, cx);
                 self.host.record_draft_edit(
@@ -67,8 +81,10 @@ impl ComposerView {
                 self.schedule_debounced_draft_save(cx);
             }
             SkillInsertOutcome::FocusedExisting(token_id) => {
-                let fh = self.prompt.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
+                if focus_editor {
+                    let fh = self.prompt.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
                 self.pulse_token(token_id.clone());
             }
             SkillInsertOutcome::LimitReached => {
@@ -89,6 +105,61 @@ impl ComposerView {
         self.host.prepare_skill_prefill_content(skill, prompt_body)
     }
 
+    /// Focuses the composer editor and programmatically opens the `@` mention
+    /// completion popover without losing existing inline tokens or IME preedit.
+    pub(crate) fn trigger_at_mention(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let fh = self.prompt.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+        self.host.reset_trigger_dismissal();
+        let has_ime = self.prompt.update(cx, |editor, cx| {
+            editor.marked_text_range(window, cx).is_some()
+        });
+        if has_ime {
+            cx.notify();
+            return;
+        }
+        let (value, selected, token_ranges) = {
+            let editor = self.prompt.read(cx);
+            let content = editor.content();
+            let mut ranges = Vec::with_capacity(content.tokens().len());
+            for span in content.tokens() {
+                ranges.push(span.range());
+            }
+            (content.text().to_owned(), editor.selected_range(), ranges)
+        };
+        let sel_start = clamp_char_boundary(&value, selected.start);
+        let prev_char = value[..sel_start].chars().next_back();
+        if selected.is_empty()
+            && prev_char == Some('@')
+            && detect_trigger(&value, sel_start, &token_ranges)
+                .is_some_and(|matched| matched.kind == TriggerKind::Mention)
+        {
+            let prompt = self.prompt.clone();
+            self.handle_prompt_change(&prompt, cx);
+            cx.notify();
+            return;
+        }
+        let insertion = if prev_char.is_some_and(|ch| !ch.is_whitespace()) {
+            " @"
+        } else {
+            "@"
+        };
+        self.prompt.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, insertion, window, cx);
+        });
+        // Ensure completion evaluates synchronously even if InputEvent::Change
+        // defers across observers in headless GPUI tests.
+        if !self.host.is_popup_open() {
+            let prompt = self.prompt.clone();
+            self.handle_prompt_change(&prompt, cx);
+        }
+        cx.notify();
+    }
+
     /// Inserts validated local files via the unified smart-routing entry:
     /// workspace files become inline `@file` pills; images and external files
     /// route to the top `AttachmentTray`.
@@ -99,6 +170,123 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) {
         self.ingest_local_paths(paths, window, cx);
+    }
+
+    /// Appends a pre-verified staged attachment (e.g. raster image copied out
+    /// of `ArtifactStore` into `composer_staged/`) into the attachment tray.
+    pub(crate) fn insert_staged_attachment(
+        &mut self,
+        attachment: flowy_agent::AttachmentReference,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.host.attachment_tray_mut().add_verified(attachment) {
+            let content = theme::RichTextarea::read_content(&self.prompt, cx);
+            self.host
+                .record_draft_edit(&content, self.state.active_quote.clone());
+            self.schedule_debounced_draft_save(cx);
+        }
+        self.focus_prompt(window, cx);
+        cx.notify();
+    }
+
+    /// Inserts an inline `@deliverable` atomic chip for a Library artifact and
+    /// focuses the composer editor without overwriting highlighted draft text.
+    pub(crate) fn insert_deliverable_token(
+        &mut self,
+        artifact_id: &str,
+        display_name: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let has_ime = self.prompt.update(cx, |editor, cx| {
+            editor.marked_text_range(window, cx).is_some()
+        });
+        if has_ime {
+            self.focus_prompt(window, cx);
+            cx.notify();
+            return;
+        }
+        let label = if display_name.trim().is_empty() {
+            artifact_id.to_owned()
+        } else {
+            display_name.trim().to_owned()
+        };
+        let token_id = format!("artifact:{artifact_id}");
+        let token_meta = ComposerTokenMetadata {
+            kind: ContextChipKind::DeliverableArtifact,
+            display_label: label.clone(),
+            canonical_text: format!("@{label}"),
+            skill: None,
+            reference: Some(
+                flowy_agent::ContextReference::DeliverableArtifact {
+                    artifact_id: artifact_id.to_owned(),
+                    display_name: Some(label),
+                },
+            ),
+            attachment: None,
+        };
+        let (needs_leading_space, needs_trailing_space) = {
+            let editor = self.prompt.read(cx);
+            let value = editor.value().to_string();
+            let sel = editor.selected_range();
+            let insert_at = clamp_char_boundary(&value, sel.end);
+            let prev = value[..insert_at].chars().next_back();
+            let next = value[insert_at..].chars().next();
+            (
+                prev.is_some_and(|ch| !ch.is_whitespace()),
+                next.is_none_or(|ch| !ch.is_whitespace()),
+            )
+        };
+        self.prompt.update(cx, |editor, cx| {
+            let value = editor.value().to_string();
+            let insert_at =
+                clamp_char_boundary(&value, editor.selected_range().end);
+            editor.set_selected_range(insert_at..insert_at, cx);
+            if needs_leading_space {
+                editor.replace_text_in_range(None, " ", window, cx);
+            }
+        });
+        let token =
+            ComposerTokenCatalog::build_inline_token(&token_id, &token_meta);
+        if matches!(
+            theme::RichTextarea::insert_token(
+                &self.prompt,
+                None,
+                token,
+                window,
+                cx,
+            ),
+            Ok(true)
+        ) {
+            self.host
+                .register_token_entries(vec![(token_id, token_meta)]);
+            if needs_trailing_space {
+                self.prompt.update(cx, |editor, cx| {
+                    editor.replace_text_in_range(None, " ", window, cx);
+                });
+            }
+            let content = theme::RichTextarea::read_content(&self.prompt, cx);
+            self.host
+                .record_draft_edit(&content, self.state.active_quote.clone());
+            self.schedule_debounced_draft_save(cx);
+        }
+        self.focus_prompt(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn focus_prompt(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let fh = self.prompt.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+    }
+
+    #[must_use]
+    pub(crate) const fn is_completion_open(&self) -> bool {
+        self.host.is_popup_open()
     }
 
     #[must_use]

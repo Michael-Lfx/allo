@@ -1320,5 +1320,9 @@
   "drawer.preview_xlsx_truncated_hint": "Visualizzazione limitata di fogli, righe e colonne; apri esternamente per la cartella di lavoro completa.",
   "drawer.preview_office_empty": "Nessun contenuto visualizzabile in anteprima in questo foglio o documento.",
   "composer.vision_unsupported_tip": "Il modello personalizzato attuale non supporta le immagini; fai clic per cambiare",
-  "composer.context_ring_label": "Ispeziona uso del contesto"
+  "composer.context_ring_label": "Ispeziona uso del contesto",
+  "composer.add_mention_context": "Menziona contesto",
+  "composer.add_skills_entry": "Allega competenze",
+  "composer.add_skills_back": "Indietro",
+  "library.send_to_composer": "Invia all'input"
 }

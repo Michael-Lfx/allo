@@ -1196,6 +1196,7 @@ fn slice3_multi_skill_shared_path_dedups_and_caps_at_five(
                     skill_id: "flowy/review".into(),
                     display_label: "Code Review".into(),
                 },
+                true,
                 window,
                 cx,
             )
@@ -1224,6 +1225,7 @@ fn slice3_multi_skill_shared_path_dedups_and_caps_at_five(
                         skill_id: chip.id.clone(),
                         display_label: chip.title.clone(),
                     },
+                    true,
                     window,
                     cx,
                 );
@@ -1234,6 +1236,7 @@ fn slice3_multi_skill_shared_path_dedups_and_caps_at_five(
                     skill_id: skills[5].id.clone(),
                     display_label: skills[5].title.clone(),
                 },
+                true,
                 window,
                 cx,
             );
@@ -1455,8 +1458,9 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
         }
     });
 
-    // 1. Open `+` menu: verify Local files, Skill item, non-interactive
-    //    Connectors, Preferences toggle; clicking Skill mounts inline token.
+    // 1. Open `+` menu: verify fixed 5-row scrollbar-free Root page,
+    //    in-place Skills sub-page (multi-select stays open + back/close reset),
+    //    non-interactive Connectors, semantic verify toggle, and programmatic `@`.
     vcx.update(|window, cx| {
         window.draw(cx).clear(cx);
         panel.update(cx, |p, cx| {
@@ -1475,49 +1479,227 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
         }
     }
     vcx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(vcx.debug_bounds("composer-add-menu-scroll").is_some());
+    assert!(
+        vcx.debug_bounds("composer-add-menu-root").is_some(),
+        "+ menu must open on Root page"
+    );
+    assert!(
+        vcx.debug_bounds("composer-add-menu-scroll").is_none(),
+        "+ menu Root page must remain fixed without a scroll area"
+    );
+    assert!(
+        vcx.debug_bounds("composer-add-menu-skills").is_none(),
+        "+ menu Root page must not render Skills sub-page inline"
+    );
 
-    let (skill_center, files_seen, prefs_seen, connectors_interactive) = vcx
-        .update(|window, cx| {
-            let p = panel.read(cx);
-            let files_lbl = p.t("composer.add_local_files");
-            let prefs_lbl = p.t("env.toggle_l3_label");
-            let conn_lbl = p.t("composer.add_connectors_heading");
-            let buttons = window.find_all_by_role(Role::Button);
-            let files_seen = buttons
-                .iter()
-                .any(|b| b.label().is_some_and(|l| l == files_lbl));
-            let prefs_seen = buttons
-                .iter()
-                .any(|b| b.label().is_some_and(|l| l.contains(&prefs_lbl)));
-            let conn_btn = buttons
-                .iter()
-                .any(|b| b.label().is_some_and(|l| l.contains(&conn_lbl)));
-            let skill_btn = buttons
-                .iter()
-                .find(|b| b.label().is_some_and(|l| l.contains("Excel Helper")))
-                .expect("Insert Skill button in + menu");
-            (
-                skill_btn.bounds().center(),
-                files_seen,
-                prefs_seen,
-                conn_btn,
-            )
-        });
-    assert!(files_seen, "+ menu must include Local files row");
-    assert!(prefs_seen, "+ menu must include Preferences toggle");
+    let (
+        skills_entry_center,
+        mention_center,
+        files_seen,
+        prefs_seen,
+        connectors_interactive,
+        flat_skill_seen,
+    ) = vcx.update(|window, cx| {
+        let p = panel.read(cx);
+        let files_lbl = p.t("composer.add_local_files");
+        let mention_lbl = p.t("composer.add_mention_context");
+        let skills_lbl = p.t("composer.add_skills_entry");
+        let prefs_lbl = p.t("env.toggle_l3_label");
+        let conn_lbl = p.t("composer.add_connectors_heading");
+        let buttons = window.find_all_by_role(Role::Button);
+        let files_seen = buttons
+            .iter()
+            .any(|b| b.label().is_some_and(|l| l == files_lbl));
+        let prefs_seen = buttons
+            .iter()
+            .any(|b| b.label().is_some_and(|l| l.contains(&prefs_lbl)));
+        let conn_btn = buttons
+            .iter()
+            .any(|b| b.label().is_some_and(|l| l.contains(&conn_lbl)));
+        let flat_skill_seen = buttons
+            .iter()
+            .any(|b| b.label().is_some_and(|l| l.contains("Excel Helper")));
+        let skills_entry = buttons
+            .iter()
+            .find(|b| b.label().is_some_and(|l| l == skills_lbl))
+            .expect("Skills entry button in + menu Root");
+        let mention_btn = buttons
+            .iter()
+            .find(|b| b.label().is_some_and(|l| l == mention_lbl))
+            .expect("Mention context button in + menu Root");
+        (
+            skills_entry.bounds().center(),
+            mention_btn.bounds().center(),
+            files_seen,
+            prefs_seen,
+            conn_btn,
+            flat_skill_seen,
+        )
+    });
+    assert!(files_seen, "+ menu Root must include Local files row");
+    assert!(prefs_seen, "+ menu Root must include Preferences toggle");
     assert!(
         !connectors_interactive,
         "Connectors Coming soon row must stay non-interactive"
     );
+    assert!(
+        !flat_skill_seen,
+        "+ menu Root must not flatten installed skills into Root"
+    );
+
+    // 1a. Clicking Skills entry switches in-place to AddMenuPage::Skills
+    //     without closing the popover; selecting a skill stays open for multi-select.
+    vcx.simulate_click(skills_entry_center, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        vcx.debug_bounds("composer-add-menu-skills").is_some(),
+        "Skills sub-page must render after clicking Skills entry"
+    );
+    assert!(
+        vcx.debug_bounds("composer-add-menu-scroll").is_some(),
+        "Skills sub-page must host the scrollable skills list"
+    );
+    let skill_center = vcx.update(|window, _cx| {
+        window
+            .find_all_by_role(Role::Button)
+            .into_iter()
+            .find(|b| b.label().is_some_and(|l| l.contains("Excel Helper")))
+            .expect("Excel Helper button in Skills sub-page")
+            .bounds()
+            .center()
+    });
     vcx.simulate_click(skill_center, gpui::Modifiers::none());
     vcx.run_until_parked();
     vcx.read_entity(&panel, |p, cx| {
-        assert!(!p.is_add_menu_open());
+        assert!(
+            p.is_add_menu_open(),
+            "selecting a skill inside Skills sub-page must keep popover open for multi-select"
+        );
+        assert_eq!(
+            p.add_menu_page,
+            crate::panel::AddMenuPage::Skills,
+            "selecting a skill must remain on Skills sub-page"
+        );
         assert_eq!(
             p.composer.read(cx).mounted_skill_ids(cx),
             vec!["flowy/excel".to_owned()]
         );
+    });
+
+    // 1b. Clicking Back returns to Root; closing from Skills resets to Root on reopen.
+    let back_bounds = vcx
+        .debug_bounds("composer-add-skills-back")
+        .expect("Back button in Skills sub-page");
+    vcx.simulate_click(back_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&panel, |p, _| {
+        assert!(p.is_add_menu_open());
+        assert_eq!(p.add_menu_page, crate::panel::AddMenuPage::Root);
+    });
+    vcx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.add_menu_page = crate::panel::AddMenuPage::Skills;
+            p.close_all_popovers();
+            p.open_popover(crate::panel::ActivePopover::AddMenu);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.read_entity(&panel, |p, _| {
+        assert_eq!(
+            p.add_menu_page,
+            crate::panel::AddMenuPage::Root,
+            "reopening + menu after closing from Skills must reset to Root"
+        );
+    });
+
+    // 1c. Clicking Mention context closes `+` menu, inserts `@`, and opens `@` completion.
+    vcx.simulate_click(mention_center, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&panel, |p, cx| {
+        assert!(
+            !p.is_add_menu_open(),
+            "clicking Mention context must close the + menu"
+        );
+        let composer = p.composer.read(cx);
+        assert!(
+            composer.prompt.read(cx).value().contains('@'),
+            "programmatic @ trigger must insert `@` while preserving existing skill token"
+        );
+        assert!(
+            composer.host.is_popup_open(),
+            "programmatic @ trigger must open completion popover"
+        );
+        assert_eq!(
+            composer.mounted_skill_ids(cx),
+            vec!["flowy/excel".to_owned()],
+            "programmatic @ trigger must preserve existing mounted skill token"
+        );
+    });
+
+    // 1d. Re-triggering `@` after Esc dismissal, after email `alice@`, and over
+    //     a non-empty selection (`abc   ` with spaces selected) still opens `@`.
+    vcx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.composer.update(cx, |c, cx| {
+                c.host.dismiss_popup();
+                assert!(!c.host.is_popup_open());
+                c.trigger_at_mention(window, cx);
+                assert!(
+                    c.host.is_popup_open(),
+                    "explicit trigger_at_mention must clear Esc dismissal memory"
+                );
+                c.prompt.update(cx, |ed, cx| {
+                    ed.set_value("alice@", window, cx);
+                    ed.set_selected_range(6..6, cx);
+                });
+                c.host.close_popup();
+                c.trigger_at_mention(window, cx);
+                assert!(
+                    c.host.is_popup_open(),
+                    "email-like `alice@` must insert ` @` and open completion"
+                );
+                assert!(c.prompt.read(cx).value().ends_with("alice@ @"));
+
+                c.prompt.update(cx, |ed, cx| {
+                    ed.set_value("abc   ", window, cx);
+                    ed.set_selected_range(3..6, cx);
+                });
+                c.host.close_popup();
+                c.trigger_at_mention(window, cx);
+                assert!(
+                    c.host.is_popup_open(),
+                    "non-empty selection after `abc` must insert ` @` and open completion"
+                );
+                assert_eq!(c.prompt.read(cx).value().as_ref(), "abc @");
+            });
+        });
+    });
+
+    // 1e. Switching sessions closes an open + menu and resets add_menu_page to Root.
+    vcx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            let s1 = p.agent.create_router_session().expect("s1");
+            let s2 = p.agent.create_router_session().expect("s2");
+            p.open_session(&s1, cx);
+            p.open_popover(crate::panel::ActivePopover::AddMenu);
+            p.add_menu_page = crate::panel::AddMenuPage::Skills;
+            p.open_session(&s2, cx);
+            assert!(
+                !p.is_add_menu_open(),
+                "switching sessions must close + menu"
+            );
+            assert_eq!(
+                p.add_menu_page,
+                crate::panel::AddMenuPage::Root,
+                "switching sessions must reset add_menu_page to Root"
+            );
+            p.new_task(cx);
+        });
+        window.draw(cx).clear(cx);
     });
 
     // 2. Home Sparkle badge click cycles greeting (1x) -> warm-ink easter
@@ -1607,6 +1789,20 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
         .set_modified(eight_days_ago)
         .expect("backdate referenced file");
 
+    let (staged_art, staged_art_len) =
+        staged_storage::stage_composer_image_bytes(
+            &root,
+            b"\x89PNG\r\n\x1a\nart-img",
+            "png",
+        )
+        .expect("stage art png");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&staged_art)
+        .expect("open staged art")
+        .set_modified(eight_days_ago)
+        .expect("backdate staged art");
+
     let mut store = draft_store::ComposerDraftStore::load(&root).0;
     store.upsert(
         draft_store::HOME_DRAFT_KEY,
@@ -1614,13 +1810,22 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
             text: "keep".into(),
             tokens: Vec::new(),
             active_quote: None,
-            attachments: vec![draft_store::DraftAttachmentRecord {
-                path: staged_file.clone(),
-                mime: "text/plain".into(),
-                display_name: "keep.txt".into(),
-                byte_len: byte_len as u64,
-                staged: true,
-            }],
+            attachments: vec![
+                draft_store::DraftAttachmentRecord {
+                    path: staged_file.clone(),
+                    mime: "text/plain".into(),
+                    display_name: "keep.txt".into(),
+                    byte_len: byte_len as u64,
+                    staged: true,
+                },
+                draft_store::DraftAttachmentRecord {
+                    path: staged_art.clone(),
+                    mime: "image/png".into(),
+                    display_name: "Chart.png".into(),
+                    byte_len: staged_art_len,
+                    staged: true,
+                },
+            ],
             updated_at_ms: 1,
         },
     );
@@ -1630,6 +1835,10 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
     let _host = host::ComposerHost::new(Some(&root));
     assert!(!old_orphan.exists(), "8d unreferenced orphan must be GCd");
     assert!(staged_file.exists(), "referenced old file must survive GC");
+    assert!(
+        staged_art.exists(),
+        "referenced old staged art-*.png must survive 7d GC"
+    );
     assert!(
         fresh_orphan.exists(),
         "fresh unreferenced file must survive"
@@ -2469,8 +2678,8 @@ fn mount_tray_panel(
     let sub = vcx.update(|_, cx| {
         let sink = Rc::clone(&previews);
         cx.subscribe(&panel, move |_, ev: &crate::StudioEvent, _| {
-            if let crate::StudioEvent::PreviewLocalFile(path) = ev {
-                sink.borrow_mut().push(path.clone());
+            if let crate::StudioEvent::PreviewLocalFile(req) = ev {
+                sink.borrow_mut().push(req.path.clone());
             }
         })
     });
@@ -3284,4 +3493,150 @@ fn context_ring_visibility_colors_tooltip_and_click_event(
         )),
         "clicking context ring must emit ComposerEvent::OpenContextDiagnostics"
     );
+}
+
+#[test]
+fn stage_composer_image_bytes_validates_extension_and_stages_safely() {
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-stage-bytes");
+    std::fs::create_dir_all(&store_root).expect("create temp store");
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+
+    let (staged_path, byte_len) = staged_storage::stage_composer_image_bytes(
+        &store_root,
+        png_bytes,
+        "png",
+    )
+    .expect("png staging must succeed");
+    assert_eq!(byte_len, png_bytes.len() as u64);
+    assert_eq!(
+        staged_path.extension().and_then(|e| e.to_str()),
+        Some("png")
+    );
+    assert!(
+        staged_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("art-")),
+        "staged deliverable image must use art-* prefix"
+    );
+    assert_eq!(
+        std::fs::read(&staged_path).expect("read staged bytes"),
+        png_bytes
+    );
+
+    let (jpg_path, _) = staged_storage::stage_composer_image_bytes(
+        &store_root,
+        b"jpeg-bytes",
+        ".JPEG",
+    )
+    .expect("jpeg extension normalization must succeed");
+    assert_eq!(jpg_path.extension().and_then(|e| e.to_str()), Some("jpg"));
+
+    let empty_err =
+        staged_storage::stage_composer_image_bytes(&store_root, b"", "png")
+            .expect_err("empty image payload must fail");
+    assert_eq!(empty_err.kind(), std::io::ErrorKind::InvalidData);
+
+    for bad_ext in ["svg", "gif", "pdf", "../evil.png", ""] {
+        let err = staged_storage::stage_composer_image_bytes(
+            &store_root,
+            png_bytes,
+            bad_ext,
+        )
+        .expect_err("non-vision extension must be rejected");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    let _ = std::fs::remove_dir_all(&store_root);
+}
+
+#[gpui::test]
+fn attachment_tray_lightbox_emits_original_display_name_and_hides_send_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(gpui_kit::base::init);
+    let store_root =
+        crate::test_support::temp_test_path("flowy-composer-att-lightbox");
+    std::fs::create_dir_all(&store_root).expect("create temp store");
+    let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+    let (staged_path, byte_len) = staged_storage::stage_composer_image_bytes(
+        &store_root,
+        png_bytes,
+        "png",
+    )
+    .expect("stage png for attachment tray");
+
+    let events: Rc<RefCell<Vec<ComposerEvent>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let events_sub = Rc::clone(&events);
+    let (composer, vcx) = cx.add_window_view(|window, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        let i18n = I18n::embedded("Flowy");
+        ComposerView::new(ui, prompt, i18n, Model::Lite, None, cx)
+    });
+    vcx.update(|_, cx| {
+        cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+            events_sub.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.sync_state(
+                test_state(ComposerSurfaceMode::ActiveChat, false),
+                cx,
+            );
+            view.insert_staged_attachment(
+                flowy_agent::AttachmentReference {
+                    path: staged_path.clone(),
+                    mime: "image/png".into(),
+                    display_name: "Revenue Chart.png".into(),
+                    byte_len,
+                    staged: true,
+                },
+                window,
+                cx,
+            );
+        });
+        window.draw(cx).clear(cx);
+    });
+    for _ in 0..30 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(32));
+        let pending = vcx.update(gpui::Window::simulate_next_frame);
+        vcx.run_until_parked();
+        if pending == 0 {
+            break;
+        }
+    }
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let preview_bounds = vcx
+        .debug_bounds("composer-att-preview-0")
+        .expect("image attachment tray card must expose preview button");
+    vcx.simulate_click(preview_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    let emitted = events.borrow().iter().find_map(|event| match event {
+        ComposerEvent::PreviewLocalFile(req) => Some(req.clone()),
+        _ => None,
+    });
+    let req =
+        emitted.expect("clicking image attachment must emit PreviewLocalFile");
+    assert_eq!(req.path, staged_path.to_string_lossy());
+    assert_eq!(
+        req.display_name.as_deref(),
+        Some("Revenue Chart.png"),
+        "Lightbox preview must preserve original display_name instead of opaque staged filename"
+    );
+    assert!(
+        !req.allow_send_to_composer,
+        "Lightbox opened from composer tray must hide Send-to-Composer button"
+    );
+
+    let _ = std::fs::remove_dir_all(&store_root);
 }
