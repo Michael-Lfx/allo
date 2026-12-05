@@ -2037,33 +2037,81 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         }),
         access: flowy_automation::Access::Read,
     };
-    let (pending_id, confirmed_id, archived_task_id) =
-        app.update(cx, |app, cx| {
-            let service = app
-                .automations
-                .service
-                .clone()
-                .expect("automation service running");
-            let pending = service
-                .create_pending(&conv_a, task_input("Unconfirmed Task"))
-                .unwrap();
-            let confirmed = service
-                .create(&conv_a, task_input("Confirmed Task"))
-                .unwrap();
-            let archived_task = service
-                .create(&conv_b, task_input("Archived Task"))
-                .unwrap();
-            // Put conv_a on Chat surface so top-bar ⏰ N popover mounts when opened.
-            app.studio.update(cx, |panel, cx| {
-                panel.set_surface(flowy_studio::StudioSurface::Chat, cx);
-            });
-            app.handle_automation_action(
-                &AutomationUiAction::Retry(pending.id),
-                cx,
-            );
-            assert_eq!(app.studio.read(cx).notice, Some("auto.needs_confirm"));
-            (pending.id, confirmed.id, archived_task.id)
+    let (
+        pending_id,
+        confirmed_id,
+        archived_task_id,
+        reminder_chat_id,
+        reminder_page_id,
+    ) = app.update(cx, |app, cx| {
+        let service = app
+            .automations
+            .service
+            .clone()
+            .expect("automation service running");
+        let pending = service
+            .create_pending(&conv_a, task_input("Unconfirmed Task"))
+            .unwrap();
+        let pending_other = service
+            .create_pending(&conv_b, task_input("Other Conv Unconfirmed"))
+            .unwrap();
+        let confirmed = service
+            .create(&conv_a, task_input("Confirmed Task"))
+            .unwrap();
+        let archived_task = service
+            .create(&conv_b, task_input("Archived Task"))
+            .unwrap();
+        let reminder_input = |title: &str| AutomationInput {
+            title: title.to_owned(),
+            action: Action::Reminder {
+                text: "Ping".to_owned(),
+            },
+            trigger: TriggerSpec::Calendar(CalendarRule {
+                time_zone: "Etc/UTC".parse().unwrap(),
+                local_time: chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                frequency: CalendarFrequency::Daily,
+            }),
+            access: flowy_automation::Access::Read,
+        };
+        let reminder_chat = service
+            .create(&conv_a, reminder_input("Chat Reminder"))
+            .unwrap();
+        let reminder_page = service
+            .create(&conv_a, reminder_input("Page Reminder"))
+            .unwrap();
+        // Put conv_a on Chat surface so top-bar ⏰ N popover mounts when opened.
+        app.studio.update(cx, |panel, cx| {
+            panel.set_surface(flowy_studio::StudioSurface::Chat, cx);
         });
+        // Unconfirmed task belonging to another conversation (conv_b) must NOT
+        // open conv_a's ⏰ N popover.
+        app.handle_automation_action(
+            &AutomationUiAction::Retry(pending_other.id),
+            cx,
+        );
+        assert_eq!(app.studio.read(cx).notice, Some("auto.needs_confirm"));
+        (
+            pending.id,
+            confirmed.id,
+            archived_task.id,
+            reminder_chat.id,
+            reminder_page.id,
+        )
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("conversation-automations-popover")
+            .is_none(),
+        "NotVerified retry for another conversation's task must not open active popover"
+    );
+
+    app.update(cx, |app, cx| {
+        app.handle_automation_action(
+            &AutomationUiAction::Retry(pending_id),
+            cx,
+        );
+        assert_eq!(app.studio.read(cx).notice, Some("auto.needs_confirm"));
+    });
     draw(cx);
     assert!(
         cx.debug_bounds("conversation-automations-popover")
@@ -2077,6 +2125,23 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             .service
             .clone()
             .expect("automation service running");
+
+        // RunNow from Chat surface surfaces "auto.retry_started" (not "auto.saved"),
+        // whereas RunNow from Section::Automation keeps "auto.saved".
+        service.set_signed_in(true);
+        app.section = Section::Studio;
+        app.handle_automation_action(
+            &AutomationUiAction::RunNow(reminder_chat_id),
+            cx,
+        );
+        assert_eq!(app.studio.read(cx).notice, Some("auto.retry_started"));
+        app.section = Section::Automation;
+        app.handle_automation_action(
+            &AutomationUiAction::RunNow(reminder_page_id),
+            cx,
+        );
+        assert_eq!(app.automations.feedback, Some("auto.saved"));
+        app.section = Section::Studio;
 
         // Missing automation -> "auto.not_found".
         app.handle_automation_action(
@@ -2095,7 +2160,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         );
         assert_eq!(app.studio.read(cx).notice, Some("auto.unavailable"));
 
-        // Archive conv_b (1 enabled task) -> paused_automations == 1 in undo toast,
+        // Archive conv_b (1 enabled task + 1 unconfirmed) -> paused_automations == 1 in undo toast,
         // and retrying archived_task maps to "auto.archived_cannot_run".
         app.toggle_session_archived(&conv_b, true, cx);
         assert_eq!(app.archive_undo.paused_automations(), Some(1));
@@ -2137,7 +2202,6 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
                 .any(|item| item.summary.contains(&expected_summary)),
             "interrupted notification must carry localized interrupted summary"
         );
-        let _ = pending_id;
     });
 
     drop(app);

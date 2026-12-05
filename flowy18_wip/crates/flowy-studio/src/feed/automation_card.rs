@@ -26,18 +26,47 @@ fn format_local_start_time(started_at_ms: Option<i64>) -> Option<String> {
     )
 }
 
-fn extract_result_body<'a>(
+pub(super) fn extract_result_body<'a>(
     text: &'a str,
     meta: &AutomationResultMetadata,
 ) -> &'a str {
+    let title = meta.title.trim();
     if let Some((head, rest)) = text.split_once("\n\n")
         && head.starts_with("**")
         && head.ends_with("**")
-        && (head.contains('\u{23f0}') || head.contains(&meta.title))
+        && (head.contains('\u{23f0}')
+            || (!title.is_empty() && head.contains(title)))
     {
         return rest.trim();
     }
     text.trim()
+}
+
+pub(super) fn resolve_card_body(
+    text: &str,
+    meta: &AutomationResultMetadata,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let raw_body = extract_result_body(text, meta);
+    match meta.outcome {
+        AutomationRunOutcome::Succeeded => {
+            if raw_body.is_empty() {
+                String::new()
+            } else {
+                sanitize_user_facing_bubble(raw_body, t)
+            }
+        }
+        AutomationRunOutcome::Failed => {
+            crate::pending_card::sanitize_public_error_summary(raw_body, t)
+        }
+        AutomationRunOutcome::Interrupted => {
+            if raw_body.is_empty() || raw_body == INTERRUPTED_FALLBACK_BODY {
+                t("notifications.automation_interrupted")
+            } else {
+                crate::pending_card::sanitize_public_error_summary(raw_body, t)
+            }
+        }
+    }
 }
 
 fn truncate_prompt_display(raw: &str) -> String {
@@ -247,18 +276,7 @@ impl ChatFeed {
             .child(header_row);
 
         if expanded {
-            let raw_body = extract_result_body(text, meta);
-            let display_body = if meta.outcome
-                == AutomationRunOutcome::Interrupted
-                && (raw_body.is_empty()
-                    || raw_body == INTERRUPTED_FALLBACK_BODY)
-            {
-                self.t("notifications.automation_interrupted")
-            } else if raw_body.is_empty() {
-                String::new()
-            } else {
-                sanitize_user_facing_bubble(raw_body, &|k| self.t(k))
-            };
+            let display_body = resolve_card_body(text, meta, &|k| self.t(k));
             let is_copied = self.copied_row.is_some_and(|(id, _)| id == row_id);
             let copy_payload = if display_body.trim().is_empty() {
                 self.t("auto.result_unchanged")

@@ -5159,6 +5159,21 @@ fn automation_result_card_collapses_expands_retries_and_falls_back_for_legacy(
         fail_vcx.debug_bounds("chat-auto-expanded").is_none(),
         "clicking inline Retry must not accidentally toggle card expansion"
     );
+    // Expanding the failed card must sanitize raw Gateway 503 into localized
+    // network retry copy in both the expanded view and clipboard copy payload.
+    click_sel(fail_vcx, "chat-auto-toggle");
+    settle_feed(fail_vcx);
+    assert!(fail_vcx.debug_bounds("chat-auto-expanded").is_some());
+    click_sel(fail_vcx, "chat-auto-copy");
+    let copied_fail = fail_vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert_eq!(copied_fail, zh.t("chat.error_retry_network"));
+    assert!(
+        !copied_fail.contains("503"),
+        "failed card copy payload must not expose raw HTTP status: {copied_fail}"
+    );
 
     // 3. Interrupted empty-body card exposes Retry and uses localized fallback
     //    when expanded; legacy `meta: None` falls back to standard assistant row.
@@ -5201,4 +5216,170 @@ fn automation_result_card_collapses_expands_retries_and_falls_back_for_legacy(
         .read_from_clipboard()
         .and_then(|item| item.text());
     assert_eq!(copied_int.as_deref(), Some("运行在完成前已中断"));
+}
+
+#[gpui::test]
+fn automation_result_card_redacts_secrets_internal_codes_and_preserves_untitled_headings(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::{AutomationResultMetadata, AutomationRunOutcome};
+
+    cx.update(gpui_kit::base::init);
+    let mut zh = I18n::embedded("Flowy");
+    zh.set_locale(flowy_i18n::Locale::ZhCn);
+    let t = |k: &str| zh.t(k);
+
+    let settle_feed = |vcx: &mut gpui::VisualTestContext| {
+        draw_feed(vcx);
+        vcx.executor().advance_clock(
+            crate::motion::AUTO_HEIGHT + std::time::Duration::from_millis(50),
+        );
+        vcx.run_until_parked();
+        for _ in 0..4 {
+            vcx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+            });
+        }
+        vcx.run_until_parked();
+    };
+
+    let make_meta =
+        |title: &str, outcome: AutomationRunOutcome| AutomationResultMetadata {
+            automation_id: "auto-sec-1".into(),
+            run_id: "run-sec-1".into(),
+            title: title.into(),
+            outcome,
+            started_at_ms: Some(1_760_000_300_000),
+            duration_secs: Some(4),
+            prompt: "拉取接口状态".into(),
+            full_body: None,
+        };
+
+    // 1. Live expanded Failed card with raw Bearer secret redacts in both the
+    //    rendered body helper and the live Copy clipboard payload.
+    let secret_raw = "Upstream rejected: Authorization: Bearer sk-secret-123";
+    let secret_meta = make_meta("接口巡检", AutomationRunOutcome::Failed);
+    let rendered_secret =
+        automation_card::resolve_card_body(secret_raw, &secret_meta, &t);
+    assert!(
+        rendered_secret.contains("Bearer [REDACTED]")
+            && !rendered_secret.contains("sk-secret-123"),
+        "rendered failed card body must redact Bearer secret: {rendered_secret}"
+    );
+    let (_, secret_vcx, _) = mount_test_feed(
+        cx,
+        "auto-card-secret",
+        zh.clone(),
+        false,
+        vec![ChatLine::AutomationResult {
+            text: secret_raw.into(),
+            meta: Some(Box::new(secret_meta)),
+        }],
+    );
+    draw_feed(secret_vcx);
+    click_sel(secret_vcx, "chat-auto-toggle");
+    settle_feed(secret_vcx);
+    assert!(secret_vcx.debug_bounds("chat-auto-expanded").is_some());
+    click_sel(secret_vcx, "chat-auto-copy");
+    let copied_secret = secret_vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert!(
+        copied_secret.contains("Bearer [REDACTED]")
+            && !copied_secret.contains("sk-secret-123"),
+        "failed card copy payload must redact Bearer secret: {copied_secret}"
+    );
+
+    // 2. Live expanded Failed card with internal code ROUTER_NOT_FOUND maps to
+    //    localized generic retry copy and never leaks internal error codes.
+    let router_meta = make_meta("路由巡检", AutomationRunOutcome::Failed);
+    let rendered_router = automation_card::resolve_card_body(
+        "ROUTER_NOT_FOUND",
+        &router_meta,
+        &t,
+    );
+    assert_eq!(rendered_router, zh.t("chat.error_retry_generic"));
+    assert!(!rendered_router.contains("ROUTER_NOT_FOUND"));
+    let (_, router_vcx, _) = mount_test_feed(
+        cx,
+        "auto-card-router-err",
+        zh.clone(),
+        true,
+        vec![ChatLine::AutomationResult {
+            text: "ROUTER_NOT_FOUND".into(),
+            meta: Some(Box::new(router_meta)),
+        }],
+    );
+    draw_feed(router_vcx);
+    click_sel(router_vcx, "chat-auto-toggle");
+    settle_feed(router_vcx);
+    assert!(router_vcx.debug_bounds("chat-auto-expanded").is_some());
+    click_sel(router_vcx, "chat-auto-copy");
+    let copied_router = router_vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert_eq!(copied_router, zh.t("chat.error_retry_generic"));
+    assert!(!copied_router.contains("ROUTER_NOT_FOUND"));
+
+    // 3. Additional hostile checks: internal strings, host paths, straddling
+    //    >2048-byte secret token redaction before clipping, non-fallback
+    //    Interrupted secrets, and empty-title Markdown heading preservation.
+    let fail_meta = make_meta("巡检", AutomationRunOutcome::Failed);
+    for raw in [
+        "the work failed",
+        "the run's work was removed",
+        "agent unavailable",
+        "engine unavailable",
+        "Failed reading C:\\Users\\alice\\secret.txt",
+    ] {
+        let out = automation_card::resolve_card_body(raw, &fail_meta, &t);
+        assert_eq!(
+            out,
+            zh.t("chat.error_retry_generic"),
+            "raw error `{raw}` must map to localized generic error, got `{out}`"
+        );
+    }
+
+    let straddling =
+        format!("{} Bearer sk-straddle-secret-987654", "a".repeat(2040));
+    let redacted_long =
+        automation_card::resolve_card_body(&straddling, &fail_meta, &t);
+    assert!(
+        !redacted_long.contains("sk-straddle"),
+        "secret straddling trace byte limit must be redacted before clipping: {redacted_long}"
+    );
+
+    let int_meta = make_meta("中断任务", AutomationRunOutcome::Interrupted);
+    let int_out = automation_card::resolve_card_body(
+        "Stopped while calling Authorization: Bearer sk-int-secret-777",
+        &int_meta,
+        &t,
+    );
+    assert!(
+        int_out.contains("Bearer [REDACTED]")
+            && !int_out.contains("sk-int-secret-777"),
+        "non-fallback Interrupted body must redact secrets: {int_out}"
+    );
+
+    let untitled_meta = make_meta("", AutomationRunOutcome::Succeeded);
+    let markdown_with_heading = "**Weekly Highlights**\n\nAll metrics green.";
+    assert_eq!(
+        automation_card::extract_result_body(
+            markdown_with_heading,
+            &untitled_meta,
+        ),
+        markdown_with_heading,
+        "empty meta.title must not strip ordinary bold heading paragraph"
+    );
+    let titled_meta = make_meta("Daily Brief", AutomationRunOutcome::Succeeded);
+    assert_eq!(
+        automation_card::extract_result_body(
+            "**Daily Brief (succeeded)**\n\nAll metrics green.",
+            &titled_meta,
+        ),
+        "All metrics green."
+    );
 }

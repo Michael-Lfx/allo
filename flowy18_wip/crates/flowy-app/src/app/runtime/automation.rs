@@ -297,7 +297,13 @@ impl FlowyApp {
             } else {
                 "auto.invalid"
             }),
-            A::RunNow(id) => service.run_now(*id).map(|_| "auto.saved"),
+            A::RunNow(id) => service.run_now(*id).map(|_| {
+                if self.section == Section::Automation {
+                    "auto.saved"
+                } else {
+                    "auto.retry_started"
+                }
+            }),
             A::Retry(id) => {
                 service.retry_run(*id).map(|_| "auto.retry_started")
             }
@@ -305,9 +311,15 @@ impl FlowyApp {
             A::Navigate(_) | A::OpenConversation(_) => return,
         };
         let saved = matches!(action, A::Save(..)) && result.is_ok();
-        let is_retry = matches!(action, A::Retry(_));
+        let retry_target = match action {
+            A::Retry(id) => Some(*id),
+            _ => None,
+        };
+        let is_retry = retry_target.is_some();
         let needs_confirm_popover =
-            is_retry && matches!(result, Err(ServiceError::NotVerified));
+            matches!(result, Err(ServiceError::NotVerified))
+                .then_some(retry_target)
+                .flatten();
         let feedback_key = match result {
             Ok(key) => key,
             Err(ServiceError::NotVerified) if is_retry => "auto.needs_confirm",
@@ -340,8 +352,8 @@ impl FlowyApp {
         if self.section != Section::Automation && chat_action {
             self.studio.update(cx, |panel, cx| {
                 panel.note(feedback_key, cx);
-                if needs_confirm_popover {
-                    panel.open_automations_popover(cx);
+                if let Some(target_id) = needs_confirm_popover {
+                    panel.open_automations_popover(Some(target_id), cx);
                 }
             });
         }

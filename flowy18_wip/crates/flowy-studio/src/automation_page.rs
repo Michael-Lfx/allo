@@ -799,10 +799,25 @@ impl StudioPanel {
         cx.notify();
     }
 
-    /// Opens the conversation's `⏰ N` scheduled tasks popover when tasks exist
-    /// (for example after Retry hits an unconfirmed prompt edit).
-    pub fn open_automations_popover(&mut self, cx: &mut Context<'_, Self>) {
-        if self.conversation_automations.is_empty() {
+    /// Opens the conversation's `⏰ N` scheduled tasks popover when the panel is
+    /// on the Chat surface and has matching tasks (for example after Retry hits
+    /// an unconfirmed prompt edit).
+    pub fn open_automations_popover(
+        &mut self,
+        target: Option<AutomationId>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != crate::StudioSurface::Chat
+            || self.conversation_automations.is_empty()
+        {
+            return;
+        }
+        if let Some(id) = target
+            && !self
+                .conversation_automations
+                .iter()
+                .any(|item| item.automation.id == id)
+        {
             return;
         }
         self.open_popover(crate::panel::ActivePopover::Automations);
@@ -992,6 +1007,7 @@ impl StudioPanel {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(8.))
                             .child(self.automation_button(
                                 gpui::SharedString::from(format!(

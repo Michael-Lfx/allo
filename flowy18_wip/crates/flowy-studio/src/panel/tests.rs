@@ -7161,6 +7161,7 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
     // trigger shows 1 status dot AND opening popover exposes Cancel button.
     let failed = make_auto("Failed", None);
     let unconfirmed = make_auto("Pending", Some(PausedReason::Unconfirmed));
+    let unconfirmed_id = unconfirmed.id;
     let running_auto = make_auto("Running", None);
     let running_run = make_run(running_auto.id, RunStatus::Running);
     let running_run_id = running_run.id;
@@ -7182,7 +7183,22 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
             ],
             cx,
         );
-        panel.open_automations_popover(cx);
+        // Hostile checks: unknown task ID or non-Chat surface must NOT open popover.
+        panel.open_automations_popover(Some(AutomationId::generate()), cx);
+        assert_eq!(
+            panel.popover,
+            ActivePopover::None,
+            "unknown AutomationId must not open conversation automations popover"
+        );
+        panel.set_surface(StudioSurface::Home, cx);
+        panel.open_automations_popover(Some(unconfirmed_id), cx);
+        assert_eq!(
+            panel.popover,
+            ActivePopover::None,
+            "non-Chat surface must not open conversation automations popover"
+        );
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.open_automations_popover(Some(unconfirmed_id), cx);
         assert_eq!(panel.popover, ActivePopover::Automations);
     });
     vcx.refresh().expect("draw running popover");
