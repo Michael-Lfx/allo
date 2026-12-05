@@ -17,8 +17,7 @@ use crate::ports::{AgentPersonaRole, SessionBoardGroup};
 /// Minimum board content width (px) before stacking two-column bands into one.
 pub const BOARD_WIDE_MIN_W: f32 = 920.0;
 
-/// Sentinel agent id representing the root Router inside a session view.
-pub const ROUTER_AGENT_ID: &str = "router";
+pub use crate::ports::context_report::ROUTER_AGENT_ID;
 
 /// Active Board view scope: account-wide Global overview or one Session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
