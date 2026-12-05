@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Mencionar contexto",
   "composer.add_skills_entry": "Anexar habilidades",
   "composer.add_skills_back": "Voltar",
-  "library.send_to_composer": "Enviar para a entrada"
+  "library.send_to_composer": "Enviar para a entrada",
+  "composer.mention_tab_all": "Tudo",
+  "composer.mention_tab_files": "Arquivos",
+  "composer.mention_tab_deliverables": "Biblioteca",
+  "composer.mention_tab_threads": "Conversas",
+  "composer.mention_tab_knowledge": "Conhecimento",
+  "composer.mention_group_knowledge": "Conhecimento",
+  "composer.mention_dir_drill_hint": "Tab para abrir"
 }

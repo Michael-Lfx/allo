@@ -152,8 +152,9 @@ impl ComposerView {
             editor.replace_text_in_range(None, insertion, window, cx);
         });
         // Ensure completion evaluates synchronously even if InputEvent::Change
-        // defers across observers in headless GPUI tests.
-        if !self.host.is_popup_open() {
+        // defers across observers in headless GPUI tests (or when switching
+        // directly from an already-open `/` popup into `@`).
+        if self.host.active_trigger_kind() != Some(TriggerKind::Mention) {
             let prompt = self.prompt.clone();
             self.handle_prompt_change(&prompt, cx);
         }

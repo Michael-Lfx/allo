@@ -60,6 +60,7 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
             title: "Architecture Discussion".into(),
             subtitle: None,
         }],
+        knowledge: std::sync::Arc::from([]),
         active_quote: None,
         revision_target: None,
         draft_recovery: None,
@@ -3639,4 +3640,358 @@ fn attachment_tray_lightbox_emits_original_display_name_and_hides_send_back(
     );
 
     let _ = std::fs::remove_dir_all(&store_root);
+}
+
+#[gpui::test]
+fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::completion::mention_search::{
+        MentionFilterTab, MentionSource as _,
+    };
+    use gpui::EntityInputHandler as _;
+    cx.update(gpui_kit::base::init);
+    let ws_root = crate::test_support::temp_test_path("flowy-pr2b-ws");
+    std::fs::create_dir_all(ws_root.join("z_folder")).expect("create dir");
+    std::fs::create_dir_all(ws_root.join("My Reports"))
+        .expect("create space dir");
+    std::fs::write(ws_root.join("z_folder/deep_note.md"), "# note")
+        .expect("write file");
+    std::fs::write(ws_root.join("alpha.rs"), "fn a() {}")
+        .expect("write root file");
+
+    let (composer, vcx) = cx.add_window_view(|window, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        let prompt = cx.new(|cx| TextareaState::new(window, cx));
+        let i18n = I18n::embedded("Flowy");
+        ComposerView::new(ui, prompt, i18n, Model::Lite, None, cx)
+    });
+
+    // 1. Without knowledge entries, `@` category bar hides the Knowledge pill.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.mention_workspace_root = Some(ws_root.clone());
+            view.sync_state(state, cx);
+            view.trigger_at_mention(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-mention-category-bar").is_some());
+    assert!(vcx.debug_bounds("composer-mention-tab-all").is_some());
+    assert!(vcx.debug_bounds("composer-mention-tab-files").is_some());
+    assert!(
+        vcx.debug_bounds("composer-mention-tab-deliverables")
+            .is_some()
+    );
+    assert!(vcx.debug_bounds("composer-mention-tab-threads").is_some());
+    assert!(
+        vcx.debug_bounds("composer-mention-tab-knowledge").is_none(),
+        "Knowledge tab must hide when catalog is empty"
+    );
+
+    // 2. With mock independent KnowledgeMentionSeed catalog (zero persona coupling),
+    //    Knowledge tab renders, clicking it keeps popover open, Ctrl+Tab cycles,
+    //    and accepting inserts KnowledgeEntry reference with light metadata.
+    let kb_seeds: std::sync::Arc<[KnowledgeMentionSeed]> =
+        std::sync::Arc::from([KnowledgeMentionSeed {
+            entry_id: "mock-kb-1".into(),
+            source_kind: "mock_wiki".into(),
+            name: "API Conventions".into(),
+            usage: Some("Reviewing endpoints".into()),
+            excerpt: "Always return structured JSON errors.".into(),
+        }]);
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.mention_workspace_root = Some(ws_root.clone());
+            state.knowledge = kb_seeds;
+            view.sync_state(state, cx);
+            view.prompt.update(cx, |ed, cx| {
+                ed.set_value("@api", window, cx);
+                ed.set_selected_range(4..4, cx);
+            });
+            view.trigger_at_mention(window, cx);
+            let prompt = view.prompt.clone();
+            view.handle_prompt_change(&prompt, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    // Left arrow while `@` popup is open MUST move editor cursor (never hijacked).
+    let cursor_before_left =
+        vcx.read_entity(&composer, |view, cx| view.prompt.read(cx).cursor());
+    vcx.simulate_keystrokes("left");
+    vcx.run_until_parked();
+    let cursor_after_left =
+        vcx.read_entity(&composer, |view, cx| view.prompt.read(cx).cursor());
+    assert!(
+        cursor_after_left < cursor_before_left,
+        "Left arrow must remain unhijacked in ComposerPopupOpen: {cursor_before_left} -> {cursor_after_left}"
+    );
+    vcx.simulate_keystrokes("right");
+    vcx.run_until_parked();
+
+    let kb_tab = vcx
+        .debug_bounds("composer-mention-tab-knowledge")
+        .expect("Knowledge tab must render when catalog is non-empty");
+    vcx.simulate_click(kb_tab.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&composer, |view, _| {
+        assert!(view.host().is_popup_open());
+        assert_eq!(
+            view.host().mention_search().filter_tab(),
+            MentionFilterTab::Knowledge
+        );
+        assert_eq!(view.host().popup_candidates().len(), 1);
+        assert_eq!(view.host().popup_candidates()[0].id, "knowledge:mock-kb-1");
+    });
+
+    // Real Ctrl+Tab keystroke cycles Knowledge -> All.
+    vcx.simulate_keystrokes("ctrl-tab");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&composer, |view, _| {
+        assert_eq!(
+            view.host().mention_search().filter_tab(),
+            MentionFilterTab::All,
+            "Ctrl+Tab must cycle Knowledge -> All"
+        );
+    });
+    let kb_tab = vcx
+        .debug_bounds("composer-mention-tab-knowledge")
+        .expect("Knowledge tab visible after Ctrl+Tab");
+    vcx.simulate_click(kb_tab.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    // Accept `@knowledge` candidate and verify compiled KnowledgeEntry reference.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.confirm_popup_selection(Some(0), window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.read_entity(&composer, |view, cx| {
+        let sub = view.compile_submission(None, None, cx);
+        assert!(
+            sub.references.iter().any(|r| matches!(
+                r,
+                flowy_agent::ContextReference::KnowledgeEntry {
+                    entry_id,
+                    source_kind: Some(src),
+                    name: Some(name),
+                    ..
+                } if entry_id == "mock-kb-1"
+                    && src == "mock_wiki"
+                    && name == "API Conventions"
+            )),
+            "accepted @knowledge chip must compile KnowledgeEntry reference: {:?}",
+            sub.references
+        );
+    });
+
+    // 3. Ctrl+Tab on `/` slash popup is a no-op (keeps filter_tab == All).
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.prompt.update(cx, |ed, cx| {
+                ed.set_value("/", window, cx);
+                ed.set_selected_range(1..1, cx);
+            });
+            let prompt = view.prompt.clone();
+            view.handle_prompt_change(&prompt, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("composer-mention-category-bar").is_none());
+    vcx.simulate_keystrokes("ctrl-tab");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, _| {
+        assert_eq!(
+            view.host().mention_search().filter_tab(),
+            MentionFilterTab::All
+        );
+    });
+
+    // 4. Directory Tab drill-down preserves preceding inline token, replaces `@`
+    //    with `@z_folder/`, and stays open; IME active makes Tab a no-op;
+    //    space-named dir (`My Reports`) and regular file (`alpha.rs`) confirm on Tab.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.prompt.update(cx, |ed, cx| {
+                ed.set_value("", window, cx);
+            });
+            view.mount_skill(
+                &flowy_agent::SkillInvocationRef {
+                    skill_id: "flowy/review".into(),
+                    display_label: "Code Review".into(),
+                },
+                true,
+                window,
+                cx,
+            );
+            view.trigger_at_mention(window, cx);
+        });
+    });
+    // Flush deferred InputEvent::Change from `trigger_at_mention` before
+    // delivering the simulated async workspace-file scan results.
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, _| {
+            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
+                Some(ws_root.clone()),
+            )
+            .search("", 10);
+            let dir_idx = ws_matches
+                .iter()
+                .position(|c| c.id == "file:z_folder")
+                .expect("z_folder in workspace search");
+            view.host_mut()
+                .apply_async_workspace_mentions(u64::MAX, ws_matches);
+            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
+            view.host_mut().select_popup_index(dir_idx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("tab");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&composer, |view, cx| {
+        assert!(
+            view.host().is_popup_open(),
+            "Tab on highlighted directory must keep @ completion popover open"
+        );
+        assert!(
+            view.prompt.read(cx).value().ends_with("@z_folder/"),
+            "Tab on directory must expand into `@z_folder/`, got {:?}",
+            view.prompt.read(cx).value()
+        );
+        assert_eq!(
+            view.mounted_skill_ids(cx),
+            vec!["flowy/review".to_owned()],
+            "Tab directory drill-down must preserve preceding inline skill token"
+        );
+    });
+
+    // IME preedit guard: active marked_text_range makes handle_popup_tab a no-op.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
+                Some(ws_root.clone()),
+            )
+            .search("", 10);
+            let dir_idx = ws_matches
+                .iter()
+                .position(|c| c.id == "file:z_folder")
+                .expect("z_folder");
+            view.host_mut()
+                .apply_async_workspace_mentions(u64::MAX, ws_matches);
+            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
+            view.host_mut().select_popup_index(dir_idx);
+            let before = view.prompt.read(cx).value().to_string();
+            view.prompt.update(cx, |ed, cx| {
+                ed.replace_and_mark_text_in_range(
+                    None,
+                    "ni",
+                    None,
+                    window,
+                    cx,
+                );
+            });
+            view.handle_popup_tab(window, cx);
+            assert!(
+                view.prompt.read(cx).value().starts_with(&before),
+                "handle_popup_tab must not clobber active IME preedit"
+            );
+            assert!(
+                view.prompt
+                    .update(cx, |ed, cx| ed.marked_text_range(window, cx).is_some()),
+                "handle_popup_tab must leave IME marked_text_range intact"
+            );
+            view.prompt.update(cx, |ed, cx| {
+                ed.unmark_text(window, cx);
+            });
+        });
+    });
+
+    // Non-drillable space-named directory (`My Reports`) confirms cleanly on Tab.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.prompt.update(cx, |ed, cx| {
+                ed.set_value("", window, cx);
+            });
+            view.trigger_at_mention(window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, _| {
+            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
+                Some(ws_root.clone()),
+            )
+            .search("", 10);
+            let space_dir_idx = ws_matches
+                .iter()
+                .position(|c| c.id == "file:My Reports")
+                .expect("My Reports dir");
+            view.host_mut()
+                .apply_async_workspace_mentions(u64::MAX, ws_matches);
+            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
+            view.host_mut().select_popup_index(space_dir_idx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("tab");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert!(
+            !view.host().is_popup_open(),
+            "Tab on space-named dir must confirm chip instead of breaking @"
+        );
+        let sub = view.compile_submission(None, None, cx);
+        assert!(sub.references.iter().any(|r| matches!(
+            r,
+            flowy_agent::ContextReference::WorkspaceFile { is_dir: true, .. }
+        )));
+    });
+
+    // Regular file (`alpha.rs`) confirms cleanly on Tab.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.prompt.update(cx, |ed, cx| {
+                ed.set_value("", window, cx);
+            });
+            view.trigger_at_mention(window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, _| {
+            let ws_matches = super::completion::mention_search::WorkspaceFileMentionSource::new(
+                Some(ws_root.clone()),
+            )
+            .search("", 10);
+            let file_idx = ws_matches
+                .iter()
+                .position(|c| c.id == "file:alpha.rs")
+                .expect("alpha.rs");
+            view.host_mut()
+                .apply_async_workspace_mentions(u64::MAX, ws_matches);
+            view.host_mut().set_popup_filter_tab(MentionFilterTab::Files);
+            view.host_mut().select_popup_index(file_idx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("tab");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert!(!view.host().is_popup_open());
+        let sub = view.compile_submission(None, None, cx);
+        assert!(sub.references.iter().any(|r| matches!(
+            r,
+            flowy_agent::ContextReference::WorkspaceFile { is_dir: false, .. }
+        )));
+    });
+
+    let _ = std::fs::remove_dir_all(&ws_root);
 }

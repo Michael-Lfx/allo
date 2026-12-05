@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Context vermelden",
   "composer.add_skills_entry": "Skills koppelen",
   "composer.add_skills_back": "Terug",
-  "library.send_to_composer": "Naar invoer sturen"
+  "library.send_to_composer": "Naar invoer sturen",
+  "composer.mention_tab_all": "Alles",
+  "composer.mention_tab_files": "Bestanden",
+  "composer.mention_tab_deliverables": "Bibliotheek",
+  "composer.mention_tab_threads": "Chats",
+  "composer.mention_tab_knowledge": "Kennis",
+  "composer.mention_group_knowledge": "Kennis",
+  "composer.mention_dir_drill_hint": "Tab om te openen"
 }

@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "引用上下文",
   "composer.add_skills_entry": "掛載技能",
   "composer.add_skills_back": "返回",
-  "library.send_to_composer": "帶入輸入框"
+  "library.send_to_composer": "帶入輸入框",
+  "composer.mention_tab_all": "全部",
+  "composer.mention_tab_files": "檔案",
+  "composer.mention_tab_deliverables": "資料庫",
+  "composer.mention_tab_threads": "對話",
+  "composer.mention_tab_knowledge": "知識",
+  "composer.mention_group_knowledge": "個人知識",
+  "composer.mention_dir_drill_hint": "按 Tab 展開"
 }

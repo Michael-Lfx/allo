@@ -502,11 +502,13 @@ impl AgentRuntime {
             .is_some();
         if !has_override_prompt && let Some(sub) = effective_submission.as_ref()
         {
+            let knowledge_bodies = Arc::clone(&lock(&state.knowledge_bodies));
             append_submission_context_to_prompt(
                 &mut prompt,
                 &state.root,
                 attachment_owner,
                 sub,
+                &knowledge_bodies,
             );
         }
         let authorized_attachments = AuthorizedReadAttachments::from_submission(

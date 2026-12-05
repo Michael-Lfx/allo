@@ -5,4 +5,6 @@ pub(super) mod mention_search;
 pub(super) mod popover;
 pub(super) mod trigger_machine;
 
-pub use mention_search::{DeliverableMentionSeed, ThreadMentionSeed};
+pub use mention_search::{
+    DeliverableMentionSeed, KnowledgeMentionSeed, ThreadMentionSeed,
+};

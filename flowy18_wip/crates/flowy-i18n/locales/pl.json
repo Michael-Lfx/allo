@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Wspomnij kontekst",
   "composer.add_skills_entry": "Dołącz umiejętności",
   "composer.add_skills_back": "Wstecz",
-  "library.send_to_composer": "Wyślij do pola wprowadzania"
+  "library.send_to_composer": "Wyślij do pola wprowadzania",
+  "composer.mention_tab_all": "Wszystko",
+  "composer.mention_tab_files": "Pliki",
+  "composer.mention_tab_deliverables": "Biblioteka",
+  "composer.mention_tab_threads": "Czaty",
+  "composer.mention_tab_knowledge": "Wiedza",
+  "composer.mention_group_knowledge": "Wiedza",
+  "composer.mention_dir_drill_hint": "Tab, aby otworzyć"
 }

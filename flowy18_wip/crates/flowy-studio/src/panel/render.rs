@@ -22,6 +22,20 @@ impl StudioPanel {
         cx.notify();
     }
 
+    /// Pushes a host-supplied read-only knowledge catalog for `@knowledge`
+    /// mentions and forwards full entry bodies to `AgentHandle` for on-demand
+    /// lookup strictly when explicitly `@`-referenced on submit.
+    pub fn set_knowledge_catalog(
+        &mut self,
+        entries: std::sync::Arc<[crate::composer::KnowledgeMentionSeed]>,
+        bodies: std::sync::Arc<std::collections::HashMap<String, String>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.knowledge_catalog = entries;
+        self.agent.set_knowledge_bodies(bodies);
+        cx.notify();
+    }
+
     pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
         self.i18n = i18n.clone();
         self.prompt.update(cx, |state, _cx| {
@@ -312,6 +326,7 @@ impl Render for StudioPanel {
             installed_skills: self.installed_skills.clone(),
             deliverables: self.cached_mention_deliverables.clone(),
             threads: self.cached_mention_threads.clone(),
+            knowledge: std::sync::Arc::clone(&self.knowledge_catalog),
             active_quote: self.active_quote.clone(),
             revision_target: self.revision_target.clone(),
             draft_recovery,

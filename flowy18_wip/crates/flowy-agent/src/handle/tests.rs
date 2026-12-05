@@ -1480,6 +1480,7 @@ mod guard_tests {
             &data_root,
             "sess-B",
             &hostile_sub,
+            &HashMap::new(),
         );
         assert!(
             !prompt.model.contains("a_secret.txt")
@@ -1497,6 +1498,74 @@ mod guard_tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn submission_context_resolves_explicit_knowledge_only_and_falls_back_to_excerpt()
+     {
+        use crate::handle::append_submission_context_to_prompt;
+        use flowy_agent_core::{
+            ContextReference, PromptSubmission, PromptTurn,
+        };
+        let mut bodies = HashMap::new();
+        bodies.insert(
+            "local-abc".to_owned(),
+            "Full company tone guidelines: keep sentences crisp.".to_owned(),
+        );
+        let root = std::env::temp_dir();
+
+        // 1. Non-empty knowledge catalog MUST inject 0 bytes when unreferenced.
+        let plain_sub = PromptSubmission {
+            text: "Hello world".into(),
+            ..PromptSubmission::default()
+        };
+        let mut plain_prompt = PromptTurn::plain("Hello world");
+        append_submission_context_to_prompt(
+            &mut plain_prompt,
+            &root,
+            "sess-1",
+            &plain_sub,
+            &bodies,
+        );
+        assert_eq!(plain_prompt.model, "Hello world");
+
+        // 2. Explicitly `@`-mentioned KnowledgeEntry resolves full body on demand.
+        let ref_sub = PromptSubmission {
+            text: "Draft intro using @Tone".into(),
+            references: vec![ContextReference::KnowledgeEntry {
+                entry_id: "local-abc".into(),
+                source_kind: Some("profile_local".into()),
+                name: Some("Tone".into()),
+                usage: Some("Copywriting".into()),
+                excerpt: Some("Short excerpt".into()),
+            }],
+            ..PromptSubmission::default()
+        };
+        let mut ref_prompt = PromptTurn::plain("Draft intro using @Tone");
+        append_submission_context_to_prompt(
+            &mut ref_prompt,
+            &root,
+            "sess-1",
+            &ref_sub,
+            &bodies,
+        );
+        assert!(ref_prompt.model.contains("knowledge_entry: id=local-abc"));
+        assert!(
+            ref_prompt.model.contains(
+                "Full company tone guidelines: keep sentences crisp."
+            )
+        );
+
+        // 3. Deleted entry from live map degrades cleanly to persisted excerpt.
+        let mut fallback_prompt = PromptTurn::plain("Draft intro using @Tone");
+        append_submission_context_to_prompt(
+            &mut fallback_prompt,
+            &root,
+            "sess-1",
+            &ref_sub,
+            &HashMap::new(),
+        );
+        assert!(fallback_prompt.model.contains("Short excerpt"));
     }
 
     #[test]

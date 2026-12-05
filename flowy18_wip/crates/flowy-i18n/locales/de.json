@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Kontext erwähnen",
   "composer.add_skills_entry": "Skills anhängen",
   "composer.add_skills_back": "Zurück",
-  "library.send_to_composer": "In Eingabe übernehmen"
+  "library.send_to_composer": "In Eingabe übernehmen",
+  "composer.mention_tab_all": "Alle",
+  "composer.mention_tab_files": "Dateien",
+  "composer.mention_tab_deliverables": "Bibliothek",
+  "composer.mention_tab_threads": "Chats",
+  "composer.mention_tab_knowledge": "Wissen",
+  "composer.mention_group_knowledge": "Wissen",
+  "composer.mention_dir_drill_hint": "Tab zum Öffnen"
 }

@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "संदर्भ उल्लेख करें",
   "composer.add_skills_entry": "स्किल्स संलग्न करें",
   "composer.add_skills_back": "वापस",
-  "library.send_to_composer": "कंपोज़र में भेजें"
+  "library.send_to_composer": "कंपोज़र में भेजें",
+  "composer.mention_tab_all": "सभी",
+  "composer.mention_tab_files": "फ़ाइलें",
+  "composer.mention_tab_deliverables": "लाइब्रेरी",
+  "composer.mention_tab_threads": "चैट",
+  "composer.mention_tab_knowledge": "ज्ञान",
+  "composer.mention_group_knowledge": "व्यक्तिगत ज्ञान",
+  "composer.mention_dir_drill_hint": "खोलने के लिए Tab"
 }

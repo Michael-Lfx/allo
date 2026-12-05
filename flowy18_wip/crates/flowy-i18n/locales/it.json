@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "Menziona contesto",
   "composer.add_skills_entry": "Allega competenze",
   "composer.add_skills_back": "Indietro",
-  "library.send_to_composer": "Invia all'input"
+  "library.send_to_composer": "Invia all'input",
+  "composer.mention_tab_all": "Tutto",
+  "composer.mention_tab_files": "File",
+  "composer.mention_tab_deliverables": "Libreria",
+  "composer.mention_tab_threads": "Chat",
+  "composer.mention_tab_knowledge": "Conoscenza",
+  "composer.mention_group_knowledge": "Conoscenza",
+  "composer.mention_dir_drill_hint": "Tab per aprire"
 }

@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "コンテキストを引用",
   "composer.add_skills_entry": "スキルを追加",
   "composer.add_skills_back": "戻る",
-  "library.send_to_composer": "入力欄へ送る"
+  "library.send_to_composer": "入力欄へ送る",
+  "composer.mention_tab_all": "すべて",
+  "composer.mention_tab_files": "ファイル",
+  "composer.mention_tab_deliverables": "ライブラリ",
+  "composer.mention_tab_threads": "チャット",
+  "composer.mention_tab_knowledge": "ナレッジ",
+  "composer.mention_group_knowledge": "個人ナレッジ",
+  "composer.mention_dir_drill_hint": "Tabで開く"
 }

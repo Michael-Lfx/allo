@@ -1324,5 +1324,12 @@
   "composer.add_mention_context": "컨텍스트 언급",
   "composer.add_skills_entry": "스킬 추가",
   "composer.add_skills_back": "뒤로",
-  "library.send_to_composer": "입력창으로 보내기"
+  "library.send_to_composer": "입력창으로 보내기",
+  "composer.mention_tab_all": "전체",
+  "composer.mention_tab_files": "파일",
+  "composer.mention_tab_deliverables": "라이브러리",
+  "composer.mention_tab_threads": "대화",
+  "composer.mention_tab_knowledge": "지식",
+  "composer.mention_group_knowledge": "개인 지식",
+  "composer.mention_dir_drill_hint": "Tab으로 열기"
 }
