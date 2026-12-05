@@ -756,6 +756,49 @@ impl ArtifactStore {
     pub fn get(&self, artifact_id: &str) -> io::Result<Option<ArtifactRecord>> {
         validate_identifier(artifact_id)?;
         let _guard = self.lock();
+        let deleted_sessions = self.session_deletion_ids_locked()?;
+        let preferences = self.preferences_locked()?;
+        self.get_locked(artifact_id, &deleted_sessions, &preferences)
+    }
+
+    /// Loads committed artifact IDs and their matching [`ArtifactRecord`]s in a
+    /// single store lock acquisition so board snapshots never touch disk while
+    /// holding `Engine`'s session mutex.
+    pub(crate) fn snapshot_committed_records(
+        &self,
+    ) -> io::Result<(
+        BTreeSet<String>,
+        std::collections::HashMap<String, ArtifactRecord>,
+    )> {
+        let _guard = self.lock();
+        let committed_ids = self.committed_ids_locked()?;
+        if committed_ids.is_empty() {
+            return Ok((committed_ids, std::collections::HashMap::new()));
+        }
+        let deleted_sessions = self.session_deletion_ids_locked()?;
+        let preferences = self.preferences_locked()?;
+        let mut records =
+            std::collections::HashMap::with_capacity(committed_ids.len());
+        for artifact_id in &committed_ids {
+            if validate_identifier(artifact_id).is_ok()
+                && let Ok(Some(record)) = self.get_locked(
+                    artifact_id,
+                    &deleted_sessions,
+                    &preferences,
+                )
+            {
+                records.insert(artifact_id.clone(), record);
+            }
+        }
+        Ok((committed_ids, records))
+    }
+
+    fn get_locked(
+        &self,
+        artifact_id: &str,
+        deleted_sessions: &BTreeSet<String>,
+        preferences: &BTreeMap<String, ArtifactPreference>,
+    ) -> io::Result<Option<ArtifactRecord>> {
         let manifest_path = self.item_dir(artifact_id).join("manifest.json");
         let manifest = match read_manifest(&manifest_path) {
             Ok(manifest) => manifest,
@@ -774,10 +817,7 @@ impl ArtifactStore {
         {
             return Ok(None);
         }
-        if self
-            .session_deletion_ids_locked()?
-            .contains(&manifest.receipt.session_id)
-        {
+        if deleted_sessions.contains(&manifest.receipt.session_id) {
             return Ok(None);
         }
         let marker_path = self.delivery_path(
@@ -801,7 +841,6 @@ impl ArtifactStore {
         if !committed {
             return Ok(None);
         }
-        let preferences = self.preferences_locked()?;
         let (available, corrupt) = self.payload_status(&manifest);
         Ok(Some(ArtifactRecord {
             manifest,

@@ -3068,12 +3068,13 @@ impl AgentRuntime {
         )
         .override_index()
         .ok();
+        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
         let child_refs: Vec<&SessionRecord> = children.iter().collect();
         build_child_works_from_records(
             root_session_id,
             &child_refs,
-            &all_receipts,
-            store,
+            &receipts_by_owner,
+            store.map(super::ArtifactLookup::Live),
             overrides.as_ref(),
             &active_ids,
             |wid| {
@@ -3134,12 +3135,13 @@ pub(super) struct ChildLiveView<'a> {
 }
 
 /// Pure single-pass projection of a Router's owned child Workers from borrowed
-/// `Engine` records and live views (zero mutex acquisitions).
+/// `Engine` records and live views (zero mutex acquisitions, zero disk I/O when
+/// backed by [`ArtifactLookup::Snapshot`]).
 pub(super) fn build_child_works_from_records<'a>(
     root_session_id: &str,
     children: &[&SessionRecord],
-    all_receipts: &[AcceptedMessage],
-    store: Option<&crate::artifact_store::ArtifactStore>,
+    receipts_by_owner: &std::collections::HashMap<&str, Vec<&AcceptedMessage>>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
     overrides: Option<&crate::delivery::OverrideIndex>,
     active_ids: &HashSet<String>,
     live_for: impl Fn(&str) -> Option<ChildLiveView<'a>>,
@@ -3163,24 +3165,6 @@ pub(super) fn build_child_works_from_records<'a>(
         let latest_outcome = latest_sub
             .as_deref()
             .and_then(|sub| rec.submission_outcomes.get(sub));
-        let has_retrying_receipt = all_receipts.iter().any(|r| {
-            r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                == Some(rec.id.as_str())
-                && r.state_at(now) == ReceiptState::Retrying
-        });
-        let has_queued_receipt = all_receipts.iter().any(|r| {
-            r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                == Some(rec.id.as_str())
-                && r.state_at(now) == ReceiptState::Queued
-        });
-        let has_needs_verification_receipt = all_receipts.iter().any(|r| {
-            r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                == Some(rec.id.as_str())
-                && r.dead
-                && r.needs_verification
-                && r.completed_at_ms.is_none()
-                && !r.cancelled
-        });
         let contract_revision = [
             rec.active_task_version,
             latest_sub
@@ -3191,22 +3175,39 @@ pub(super) fn build_child_works_from_records<'a>(
         .into_iter()
         .flatten()
         .max();
-        let has_dead_receipt = all_receipts.iter().any(|r| {
-            r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                == Some(rec.id.as_str())
-                && r.dead
-                && !r.needs_verification
-                && r.completed_at_ms.is_none()
-                && contract_revision.is_none_or(|rev| {
-                    r.expected_task_version.is_none_or(|v| v == rev)
-                })
-        });
+        let owner_receipts = receipts_by_owner
+            .get(rec.id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let (
+            mut has_retrying_receipt,
+            mut has_queued_receipt,
+            mut has_needs_verification_receipt,
+            mut has_dead_receipt,
+        ) = (false, false, false, false);
+        for receipt in owner_receipts {
+            match receipt.state_at(now) {
+                ReceiptState::Retrying => has_retrying_receipt = true,
+                ReceiptState::Queued => has_queued_receipt = true,
+                _ => {}
+            }
+            if receipt.dead && receipt.completed_at_ms.is_none() {
+                if receipt.needs_verification {
+                    if !receipt.cancelled {
+                        has_needs_verification_receipt = true;
+                    }
+                } else if contract_revision.is_none_or(|rev| {
+                    receipt.expected_task_version.is_none_or(|v| v == rev)
+                }) {
+                    has_dead_receipt = true;
+                }
+            }
+        }
         let scope_to_active_version = !rec.revision_ledger.is_empty()
             || contract_revision.is_some_and(|v| v > 1);
         let verified_delivery =
-            super::work_events::verify_submission_deliverables(
+            super::work_events::verify_submission_deliverables_with_lookup(
                 rec,
-                store,
+                artifacts,
                 None,
                 contract_revision,
                 scope_to_active_version,

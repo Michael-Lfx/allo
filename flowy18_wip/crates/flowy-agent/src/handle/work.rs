@@ -272,7 +272,6 @@ pub(super) fn build_offline_work_contracts(
     visible_receipts: &[(AcceptedMessage, ReceiptState)],
     only_root_id: Option<&str>,
 ) -> std::collections::HashMap<String, WorkStatus> {
-    let now = now_ms();
     let mut by_work = std::collections::HashMap::new();
     for (receipt, state) in visible_receipts {
         if let Some(target_root) = only_root_id
@@ -287,7 +286,7 @@ pub(super) fn build_offline_work_contracts(
             session_id: receipt.target_session_id.clone(),
             submission_id: receipt.submission_id.clone(),
             contract_revision: None,
-            receipt_state: Some(*state).or_else(|| Some(receipt.state_at(now))),
+            receipt_state: Some(*state),
             outcome: None,
             required_items: Vec::new(),
             delivered_artifact_ids: Vec::new(),
@@ -299,12 +298,14 @@ pub(super) fn build_offline_work_contracts(
 }
 
 /// Pure single-pass projection of session and work contracts from borrowed
-/// `Engine` records (zero mutex acquisitions).
+/// pre-indexed `Engine` records (zero mutex acquisitions, zero disk I/O when
+/// backed by [`ArtifactLookup::Snapshot`]).
 pub(super) fn compute_board_work_contracts_from_records(
     records: &[SessionRecord],
+    record_by_id: &std::collections::HashMap<&str, &SessionRecord>,
     only_root_id: Option<&str>,
     visible_receipts: &[(AcceptedMessage, ReceiptState)],
-    store: Option<&ArtifactStore>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
     committed_ids: &BTreeSet<String>,
 ) -> (
     std::collections::HashMap<String, WorkStatus>,
@@ -330,7 +331,7 @@ pub(super) fn compute_board_work_contracts_from_records(
         artifact_cache
             .entry(id.to_owned())
             .or_insert_with(|| {
-                store.and_then(|s| s.get(id).ok()).flatten().map(|item| {
+                artifacts.and_then(|lookup| lookup.get(id)).map(|item| {
                     (
                         item.manifest.publication_state,
                         item.manifest.receipt.display_name,
@@ -390,7 +391,7 @@ pub(super) fn compute_board_work_contracts_from_records(
         let submission_id = receipt.submission_id.clone();
         let rec = session_id
             .as_deref()
-            .and_then(|sid| records.iter().find(|r| r.id == sid))
+            .and_then(|sid| record_by_id.get(sid).copied())
             .or_else(|| {
                 submission_id.as_deref().and_then(|sub| {
                     records.iter().find(|r| {
@@ -556,18 +557,32 @@ impl AgentHandle {
         std::collections::HashMap<String, WorkStatus>,
         std::collections::HashMap<String, WorkStatus>,
     ) {
-        let store = self.inner.state.artifact_store.get();
-        let committed_ids = store
-            .and_then(|s| s.committed_ids().ok())
-            .unwrap_or_default();
+        let (committed_ids, artifact_snapshot) =
+            self.inner.state.artifact_store.get().map_or_else(
+                || (BTreeSet::new(), None),
+                |store| match store.snapshot_committed_records() {
+                    Ok((ids, records)) => (ids, Some(records)),
+                    Err(_) => (
+                        BTreeSet::new(),
+                        Some(std::collections::HashMap::new()),
+                    ),
+                },
+            );
         let engine = lock(&self.inner.engine).clone();
         if let Some(engine) = &engine {
             engine.with_sessions(|records| {
+                let record_by_id: std::collections::HashMap<
+                    &str,
+                    &SessionRecord,
+                > = records.iter().map(|r| (r.id.as_str(), r)).collect();
                 compute_board_work_contracts_from_records(
                     records,
+                    &record_by_id,
                     None,
                     visible_receipts,
-                    store,
+                    artifact_snapshot
+                        .as_ref()
+                        .map(super::ArtifactLookup::Snapshot),
                     &committed_ids,
                 )
             })

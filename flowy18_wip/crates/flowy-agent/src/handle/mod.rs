@@ -4678,6 +4678,46 @@ pub fn now_ms() -> u64 {
         })
 }
 
+/// Read-only artifact lookup shared by live single-session queries and
+/// preloaded in-memory board snapshots (so `Engine` locks never perform disk I/O).
+#[derive(Clone, Copy)]
+enum ArtifactLookup<'a> {
+    Live(&'a ArtifactStore),
+    Snapshot(&'a HashMap<String, ArtifactRecord>),
+}
+
+impl ArtifactLookup<'_> {
+    fn get(self, artifact_id: &str) -> Option<ArtifactRecord> {
+        match self {
+            Self::Live(store) => store.get(artifact_id).ok().flatten(),
+            Self::Snapshot(records) => records.get(artifact_id).cloned(),
+        }
+    }
+
+    fn payload_readable(self, artifact_id: &str) -> bool {
+        match self {
+            Self::Live(store) => store.read_payload(artifact_id).is_ok(),
+            Self::Snapshot(_) => false,
+        }
+    }
+}
+
+fn index_receipts_by_owner(
+    receipts: &[AcceptedMessage],
+) -> HashMap<&str, Vec<&AcceptedMessage>> {
+    let mut by_owner: HashMap<&str, Vec<&AcceptedMessage>> = HashMap::new();
+    for receipt in receipts {
+        if let Some(sid) = receipt
+            .target_session_id
+            .as_deref()
+            .or(receipt.session_hint.as_deref())
+        {
+            by_owner.entry(sid).or_default().push(receipt);
+        }
+    }
+    by_owner
+}
+
 fn turn_usage_index_for_record(
     root: &SessionRecord,
     children: &[&SessionRecord],

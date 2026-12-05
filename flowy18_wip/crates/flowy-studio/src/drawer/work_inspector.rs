@@ -163,16 +163,15 @@ impl StudioPanel {
                 ReceiptState::Completed | ReceiptState::Cancelled => 0,
             })
             .or_else(|| work_status.as_ref().and_then(|s| s.receipt_state));
-        let work_progress = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .find(|group| group.session_id == id)
-            .and_then(|group| group.session_contract.clone())
+        let work_progress = work_status
+            .as_ref()
+            .and_then(crate::ports::WorkContractProgress::from_status)
             .or_else(|| {
-                work_status
-                    .as_ref()
-                    .and_then(crate::ports::WorkContractProgress::from_status)
+                self.board_snapshot
+                    .sessions
+                    .iter()
+                    .find(|group| group.session_id == id)
+                    .and_then(|group| group.session_contract.clone())
             });
         let (has_verified_pass, has_override_or_failure) =
             crate::feed::session_verification_summary(&lines);

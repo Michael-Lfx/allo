@@ -167,10 +167,14 @@ pub struct NotificationState {
 }
 
 /// Single-pass unread notification counters for one root conversation row.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "explicitly crate-private return type matching pub(crate) session_unread_summary"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SessionUnreadSummary {
-    pub total: usize,
-    pub automation: usize,
+pub(crate) struct SessionUnreadSummary {
+    pub(crate) total: usize,
+    pub(crate) automation: usize,
 }
 
 /// In-memory Notification Center state machine owned by `FlowyApp`.

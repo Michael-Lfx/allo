@@ -1,8 +1,9 @@
 //! Single-pass read-only batched snapshot inputs for the Work Board and
 //! single-session context projection.
 //!
-//! Boundary invariant: acquires each underlying `AgentHandle` / `Engine` mutex
-//! at most once per call and never nests mutex acquisitions that were not
+//! Boundary invariant: acquires each underlying `AgentHandle` / `Engine` /
+//! `ArtifactStore` mutex at most once per call, preloads disk/store inputs
+//! outside `Engine`, and never nests mutex acquisitions that were not
 //! previously nested.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -13,7 +14,8 @@ use flowy_agent_core::{
 };
 
 use super::attention::{
-    AttentionItem, LiveAttnView, collect_all_attentions_from_records,
+    AttentionBatchContext, AttentionItem, LiveAttnView,
+    collect_all_attentions_from_records,
     split_active_attentions_and_dismissed_receipts,
 };
 use super::observer::extract_session_preview;
@@ -25,10 +27,11 @@ use super::work::{
     build_offline_work_contracts, compute_board_work_contracts_from_records,
 };
 use super::{
-    AgentHandle, ChatLine, ReportedContextUsage, SessionSummary, TurnStatus,
-    WorkStatus, append_pending_router_followups_for_record,
-    append_projected_question_results_for_record, lock,
-    reported_context_from_record, turn_usage_index_for_record,
+    AgentHandle, ArtifactLookup, ChatLine, ReportedContextUsage,
+    SessionSummary, TurnStatus, WorkStatus,
+    append_pending_router_followups_for_record,
+    append_projected_question_results_for_record, index_receipts_by_owner,
+    lock, reported_context_from_record, turn_usage_index_for_record,
 };
 
 /// Batched per-session inputs for one top-level (non-Worker) conversation row
@@ -37,7 +40,6 @@ use super::{
 pub struct BoardSessionInput {
     pub summary: SessionSummary,
     pub lines: Vec<ChatLine>,
-    pub role: SessionRole,
     pub status: TurnStatus,
     pub heartbeat: Option<BranchHeartbeat>,
     pub preview: Option<String>,
@@ -69,6 +71,7 @@ struct LiveBoardEntry {
     heartbeat: Option<BranchHeartbeat>,
     title: String,
     updated_at: u64,
+    verified_passed: Option<bool>,
 }
 
 impl LiveBoardEntry {
@@ -81,17 +84,120 @@ impl LiveBoardEntry {
         }
     }
 
-    fn as_child_view(
-        &self,
-        verified_passed: Option<bool>,
-    ) -> ChildLiveView<'_> {
+    fn as_child_view(&self) -> ChildLiveView<'_> {
         ChildLiveView {
             status: &self.status,
             heartbeat: self.heartbeat.as_ref(),
             title: &self.title,
             updated_at: self.updated_at,
-            verified_passed,
+            verified_passed: self.verified_passed,
         }
+    }
+}
+
+fn resolve_reported_context(
+    session_id: &str,
+    live_reported: &HashMap<String, ReportedContextUsage>,
+    record_by_id: &HashMap<&str, &SessionRecord>,
+) -> Option<ReportedContextUsage> {
+    live_reported.get(session_id).copied().or_else(|| {
+        record_by_id.get(session_id).and_then(|rec| {
+            rec.telemetry
+                .iter()
+                .rev()
+                .find_map(reported_context_from_record)
+        })
+    })
+}
+
+struct AssembledBoardSessions {
+    sessions: Vec<BoardSessionInput>,
+    worker_lines: HashMap<String, Vec<ChatLine>>,
+    worker_reported_contexts: HashMap<String, ReportedContextUsage>,
+}
+
+fn assemble_session_inputs(
+    summaries: Vec<SessionSummary>,
+    live_entries: &mut HashMap<String, LiveBoardEntry>,
+    live_reported: &HashMap<String, ReportedContextUsage>,
+    record_by_id: &HashMap<&str, &SessionRecord>,
+    children_by_root: &HashMap<&str, Vec<&SessionRecord>>,
+    mut build_child_works: impl FnMut(
+        &str,
+        SessionRole,
+        &HashMap<String, LiveBoardEntry>,
+    ) -> Vec<ChildWorkSummary>,
+) -> AssembledBoardSessions {
+    let mut sessions = Vec::with_capacity(summaries.len());
+    let mut worker_lines: HashMap<String, Vec<ChatLine>> = HashMap::new();
+    let mut worker_reported_contexts: HashMap<String, ReportedContextUsage> =
+        HashMap::new();
+
+    for summary in summaries {
+        let role = live_entries
+            .get(&summary.id)
+            .map(|entry| entry.role)
+            .or_else(|| {
+                record_by_id.get(summary.id.as_str()).map(|rec| rec.role)
+            })
+            .unwrap_or(SessionRole::Standard);
+        let child_works = build_child_works(&summary.id, role, live_entries);
+        let (mut lines, status, heartbeat) =
+            live_entries.remove(&summary.id).map_or_else(
+                || (Vec::new(), TurnStatus::Idle, None),
+                |entry| (entry.raw_lines, entry.status, entry.heartbeat),
+            );
+        let preview = extract_session_preview(&lines);
+        if role == SessionRole::Router
+            && let Some(&router_rec) = record_by_id.get(summary.id.as_str())
+        {
+            append_projected_question_results_for_record(
+                router_rec, &mut lines,
+            );
+            append_pending_router_followups_for_record(router_rec, &mut lines);
+        }
+
+        for worker in &child_works {
+            if let Some(worker_entry) = live_entries.remove(&worker.work_id) {
+                worker_lines
+                    .insert(worker.work_id.clone(), worker_entry.raw_lines);
+            }
+            if let Some(usage) = resolve_reported_context(
+                &worker.work_id,
+                live_reported,
+                record_by_id,
+            ) {
+                worker_reported_contexts.insert(worker.work_id.clone(), usage);
+            }
+        }
+
+        let latest_reported_context =
+            resolve_reported_context(&summary.id, live_reported, record_by_id);
+        let turn_usage_index = record_by_id
+            .get(summary.id.as_str())
+            .map_or_else(SessionTurnUsageIndex::default, |&root| {
+                let children = children_by_root
+                    .get(summary.id.as_str())
+                    .map_or(&[][..], Vec::as_slice);
+                turn_usage_index_for_record(root, children)
+            });
+
+        sessions.push(BoardSessionInput {
+            summary,
+            lines,
+            status,
+            heartbeat,
+            preview,
+            latest_reported_context,
+            turn_usage_index,
+            child_works,
+        });
+    }
+
+    AssembledBoardSessions {
+        sessions,
+        worker_lines,
+        worker_reported_contexts,
     }
 }
 
@@ -165,20 +271,18 @@ impl AgentHandle {
                         heartbeat: session.heartbeat.clone(),
                         title: session.title.clone(),
                         updated_at: session.updated_at,
+                        verified_passed: None,
                     },
                 );
             }
         }
 
-        // 3. Acquire `live_telemetry` once for latest in-flight context usage.
+        // 3. Acquire `live_telemetry` once (bounded to currently in-flight turns,
+        //    so keeping all entries avoids dropping scoped Workers absent from `live`).
         let live_reported_contexts: HashMap<String, ReportedContextUsage> = {
             let telemetry = lock(&self.inner.state.live_telemetry);
             telemetry
                 .iter()
-                .filter(|(id, _)| {
-                    only_root_id.is_none()
-                        || live_entries.contains_key(id.as_str())
-                })
                 .filter_map(|(id, records)| {
                     records
                         .iter()
@@ -189,13 +293,7 @@ impl AgentHandle {
                 .collect()
         };
 
-        // 4. Acquire `external_effect_verifier` once.
-        let verifier = lock(&self.inner.state.external_effect_verifier).clone();
-
-        // 5. Load read-only store/disk inputs outside all mutexes.
-        let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
-            .all()
-            .unwrap_or_default();
+        // 4. Load delivery overrides outside all locks (used in both modes).
         let delivery_store = crate::delivery::DeliveryStore::new(
             self.inner.state.root.join("delivery"),
         );
@@ -204,13 +302,8 @@ impl AgentHandle {
                 Ok((hashes, index)) => (hashes, Some(index)),
                 Err(_) => (BTreeSet::new(), None),
             };
-        let store = self.inner.state.artifact_store.get();
-        let committed_ids = store
-            .and_then(|s| s.committed_ids().ok())
-            .unwrap_or_default();
 
-        // Pre-compute top-level ordering, previews (from raw lines before
-        // Router projection), and Worker live verification flags outside locks.
+        // Top-level ordering (pinned desc, updated_at desc) outside locks.
         let mut summaries: Vec<SessionSummary> = live_entries
             .values_mut()
             .filter_map(|entry| entry.summary.take())
@@ -221,26 +314,33 @@ impl AgentHandle {
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
         });
 
-        let mut previews: HashMap<String, Option<String>> =
-            HashMap::with_capacity(summaries.len());
-        let mut live_verified_by_id: HashMap<String, Option<bool>> =
-            HashMap::new();
-        for (id, entry) in &live_entries {
-            if entry.role == SessionRole::Worker {
-                live_verified_by_id.insert(
-                    id.clone(),
-                    live_lines_verification_passed(&entry.raw_lines),
-                );
-            } else {
-                previews.insert(
-                    id.clone(),
-                    extract_session_preview(&entry.raw_lines),
-                );
-            }
-        }
-
-        // 6. Acquire `engine.inner` at most once (preserving `engine -> fence`).
+        // 5. Online path: preload remaining disk/store/verifier inputs BEFORE
+        //    acquiring `engine.inner`, then run pure in-memory projection once.
         if let Some(engine) = engine {
+            let verifier =
+                lock(&self.inner.state.external_effect_verifier).clone();
+            let all_receipts =
+                AcceptanceQueue::new(self.inner.state.root.clone())
+                    .all()
+                    .unwrap_or_default();
+            let receipts_by_owner = index_receipts_by_owner(&all_receipts);
+            let (committed_ids, artifact_snapshot) =
+                self.inner.state.artifact_store.get().map_or_else(
+                    || (BTreeSet::new(), None),
+                    |store| match store.snapshot_committed_records() {
+                        Ok((ids, records)) => (ids, Some(records)),
+                        Err(_) => (BTreeSet::new(), Some(HashMap::new())),
+                    },
+                );
+            let artifacts =
+                artifact_snapshot.as_ref().map(ArtifactLookup::Snapshot);
+            for entry in live_entries.values_mut() {
+                if entry.role == SessionRole::Worker {
+                    entry.verified_passed =
+                        live_lines_verification_passed(&entry.raw_lines);
+                }
+            }
+
             return engine.with_sessions_snapshot(|records, active_ids| {
                 let record_by_id: HashMap<&str, &SessionRecord> =
                     records.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -249,11 +349,8 @@ impl AgentHandle {
                 for rec in records {
                     if rec.role == SessionRole::Worker
                         && let Some(root_id) = rec.root_session_id.as_deref()
+                        && only_root_id.is_none_or(|target| target == root_id)
                     {
-                        if only_root_id.is_some_and(|target| target != root_id)
-                        {
-                            continue;
-                        }
                         children_by_root.entry(root_id).or_default().push(rec);
                     }
                 }
@@ -261,223 +358,91 @@ impl AgentHandle {
                 let (session_contracts, work_contracts) =
                     compute_board_work_contracts_from_records(
                         records,
+                        &record_by_id,
                         only_root_id,
                         visible_receipts,
-                        store,
+                        artifacts,
                         &committed_ids,
                     );
 
-                let all_attentions = collect_all_attentions_from_records(
+                let attn_ctx = AttentionBatchContext {
                     records,
-                    only_root_id,
-                    |sid| {
-                        live_entries.get(sid).map(LiveBoardEntry::as_attn_view)
-                    },
-                    &all_receipts,
-                    store,
-                    verifier.as_ref(),
-                );
+                    record_by_id: &record_by_id,
+                    all_receipts: &all_receipts,
+                    receipts_by_owner: &receipts_by_owner,
+                    artifacts,
+                    verifier: verifier.as_ref(),
+                };
                 let (session_attentions, dismissed_receipt_ids) =
                     split_active_attentions_and_dismissed_receipts(
-                        all_attentions,
+                        collect_all_attentions_from_records(
+                            &attn_ctx,
+                            only_root_id,
+                            |sid| {
+                                live_entries
+                                    .get(sid)
+                                    .map(LiveBoardEntry::as_attn_view)
+                            },
+                        ),
                     );
 
-                let mut child_works_by_root: HashMap<
-                    String,
-                    Vec<ChildWorkSummary>,
-                > = HashMap::new();
-                for summary in &summaries {
-                    let role = live_entries
-                        .get(&summary.id)
-                        .map(|entry| entry.role)
-                        .or_else(|| {
-                            record_by_id
-                                .get(summary.id.as_str())
-                                .map(|rec| rec.role)
-                        })
-                        .unwrap_or(SessionRole::Standard);
-                    if role == SessionRole::Router
-                        && let Some(children) =
-                            children_by_root.get(summary.id.as_str())
-                    {
-                        let child_works = build_child_works_from_records(
-                            &summary.id,
-                            children,
-                            &all_receipts,
-                            store,
-                            override_index.as_ref(),
-                            active_ids,
-                            |wid| {
-                                live_entries.get(wid).map(|entry| {
-                                    let verified = live_verified_by_id
-                                        .get(wid)
-                                        .copied()
-                                        .flatten();
-                                    entry.as_child_view(verified)
-                                })
+                let assembled = assemble_session_inputs(
+                    summaries,
+                    &mut live_entries,
+                    &live_reported_contexts,
+                    &record_by_id,
+                    &children_by_root,
+                    |sid, role, live| {
+                        if role != SessionRole::Router {
+                            return Vec::new();
+                        }
+                        children_by_root.get(sid).map_or_else(
+                            Vec::new,
+                            |children| {
+                                build_child_works_from_records(
+                                    sid,
+                                    children,
+                                    &receipts_by_owner,
+                                    artifacts,
+                                    override_index.as_ref(),
+                                    active_ids,
+                                    |wid| {
+                                        live.get(wid)
+                                            .map(LiveBoardEntry::as_child_view)
+                                    },
+                                )
                             },
-                        );
-                        child_works_by_root
-                            .insert(summary.id.clone(), child_works);
-                    }
-                }
-
-                // Move owned live payloads now that borrowed scans finished.
-                let mut sessions = Vec::with_capacity(summaries.len());
-                let mut worker_lines: HashMap<String, Vec<ChatLine>> =
-                    HashMap::new();
-                let mut worker_reported_contexts: HashMap<
-                    String,
-                    ReportedContextUsage,
-                > = HashMap::new();
-
-                for summary in summaries {
-                    let live_entry = live_entries.remove(&summary.id);
-                    let role = live_entry
-                        .as_ref()
-                        .map(|entry| entry.role)
-                        .or_else(|| {
-                            record_by_id
-                                .get(summary.id.as_str())
-                                .map(|rec| rec.role)
-                        })
-                        .unwrap_or(SessionRole::Standard);
-                    let (mut lines, status, heartbeat) = match live_entry {
-                        Some(entry) => {
-                            (entry.raw_lines, entry.status, entry.heartbeat)
-                        }
-                        None => (Vec::new(), TurnStatus::Idle, None),
-                    };
-                    if role == SessionRole::Router
-                        && let Some(&router_rec) =
-                            record_by_id.get(summary.id.as_str())
-                    {
-                        append_projected_question_results_for_record(
-                            router_rec, &mut lines,
-                        );
-                        append_pending_router_followups_for_record(
-                            router_rec, &mut lines,
-                        );
-                    }
-
-                    let child_works = child_works_by_root
-                        .remove(&summary.id)
-                        .unwrap_or_default();
-                    for worker in &child_works {
-                        if let Some(worker_entry) =
-                            live_entries.remove(&worker.work_id)
-                        {
-                            worker_lines.insert(
-                                worker.work_id.clone(),
-                                worker_entry.raw_lines,
-                            );
-                        }
-                        let worker_reported = live_reported_contexts
-                            .get(&worker.work_id)
-                            .copied()
-                            .or_else(|| {
-                                record_by_id
-                                    .get(worker.work_id.as_str())
-                                    .and_then(|rec| {
-                                        rec.telemetry.iter().rev().find_map(
-                                            reported_context_from_record,
-                                        )
-                                    })
-                            });
-                        if let Some(usage) = worker_reported {
-                            worker_reported_contexts
-                                .insert(worker.work_id.clone(), usage);
-                        }
-                    }
-
-                    let latest_reported_context = live_reported_contexts
-                        .get(&summary.id)
-                        .copied()
-                        .or_else(|| {
-                            record_by_id.get(summary.id.as_str()).and_then(
-                                |rec| {
-                                    rec.telemetry
-                                        .iter()
-                                        .rev()
-                                        .find_map(reported_context_from_record)
-                                },
-                            )
-                        });
-                    let turn_usage_index = record_by_id
-                        .get(summary.id.as_str())
-                        .map_or_else(SessionTurnUsageIndex::default, |&root| {
-                            let children = children_by_root
-                                .get(summary.id.as_str())
-                                .map_or(&[][..], Vec::as_slice);
-                            turn_usage_index_for_record(root, children)
-                        });
-                    let preview = previews.remove(&summary.id).flatten();
-
-                    sessions.push(BoardSessionInput {
-                        summary,
-                        lines,
-                        role,
-                        status,
-                        heartbeat,
-                        preview,
-                        latest_reported_context,
-                        turn_usage_index,
-                        child_works,
-                    });
-                }
+                        )
+                    },
+                );
 
                 BoardSnapshotInputs {
-                    sessions,
+                    sessions: assembled.sessions,
                     session_attentions,
                     busy_session_ids,
                     overridden_artifact_hashes,
                     session_contracts,
                     work_contracts,
                     dismissed_receipt_ids,
-                    worker_lines,
-                    worker_reported_contexts,
+                    worker_lines: assembled.worker_lines,
+                    worker_reported_contexts: assembled
+                        .worker_reported_contexts,
                 }
             });
         }
 
-        // Engine not yet initialized: mirror offline fallback semantics.
-        let sessions = summaries
-            .into_iter()
-            .map(|summary| {
-                let live_entry = live_entries.remove(&summary.id);
-                let (lines, role, status, heartbeat) = match live_entry {
-                    Some(entry) => (
-                        entry.raw_lines,
-                        entry.role,
-                        entry.status,
-                        entry.heartbeat,
-                    ),
-                    None => (
-                        Vec::new(),
-                        SessionRole::Standard,
-                        TurnStatus::Idle,
-                        None,
-                    ),
-                };
-                let latest_reported_context =
-                    live_reported_contexts.get(&summary.id).copied();
-                let preview = previews.remove(&summary.id).flatten();
-                BoardSessionInput {
-                    summary,
-                    lines,
-                    role,
-                    status,
-                    heartbeat,
-                    preview,
-                    latest_reported_context,
-                    turn_usage_index: SessionTurnUsageIndex::default(),
-                    child_works: Vec::new(),
-                }
-            })
-            .collect();
+        // Engine not yet initialized: reuse the exact same session assembler.
+        let assembled = assemble_session_inputs(
+            summaries,
+            &mut live_entries,
+            &live_reported_contexts,
+            &HashMap::new(),
+            &HashMap::new(),
+            |_, _, _| Vec::new(),
+        );
 
         BoardSnapshotInputs {
-            sessions,
+            sessions: assembled.sessions,
             session_attentions: HashMap::new(),
             busy_session_ids,
             overridden_artifact_hashes,
@@ -487,8 +452,8 @@ impl AgentHandle {
                 only_root_id,
             ),
             dismissed_receipt_ids: HashSet::new(),
-            worker_lines: HashMap::new(),
-            worker_reported_contexts: HashMap::new(),
+            worker_lines: assembled.worker_lines,
+            worker_reported_contexts: assembled.worker_reported_contexts,
         }
     }
 }
@@ -728,7 +693,6 @@ mod tests {
             assert_eq!(entry.summary.id, legacy_summary.id);
             assert_eq!(entry.summary.title, legacy_summary.title);
             assert_eq!(entry.summary.pinned, legacy_summary.pinned);
-            assert_eq!(entry.role, handle.session_role(&legacy_summary.id));
             assert_eq!(entry.status, handle.session_status(&legacy_summary.id));
             assert_eq!(
                 entry.heartbeat,
@@ -747,7 +711,7 @@ mod tests {
                 entry.turn_usage_index,
                 handle.session_turn_usage_index(&legacy_summary.id)
             );
-            if entry.role == SessionRole::Router {
+            if handle.session_role(&legacy_summary.id) == SessionRole::Router {
                 let legacy_children = handle.child_works(&legacy_summary.id);
                 assert_eq!(entry.child_works, legacy_children);
                 for worker in &entry.child_works {
@@ -767,6 +731,8 @@ mod tests {
                         handle.latest_reported_context_usage(&worker.work_id)
                     );
                 }
+            } else {
+                assert_eq!(entry.child_works, Vec::new());
             }
         }
         let legacy_locks = thread_lock_count();
@@ -775,8 +741,36 @@ mod tests {
             "legacy N+1 board reads should exceed 300 locks on 50 sessions + 10 workers, got {legacy_locks}"
         );
 
-        // Single-session scoped snapshot matches full snapshot for one Router.
+        // Single-session scoped snapshot matches full snapshot for one Router
+        // and still captures `live_telemetry` even if a child Worker is absent
+        // from `live`.
         let target_router = &router_ids[0];
+        let target_worker = "worker-000";
+        lock(&handle.inner.state.live).remove(target_worker);
+        lock(&handle.inner.state.live_telemetry).insert(
+            target_worker.to_owned(),
+            vec![InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::LlmCall,
+                status: InvocationTelemetryStatus::Ok,
+                turn_index: 1,
+                turn_id: Some("wturn-live".to_owned()),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms: 1_765_000_999_000,
+                duration_ms: Some(50),
+                ttft_ms: Some(20),
+                model_id: Some("deepseek-v4".to_owned()),
+                provider: Some("flowy".to_owned()),
+                request_id: None,
+                http_status: Some(200),
+                error_code: None,
+                stop_reason: Some("stop".to_owned()),
+                input_tokens: Some(9_999),
+                output_tokens: Some(123),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            }],
+        );
         reset_thread_lock_count();
         let single = handle.session_board_snapshot_inputs(target_router, &[]);
         let single_locks = thread_lock_count();
@@ -793,12 +787,18 @@ mod tests {
         let single_router = &single.sessions[0];
         assert_eq!(single_router.summary.id, full_router.summary.id);
         assert_eq!(single_router.lines, full_router.lines);
-        assert_eq!(single_router.child_works, full_router.child_works);
         assert_eq!(
             single_router.latest_reported_context,
             full_router.latest_reported_context
         );
-        assert_eq!(single.worker_lines.len(), full_router.child_works.len());
+        assert_eq!(
+            single
+                .worker_reported_contexts
+                .get(target_worker)
+                .map(|usage| usage.total_input_tokens),
+            Some(9_999),
+            "scoped snapshot must retain in-flight live_telemetry for Workers absent from live"
+        );
 
         // Hostile / unknown root ID returns empty sessions cleanly.
         let missing =

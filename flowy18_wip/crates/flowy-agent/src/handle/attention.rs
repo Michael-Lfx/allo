@@ -13,7 +13,7 @@ use flowy_agent_core::{
     SubmissionOutcome, TurnState, classify_failure, evaluate_retry_safety,
 };
 
-use crate::artifact_store::{ArtifactStore, PublicationState};
+use crate::artifact_store::PublicationState;
 use crate::projection::{ChatLine, TurnStatus};
 
 use super::work::latest_session_submission_id;
@@ -121,7 +121,7 @@ impl LiveAttnSnapshot {
 fn known_delivered_outputs(
     rec: &SessionRecord,
     task_ver: u32,
-    store: Option<&ArtifactStore>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
 ) -> Vec<String> {
     let scope_to_active = !rec.revision_ledger.is_empty() || task_ver > 1;
     let mut out = Vec::new();
@@ -138,7 +138,7 @@ fn known_delivered_outputs(
             continue;
         }
         for aid in &commit.artifact_ids {
-            let Some(item) = store.and_then(|s| s.get(aid).ok()).flatten()
+            let Some(item) = artifacts.and_then(|lookup| lookup.get(aid))
             else {
                 if !out.contains(aid) {
                     out.push(aid.clone());
@@ -402,7 +402,7 @@ fn collect_session_record_attentions(
     root_rec: Option<&SessionRecord>,
     live: Option<LiveAttnView<'_>>,
     receipts: &[&AcceptedMessage],
-    store: Option<&ArtifactStore>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
     verifier: Option<&ExternalEffectVerifier>,
 ) -> Vec<(AttentionItem, bool)> {
     let mut items = Vec::new();
@@ -419,7 +419,7 @@ fn collect_session_record_attentions(
     let updated_at =
         live.map_or(rec.updated_at, |l| l.updated_at.max(rec.updated_at));
     let title = clean_session_title(rec, live);
-    let known_results = known_delivered_outputs(rec, task_ver, store);
+    let known_results = known_delivered_outputs(rec, task_ver, artifacts);
     let latest_sub = latest_session_submission_id(rec);
     let latest_outcome = latest_sub
         .as_deref()
@@ -1223,33 +1223,30 @@ fn disambiguate_root_attention_titles(items: &mut [(AttentionItem, bool)]) {
     }
 }
 
+/// Pre-indexed read-only inputs shared across attention collection passes.
+pub(super) struct AttentionBatchContext<'a> {
+    pub(super) records: &'a [SessionRecord],
+    pub(super) record_by_id: &'a HashMap<&'a str, &'a SessionRecord>,
+    pub(super) all_receipts: &'a [AcceptedMessage],
+    pub(super) receipts_by_owner:
+        &'a HashMap<&'a str, Vec<&'a AcceptedMessage>>,
+    pub(super) artifacts: Option<super::ArtifactLookup<'a>>,
+    pub(super) verifier: Option<&'a ExternalEffectVerifier>,
+}
+
 /// Pure batch collector computing all `(AttentionItem, dismissed)` pairs from
-/// borrowed durable records and live views (zero mutex acquisitions).
+/// pre-indexed durable records and live views (zero mutex acquisitions, zero
+/// disk I/O when backed by [`ArtifactLookup::Snapshot`]).
 pub(super) fn collect_all_attentions_from_records<'a>(
-    records: &[SessionRecord],
+    ctx: &AttentionBatchContext<'_>,
     only_root_id: Option<&str>,
     live_for: impl Fn(&str) -> Option<LiveAttnView<'a>>,
-    all_receipts: &[AcceptedMessage],
-    store: Option<&ArtifactStore>,
-    verifier: Option<&ExternalEffectVerifier>,
 ) -> HashMap<String, Vec<(AttentionItem, bool)>> {
-    let record_by_id: HashMap<&str, &SessionRecord> =
-        records.iter().map(|r| (r.id.as_str(), r)).collect();
-    let known_ids: BTreeSet<&str> =
-        records.iter().map(|r| r.id.as_str()).collect();
-    let mut receipts_by_owner: HashMap<&str, Vec<&AcceptedMessage>> =
-        HashMap::new();
-    for r in all_receipts {
-        if let Some(sid) =
-            r.target_session_id.as_deref().or(r.session_hint.as_deref())
-        {
-            receipts_by_owner.entry(sid).or_default().push(r);
-        }
-    }
+    let known_ids: BTreeSet<&str> = ctx.record_by_id.keys().copied().collect();
 
     let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
         HashMap::new();
-    for rec in records {
+    for rec in ctx.records {
         if let Some(target_root) = only_root_id
             && rec.id != target_root
             && rec.root_session_id.as_deref() != Some(target_root)
@@ -1259,8 +1256,9 @@ pub(super) fn collect_all_attentions_from_records<'a>(
         let root_rec = rec
             .root_session_id
             .as_deref()
-            .and_then(|rid| record_by_id.get(rid).copied());
-        let owner_receipts = receipts_by_owner
+            .and_then(|rid| ctx.record_by_id.get(rid).copied());
+        let owner_receipts = ctx
+            .receipts_by_owner
             .get(rec.id.as_str())
             .map_or(&[][..], Vec::as_slice);
         let live = live_for(&rec.id);
@@ -1269,15 +1267,15 @@ pub(super) fn collect_all_attentions_from_records<'a>(
             root_rec,
             live,
             owner_receipts,
-            store,
-            verifier,
+            ctx.artifacts,
+            ctx.verifier,
         );
         if rec.role != SessionRole::Worker {
             collected.extend(collect_orphan_receipt_attentions(
                 rec,
                 &known_ids,
-                all_receipts,
-                verifier,
+                ctx.all_receipts,
+                ctx.verifier,
             ));
         }
         if collected.is_empty() {
@@ -1349,7 +1347,6 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return HashMap::new();
         };
-        let records = engine.sessions();
         let live_map: HashMap<String, LiveAttnSnapshot> = {
             let live = lock(&self.inner.state.live);
             live.iter()
@@ -1369,17 +1366,32 @@ impl AgentHandle {
         let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
             .all()
             .unwrap_or_default();
-        let store = self.inner.state.artifact_store.get();
+        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let artifact_snapshot =
+            self.inner.state.artifact_store.get().map(|store| {
+                store
+                    .snapshot_committed_records()
+                    .map_or_default(|(_, records)| records)
+            });
         let verifier = lock(&self.inner.state.external_effect_verifier).clone();
 
-        let mut per_root = collect_all_attentions_from_records(
-            &records,
-            None,
-            |sid| live_map.get(sid).map(LiveAttnSnapshot::as_view),
-            &all_receipts,
-            store,
-            verifier.as_ref(),
-        );
+        let mut per_root = engine.with_sessions(|records| {
+            let record_by_id: HashMap<&str, &SessionRecord> =
+                records.iter().map(|r| (r.id.as_str(), r)).collect();
+            let ctx = AttentionBatchContext {
+                records,
+                record_by_id: &record_by_id,
+                all_receipts: &all_receipts,
+                receipts_by_owner: &receipts_by_owner,
+                artifacts: artifact_snapshot
+                    .as_ref()
+                    .map(super::ArtifactLookup::Snapshot),
+                verifier: verifier.as_ref(),
+            };
+            collect_all_attentions_from_records(&ctx, None, |sid| {
+                live_map.get(sid).map(LiveAttnSnapshot::as_view)
+            })
+        });
         if !include_dismissed {
             per_root.retain(|_, list| {
                 list.retain(|(_, dismissed)| !*dismissed);
@@ -1406,24 +1418,10 @@ impl AgentHandle {
     /// `不再提醒` (`dismiss_attention`) and has no active un-dismissed alert.
     #[must_use]
     pub fn dismissed_receipt_ids(&self) -> HashSet<String> {
-        let all = self.collect_all_attentions_internal(true);
-        let mut active_receipts = HashSet::new();
-        let mut dismissed_receipts = HashSet::new();
-        for list in all.values() {
-            for (item, dismissed) in list {
-                if let Some(rid) = item.receipt_id.as_deref() {
-                    if *dismissed {
-                        dismissed_receipts.insert(rid.to_owned());
-                    } else {
-                        active_receipts.insert(rid.to_owned());
-                    }
-                }
-            }
-        }
-        dismissed_receipts
-            .into_iter()
-            .filter(|rid| !active_receipts.contains(rid))
-            .collect()
+        split_active_attentions_and_dismissed_receipts(
+            self.collect_all_attentions_internal(true),
+        )
+        .1
     }
 
     /// Active (undismissed) attention items for `session_id` (plus owned
@@ -1515,7 +1513,7 @@ impl AgentHandle {
                 root_ref,
                 live_map.get(&rec.id).map(LiveAttnSnapshot::as_view),
                 &owner_receipts,
-                store,
+                store.map(super::ArtifactLookup::Live),
                 verifier.as_ref(),
             ));
         }
