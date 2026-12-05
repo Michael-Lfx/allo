@@ -115,6 +115,7 @@ fn offline_agent_baseline() {
                         archived: false,
                         ..SessionRecord::default()
                     }],
+                    ..SessionIndex::default()
                 }
                 .save(&root.0)
                 .expect("write fixture");

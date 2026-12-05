@@ -17,9 +17,9 @@ use common::{
     wait_idle, wait_until,
 };
 use flowy_agent::{
-    AcceptanceQueue, AgentHandle, AgentWorkspace, ChatLine, LlmConfig,
-    MessageSource, QuestionTurnPhase, ReceiptState, SessionOrigin, SessionRole,
-    TurnStatus,
+    AcceptanceQueue, AgentHandle, AgentWorkspace, ChatLine, ChildWorkState,
+    LlmConfig, MessageSource, QuestionTurnPhase, ReceiptState, SessionOrigin,
+    SessionRole, TurnStatus,
 };
 use serde_json::json;
 
@@ -123,6 +123,7 @@ fn stage4_legacy_unattributed_and_waiting_or_delivery_failed_recovery() {
     let core_idx = flowy_agent_core::SessionIndex {
         active: Some("r-leg".into()),
         sessions: vec![router_rec, wait_worker, deliv_worker],
+        ..flowy_agent_core::SessionIndex::default()
     };
     core_idx.save(&root).unwrap();
 
@@ -520,14 +521,14 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
             handle
                 .child_works(&router_id)
                 .iter()
-                .any(|w| w.state == "running")
+                .any(|w| w.state == ChildWorkState::Running)
         },
         "stall-cancel-probe worker enters running state",
     );
     let cancel_wid = handle
         .child_works(&router_id)
         .into_iter()
-        .find(|w| w.state == "running")
+        .find(|w| w.state == ChildWorkState::Running)
         .unwrap()
         .work_id;
     std::thread::sleep(Duration::from_millis(200));
@@ -1172,6 +1173,7 @@ fn pr3_case_c_legacy_compat_requires_persisted_evidence_and_preserves_legacy_fal
         sessions: vec![
             old_router, old_worker, new_router, new_worker, leg_router,
         ],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -1530,6 +1532,7 @@ fn pr3_late_post_s2_work_event_batch_after_turn2_never_overwrites_turn2_across_r
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, mk_worker(w1_id), mk_worker(w2_id)],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();

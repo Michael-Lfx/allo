@@ -1,7 +1,9 @@
 //! Individual queued-receipt and child-work row rendering for background
 //! popovers and inspector lists.
 
-use flowy_agent::{AcceptedMessage, ChildWorkSummary, ReceiptState};
+use flowy_agent::{
+    AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
+};
 use flowy_ui as theme;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, div, prelude::*, px,
@@ -151,7 +153,7 @@ impl StudioPanel {
         a11y_action_label: Option<String>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let is_waiting_card = work.state == "awaiting_approval";
+        let is_waiting_card = work.state == ChildWorkState::AwaitingApproval;
         let card_open =
             work.pending_cards.first().map(|c| c.card_id().to_owned());
         let attn = self.attention_for_work_card(
@@ -198,21 +200,29 @@ impl StudioPanel {
                 self.theme.status_verified(),
             )
         } else {
-            match work.state.as_str() {
-                "awaiting_approval" | "needs_verification" | "retrying" => (
+            match work.state {
+                ChildWorkState::AwaitingApproval
+                | ChildWorkState::NeedsVerification
+                | ChildWorkState::Retrying => (
                     self.theme.status_attention(),
                     self.theme.status_attention_bg(),
                     self.theme.status_attention(),
                 ),
-                "stopped" | "cancelled" | "queued" | "stopping" => {
+                ChildWorkState::Stopped
+                | ChildWorkState::Queued
+                | ChildWorkState::Stopping => {
                     (self.theme.muted(), self.theme.soft(), self.theme.muted())
                 }
-                "failed" | "partial" => (
+                ChildWorkState::Failed | ChildWorkState::Partial => (
                     self.theme.danger(),
                     self.theme.danger_bg(),
                     self.theme.danger(),
                 ),
-                _ => (
+                ChildWorkState::Running
+                | ChildWorkState::Verifying
+                | ChildWorkState::Delivered
+                | ChildWorkState::Completed
+                | ChildWorkState::Idle => (
                     self.theme.status_active(),
                     self.theme.status_active_bg(),
                     self.theme.status_active(),
@@ -222,12 +232,14 @@ impl StudioPanel {
         // A root's waiting card is resolved through its existing open action;
         // stopping a root turn only applies while that turn is actually running.
         let cancellable = is_work_row_cancellable(work);
-        let action_text =
-            if matches!(work.state.as_str(), "queued" | "retrying") {
-                self.t("chat.bg_work_cancel_queue")
-            } else {
-                self.t("chat.bg_work_stop")
-            };
+        let action_text = if matches!(
+            work.state,
+            ChildWorkState::Queued | ChildWorkState::Retrying
+        ) {
+            self.t("chat.bg_work_cancel_queue")
+        } else {
+            self.t("chat.bg_work_stop")
+        };
         let action_a11y = a11y_action_label.unwrap_or_else(|| {
             self.tf(
                 "a11y.task_action_titled",
@@ -245,8 +257,10 @@ impl StudioPanel {
             None => {
                 work.work_id != work.root_session_id
                     && !matches!(
-                        work.state.as_str(),
-                        "stopping" | "needs_verification" | "awaiting_approval"
+                        work.state,
+                        ChildWorkState::Stopping
+                            | ChildWorkState::NeedsVerification
+                            | ChildWorkState::AwaitingApproval
                     )
             }
         };
@@ -259,8 +273,10 @@ impl StudioPanel {
         let attention_target =
             attn.map(crate::work_actions::AttentionNavTarget::from_item);
         let show_reason = matches!(
-            work.state.as_str(),
-            "needs_verification" | "failed" | "partial"
+            work.state,
+            ChildWorkState::NeedsVerification
+                | ChildWorkState::Failed
+                | ChildWorkState::Partial
         );
         let root_reason = work.root_session_id.clone();
         let wid_reason = work.work_id.clone();

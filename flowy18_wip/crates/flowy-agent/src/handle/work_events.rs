@@ -390,12 +390,7 @@ pub(super) struct CommitResultOutcome {
 #[must_use]
 pub(super) fn is_visible_user_prompt(message: &Message) -> bool {
     if message.role != Role::User
-        || matches!(
-            message.source,
-            MessageSource::CardResume
-                | MessageSource::SystemEvent { .. }
-                | MessageSource::Tool { .. }
-        )
+        || !matches!(message.source, MessageSource::User)
     {
         return false;
     }
@@ -1829,13 +1824,22 @@ fn parse_submission_u128(submission_id: &str) -> Option<u128> {
 pub(super) fn sibling_work_counts(
     works: &[super::router::ChildWorkSummary],
 ) -> (usize, usize) {
+    use super::router::ChildWorkState;
+
     let mut active_running = 0_usize;
     let mut waiting_user = 0_usize;
     for work in works {
-        if matches!(work.state.as_str(), "running" | "queued" | "retrying") {
+        if matches!(
+            work.state,
+            ChildWorkState::Running
+                | ChildWorkState::Queued
+                | ChildWorkState::Retrying
+        ) {
             active_running += 1;
         }
-        if work.state == "waiting_for_user" || !work.pending_cards.is_empty() {
+        if work.state == ChildWorkState::AwaitingApproval
+            || !work.pending_cards.is_empty()
+        {
             waiting_user += 1;
         }
     }
@@ -1995,7 +1999,10 @@ pub(super) fn batch_needs_stage_synthesis(
                         works
                             .iter()
                             .find(|w| w.work_id == d.worker_id)
-                            .is_none_or(|w| w.state != "stopped")
+                            .is_none_or(|w| {
+                                w.state
+                                    != super::router::ChildWorkState::Stopped
+                            })
                     })
                     .count();
                 let results_for_origin = router
@@ -2066,7 +2073,7 @@ fn format_work_event_batch(
                     "- work_id={} event={} authoritative_state={} {} delivered={} missing=[{}] pending_cards={} stale={} result_committed={} sources={} timestamp={}",
                     work.work_id,
                     event.kind.as_str(),
-                    work.state,
+                    work.state.as_str(),
                     rev_note,
                     work.delivered_artifact_ids.len(),
                     work.missing_items.join(","),
@@ -2162,13 +2169,20 @@ fn later_user_message(record: &SessionRecord, origin_message_id: &str) -> bool {
     })
 }
 
-fn settled_failure_sig(state: &str, missing: &[String]) -> Option<String> {
+fn settled_failure_sig(
+    state: super::router::ChildWorkState,
+    missing: &[String],
+) -> Option<String> {
+    use super::router::ChildWorkState;
+
     match state {
-        "completed" | "delivered" => Some(String::new()),
-        "stopped" => Some("stopped".to_owned()),
-        "failed" | "partial" => {
+        ChildWorkState::Completed | ChildWorkState::Delivered => {
+            Some(String::new())
+        }
+        ChildWorkState::Stopped => Some("stopped".to_owned()),
+        ChildWorkState::Failed | ChildWorkState::Partial => {
             let missing: String = missing.join(",").chars().take(180).collect();
-            Some(format!("{state}:{missing}"))
+            Some(format!("{}:{missing}", state.as_str()))
         }
         _ => None,
     }
@@ -2182,7 +2196,7 @@ fn refresh_goal_step(
     let sig = works
         .iter()
         .find(|work| work.work_id == step.work_id)
-        .and_then(|work| settled_failure_sig(&work.state, &work.missing_items))
+        .and_then(|work| settled_failure_sig(work.state, &work.missing_items))
         .or_else(|| {
             settled_results
                 .iter()
@@ -2840,4 +2854,103 @@ fn park_readonly_file_disambiguations(
             event.result_key.as_deref(),
         )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handle::router::{ChildWorkState, ChildWorkSummary};
+    use crate::projection::TurnStatus;
+    use flowy_agent_core::{
+        AutomationResultMetadata, AutomationRunOutcome, ContentBlock,
+        SessionOrigin, WorkAccessMode,
+    };
+
+    fn stub_work(id: &str, state: ChildWorkState) -> ChildWorkSummary {
+        ChildWorkSummary {
+            work_id: id.into(),
+            root_session_id: "router-1".into(),
+            title: id.into(),
+            access_mode: WorkAccessMode::ReadWrite,
+            origin: SessionOrigin::Home,
+            workspace_root: None,
+            state,
+            turn_status: TurnStatus::Idle,
+            contract_revision: None,
+            heartbeat: None,
+            pending_cards: Vec::new(),
+            delivered_artifact_ids: Vec::new(),
+            verified_passed: false,
+            missing_items: Vec::new(),
+            objects: Vec::new(),
+            last_stop_handoff: None,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn sibling_work_counts_detects_awaiting_approval_even_without_cards() {
+        let works = vec![
+            stub_work("w-run", ChildWorkState::Running),
+            stub_work("w-queue", ChildWorkState::Queued),
+            stub_work("w-retry", ChildWorkState::Retrying),
+            stub_work("w-wait", ChildWorkState::AwaitingApproval),
+            stub_work("w-done", ChildWorkState::Completed),
+        ];
+        assert_eq!(sibling_work_counts(&works), (3, 1));
+    }
+
+    #[test]
+    fn is_visible_user_prompt_excludes_automation_results_and_reminders() {
+        let user_msg = Message {
+            id: "u1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("hello")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        };
+        assert!(is_visible_user_prompt(&user_msg));
+
+        let auto_msg = Message {
+            id: "a1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("auto body")],
+            source: MessageSource::AutomationResult(Box::new(
+                AutomationResultMetadata {
+                    automation_id: "auto-1".into(),
+                    run_id: "run-1".into(),
+                    title: "Daily".into(),
+                    outcome: AutomationRunOutcome::Succeeded,
+                    started_at_ms: None,
+                    duration_secs: None,
+                    prompt: String::new(),
+                    full_body: None,
+                },
+            )),
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        };
+        assert!(!is_visible_user_prompt(&auto_msg));
+
+        let reminder_msg = Message {
+            id: "r1".into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("standup")],
+            source: MessageSource::Reminder {
+                automation_id: "auto-2".into(),
+                run_id: "run-2".into(),
+                title: "Standup".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        };
+        assert!(!is_visible_user_prompt(&reminder_msg));
+    }
 }

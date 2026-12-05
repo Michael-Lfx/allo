@@ -1644,7 +1644,7 @@ fn pr2b_cached_popover_and_home_pill_unify_child_work_attention_counts(
                     work_id: "w-attn-1".into(),
                     root_session_id: "r-parent-1".into(),
                     title: "Dangerous shell step".into(),
-                    state: "awaiting_approval".into(),
+                    state: flowy_agent::ChildWorkState::AwaitingApproval,
                     access_mode: flowy_agent::WorkAccessMode::ReadWrite,
                     origin: flowy_agent::SessionOrigin::Home,
                     workspace_root: None,
@@ -3034,7 +3034,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
                 access_mode: flowy_agent::WorkAccessMode::ReadWrite,
                 origin: flowy_agent::SessionOrigin::Home,
                 workspace_root: None,
-                state: "running".into(),
+                state: flowy_agent::ChildWorkState::Running,
                 turn_status: flowy_agent::TurnStatus::Running,
                 contract_revision: None,
                 heartbeat: None,
@@ -3263,15 +3263,17 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
         panel.refresh_popover_works();
         let snap = &panel.popover_works;
         assert!(
-            snap.current_works
-                .iter()
-                .any(|w| w.work_id == "w-fail" && w.state == "failed"),
+            snap.current_works.iter().any(|w| {
+                w.work_id == "w-fail"
+                    && w.state == flowy_agent::ChildWorkState::Failed
+            }),
             "failed worker in active router must appear in current_works: snap={snap:?}, role={:?}, child_works={:?}",
             panel.agent.session_role("r1"),
             panel.agent.child_works("r1")
         );
         let r2_waiting = snap.other_works.iter().find(|(_, w)| {
-            w.root_session_id == "r2" && w.state == "awaiting_approval"
+            w.root_session_id == "r2"
+                && w.state == flowy_agent::ChildWorkState::AwaitingApproval
         });
         assert!(
             r2_waiting.is_some(),
@@ -3287,11 +3289,15 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
             ("awaiting_approval", "board.state_needs_approval")
         );
         assert_eq!(
-            crate::router_works::work_state_badge_key("failed"),
+            crate::router_works::work_state_badge_key(
+                flowy_agent::ChildWorkState::Failed
+            ),
             "chat.status_error"
         );
         assert_eq!(
-            crate::router_works::work_state_badge_key("awaiting_approval"),
+            crate::router_works::work_state_badge_key(
+                flowy_agent::ChildWorkState::AwaitingApproval
+            ),
             "board.state_needs_approval"
         );
         let err_label = panel.t("chat.status_error");
@@ -3778,19 +3784,45 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
 
     // Three-state separation: Delivered / Completed / Retrying != Verified Passed.
     assert_eq!(
-        crate::router_works::work_state_badge_key("delivered"),
+        crate::router_works::work_state_badge_key(
+            flowy_agent::ChildWorkState::Delivered
+        ),
         "chat.status_delivered"
     );
     assert_eq!(
-        crate::router_works::work_state_badge_key("completed"),
+        crate::router_works::work_state_badge_key(
+            flowy_agent::ChildWorkState::Completed
+        ),
         "chat.status_completed"
     );
     assert_eq!(
-        crate::router_works::work_state_badge_key("retrying"),
+        crate::router_works::work_state_badge_key(
+            flowy_agent::ChildWorkState::Retrying
+        ),
         "board.receipt_retrying"
     );
     assert_eq!(
-        crate::router_works::work_state_badge_key("verified"),
+        crate::router_works::work_row_badge_key(
+            &flowy_agent::ChildWorkSummary {
+                work_id: "w-verified".into(),
+                root_session_id: "r-verified".into(),
+                title: "Verified".into(),
+                access_mode: flowy_agent::WorkAccessMode::ReadWrite,
+                origin: flowy_agent::SessionOrigin::Home,
+                workspace_root: None,
+                state: flowy_agent::ChildWorkState::Delivered,
+                turn_status: flowy_agent::TurnStatus::Completed,
+                contract_revision: None,
+                heartbeat: None,
+                pending_cards: Vec::new(),
+                delivered_artifact_ids: Vec::new(),
+                verified_passed: true,
+                missing_items: Vec::new(),
+                objects: Vec::new(),
+                last_stop_handoff: None,
+                updated_at: 0,
+            }
+        ),
         "verify.card.passed"
     );
     assert_eq!(
@@ -4047,7 +4079,8 @@ fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
 #[test]
 fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
     use flowy_agent::{
-        ChildWorkSummary, SessionSummary, TurnStatus, WorkAccessMode,
+        ChildWorkState, ChildWorkSummary, SessionSummary, TurnStatus,
+        WorkAccessMode,
     };
     use std::collections::BTreeSet;
 
@@ -4061,7 +4094,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
         archived: false,
     };
     let make_work = |id: &str,
-                     state: &str,
+                     state: ChildWorkState,
                      rev: u32,
                      deliv: Vec<String>,
                      verified: bool,
@@ -4069,7 +4102,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
         work_id: id.into(),
         root_session_id: parent.id.clone(),
         title: format!("Work {id}"),
-        state: state.into(),
+        state,
         access_mode: WorkAccessMode::ReadWrite,
         origin: flowy_agent::SessionOrigin::Home,
         workspace_root: None,
@@ -4086,7 +4119,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
     };
     let w_v2_failed = make_work(
         "w-v2-failed",
-        "failed",
+        ChildWorkState::Failed,
         2,
         Vec::new(),
         false,
@@ -4096,7 +4129,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
     );
     let w_v3_delivered = make_work(
         "w-v3-deliv",
-        "delivered",
+        ChildWorkState::Delivered,
         3,
         vec!["art-v3".into()],
         false,
@@ -4104,7 +4137,7 @@ fn round2_t06_studio_board_drawer_and_chat_project_same_host_state() {
     );
     let w_v4_verified = make_work(
         "w-v4-ver",
-        "delivered",
+        ChildWorkState::Delivered,
         4,
         vec!["art-v4".into()],
         true,
@@ -6608,7 +6641,7 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
             snap.other_works.iter().any(|(_, w)| {
                 w.work_id == "legacy-bg-1"
                     && w.root_session_id == "legacy-bg-1"
-                    && w.state == "awaiting_approval"
+                    && w.state == flowy_agent::ChildWorkState::AwaitingApproval
             }),
             "legacy waiting session must fold into unified other_works: {snap:?}"
         );
@@ -6782,7 +6815,10 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
             .iter()
             .find(|(_, w)| w.work_id == "legacy-wait-1")
             .expect("legacy awaiting row folded into unified other_works");
-        assert_eq!(legacy_wait_work.state, "awaiting_approval");
+        assert_eq!(
+            legacy_wait_work.state,
+            flowy_agent::ChildWorkState::AwaitingApproval
+        );
         assert_eq!(legacy_wait_work.work_id, legacy_wait_work.root_session_id);
         assert!(
             !crate::router_works::is_work_row_cancellable(legacy_wait_work),
@@ -6790,7 +6826,7 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
         );
 
         let mut running_legacy = legacy_wait_work.clone();
-        running_legacy.state = "running".to_owned();
+        running_legacy.state = flowy_agent::ChildWorkState::Running;
         assert!(
             crate::router_works::is_work_row_cancellable(&running_legacy),
             "running legacy row must keep Stop button"

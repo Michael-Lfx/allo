@@ -6,7 +6,9 @@ mod pills;
 mod rows;
 mod snapshot;
 
-use flowy_agent::{AcceptedMessage, ChildWorkSummary, ReceiptState};
+use flowy_agent::{
+    AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
+};
 
 use crate::panel::StudioPanel;
 
@@ -54,36 +56,43 @@ impl PopoverWorksSnapshot {
     }
 }
 
-fn is_work_in_flight(state: &str) -> bool {
+const fn is_work_in_flight(state: ChildWorkState) -> bool {
     matches!(
         state,
-        "awaiting_approval"
-            | "running"
-            | "verifying"
-            | "retrying"
-            | "queued"
-            | "stopping"
+        ChildWorkState::AwaitingApproval
+            | ChildWorkState::Running
+            | ChildWorkState::Verifying
+            | ChildWorkState::Retrying
+            | ChildWorkState::Queued
+            | ChildWorkState::Stopping
     )
 }
 
-fn is_work_attention(state: &str) -> bool {
+const fn is_work_attention(state: ChildWorkState) -> bool {
     matches!(
         state,
-        "awaiting_approval" | "needs_verification" | "failed" | "partial"
+        ChildWorkState::AwaitingApproval
+            | ChildWorkState::NeedsVerification
+            | ChildWorkState::Failed
+            | ChildWorkState::Partial
     )
 }
 
-fn is_work_cancellable(state: &str) -> bool {
+const fn is_work_cancellable(state: ChildWorkState) -> bool {
     matches!(
         state,
-        "awaiting_approval" | "running" | "verifying" | "retrying" | "queued"
+        ChildWorkState::AwaitingApproval
+            | ChildWorkState::Running
+            | ChildWorkState::Verifying
+            | ChildWorkState::Retrying
+            | ChildWorkState::Queued
     )
 }
 
 /// Whether a unified background task row should expose a Stop / Cancel action.
 ///
 /// Folded root sessions (`Standard` or self-waiting `Router`) parked in
-/// `awaiting_approval` have no running turn to stop and are resolved via their
+/// `AwaitingApproval` have no running turn to stop and are resolved via their
 /// open/card action instead, while running root turns and child `Worker` rows
 /// remain cancellable.
 #[expect(
@@ -91,45 +100,56 @@ fn is_work_cancellable(state: &str) -> bool {
     reason = "explicit crate-visible helper inside private router_works module"
 )]
 pub(crate) fn is_work_row_cancellable(work: &ChildWorkSummary) -> bool {
-    is_work_cancellable(&work.state)
+    is_work_cancellable(work.state)
         && !(work.work_id == work.root_session_id
-            && work.state == "awaiting_approval")
+            && work.state == ChildWorkState::AwaitingApproval)
 }
 
-pub fn work_state_badge_key(state: &str) -> &'static str {
+pub const fn work_state_badge_key(state: ChildWorkState) -> &'static str {
     match state {
-        "awaiting_approval" => "board.state_needs_approval",
-        "needs_verification" => "chat.status_needs_verification",
-        "stopped" | "cancelled" => "chat.status_stopped",
-        "failed" | "partial" => "chat.status_error",
-        "retrying" => "board.receipt_retrying",
-        "queued" => "chat.bg_work_queued",
-        "stopping" => "chat.status_stopping",
-        "verified" => "verify.card.passed",
-        "delivered" => "chat.status_delivered",
-        "completed" => "chat.status_completed",
-        _ => "chat.bg_task_running",
+        ChildWorkState::AwaitingApproval => "board.state_needs_approval",
+        ChildWorkState::NeedsVerification => "chat.status_needs_verification",
+        ChildWorkState::Stopped => "chat.status_stopped",
+        ChildWorkState::Failed | ChildWorkState::Partial => "chat.status_error",
+        ChildWorkState::Retrying => "board.receipt_retrying",
+        ChildWorkState::Queued => "chat.bg_work_queued",
+        ChildWorkState::Stopping => "chat.status_stopping",
+        ChildWorkState::Delivered => "chat.status_delivered",
+        ChildWorkState::Completed => "chat.status_completed",
+        ChildWorkState::Running
+        | ChildWorkState::Verifying
+        | ChildWorkState::Idle => "chat.bg_task_running",
     }
 }
 
-pub fn work_row_badge_key(work: &ChildWorkSummary) -> &'static str {
+pub const fn work_row_badge_key(work: &ChildWorkSummary) -> &'static str {
     if work.verified_passed
-        && matches!(work.state.as_str(), "delivered" | "completed")
+        && matches!(
+            work.state,
+            ChildWorkState::Delivered | ChildWorkState::Completed
+        )
     {
         "verify.card.passed"
     } else {
-        work_state_badge_key(&work.state)
+        work_state_badge_key(work.state)
     }
 }
 
-fn work_priority_rank(state: &str) -> u8 {
+const fn work_priority_rank(state: ChildWorkState) -> u8 {
     match state {
-        "awaiting_approval" => 0,
-        "failed" | "partial" | "needs_verification" => 1,
-        "running" | "verifying" | "retrying" => 2,
-        "stopping" => 3,
-        "queued" => 4,
-        _ => 5,
+        ChildWorkState::AwaitingApproval => 0,
+        ChildWorkState::Failed
+        | ChildWorkState::Partial
+        | ChildWorkState::NeedsVerification => 1,
+        ChildWorkState::Running
+        | ChildWorkState::Verifying
+        | ChildWorkState::Retrying => 2,
+        ChildWorkState::Stopping => 3,
+        ChildWorkState::Queued => 4,
+        ChildWorkState::Stopped
+        | ChildWorkState::Delivered
+        | ChildWorkState::Completed
+        | ChildWorkState::Idle => 5,
     }
 }
 

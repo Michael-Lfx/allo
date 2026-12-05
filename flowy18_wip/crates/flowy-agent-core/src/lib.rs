@@ -51,14 +51,14 @@ pub use retry_policy::{
 };
 pub use run_fence::{PublishToken, RunFence, RunTicket};
 pub use session::{
-    BranchHeartbeat, CorrectionRecord, CorrectionStatus, DeliveryCommit,
-    DeliveryCommitter, DeliveryDependency, DependencyMode,
-    DisambiguationOption, DispatchRecord, FactEntry, FactStatus,
-    GOAL_CONTINUATION_BUDGET, GoalPhase, GoalStep, ObjectVerifyState, OpenGoal,
-    PendingCard, PendingCardResolution, PendingRouterFollowup,
-    QuestionResultRecord, RequiredDeliverable, ScopedFileEditLock,
-    SessionIndex, SessionOrigin, SessionRecord, SessionRole,
-    SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
+    BranchHeartbeat, CURRENT_HISTORY_SCHEMA_VERSION, CorrectionRecord,
+    CorrectionStatus, DeliveryCommit, DeliveryCommitter, DeliveryDependency,
+    DependencyMode, DisambiguationOption, DispatchRecord, FactEntry,
+    FactStatus, GOAL_CONTINUATION_BUDGET, GoalPhase, GoalStep,
+    ObjectVerifyState, OpenGoal, PendingCard, PendingCardResolution,
+    PendingRouterFollowup, QuestionResultRecord, RequiredDeliverable,
+    ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
+    SessionRole, SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
     StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
     TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode, WorkContract,
     WorkDependencySpec, WorkspaceTargetCandidate, brief_fingerprint,
@@ -75,11 +75,12 @@ pub use transport::{
 };
 
 pub use types::{
-    ArtifactReceipt, AttachmentReference, CancelToken, ContentBlock,
-    ContextReference, MAX_SKILL_INVOCATIONS, Message, MessageId, MessageSource,
-    PromptQuote, PromptQuoteRole, PromptSubmission, PromptTurn, Role,
-    SkillInvocationRef, TodoItem, TodoSink, TodoStatus, ToolCallArgs,
-    ToolExecutionResult, ToolRunContext, ToolSchema,
+    ArtifactReceipt, AttachmentReference, AutomationResultMetadata,
+    AutomationRunOutcome, CancelToken, ContentBlock, ContextReference,
+    MAX_SKILL_INVOCATIONS, Message, MessageId, MessageSource, PromptQuote,
+    PromptQuoteRole, PromptSubmission, PromptTurn, Role, SkillInvocationRef,
+    TodoItem, TodoSink, TodoStatus, ToolCallArgs, ToolExecutionResult,
+    ToolRunContext, ToolSchema,
 };
 
 #[cfg(test)]
@@ -132,12 +133,71 @@ mod router_core_tests {
             MessageSource::SystemEvent {
                 event_kind: "work_event_batch".into(),
             },
+            MessageSource::AutomationResult(Box::new(
+                AutomationResultMetadata {
+                    automation_id: "auto-1".into(),
+                    run_id: "run-1".into(),
+                    title: "Daily Digest".into(),
+                    outcome: AutomationRunOutcome::Succeeded,
+                    started_at_ms: Some(1_760_000_000_000),
+                    duration_secs: Some(12),
+                    prompt: "Summarize updates".into(),
+                    full_body: Some("Full unclipped output".into()),
+                },
+            )),
+            MessageSource::AutomationResult(Box::new(
+                AutomationResultMetadata {
+                    automation_id: "auto-2".into(),
+                    run_id: "run-2".into(),
+                    title: "Nightly Check".into(),
+                    outcome: AutomationRunOutcome::Interrupted,
+                    started_at_ms: None,
+                    duration_secs: None,
+                    prompt: String::new(),
+                    full_body: None,
+                },
+            )),
+            MessageSource::Reminder {
+                automation_id: "auto-3".into(),
+                run_id: "run-3".into(),
+                title: "Standup".into(),
+            },
         ];
         for src in sources {
             let json = serde_json::to_string(&src).unwrap();
             let parsed: MessageSource = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed, src);
         }
+
+        let auto_json = serde_json::to_value(MessageSource::AutomationResult(
+            Box::new(AutomationResultMetadata {
+                automation_id: "auto-1".into(),
+                run_id: "run-1".into(),
+                title: "Daily Digest".into(),
+                outcome: AutomationRunOutcome::Failed,
+                started_at_ms: None,
+                duration_secs: None,
+                prompt: "Check alerts".into(),
+                full_body: None,
+            }),
+        ))
+        .unwrap();
+        assert_eq!(auto_json["kind"], "automation-result");
+        assert_eq!(auto_json["outcome"], "failed");
+        assert!(auto_json.get("started_at_ms").is_none());
+        assert!(auto_json.get("duration_secs").is_none());
+        assert!(auto_json.get("full_body").is_none());
+
+        let rem_json = serde_json::to_value(MessageSource::Reminder {
+            automation_id: "auto-3".into(),
+            run_id: "run-3".into(),
+            title: "Standup".into(),
+        })
+        .unwrap();
+        assert_eq!(rem_json["kind"], "reminder");
+        assert_eq!(rem_json["automation_id"], "auto-3");
+        assert_eq!(rem_json["run_id"], "run-3");
+        assert_eq!(rem_json["title"], "Standup");
 
         let sys = PromptTurn::system_event("work_event_batch", "[batch]");
         assert_eq!(sys.display.as_deref(), Some(""));

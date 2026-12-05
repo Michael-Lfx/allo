@@ -13,7 +13,9 @@ use common::{
     MockReply, PromptGate, RouterMockServer, is_router_req, temp_dir,
     wait_idle, wait_until,
 };
-use flowy_agent::{AcceptanceQueue, AgentHandle, ChatLine, TurnStatus};
+use flowy_agent::{
+    AcceptanceQueue, AgentHandle, ChatLine, ChildWorkState, TurnStatus,
+};
 use serde_json::{Value, json};
 
 #[test]
@@ -528,7 +530,7 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
                 && handle
                     .child_works(&router_id)
                     .first()
-                    .is_some_and(|w| w.state == "failed")
+                    .is_some_and(|w| w.state == ChildWorkState::Failed)
         },
         "Turn 1 W1 settled as failed",
     );
@@ -536,7 +538,7 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
     assert_eq!(w1_calls.load(Ordering::SeqCst), 24);
     let works = handle.child_works(&router_id);
     assert_eq!(works.len(), 1);
-    assert_eq!(works[0].state, "failed");
+    assert_eq!(works[0].state, ChildWorkState::Failed);
     assert!(
         works[0].delivered_artifact_ids.is_empty(),
         "turn-cap truncation must not promote staged _scratch_note.txt into a committed delivery"
@@ -784,7 +786,8 @@ fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and
         || {
             !handle.has_busy_session()
                 && handle.child_works(&router_id).len() == 1
-                && handle.child_works(&router_id)[0].state == "delivered"
+                && handle.child_works(&router_id)[0].state
+                    == ChildWorkState::Delivered
         },
         "v1 report delivered",
     );
@@ -804,9 +807,10 @@ fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and
         let works_now = handle.child_works(&router_id);
         let ready = !handle.has_busy_session()
             && works_now.len() == 2
-            && works_now
-                .iter()
-                .any(|w| w.title.contains("t2a-v2-cap") && w.state == "failed");
+            && works_now.iter().any(|w| {
+                w.title.contains("t2a-v2-cap")
+                    && w.state == ChildWorkState::Failed
+            });
         if ready {
             break;
         }
@@ -1027,13 +1031,14 @@ fn s2_t2b_state_1_scratch_only_and_pretool_prose_never_claim_delivered_and_skip_
         || {
             !handle.has_busy_session()
                 && !handle.child_works(&router_id).is_empty()
-                && handle.child_works(&router_id)[0].state == "failed"
+                && handle.child_works(&router_id)[0].state
+                    == ChildWorkState::Failed
         },
         "scratch-only worker fails honestly",
     );
 
     let works = handle.child_works(&router_id);
-    assert_eq!(works[0].state, "failed");
+    assert_eq!(works[0].state, ChildWorkState::Failed);
     assert!(
         works[0].delivered_artifact_ids.is_empty(),
         "scratch file must NEVER count in delivered_artifact_ids: {:?}",
@@ -1164,13 +1169,14 @@ fn s2_t2b_state_2_compliant_markdown_binds_from_router_promise_and_delivers_once
         || {
             !handle.has_busy_session()
                 && !handle.child_works(&router_id).is_empty()
-                && handle.child_works(&router_id)[0].state == "delivered"
+                && handle.child_works(&router_id)[0].state
+                    == ChildWorkState::Delivered
         },
         "compliant markdown delivered cleanly",
     );
 
     let works = handle.child_works(&router_id);
-    assert_eq!(works[0].state, "delivered");
+    assert_eq!(works[0].state, ChildWorkState::Delivered);
     assert_eq!(works[0].missing_items, Vec::<String>::new());
     assert_eq!(works[0].delivered_artifact_ids.len(), 1);
     let art_id = works[0].delivered_artifact_ids[0].clone();
@@ -1332,12 +1338,12 @@ fn s2_t2b_state_3_missing_corrupt_artifact_and_unmatched_file_partial_library()
                 && handle
                     .child_works(&router_id)
                     .iter()
-                    .any(|w| w.state == "partial")
+                    .any(|w| w.state == ChildWorkState::Partial)
         },
         "case A settles as partial",
     );
     let wa = handle.child_works(&router_id).into_iter().next().unwrap();
-    assert_eq!(wa.state, "partial");
+    assert_eq!(wa.state, ChildWorkState::Partial);
     assert!(
         wa.delivered_artifact_ids.is_empty(),
         "unmatched extra_notes.md must not impersonate news_brief.md"
@@ -1362,7 +1368,7 @@ fn s2_t2b_state_3_missing_corrupt_artifact_and_unmatched_file_partial_library()
                 && handle
                     .child_works(&router_id)
                     .iter()
-                    .any(|w| w.state == "delivered")
+                    .any(|w| w.state == ChildWorkState::Delivered)
         },
         "case B initial commit",
     );
@@ -1384,7 +1390,7 @@ fn s2_t2b_state_3_missing_corrupt_artifact_and_unmatched_file_partial_library()
         .into_iter()
         .find(|w| w.work_id == wb.work_id)
         .unwrap();
-    assert_ne!(wb_after.state, "delivered");
+    assert_ne!(wb_after.state, ChildWorkState::Delivered);
     assert_eq!(wb_after.delivered_artifact_ids, Vec::<String>::new());
     assert!(
         wb_after
@@ -1454,13 +1460,14 @@ fn s2_t2b_state_4_plain_search_query_infers_zero_files_and_delivers_text() {
         || {
             !handle.has_busy_session()
                 && !handle.child_works(&router_id).is_empty()
-                && handle.child_works(&router_id)[0].state == "completed"
+                && handle.child_works(&router_id)[0].state
+                    == ChildWorkState::Completed
         },
         "plain search completes cleanly",
     );
 
     let works = handle.child_works(&router_id);
-    assert_eq!(works[0].state, "completed");
+    assert_eq!(works[0].state, ChildWorkState::Completed);
     assert_eq!(works[0].missing_items, Vec::<String>::new());
     assert_eq!(works[0].delivered_artifact_ids, Vec::<String>::new());
 
@@ -1668,7 +1675,7 @@ fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summ
                 && handle
                     .child_works(&router_id)
                     .first()
-                    .is_some_and(|w| w.state == "delivered")
+                    .is_some_and(|w| w.state == ChildWorkState::Delivered)
         },
         "v1 delivered",
     );
@@ -1690,7 +1697,8 @@ fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summ
                     .iter()
                     .find(|w| w.work_id == w_id)
                     .is_some_and(|w| {
-                        w.state == "failed" && w.contract_revision == Some(2)
+                        w.state == ChildWorkState::Failed
+                            && w.contract_revision == Some(2)
                     })
         },
         "v2 settles as failed without reusing v1 report",
@@ -1700,7 +1708,7 @@ fn s2_t2b_state_5_stale_report_rejected_wrong_tool_batch_discarded_and_long_summ
         .into_iter()
         .find(|w| w.work_id == w_id)
         .unwrap();
-    assert_eq!(w_v2.state, "failed");
+    assert_eq!(w_v2.state, ChildWorkState::Failed);
     assert_eq!(w_v2.delivered_artifact_ids, Vec::<String>::new());
 
     // Part B1: Wrong tool (`dispatch_work`) during WorkEventBatch discards replacement prose
@@ -1915,7 +1923,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
                 && handle
                     .child_works(&router_id)
                     .first()
-                    .is_some_and(|w| w.state == "delivered")
+                    .is_some_and(|w| w.state == ChildWorkState::Delivered)
         },
         "Turn 1 delivered",
     );
@@ -2007,7 +2015,7 @@ fn s2_t2c_verbatim_markdown_read_dedup_links_newlines_and_reopen_no_rerun() {
         || {
             !handle.has_busy_session()
                 && handle.child_works(&router_id).iter().any(|work| {
-                    work.state == "completed"
+                    work.state == ChildWorkState::Completed
                         && work.delivered_artifact_ids.is_empty()
                 })
         },

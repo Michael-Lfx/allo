@@ -65,7 +65,7 @@ impl AgentVisualState {
     }
 
     #[must_use]
-    pub fn from_worker(worker: &ChildWorkDelegation) -> Self {
+    pub const fn from_worker(worker: &ChildWorkDelegation) -> Self {
         if worker.has_error {
             Self::Error
         } else if worker.has_blocker {
@@ -73,7 +73,11 @@ impl AgentVisualState {
         } else if worker.is_running {
             Self::Running
         } else if worker.deliverable_count > 0
-            || matches!(worker.state.as_str(), "completed" | "delivered")
+            || matches!(
+                worker.state,
+                flowy_agent::ChildWorkState::Completed
+                    | flowy_agent::ChildWorkState::Delivered
+            )
         {
             Self::Done
         } else {

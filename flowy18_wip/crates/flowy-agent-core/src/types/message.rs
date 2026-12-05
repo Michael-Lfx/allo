@@ -94,15 +94,55 @@ pub enum Role {
     Assistant,
 }
 
+/// Terminal outcome recorded on a persisted scheduled automation run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationRunOutcome {
+    Succeeded,
+    Failed,
+    Interrupted,
+}
+
+/// Structured metadata persisted on scheduled automation result messages so
+/// UI cards and cold index rebuilds preserve exact run attribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationResultMetadata {
+    pub automation_id: String,
+    pub run_id: String,
+    pub title: String,
+    pub outcome: AutomationRunOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_body: Option<String>,
+}
+
 /// Where a message came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MessageSource {
     User,
     CardResume,
-    SystemEvent { event_kind: String },
-    Model { provider: String, model: String },
-    Tool { tool: String },
+    SystemEvent {
+        event_kind: String,
+    },
+    AutomationResult(Box<AutomationResultMetadata>),
+    Reminder {
+        automation_id: String,
+        run_id: String,
+        title: String,
+    },
+    Model {
+        provider: String,
+        model: String,
+    },
+    Tool {
+        tool: String,
+    },
 }
 
 /// One immutable stored message.

@@ -38,23 +38,25 @@ pub use catalog::{CatalogModel, ProviderCatalog};
 pub use config::LlmConfig;
 pub use flex::FlexProvider;
 pub use flowy_agent_core::{
-    AcceptanceQueue, AcceptedMessage, AttachmentReference, BranchHeartbeat,
-    ContextReference, DeliveryCommit, DisambiguationOption, DispatchOrigin,
-    EffectOutcome, EffectVerification, ExternalEffectVerifier, FactEntry,
-    FactStatus, FailureClass, InvocationTelemetryKind,
-    InvocationTelemetryRecord, InvocationTelemetryStatus, Lease,
-    MAX_SESSION_TELEMETRY_RECORDS, MAX_SKILL_INVOCATIONS, MessageSource,
-    ObjectVerifyState, PendingCard, PendingExternalEffect,
-    PendingRouterFollowup, PreToolDecision, PromptQuote, PromptQuoteRole,
-    PromptSubmission, QuestionResultRecord, ReceiptState, RequiredDeliverable,
-    RetryBlockNote, RetrySafetyDecision, ScopedFileEditLock, SessionOrigin,
-    SessionRole, SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
-    SkillInvocationRef, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition,
-    ToolExecutionResult, ToolExposure, ToolPolicyContext, ToolProvider,
-    ToolProviderContext, ToolRegistry, ToolRunContext, ToolSource,
-    TrackedObject, TrackedObjectKind, VisionDowngradeReason, WorkAccessMode,
-    WorkContract, WorkspaceTargetCandidate, is_trusted_flowy_origin,
+    AcceptanceQueue, AcceptedMessage, AttachmentReference,
+    AutomationResultMetadata, AutomationRunOutcome, BranchHeartbeat,
+    CURRENT_HISTORY_SCHEMA_VERSION, ContextReference, DeliveryCommit,
+    DisambiguationOption, DispatchOrigin, EffectOutcome, EffectVerification,
+    ExternalEffectVerifier, FactEntry, FactStatus, FailureClass,
+    InvocationTelemetryKind, InvocationTelemetryRecord,
+    InvocationTelemetryStatus, Lease, MAX_SESSION_TELEMETRY_RECORDS,
+    MAX_SKILL_INVOCATIONS, MessageSource, ObjectVerifyState, PendingCard,
+    PendingExternalEffect, PendingRouterFollowup, PreToolDecision, PromptQuote,
+    PromptQuoteRole, PromptSubmission, QuestionResultRecord, ReceiptState,
+    RequiredDeliverable, RetryBlockNote, RetrySafetyDecision,
+    ScopedFileEditLock, SessionOrigin, SessionRole, SessionTurnTracking,
+    SessionTurnUsageIndex, SessionWorkspace, SkillInvocationRef,
+    StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
+    TOOL_SEARCH_NAME, ToolCallArgs, ToolDefinition, ToolExecutionResult,
+    ToolExposure, ToolPolicyContext, ToolProvider, ToolProviderContext,
+    ToolRegistry, ToolRunContext, ToolSource, TrackedObject, TrackedObjectKind,
+    VisionDowngradeReason, WorkAccessMode, WorkContract,
+    WorkspaceTargetCandidate, is_trusted_flowy_origin,
     normalize_vision_image_mime,
     tools::{
         SHELL_CONFIRM_REQUIRED, SandboxAvailability, SandboxBackend,
@@ -68,13 +70,13 @@ pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, CancelOutcome, CardAction, CardActionOutcome,
-    CardSelection, ChildWorkSummary, DispatchWorkResult, ReportedContextUsage,
-    RoutedPendingCard, SessionInvocationRecord, SessionSearchHit,
-    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
-    TaskTarget, WorkStatus, pending_card_summary_title,
+    CardSelection, ChildWorkState, ChildWorkSummary, DispatchWorkResult,
+    ReportedContextUsage, RoutedPendingCard, SessionInvocationRecord,
+    SessionSearchHit, SessionSummary, SettledSessionResult, StopTarget,
+    StopWorkResult, TaskTarget, WorkStatus, pending_card_summary_title,
     sanitize_user_facing_text,
 };
-pub use index::validate_session_index;
+pub use index::{CURRENT_INDEX_SCHEMA_VERSION, validate_session_index};
 pub use local_path::{
     LocalReparseKind, classify_local_reparse, has_unc_or_device_prefix,
     is_link_or_unsafe_reparse, resolve_safe_local_dir, resolve_safe_local_file,
@@ -427,6 +429,7 @@ mod tests {
                 archived: false,
                 ..crate::index::SessionRecord::default()
             }],
+            ..crate::index::SessionIndex::default()
         }
         .save(&root.0)
         .unwrap();
@@ -482,6 +485,7 @@ mod tests {
                 archived: false,
                 ..crate::index::SessionRecord::default()
             }],
+            ..crate::index::SessionIndex::default()
         }
         .save(&root.0)
         .unwrap();
@@ -541,6 +545,7 @@ mod tests {
                 archived: false,
                 ..crate::index::SessionRecord::default()
             }],
+            ..crate::index::SessionIndex::default()
         };
         index.save(&root.0).unwrap();
 
@@ -592,6 +597,7 @@ mod tests {
                 ],
                 ..SessionRecord::default()
             }],
+            ..History::default()
         }
         .save(&root.0)
         .unwrap();
@@ -672,6 +678,7 @@ mod tests {
                 archived: false,
                 ..crate::index::SessionRecord::default()
             }],
+            ..crate::index::SessionIndex::default()
         };
         std::fs::create_dir_all(root.0.join("sessions")).unwrap();
         std::fs::write(
@@ -773,6 +780,7 @@ mod tests {
                 todos: Vec::new(),
                 ..flowy_agent_core::SessionRecord::default()
             }],
+            ..flowy_agent_core::SessionIndex::default()
         };
         history.save(&root.0).unwrap();
         std::fs::write(crate::index::SessionIndex::path(&root.0), b"{broken")
@@ -855,6 +863,7 @@ mod tests {
                 archived: false,
                 ..crate::index::SessionRecord::default()
             }],
+            ..crate::index::SessionIndex::default()
         }
         .save(&root.0)
         .unwrap();
@@ -962,5 +971,102 @@ mod tests {
         handle.finish_accepted(true).expect("complete");
         assert_eq!(handle.pending_acceptances().len(), 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn boot_fails_closed_on_future_history_and_rebuilds_unsupported_index_from_v1_history()
+     {
+        // Case A: Both history.json and index.json require a newer reader (v99).
+        // Boot must fail closed and leave BOTH files untouched byte-for-byte.
+        let future_root = ScratchRoot::new("boot-future-history");
+        let sessions_dir = future_root.0.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let future_history =
+            br#"{"schema_version":99,"min_reader_version":99,"active":"s1","sessions":[]}"#;
+        let future_index =
+            br#"{"schema_version":99,"min_reader_version":99,"active":"s1","sessions":[]}"#;
+        let history_path = flowy_agent_core::SessionIndex::path(&future_root.0);
+        let index_path = crate::index::SessionIndex::path(&future_root.0);
+        std::fs::write(&history_path, future_history).unwrap();
+        std::fs::write(&index_path, future_index).unwrap();
+
+        let handle_future = mock_handle(&future_root.0);
+        assert!(handle_future.list_sessions().is_empty());
+        assert!(
+            handle_future.create_session().is_err(),
+            "fail-closed boot must block mutating session creation"
+        );
+        assert_eq!(std::fs::read(&history_path).unwrap(), future_history);
+        assert_eq!(std::fs::read(&index_path).unwrap(), future_index);
+        drop(handle_future);
+
+        // Case B: history.json is valid v1, while index.json is v99 (unsupported cache).
+        // Boot must back up the v99 index.json before rebuilding the v1 cache from history.json.
+        let rebuild_root = ScratchRoot::new("boot-rebuild-v99-index");
+        let v1_history = flowy_agent_core::SessionIndex {
+            active: Some("v1-session".into()),
+            sessions: vec![flowy_agent_core::SessionRecord {
+                id: "v1-session".into(),
+                title: "Recovered from v1".into(),
+                titled: true,
+                updated_at: 10,
+                status: flowy_agent_core::TurnState::Completed,
+                messages: vec![flowy_agent_core::Message {
+                    id: "u1".into(),
+                    role: flowy_agent_core::Role::User,
+                    content: vec![flowy_agent_core::ContentBlock::text(
+                        "still here",
+                    )],
+                    source: flowy_agent_core::MessageSource::User,
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: None,
+                    submission: None,
+                }],
+                ..flowy_agent_core::SessionRecord::default()
+            }],
+            ..flowy_agent_core::SessionIndex::default()
+        };
+        v1_history.save(&rebuild_root.0).unwrap();
+        std::fs::write(
+            crate::index::SessionIndex::path(&rebuild_root.0),
+            future_index,
+        )
+        .unwrap();
+
+        let rebuilt = mock_handle(&rebuild_root.0);
+        let sessions = rebuilt.list_sessions();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "v1-session");
+        let reloaded_index =
+            crate::index::SessionIndex::load(&rebuild_root.0).unwrap();
+        assert_eq!(reloaded_index.schema_version, CURRENT_INDEX_SCHEMA_VERSION);
+        assert_eq!(
+            reloaded_index.min_reader_version,
+            CURRENT_INDEX_SCHEMA_VERSION
+        );
+        let backups: Vec<std::path::PathBuf> =
+            std::fs::read_dir(rebuild_root.0.join("sessions"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name().and_then(|name| name.to_str()).is_some_and(
+                        |name| name.starts_with("index.unsupported-"),
+                    ) && path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                })
+                .collect();
+        assert_eq!(
+            backups.len(),
+            1,
+            "unsupported newer index.json must be backed up before rebuild"
+        );
+        assert_eq!(
+            std::fs::read(&backups[0]).unwrap(),
+            future_index,
+            "backup must preserve the exact original v99 index.json bytes"
+        );
     }
 }

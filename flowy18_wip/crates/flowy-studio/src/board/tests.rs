@@ -104,15 +104,14 @@ fn make_worker(
         title: format!("Worker {id}"),
         access_mode: mode,
         state: if error {
-            "failed"
+            flowy_agent::ChildWorkState::Failed
         } else if blocker {
-            "awaiting_approval"
+            flowy_agent::ChildWorkState::AwaitingApproval
         } else if running {
-            "running"
+            flowy_agent::ChildWorkState::Running
         } else {
-            "completed"
-        }
-        .into(),
+            flowy_agent::ChildWorkState::Completed
+        },
         is_running: running,
         has_blocker: blocker,
         has_error: error,
@@ -998,7 +997,7 @@ fn errored_and_running_workers_with_prior_deliverable_never_show_passed_chip_and
             false,
             300,
         );
-        w_idle.state = "idle".into();
+        w_idle.state = flowy_agent::ChildWorkState::Idle;
         w_idle.deliverable_count = 0;
         w_idle.primary_deliverable_name = None;
 

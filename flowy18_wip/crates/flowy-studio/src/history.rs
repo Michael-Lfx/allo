@@ -488,6 +488,7 @@ mod tests {
             },
             ChatLine::AutomationResult {
                 text: "test run succeeded".into(),
+                meta: None,
             },
         ];
         let live = Projection::build_live(&lines, None, true, 0, None);

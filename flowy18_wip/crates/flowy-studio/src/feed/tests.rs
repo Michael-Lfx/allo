@@ -2603,7 +2603,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
             && handle
                 .child_works(&rid_tool)
                 .iter()
-                .any(|w| w.state == "completed")
+                .any(|w| w.state == flowy_agent::ChildWorkState::Completed)
             && t_final_pub_ms.is_some()
         {
             break now_ms;
@@ -3294,7 +3294,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
         || handle
             .child_works(&rid)
             .first()
-            .is_none_or(|w| w.state != "failed")
+            .is_none_or(|w| w.state != flowy_agent::ChildWorkState::Failed)
     {
         assert!(Instant::now() < dl1, "timeout waiting feed T0 turn 1");
         std::thread::sleep(Duration::from_millis(5));
@@ -3302,7 +3302,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
     assert_eq!(w1_calls.load(Ordering::SeqCst), 24);
     let works1 = handle.child_works(&rid);
     assert_eq!(works1.len(), 1);
-    assert_eq!(works1[0].state, "failed");
+    assert_eq!(works1[0].state, flowy_agent::ChildWorkState::Failed);
     assert!(
         works1[0].delivered_artifact_ids.is_empty(),
         "turn-cap truncation must not promote staged _scratch_note.txt"
@@ -3617,7 +3617,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
         || !handle
             .child_works(&rid)
             .iter()
-            .any(|w| w.state == "delivered")
+            .any(|w| w.state == flowy_agent::ChildWorkState::Delivered)
     {
         assert!(Instant::now() < dl1);
         std::thread::sleep(Duration::from_millis(5));
@@ -3631,7 +3631,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
         || handle
             .child_works(&rid)
             .iter()
-            .filter(|w| w.state == "delivered")
+            .filter(|w| w.state == flowy_agent::ChildWorkState::Delivered)
             .count()
             < 2
     {

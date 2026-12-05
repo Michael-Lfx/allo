@@ -19,8 +19,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use flowy_agent_core::{
-    ContentBlock, Engine, Message, MessageSource, Role, SessionRecord,
-    SessionRole, WorkAccessMode,
+    AutomationResultMetadata, AutomationRunOutcome, ContentBlock, Engine,
+    Message, MessageSource, Role, SessionRecord, SessionRole, WorkAccessMode,
 };
 use flowy_automation::{
     Access, Action, Automation, AutomationService, CancelToken as RunCancel,
@@ -29,7 +29,7 @@ use flowy_automation::{
 };
 
 use super::observer::persist_index;
-use super::router::DispatchWorkRequest;
+use super::router::{ChildWorkState, DispatchWorkRequest};
 use super::work_events::extract_worker_submission_output;
 use super::{AgentHandle, AgentRuntime, ChatLine, lock};
 
@@ -182,7 +182,11 @@ impl AgentRuntime {
             .collect()
     }
 
-    fn work_state(&self, conversation: &str, work_id: &str) -> Option<String> {
+    fn work_state(
+        &self,
+        conversation: &str,
+        work_id: &str,
+    ) -> Option<ChildWorkState> {
         self.child_works(conversation)
             .into_iter()
             .find(|work| work.work_id == work_id)
@@ -212,7 +216,14 @@ impl AgentRuntime {
         run: &Run,
     ) -> std::io::Result<bool> {
         const MAX_MODEL_CHARS: usize = 8_000;
+        const MAX_META_PROMPT_CHARS: usize = 2_048;
         let conversation = &automation.conversation_id;
+        let is_router = lock(&self.state.live)
+            .get(conversation)
+            .is_some_and(|session| session.role == SessionRole::Router);
+        if !is_router {
+            return Err(std::io::Error::other("ROUTER_NOT_FOUND"));
+        }
         let engine = lock(&self.engine)
             .clone()
             .ok_or_else(|| std::io::Error::other("engine unavailable"))?;
@@ -221,21 +232,54 @@ impl AgentRuntime {
             .clone()
             .or_else(|| run.error.clone())
             .unwrap_or_default();
-        let elapsed = match (run.started_at_ms, run.finished_at_ms) {
+        let duration_secs = match (run.started_at_ms, run.finished_at_ms) {
             (Some(start), Some(end)) => {
-                format!(" · {}s", (end - start).max(0) / 1_000)
+                u64::try_from((end - start).max(0) / 1_000).ok()
             }
-            _ => String::new(),
+            _ => None,
         };
+        let elapsed = duration_secs
+            .map_or_else(String::new, |secs| format!(" \u{00b7} {secs}s"));
         let header = format!(
-            "⏰ {} · {}{elapsed}",
+            "⏰ {} \u{00b7} {}{elapsed}",
             automation.title,
             run.status.as_str()
         );
-        let clipped: String = if body.chars().count() > MAX_MODEL_CHARS {
-            body.chars().take(MAX_MODEL_CHARS).chain(['…']).collect()
+        let (clipped, full_body) = if body.chars().count() > MAX_MODEL_CHARS {
+            (
+                body.chars()
+                    .take(MAX_MODEL_CHARS)
+                    .chain(['\u{2026}'])
+                    .collect(),
+                Some(body.clone()),
+            )
         } else {
-            body.clone()
+            (body.clone(), None)
+        };
+        let prompt = match &automation.action {
+            Action::AgentTask { prompt } => {
+                prompt.chars().take(MAX_META_PROMPT_CHARS).collect()
+            }
+            Action::Reminder { .. } => String::new(),
+        };
+        let outcome = match run.status {
+            RunStatus::Succeeded => AutomationRunOutcome::Succeeded,
+            RunStatus::Failed => AutomationRunOutcome::Failed,
+            RunStatus::Interrupted
+            | RunStatus::Cancelled
+            | RunStatus::Skipped
+            | RunStatus::Missed
+            | RunStatus::Running => AutomationRunOutcome::Interrupted,
+        };
+        let meta = AutomationResultMetadata {
+            automation_id: automation.id.to_string(),
+            run_id: run.id.to_string(),
+            title: automation.title.clone(),
+            outcome,
+            started_at_ms: run.started_at_ms,
+            duration_secs,
+            prompt,
+            full_body,
         };
         let message = Message {
             id: format!("{RUN_REQUEST_PREFIX}{}", run.id),
@@ -243,9 +287,7 @@ impl AgentRuntime {
             content: vec![ContentBlock::text(format!(
                 "[Scheduled automation result]\n{header}\n\n{clipped}"
             ))],
-            source: MessageSource::SystemEvent {
-                event_kind: "automation_result".to_owned(),
-            },
+            source: MessageSource::AutomationResult(Box::new(meta.clone())),
             display_text: None,
             dispatch_receipt_id: None,
             turn_id: None,
@@ -254,8 +296,13 @@ impl AgentRuntime {
         if !engine.append_message(conversation, message)? {
             return Ok(true);
         }
+        // `text` already carries the unclipped body, so strip `full_body` from
+        // the `index.json` cache line while keeping it durable in `history.json`.
+        let mut line_meta = meta;
+        line_meta.full_body = None;
         let line = ChatLine::AutomationResult {
             text: format!("**{header}**\n\n{body}"),
+            meta: Some(Box::new(line_meta)),
         };
         lock(&self.state.live)
             .get_mut(conversation)
@@ -269,13 +316,56 @@ impl AgentRuntime {
         Ok(true)
     }
 
-    /// Saves the fixed reminder in the conversation without a model turn.
+    /// Saves the fixed reminder in both `history.json` (for lossless index
+    /// rebuilds without entering LLM prompts) and the live conversation view.
+    ///
+    /// When the conversation is mid-turn (`TurnState::Running`), the live
+    /// `ChatLine::Reminder` is pushed and persisted to `index.json`
+    /// immediately so time-sensitive reminders are never delayed, while a
+    /// lightweight background task retries the idempotent `history.json`
+    /// append once the turn settles (without duplicating the live row).
     fn post_reminder(
-        &self,
+        self: &Arc<Self>,
         automation: &Automation,
+        run_id: RunId,
         text: &str,
-    ) -> Result<(), &'static str> {
+    ) -> std::io::Result<bool> {
         let conversation = &automation.conversation_id;
+        let is_router = lock(&self.state.live)
+            .get(conversation)
+            .is_some_and(|session| session.role == SessionRole::Router);
+        if !is_router {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "ROUTER_NOT_FOUND",
+            ));
+        }
+        let engine = lock(&self.engine)
+            .clone()
+            .ok_or_else(|| std::io::Error::other("engine unavailable"))?;
+        let message = Message {
+            id: format!("{RUN_REQUEST_PREFIX}{run_id}"),
+            role: Role::User,
+            content: vec![ContentBlock::text(text)],
+            source: MessageSource::Reminder {
+                automation_id: automation.id.to_string(),
+                run_id: run_id.to_string(),
+                title: automation.title.clone(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        };
+        let mut deferred_history = false;
+        match engine.append_message(conversation, message.clone()) {
+            Ok(false) => return Ok(true),
+            Ok(true) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                deferred_history = true;
+            }
+            Err(error) => return Err(error),
+        }
         let line = ChatLine::Reminder {
             title: automation.title.clone(),
             text: text.to_owned(),
@@ -283,13 +373,65 @@ impl AgentRuntime {
         lock(&self.state.live)
             .get_mut(conversation)
             .filter(|session| session.role == SessionRole::Router)
-            .ok_or("ROUTER_NOT_FOUND")?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "ROUTER_NOT_FOUND",
+                )
+            })?
             .projection
             .lines
             .push(line);
-        persist_index(&self.state)?;
+        persist_index(&self.state).map_err(std::io::Error::other)?;
         self.state.stream_changed(conversation);
-        Ok(())
+        if deferred_history {
+            self.spawn_deferred_reminder_history_persist(
+                conversation.clone(),
+                message,
+            );
+        }
+        Ok(true)
+    }
+
+    fn spawn_deferred_reminder_history_persist(
+        self: &Arc<Self>,
+        conversation: String,
+        message: Message,
+    ) {
+        const FAST_RETRIES: u32 = 20;
+        const FAST_POLL: Duration = Duration::from_millis(50);
+        let weak = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            for attempt in 0..(FAST_RETRIES + DELIVER_ATTEMPTS) {
+                let delay = if attempt < FAST_RETRIES {
+                    FAST_POLL
+                } else {
+                    POLL
+                };
+                tokio::time::sleep(delay).await;
+                let Some(harness) = weak.upgrade() else {
+                    return;
+                };
+                let conv = conversation.clone();
+                let msg = message.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    let Some(engine) = lock(&harness.engine).clone() else {
+                        return Err(std::io::Error::other(
+                            "engine unavailable",
+                        ));
+                    };
+                    engine.append_message(&conv, msg)
+                })
+                .await;
+                if !matches!(
+                    outcome,
+                    Ok(Err(ref error))
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                ) {
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -326,7 +468,7 @@ impl RunExecutor for AgentRunExecutor {
         Box::pin(async move {
             match &automation.action {
                 Action::Reminder { text } => {
-                    self.remind(automation, text, &cancel).await
+                    self.remind(automation, run_id, text, &cancel).await
                 }
                 Action::AgentTask { prompt } => {
                     self.dispatch(automation, run_id, prompt, &cancel).await
@@ -403,19 +545,23 @@ impl AgentRunExecutor {
     async fn remind(
         &self,
         automation: &Automation,
+        run_id: RunId,
         text: &str,
         cancel: &RunCancel,
     ) -> RunReport {
-        let (automation, text, cancel) =
+        if cancel.is_cancelled() {
+            return report(None, RunOutcome::Cancelled);
+        }
+        let (owned, body, cancel_check) =
             (automation.clone(), text.to_owned(), cancel.clone());
         let outcome = self
             .blocking(move |harness| {
-                if cancel.is_cancelled() {
+                if cancel_check.is_cancelled() {
                     return RunOutcome::Cancelled;
                 }
-                match harness.post_reminder(&automation, &text) {
-                    Ok(()) => RunOutcome::Succeeded,
-                    Err(key) => failed(key),
+                match harness.post_reminder(&owned, run_id, &body) {
+                    Ok(_) => RunOutcome::Succeeded,
+                    Err(error) => failed(&error.to_string()),
                 }
             })
             .await
@@ -479,7 +625,7 @@ impl AgentRunExecutor {
             let Some(state) = state else {
                 return failed("the run's work was removed");
             };
-            if let Some(outcome) = settled(&state) {
+            if let Some(outcome) = settled(state) {
                 return outcome;
             }
             if let Some(deadline) = cancel_deadline {
@@ -507,13 +653,21 @@ impl AgentRunExecutor {
 
 /// Maps a child Work state to the run outcome, or `None` while it is still
 /// queued or running.
-fn settled(state: &str) -> Option<RunOutcome> {
+fn settled(state: ChildWorkState) -> Option<RunOutcome> {
     Some(match state {
-        "completed" | "delivered" | "partial" => RunOutcome::Succeeded,
-        "failed" => failed("the work failed"),
-        "stopped" => RunOutcome::Cancelled,
-
-        _ => return None,
+        ChildWorkState::Completed
+        | ChildWorkState::Delivered
+        | ChildWorkState::Partial => RunOutcome::Succeeded,
+        ChildWorkState::Failed => failed("the work failed"),
+        ChildWorkState::Stopped => RunOutcome::Cancelled,
+        ChildWorkState::Running
+        | ChildWorkState::Verifying
+        | ChildWorkState::Stopping
+        | ChildWorkState::AwaitingApproval
+        | ChildWorkState::NeedsVerification
+        | ChildWorkState::Retrying
+        | ChildWorkState::Queued
+        | ChildWorkState::Idle => return None,
     })
 }
 

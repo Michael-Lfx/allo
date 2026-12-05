@@ -1523,9 +1523,11 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
         || {
             let works = handle.child_works(&router_id);
             works.len() == 2
-                && works.iter().any(|w| w.state == "awaiting_approval")
+                && works
+                    .iter()
+                    .any(|w| w.state == ChildWorkState::AwaitingApproval)
                 && works.iter().any(|w| {
-                    w.state == "delivered"
+                    w.state == ChildWorkState::Delivered
                         && !w.delivered_artifact_ids.is_empty()
                 })
         },
@@ -1534,13 +1536,13 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
     let works = handle.child_works(&router_id);
     let quote_wid = works
         .iter()
-        .find(|w| w.state == "awaiting_approval")
+        .find(|w| w.state == ChildWorkState::AwaitingApproval)
         .unwrap()
         .work_id
         .clone();
     let ppt_wid = works
         .iter()
-        .find(|w| w.state == "delivered")
+        .find(|w| w.state == ChildWorkState::Delivered)
         .unwrap()
         .work_id
         .clone();
@@ -1688,7 +1690,7 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
                     .find(|w| w.work_id == ppt_wid)
                     .is_some_and(|w| {
                         w.contract_revision.unwrap_or(0) >= 2
-                            && w.state == "delivered"
+                            && w.state == ChildWorkState::Delivered
                     })
         },
         "ppt v2 settled at contract_revision >= 2",
@@ -1755,8 +1757,10 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
                 .find(|w| w.work_id == quote_wid)
                 .is_some_and(|w| {
                     matches!(
-                        w.state.as_str(),
-                        "completed" | "partial" | "delivered"
+                        w.state,
+                        ChildWorkState::Completed
+                            | ChildWorkState::Partial
+                            | ChildWorkState::Delivered
                     ) && w.pending_cards.is_empty()
                 })
         },
@@ -1925,7 +1929,7 @@ fn pr495_coupling_search_folds_workers_skips_system_events_archive_checks_childr
     let worker_id = handle
         .child_works(&router_id)
         .into_iter()
-        .find(|w| w.state == "running")
+        .find(|w| w.state == ChildWorkState::Running)
         .expect("running nebula worker")
         .work_id;
 
@@ -1980,10 +1984,10 @@ fn pr495_coupling_search_folds_workers_skips_system_events_archive_checks_childr
                 && no_claims
                 && !handle.has_busy_session()
                 && !handle.session_status(&router_id).is_busy()
-                && handle
-                    .child_works(&router_id)
-                    .iter()
-                    .all(|w| w.state != "running" && w.state != "queued")
+                && handle.child_works(&router_id).iter().all(|w| {
+                    w.state != ChildWorkState::Running
+                        && w.state != ChildWorkState::Queued
+                })
         },
         "worker and announcement settled",
     );
@@ -2310,8 +2314,11 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
                 !works.is_empty()
                     && works.iter().all(|w| {
                         !matches!(
-                            w.state.as_str(),
-                            "queued" | "running" | "verifying" | "stopping"
+                            w.state,
+                            ChildWorkState::Queued
+                                | ChildWorkState::Running
+                                | ChildWorkState::Verifying
+                                | ChildWorkState::Stopping
                         )
                     })
             },
@@ -3035,7 +3042,7 @@ fn work_event_batch_and_prompt_surface_active_sibling_discipline() {
             handle
                 .child_works(&router_id)
                 .iter()
-                .all(|w| w.state == "completed")
+                .all(|w| w.state == ChildWorkState::Completed)
         },
         "all workers completed",
     );
@@ -4668,7 +4675,10 @@ fn stage3_cancel_news_during_backoff_stops_reclaim_while_weather_completes() {
         || {
             handle.child_works(&router_id).iter().any(|w| {
                 w.title.contains("深圳天气")
-                    && matches!(w.state.as_str(), "delivered" | "completed")
+                    && matches!(
+                        w.state,
+                        ChildWorkState::Delivered | ChildWorkState::Completed
+                    )
             }) && !handle.has_busy_session()
         },
         "weather worker completed after news cancelled",
@@ -4686,8 +4696,8 @@ fn stage3_cancel_news_during_backoff_stops_reclaim_while_weather_completes() {
         .iter()
         .find(|w| w.work_id == news_work.work_id)
         .unwrap();
-    assert_eq!(news_after.state, "stopped");
-    assert_ne!(news_after.state, "queued");
+    assert_eq!(news_after.state, ChildWorkState::Stopped);
+    assert_ne!(news_after.state, ChildWorkState::Queued);
 }
 
 #[test]
@@ -5109,7 +5119,7 @@ fn stage4_crash_boundaries_compaction_index_rebuild_and_offline_router_recovery(
                 && handle
                     .child_works(&router_id)
                     .iter()
-                    .all(|w| w.state == "completed")
+                    .all(|w| w.state == ChildWorkState::Completed)
         },
         "both workers finished initially",
     );
@@ -5533,7 +5543,7 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     assert_eq!(handle.root_pending_cards(&router_id).len(), 0);
     let works = handle.child_works(&router_id);
     assert_eq!(works.len(), 1);
-    assert_eq!(works[0].state, "delivered");
+    assert_eq!(works[0].state, ChildWorkState::Delivered);
     assert_eq!(works[0].delivered_artifact_ids.len(), 1);
     let batches = announce_batches.lock().unwrap().clone();
     assert!(
@@ -5578,7 +5588,7 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     let cancel_wid = handle
         .child_works(&router_id)
         .into_iter()
-        .find(|w| w.state == "running")
+        .find(|w| w.state == ChildWorkState::Running)
         .expect("running cancel target")
         .work_id;
     handle.cancel_work(&router_id, &cancel_wid).unwrap();
@@ -5586,10 +5596,9 @@ fn stage5_tc01_and_tc06_prompt_copy_hygiene_and_event_gating() {
     wait_until(
         Duration::from_secs(5),
         || {
-            handle
-                .child_works(&router_id)
-                .iter()
-                .any(|w| w.work_id == cancel_wid && w.state == "stopped")
+            handle.child_works(&router_id).iter().any(|w| {
+                w.work_id == cancel_wid && w.state == ChildWorkState::Stopped
+            })
         },
         "cancelled worker settled stopped",
     );
@@ -6321,6 +6330,7 @@ fn round2_t01_f1_continuous_revision_crash_window_recovery_and_legacy_fallback()
     flowy_agent_core::SessionIndex {
         active: Some(router_id.clone()),
         sessions,
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -6866,7 +6876,7 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
             handle
                 .child_works(&router_id)
                 .iter()
-                .any(|w| w.state == "delivered")
+                .any(|w| w.state == ChildWorkState::Delivered)
         },
         "A v1 delivered",
     );
@@ -7014,14 +7024,14 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
                 && handle
                     .child_works(&router_id)
                     .iter()
-                    .any(|w| w.state == "failed")
+                    .any(|w| w.state == ChildWorkState::Failed)
         },
         "predecessor F settled failed",
     );
     let w_f = handle
         .child_works(&router_id)
         .into_iter()
-        .find(|w| w.state == "failed")
+        .find(|w| w.state == ChildWorkState::Failed)
         .unwrap()
         .work_id;
     *w_f_slot.lock().unwrap() = w_f.clone();
@@ -7032,10 +7042,9 @@ fn round2_t05_dependency_before_claim_after_deliver_and_failure_gates() {
         Duration::from_secs(6),
         || {
             !handle.has_busy_session()
-                && handle
-                    .child_works(&router_id)
-                    .iter()
-                    .any(|w| w.work_id != w_f && w.state == "failed")
+                && handle.child_works(&router_id).iter().any(|w| {
+                    w.work_id != w_f && w.state == ChildWorkState::Failed
+                })
         },
         "dependent D fails deterministically when predecessor F failed",
     );
@@ -7689,7 +7698,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
                 && handle
                     .child_works(&rid_empty)
                     .first()
-                    .is_some_and(|w| w.state == "failed")
+                    .is_some_and(|w| w.state == ChildWorkState::Failed)
         },
         "empty worker settled",
     );
@@ -7732,7 +7741,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
                 && handle
                     .child_works(&rid_huge)
                     .first()
-                    .is_some_and(|w| w.state == "delivered")
+                    .is_some_and(|w| w.state == ChildWorkState::Delivered)
         },
         "huge.md delivered",
     );
@@ -7775,7 +7784,7 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
                 && handle
                     .child_works(&rid_bin)
                     .first()
-                    .is_some_and(|w| w.state == "delivered")
+                    .is_some_and(|w| w.state == ChildWorkState::Delivered)
         },
         "report.pdf delivered",
     );
@@ -7931,7 +7940,7 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
                 && handle
                     .child_works(&root_a)
                     .first()
-                    .is_some_and(|w| w.state == "delivered")
+                    .is_some_and(|w| w.state == ChildWorkState::Delivered)
         },
         "root A delivered secret_a.md",
     );
@@ -7994,11 +8003,11 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
                     .is_some_and(|w| {
                         w.contract_revision == Some(2)
                             && matches!(
-                                w.state.as_str(),
-                                "completed"
-                                    | "partial"
-                                    | "failed"
-                                    | "delivered"
+                                w.state,
+                                ChildWorkState::Completed
+                                    | ChildWorkState::Partial
+                                    | ChildWorkState::Failed
+                                    | ChildWorkState::Delivered
                             )
                     })
         },
@@ -8048,7 +8057,7 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
                 && handle
                     .child_works(&root_c)
                     .first()
-                    .is_some_and(|w| w.state == "delivered")
+                    .is_some_and(|w| w.state == ChildWorkState::Delivered)
         },
         "root C delivered",
     );
@@ -8262,6 +8271,7 @@ fn pr3_case_a_unattributed_none_origin_never_tags_legacy_or_pollutes_turn2_acros
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, worker_ok_rec, worker_err_rec],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -8656,6 +8666,7 @@ fn pr3_case_b_unknown_origin_message_id_never_pollutes_turn2_body_status_or_summ
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, worker_1_rec, worker_2_rec],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -9040,6 +9051,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
     flowy_agent_core::SessionIndex {
         active: Some(router_id.into()),
         sessions: vec![router_rec, worker_rec],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -9425,6 +9437,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             role: SessionRole::Router,
             ..Default::default()
         }],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root)
     .unwrap();
@@ -9458,6 +9471,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             role: SessionRole::Router,
             ..Default::default()
         }],
+        ..flowy_agent_core::SessionIndex::default()
     }
     .save(&root_unknown)
     .unwrap();
@@ -9506,6 +9520,7 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
             card_receipts: BTreeMap::new(),
             active_dispatch_receipt_id: None,
         }],
+        ..crate::index::SessionIndex::default()
     }
     .save(&root_hydrate)
     .unwrap();
@@ -10769,7 +10784,7 @@ fn router_to_worker_vision_propagation_isolation_and_http_400_fallback() {
         || {
             ha.child_works(&rid)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == ChildWorkState::Completed)
                 && !ha.session_status(&rid).is_busy()
         },
         "worker settled",

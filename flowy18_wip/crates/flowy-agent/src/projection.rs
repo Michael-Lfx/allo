@@ -89,6 +89,8 @@ pub enum ChatLine {
     /// intermediate `Assistant` message of the previous turn.
     AutomationResult {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Box<flowy_agent_core::AutomationResultMetadata>>,
     },
     /// Verification conclusion card (§8.3): renders per-issue localized codes,
     /// short SHA-256 fingerprint, optional non-blocking L3 semantic hint, and
@@ -464,6 +466,28 @@ impl ChatProjection {
         removed: u32,
         binary: bool,
     ) {
+        Self::push_file_change_into(
+            &mut self.lines,
+            path,
+            kind,
+            added,
+            removed,
+            binary,
+        );
+    }
+
+    /// Shared single-source-of-truth helper folding one settled file change
+    /// into the active turn's [`ChatLine::FileChanges`] summary row (used by
+    /// both live [`ChatProjection::push_file_change`] and cold history
+    /// reprojection).
+    pub(crate) fn push_file_change_into(
+        lines: &mut Vec<ChatLine>,
+        path: impl Into<String>,
+        kind: FileChangeKind,
+        added: u32,
+        removed: u32,
+        binary: bool,
+    ) {
         let path = path.into();
         let entry = FileEntry {
             path: path.clone(),
@@ -474,30 +498,26 @@ impl ChatProjection {
         };
         // Fold into this turn's summary row. The turn starts at the last user
         // message, so walking back stops there.
-        if let Some(ChatLine::FileChanges { files }) = self.turn_summary_mut() {
-            if let Some(existing) = files.iter_mut().find(|f| f.path == path) {
-                existing.added = existing.added.saturating_add(added);
-                existing.removed = existing.removed.saturating_add(removed);
-                existing.binary = existing.binary || binary;
-                return;
-            }
-            files.push(entry);
-            return;
-        }
-        self.lines
-            .push(ChatLine::FileChanges { files: vec![entry] });
-    }
-
-    /// The current turn's summary row, if one already exists.
-    fn turn_summary_mut(&mut self) -> Option<&mut ChatLine> {
-        for line in self.lines.iter_mut().rev() {
+        for line in lines.iter_mut().rev() {
             match line {
-                ChatLine::FileChanges { .. } => return Some(line),
-                ChatLine::User { .. } => return None,
+                ChatLine::FileChanges { files } => {
+                    if let Some(existing) =
+                        files.iter_mut().find(|f| f.path == path)
+                    {
+                        existing.added = existing.added.saturating_add(added);
+                        existing.removed =
+                            existing.removed.saturating_add(removed);
+                        existing.binary = existing.binary || binary;
+                    } else {
+                        files.push(entry);
+                    }
+                    return;
+                }
+                ChatLine::User { .. } => break,
                 _ => {}
             }
         }
-        None
+        lines.push(ChatLine::FileChanges { files: vec![entry] });
     }
 }
 

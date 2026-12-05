@@ -605,7 +605,7 @@ fn score_projected_lines(
                 text.as_str()
             }
             ChatLine::Assistant { text, .. }
-            | ChatLine::AutomationResult { text } => text.as_str(),
+            | ChatLine::AutomationResult { text, .. } => text.as_str(),
             _ => continue,
         };
         let cleaned =

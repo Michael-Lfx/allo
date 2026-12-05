@@ -571,3 +571,90 @@ fn merge_records_orders_multi_turn_router_and_worker_chronologically() {
     );
     assert_eq!(fallback.latest_turn_id(), Some("custom-router-turn"));
 }
+
+#[test]
+fn history_schema_version_defaults_on_legacy_and_fails_closed_on_future() {
+    use flowy_agent_core::CURRENT_HISTORY_SCHEMA_VERSION;
+
+    let fresh = SessionIndex::default();
+    assert_eq!(fresh.schema_version, CURRENT_HISTORY_SCHEMA_VERSION);
+    assert_eq!(fresh.min_reader_version, CURRENT_HISTORY_SCHEMA_VERSION);
+
+    let legacy_scratch = Scratch::new("legacy-schema");
+    let legacy_path = SessionIndex::path(&legacy_scratch.0);
+    std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_path, br#"{"active":null,"sessions":[]}"#).unwrap();
+
+    let loaded_legacy = SessionIndex::load(&legacy_scratch.0).unwrap();
+    assert_eq!(loaded_legacy.schema_version, CURRENT_HISTORY_SCHEMA_VERSION);
+    assert_eq!(
+        loaded_legacy.min_reader_version,
+        CURRENT_HISTORY_SCHEMA_VERSION
+    );
+
+    let future_scratch = Scratch::new("future-schema");
+    let future_path = SessionIndex::path(&future_scratch.0);
+    std::fs::create_dir_all(future_path.parent().unwrap()).unwrap();
+    let future_bytes =
+        br#"{"schema_version":99,"min_reader_version":99,"active":"s1","sessions":[]}"#;
+    std::fs::write(&future_path, future_bytes).unwrap();
+
+    let err = SessionIndex::load(&future_scratch.0).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        std::fs::read(&future_path).unwrap(),
+        future_bytes,
+        "fail-closed load must leave newer history.json untouched on disk"
+    );
+}
+
+#[test]
+fn automation_result_and_reminder_messages_are_not_billable_turns() {
+    use flowy_agent_core::{AutomationResultMetadata, AutomationRunOutcome};
+
+    let session = SessionRecord {
+        id: "s-auto".into(),
+        messages: vec![
+            Message {
+                id: "m-auto".into(),
+                role: Role::User,
+                content: vec![ContentBlock::text("automation output")],
+                source: MessageSource::AutomationResult(Box::new(
+                    AutomationResultMetadata {
+                        automation_id: "a1".into(),
+                        run_id: "r1".into(),
+                        title: "Digest".into(),
+                        outcome: AutomationRunOutcome::Succeeded,
+                        started_at_ms: Some(1_000),
+                        duration_secs: Some(3),
+                        prompt: "digest".into(),
+                        full_body: None,
+                    },
+                )),
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: None,
+                submission: None,
+            },
+            Message {
+                id: "m-rem".into(),
+                role: Role::User,
+                content: vec![ContentBlock::text("standup time")],
+                source: MessageSource::Reminder {
+                    automation_id: "a2".into(),
+                    run_id: "r2".into(),
+                    title: "Standup".into(),
+                },
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: None,
+                submission: None,
+            },
+        ],
+        ..SessionRecord::default()
+    };
+
+    let usage = session.turn_usage_index();
+    assert_eq!(usage.tracked_turn_ids, Vec::<String>::new());
+    assert_eq!(usage.tracking, flowy_agent_core::SessionTurnTracking::Empty);
+}

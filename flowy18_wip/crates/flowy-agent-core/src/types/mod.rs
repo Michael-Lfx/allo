@@ -11,8 +11,8 @@ mod tool_contract;
 
 pub use cancel::CancelToken;
 pub use message::{
-    ArtifactReceipt, CallId, ContentBlock, Message, MessageId, MessageSource,
-    Role,
+    ArtifactReceipt, AutomationResultMetadata, AutomationRunOutcome, CallId,
+    ContentBlock, Message, MessageId, MessageSource, Role,
 };
 pub use prompt::{
     AttachmentReference, ContextReference, MAX_SKILL_INVOCATIONS, PromptQuote,

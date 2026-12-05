@@ -489,6 +489,7 @@ mod background_init_tests {
                 archived: false,
                 ..IndexRecord::default()
             }],
+            ..crate::index::SessionIndex::default()
         }
         .save(&root)
         .unwrap();

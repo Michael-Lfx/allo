@@ -2,7 +2,8 @@
 //! two-section background popover, and composer Stop chooser.
 
 use flowy_agent::{
-    AcceptedMessage, ChildWorkSummary, ReceiptState, SessionRole,
+    AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
+    SessionRole,
 };
 use flowy_ui as theme;
 use gpui::{
@@ -35,17 +36,22 @@ impl StudioPanel {
         }
         let approval_count: usize = works
             .iter()
-            .filter(|w| w.state == "awaiting_approval")
+            .filter(|w| w.state == ChildWorkState::AwaitingApproval)
             .map(|w| w.pending_cards.len().max(1))
             .sum();
         let needs_verification_count = works
             .iter()
-            .filter(|w| w.state == "needs_verification")
+            .filter(|w| w.state == ChildWorkState::NeedsVerification)
             .count()
             + receipt_nv_count;
         let failed_count = works
             .iter()
-            .filter(|w| matches!(w.state.as_str(), "failed" | "partial"))
+            .filter(|w| {
+                matches!(
+                    w.state,
+                    ChildWorkState::Failed | ChildWorkState::Partial
+                )
+            })
             .count()
             + receipt_failed_count;
         let detail = include_detail
@@ -274,7 +280,10 @@ impl StudioPanel {
             )
         };
         let work_verb = |w: &ChildWorkSummary| -> &str {
-            if matches!(w.state.as_str(), "queued" | "retrying") {
+            if matches!(
+                w.state,
+                ChildWorkState::Queued | ChildWorkState::Retrying
+            ) {
                 cancel_queue_verb.as_str()
             } else {
                 stop_verb.as_str()

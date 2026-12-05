@@ -405,10 +405,15 @@ fn compute_completed_at_ms(
     root: &SessionRecord,
     children: &[&SessionRecord],
 ) -> u64 {
-    // Automation result write-backs bump `root.updated_at` without completing a
-    // user/model turn; do not let them resurrect pre-baseline conversations.
+    // Automation result and reminder write-backs bump `root.updated_at`
+    // without completing a user/model turn; do not let them resurrect
+    // pre-baseline conversations.
     let automation_writeback_tail = root.messages.last().is_some_and(|msg| {
         matches!(
+            &msg.source,
+            MessageSource::AutomationResult(..)
+                | MessageSource::Reminder { .. }
+        ) || matches!(
             &msg.source,
             MessageSource::SystemEvent { event_kind }
                 if event_kind == "automation_result"
@@ -695,25 +700,58 @@ mod tests {
                 .is_none()
         );
 
-        // Write-back appending automation_result bumps updated_at past baseline,
-        // yet must NOT resurrect the pre-baseline session.
-        router.messages.push(Message {
-            id: "automation-run-42".into(),
-            role: Role::User,
-            content: vec![ContentBlock::text("[Scheduled automation result]")],
-            source: MessageSource::SystemEvent {
+        // Write-back appending legacy SystemEvent, typed AutomationResult, or
+        // Reminder bumps updated_at past baseline, yet must NOT resurrect the
+        // pre-baseline session.
+        let writeback_sources = [
+            MessageSource::SystemEvent {
                 event_kind: "automation_result".into(),
             },
-            display_text: None,
-            dispatch_receipt_id: None,
-            turn_id: None,
-            submission: None,
-        });
-        router.updated_at = 2_200;
-        assert!(
-            settled_result_for_root(&router, &[&run_worker], None, None, 1_500)
-                .is_none()
-        );
+            MessageSource::AutomationResult(Box::new(
+                flowy_agent_core::AutomationResultMetadata {
+                    automation_id: "auto-42".into(),
+                    run_id: "run-42".into(),
+                    title: "Nightly".into(),
+                    outcome: flowy_agent_core::AutomationRunOutcome::Succeeded,
+                    started_at_ms: Some(1_000),
+                    duration_secs: Some(3),
+                    prompt: "check".into(),
+                    full_body: None,
+                },
+            )),
+            MessageSource::Reminder {
+                automation_id: "auto-43".into(),
+                run_id: "run-43".into(),
+                title: "Standup".into(),
+            },
+        ];
+        for (ix, source) in writeback_sources.into_iter().enumerate() {
+            let mut candidate = router.clone();
+            candidate.messages.push(Message {
+                id: format!("automation-run-{ix}"),
+                role: Role::User,
+                content: vec![ContentBlock::text(
+                    "[Scheduled automation result]",
+                )],
+                source,
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: None,
+                submission: None,
+            });
+            candidate.updated_at = 2_200;
+            assert!(
+                settled_result_for_root(
+                    &candidate,
+                    &[&run_worker],
+                    None,
+                    None,
+                    1_500
+                )
+                .is_none(),
+                "write-back tail {ix} must not trigger false SessionCompleted"
+            );
+        }
     }
 
     #[test]

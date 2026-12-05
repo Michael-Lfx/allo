@@ -1280,25 +1280,34 @@ impl StudioPanel {
                 self.t(key)
             })
         });
-        let is_running = work.state == "running";
+        let is_running = work.state == flowy_agent::ChildWorkState::Running;
         let (pill_bg, pill_fg) = if badge_key == "verify.card.passed" {
             (
                 self.theme.status_verified_bg(),
                 self.theme.status_verified(),
             )
         } else {
-            match work.state.as_str() {
-                "awaiting_approval" | "needs_verification" | "retrying" => (
+            match work.state {
+                flowy_agent::ChildWorkState::AwaitingApproval
+                | flowy_agent::ChildWorkState::NeedsVerification
+                | flowy_agent::ChildWorkState::Retrying => (
                     self.theme.status_attention_bg(),
                     self.theme.status_attention(),
                 ),
-                "failed" | "partial" => {
+                flowy_agent::ChildWorkState::Failed
+                | flowy_agent::ChildWorkState::Partial => {
                     (self.theme.danger_bg(), self.theme.danger())
                 }
-                "stopped" | "cancelled" | "queued" | "stopping" => {
+                flowy_agent::ChildWorkState::Stopped
+                | flowy_agent::ChildWorkState::Queued
+                | flowy_agent::ChildWorkState::Stopping => {
                     (self.theme.soft(), self.theme.muted())
                 }
-                _ => {
+                flowy_agent::ChildWorkState::Running
+                | flowy_agent::ChildWorkState::Verifying
+                | flowy_agent::ChildWorkState::Delivered
+                | flowy_agent::ChildWorkState::Completed
+                | flowy_agent::ChildWorkState::Idle => {
                     (self.theme.status_active_bg(), self.theme.status_active())
                 }
             }

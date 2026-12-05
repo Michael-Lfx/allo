@@ -134,11 +134,13 @@ impl AgentHandle {
             "enter"
         );
         let state = Arc::clone(&self.inner.state);
+        let mut index_unsupported = false;
         let index = match SessionIndex::load(&state.root) {
             Ok(index) => index,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 // Keep the damaged file, but do not let it lock the whole app.
-                if let Err(recovery_error) = recover_corrupt_index(&state.root)
+                if let Err(recovery_error) =
+                    quarantine_index(&state.root, "corrupt")
                 {
                     log_storage_io_error(
                         "quarantine corrupt session index",
@@ -150,6 +152,13 @@ impl AgentHandle {
                     return Vec::new();
                 }
                 state.report_storage_error();
+                SessionIndex::default()
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                // Defer cache rebuild until `history.json` opens cleanly: if
+                // `history.json` is also too new (or absent), fail closed and
+                // leave both files untouched.
+                index_unsupported = true;
                 SessionIndex::default()
             }
             Err(error) => {
@@ -218,6 +227,26 @@ impl AgentHandle {
                 return Vec::new();
             }
         };
+        if index_unsupported {
+            if !flowy_agent_core::SessionIndex::path(&state.root).exists() {
+                *lock(&state.load_failed) = true;
+                state.report_storage_error();
+                return Vec::new();
+            }
+            if let Err(recovery_error) =
+                quarantine_index(&state.root, "unsupported")
+            {
+                log_storage_io_error(
+                    "backup unsupported session index",
+                    &SessionIndex::path(&state.root),
+                    &recovery_error,
+                );
+                *lock(&state.load_failed) = true;
+                state.report_storage_error();
+                return Vec::new();
+            }
+            state.report_storage_error();
+        }
         let deleted_sessions = if let Some(store) = state.artifact_store.get() {
             let mut deleted = recover_session_deletions(store, &engine, &state);
             deleted.extend(migrate_legacy_source_deletions(
@@ -227,7 +256,9 @@ impl AgentHandle {
         } else {
             BTreeSet::new()
         };
-        let SessionIndex { active, sessions } = index;
+        let SessionIndex {
+            active, sessions, ..
+        } = index;
         {
             let mut live = lock(&state.live);
             for record in sessions {
@@ -830,12 +861,11 @@ fn recover_corrupt_history(root: &Path) -> std::io::Result<()> {
     std::fs::rename(path, backup)
 }
 
-fn recover_corrupt_index(root: &Path) -> std::io::Result<()> {
+fn quarantine_index(root: &Path, tag: &str) -> std::io::Result<()> {
     let path = SessionIndex::path(root);
     if !path.exists() {
         return Ok(());
     }
-    let backup =
-        path.with_file_name(format!("index.corrupt-{}.json", now_ms()));
+    let backup = path.with_file_name(format!("index.{tag}-{}.json", now_ms()));
     std::fs::rename(path, backup)
 }

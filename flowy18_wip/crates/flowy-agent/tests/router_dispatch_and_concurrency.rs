@@ -16,8 +16,8 @@ use common::{
 };
 use flowy_agent::{
     AgentHandle, AgentWorkspace, CardAction, CardActionOutcome, CardSelection,
-    ChatLine, LlmConfig, MessageSource, SessionOrigin, SessionRole, TurnStatus,
-    WorkAccessMode,
+    ChatLine, ChildWorkState, LlmConfig, MessageSource, SessionOrigin,
+    SessionRole, TurnStatus, WorkAccessMode,
 };
 use serde_json::{Value, json};
 
@@ -95,7 +95,10 @@ fn router_dispatches_write_worker_takes_second_message_durably_and_reconciles_ac
     // Worker is hidden from `list_sessions()` while visible in `child_works`.
     assert_eq!(handle.list_sessions().len(), 1);
     assert_eq!(handle.child_works(&router_id).len(), 1);
-    assert_eq!(handle.child_works(&router_id)[0].state, "running");
+    assert_eq!(
+        handle.child_works(&router_id)[0].state,
+        ChildWorkState::Running
+    );
 
     // While Worker STILL holds the Project Write lock, Turn 2 succeeds immediately!
     let second = handle.submit_router_message(
@@ -122,7 +125,7 @@ fn router_dispatches_write_worker_takes_second_message_durably_and_reconciles_ac
             handle
                 .child_works(&router_id)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == ChildWorkState::Completed)
         },
         "heavy worker completed",
     );
@@ -278,7 +281,8 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
         .find(|w| w.access_mode == WorkAccessMode::ReadWrite)
         .expect("rw worker");
     assert_eq!(
-        rw_work.state, "queued",
+        rw_work.state,
+        ChildWorkState::Queued,
         "read_write worker must wait while read_only workers hold Read leases"
     );
 
@@ -292,7 +296,7 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
             handle
                 .child_works(&proj_router)
                 .iter()
-                .all(|w| w.state == "completed")
+                .all(|w| w.state == ChildWorkState::Completed)
         },
         "all 3 project workers completed",
     );
@@ -309,7 +313,7 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
             handle
                 .child_works(&home_router)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == ChildWorkState::Completed)
         },
         "home-ro worker completed",
     );
@@ -385,7 +389,8 @@ fn workers_expose_web_search_and_web_fetch_in_both_modes() {
         Duration::from_secs(5),
         || {
             let works = handle.child_works(&router);
-            works.len() == 2 && works.iter().all(|w| w.state == "completed")
+            works.len() == 2
+                && works.iter().all(|w| w.state == ChildWorkState::Completed)
         },
         "read_only and read_write workers completed",
     );
@@ -693,7 +698,8 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
         Duration::from_secs(5),
         || {
             let works = handle.child_works(&router_id);
-            works.len() == 2 && works.iter().all(|w| w.state == "completed")
+            works.len() == 2
+                && works.iter().all(|w| w.state == ChildWorkState::Completed)
         },
         "both workers settled while router turn 1 held",
     );
@@ -1039,7 +1045,7 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
             handle
                 .child_works(&router_id)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == ChildWorkState::Completed)
                 && !handle.session_status(&router_id).is_busy()
         },
         "initial ro worker completed",
@@ -1081,7 +1087,7 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
             handle
                 .child_works(&router_id)
                 .first()
-                .is_some_and(|w| w.state == "completed")
+                .is_some_and(|w| w.state == ChildWorkState::Completed)
         },
         "resumed ro worker completed",
     );
@@ -1488,16 +1494,19 @@ fn pr2b_live_cloud_router_two_messages_non_blocking_e2e() {
 
     // Wait until Worker 1 is created AND actively running/queued (not yet finished).
     let mut worker_id = String::new();
-    let mut worker_state_when_seen = String::new();
+    let mut worker_state_when_seen = ChildWorkState::Idle;
     let spawn_deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < spawn_deadline {
         let works = handle.child_works(&router_id);
         if let Some(first) = works.first() {
             worker_id = first.work_id.clone();
-            worker_state_when_seen = first.state.clone();
+            worker_state_when_seen = first.state;
             if matches!(
-                first.state.as_str(),
-                "running" | "queued" | "verifying" | "awaiting_approval"
+                first.state,
+                ChildWorkState::Running
+                    | ChildWorkState::Queued
+                    | ChildWorkState::Verifying
+                    | ChildWorkState::AwaitingApproval
             ) {
                 break;
             }
@@ -1510,15 +1519,19 @@ fn pr2b_live_cloud_router_two_messages_non_blocking_e2e() {
     );
     assert!(
         matches!(
-            worker_state_when_seen.as_str(),
-            "running" | "queued" | "verifying" | "awaiting_approval"
+            worker_state_when_seen,
+            ChildWorkState::Running
+                | ChildWorkState::Queued
+                | ChildWorkState::Verifying
+                | ChildWorkState::AwaitingApproval
         ),
-        "expected Worker 1 to be active/unfinished when submitting msg2, got state={worker_state_when_seen}"
+        "expected Worker 1 to be active/unfinished when submitting msg2, got state={worker_state_when_seen:?}"
     );
     println!(
-        "[LIVE-E2E +{:>5}ms] confirmed child worker_id={worker_id} root={} state={worker_state_when_seen} (UNFINISHED)",
+        "[LIVE-E2E +{:>5}ms] confirmed child worker_id={worker_id} root={} state={} (UNFINISHED)",
         t0.elapsed().as_millis(),
-        handle.root_session_id(&worker_id)
+        handle.root_session_id(&worker_id),
+        worker_state_when_seen.as_str()
     );
 
     // Message 2 in the SAME conversation while Worker 1 is still unfinished!
@@ -1549,7 +1562,10 @@ fn pr2b_live_cloud_router_two_messages_non_blocking_e2e() {
                 .child_works(&router_id)
                 .into_iter()
                 .find(|w| w.work_id == worker_id)
-                .map_or_else(|| "missing".into(), |w| w.state);
+                .map_or_else(
+                    || "missing".into(),
+                    |w| w.state.as_str().to_owned(),
+                );
             break;
         }
         std::thread::sleep(Duration::from_millis(120));
@@ -1571,8 +1587,11 @@ fn pr2b_live_cloud_router_two_messages_non_blocking_e2e() {
             .find(|w| w.work_id == worker_id)
         {
             let settled = !matches!(
-                w.state.as_str(),
-                "running" | "queued" | "verifying" | "stopping"
+                w.state,
+                ChildWorkState::Running
+                    | ChildWorkState::Queued
+                    | ChildWorkState::Verifying
+                    | ChildWorkState::Stopping
             );
             final_worker = Some(w);
             if settled {
@@ -1586,14 +1605,15 @@ fn pr2b_live_cloud_router_two_messages_non_blocking_e2e() {
         "[LIVE-E2E +{:>5}ms] final worker_id={} state={} artifacts={:?} top_level_sessions={}",
         t0.elapsed().as_millis(),
         final_w.work_id,
-        final_w.state,
+        final_w.state.as_str(),
         final_w.delivered_artifact_ids,
         handle.list_sessions().len()
     );
     assert_eq!(handle.list_sessions().len(), 1);
     assert_eq!(handle.root_session_id(&worker_id), router_id);
     assert_ne!(
-        final_w.state, "stopped",
+        final_w.state,
+        ChildWorkState::Stopped,
         "Message 2 must NOT cancel Worker 1"
     );
 }
