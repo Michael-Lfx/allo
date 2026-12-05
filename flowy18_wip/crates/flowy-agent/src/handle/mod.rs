@@ -63,6 +63,7 @@ const DEFAULT_MAX_CONCURRENT_WORKS: usize = 3;
 mod artifacts;
 mod attention;
 mod automation;
+mod board_snapshot;
 mod boot;
 mod guards;
 mod observer;
@@ -86,6 +87,7 @@ pub use self::attention::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, pending_card_summary_title,
 };
+pub use self::board_snapshot::{BoardSessionInput, BoardSnapshotInputs};
 #[cfg(test)]
 pub use self::guards::read_only_tool_registry;
 pub use self::guards::tool_registry;
@@ -1514,20 +1516,20 @@ impl AgentHandle {
             else {
                 return SessionTurnUsageIndex::default();
             };
-            if root.role != SessionRole::Router {
-                return root.turn_usage_index();
-            }
-            let mut records: Vec<&SessionRecord> = vec![root];
-            let mut children: Vec<&SessionRecord> = sessions
-                .iter()
-                .filter(|rec| {
-                    rec.role == SessionRole::Worker
-                        && rec.root_session_id.as_deref() == Some(session_id)
-                })
-                .collect();
-            children.sort_by_key(|rec| (rec.updated_at, rec.id.as_str()));
-            records.extend(children);
-            SessionTurnUsageIndex::merge_records(records)
+            let children: Vec<&SessionRecord> =
+                if root.role == SessionRole::Router {
+                    sessions
+                        .iter()
+                        .filter(|rec| {
+                            rec.role == SessionRole::Worker
+                                && rec.root_session_id.as_deref()
+                                    == Some(session_id)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            turn_usage_index_for_record(root, &children)
         })
     }
 
@@ -2048,253 +2050,14 @@ impl AgentHandle {
         router_id: &str,
         rows: &mut Vec<ChatLine>,
     ) -> BTreeSet<usize> {
-        let mut tracked_rows = BTreeSet::new();
         let Some(engine) = lock(&self.inner.engine).clone() else {
-            return tracked_rows;
+            return BTreeSet::new();
         };
-        let Some(router_rec) = engine.session(router_id) else {
-            return tracked_rows;
-        };
-        if router_rec.question_results.is_empty() {
-            return tracked_rows;
-        }
-        let user_positions: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, line)| {
-                matches!(line, ChatLine::User { .. }).then_some(idx)
+        engine
+            .with_session(router_id, |router_rec| {
+                append_projected_question_results_for_record(router_rec, rows)
             })
-            .collect();
-        let origin_index = attention::build_origin_turn_index(&router_rec);
-        let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
-            vec![Vec::new(); user_positions.len()];
-        let mut tail_inserts: Vec<(ChatLine, bool)> = Vec::new();
-
-        // Partition committed QuestionResultRecords per `(target_turn, origin_message_id)`
-        // so valid multi-worker optional summaries replace the individual lines strictly
-        // when the summary matches all current records for that origin; otherwise each
-        // committed record stays readable directly under its originating question.
-        let mut grouped: Vec<(
-            Option<usize>,
-            Option<String>,
-            Vec<&flowy_agent_core::QuestionResultRecord>,
-        )> = Vec::new();
-        for result in &router_rec.question_results {
-            if result.delivered_via_router_message || !result.delivered_to_chat
-            {
-                continue;
-            }
-            let unanchored_sync_paste = result.result_key.starts_with("paste:")
-                && result.origin_message_id.is_none();
-            let target_turn = if result.legacy_fallback || unanchored_sync_paste
-            {
-                None
-            } else {
-                let Some(turn) = result
-                    .origin_message_id
-                    .as_deref()
-                    .and_then(|o| origin_index.origin_to_turn.get(o).copied())
-                    .filter(|&t| t < user_positions.len())
-                else {
-                    // Post-S2 records without a resolvable originating turn in
-                    // this Router session must never fall through to
-                    // `tail_inserts`, which would attach them onto the latest
-                    // user turn.
-                    continue;
-                };
-                Some(turn)
-            };
-            let origin_opt = (!result.legacy_fallback)
-                .then(|| result.origin_message_id.clone())
-                .flatten();
-            if let Some(bucket) = origin_opt.as_ref().and_then(|origin| {
-                grouped.iter_mut().find(|(t, o, _)| {
-                    *t == target_turn && o.as_deref() == Some(origin.as_str())
-                })
-            }) {
-                bucket.2.push(result);
-            } else {
-                grouped.push((target_turn, origin_opt, vec![result]));
-            }
-        }
-
-        for (target_turn, _origin_opt, group) in grouped {
-            let valid_turn = target_turn.filter(|&t| t < user_positions.len());
-            let (seg_start, seg_end) = match valid_turn {
-                Some(t) => (
-                    user_positions[t],
-                    user_positions.get(t + 1).copied().unwrap_or(rows.len()),
-                ),
-                None => {
-                    (user_positions.last().copied().unwrap_or(0), rows.len())
-                }
-            };
-            let max_rev =
-                group.iter().map(|r| r.contract_revision).max().unwrap_or(0);
-            let mut cur_keys: Vec<&str> =
-                group.iter().map(|r| r.result_key.as_str()).collect();
-            cur_keys.sort_unstable();
-            cur_keys.dedup();
-            let valid_summary = group.iter().find_map(|r| {
-                let body = r.summary_body.as_deref()?;
-                let rev = r.summary_contract_revision?;
-                let mut sum_keys: Vec<&str> =
-                    r.summary_result_keys.iter().map(String::as_str).collect();
-                sum_keys.sort_unstable();
-                sum_keys.dedup();
-                (rev == max_rev && sum_keys == cur_keys).then_some(body)
-            });
-
-            if let Some(summary) = valid_summary {
-                let combined_raw_body = group
-                    .iter()
-                    .filter(|r| !r.is_error && !r.body.trim().is_empty())
-                    .map(|r| {
-                        let title = work_events::sanitize_user_facing_text(
-                            r.worker_title.trim(),
-                        );
-                        let body = work_events::sanitize_user_facing_text(
-                            r.body.trim(),
-                        );
-                        if title.is_empty() {
-                            body
-                        } else {
-                            format!("**{title}**\n\n{body}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                let summary_is_longer = !combined_raw_body.trim().is_empty()
-                    && summary.trim().chars().count()
-                        > combined_raw_body.chars().count();
-                if summary_is_longer {
-                    let raw_line = ChatLine::Reasoning {
-                        text: combined_raw_body,
-                        duration_secs: 0,
-                        live: false,
-                    };
-                    if let Some(t) = valid_turn {
-                        turn_inserts[t].push((raw_line, false));
-                    } else {
-                        tail_inserts.push((raw_line, false));
-                    }
-                }
-                let rendered =
-                    work_events::render_origin_group_text(summary, &group);
-                let line = ChatLine::Assistant {
-                    text: rendered,
-                    message_id: Some(format!(
-                        "qsum:{}:v{max_rev}",
-                        cur_keys.join("+")
-                    )),
-                };
-                if let Some(t) = valid_turn {
-                    turn_inserts[t].push((line, true));
-                } else {
-                    tail_inserts.push((line, true));
-                }
-                continue;
-            }
-
-            for result in group {
-                if result.result_key.starts_with("paste:")
-                    && result.artifact_ids.is_empty()
-                    && !result.worker_id.starts_with("paste:")
-                {
-                    let row = (
-                        ChatLine::ArtifactText {
-                            text: result.body.clone(),
-                        },
-                        true,
-                    );
-                    if let Some(turn) = valid_turn {
-                        turn_inserts[turn].push(row);
-                    } else {
-                        tail_inserts.push(row);
-                    }
-                    continue;
-                }
-                if result.is_error {
-                    let trimmed = result.body.trim();
-                    let status_key = if trimmed.starts_with("chat.")
-                        || trimmed.starts_with("notice.")
-                        || trimmed.starts_with("board.")
-                    {
-                        trimmed.to_owned()
-                    } else {
-                        "chat.status_error".to_owned()
-                    };
-                    let already = rows[seg_start..seg_end].iter().any(|l| {
-                        matches!(l, ChatLine::Status { text } if text == &status_key)
-                    }) || match valid_turn {
-                        Some(t) => turn_inserts[t].iter().any(|(l, _)| {
-                            matches!(l, ChatLine::Status { text } if text == &status_key)
-                        }),
-                        None => tail_inserts.iter().any(|(l, _)| {
-                            matches!(l, ChatLine::Status { text } if text == &status_key)
-                        }),
-                    };
-                    if !already {
-                        let line = ChatLine::Status { text: status_key };
-                        if let Some(t) = valid_turn {
-                            turn_inserts[t].push((line, false));
-                        } else {
-                            tail_inserts.push((line, true));
-                        }
-                    }
-                    continue;
-                }
-                let rendered = work_events::render_question_result_text(result);
-                if result.legacy_fallback {
-                    let needle = result.body.trim();
-                    let existing_pos =
-                        rows[seg_start..seg_end].iter().position(|l| {
-                            matches!(
-                                l,
-                                ChatLine::Assistant { text, .. }
-                                    if text == &rendered
-                                        || (!needle.is_empty()
-                                            && text.contains(needle))
-                            )
-                        });
-                    if let Some(rel) = existing_pos {
-                        tracked_rows.insert(seg_start + rel);
-                        continue;
-                    }
-                }
-                let dup_pending = match valid_turn {
-                    Some(t) => turn_inserts[t].iter().any(|(l, _)| {
-                        matches!(l, ChatLine::Assistant { text, .. } if text == &rendered)
-                    }),
-                    None => tail_inserts.iter().any(|(l, _)| {
-                        matches!(l, ChatLine::Assistant { text, .. } if text == &rendered)
-                    }),
-                };
-                if !dup_pending {
-                    let message_id =
-                        result.delivered_router_message_id.clone().or_else(
-                            || Some(format!("qres:{}", result.result_key)),
-                        );
-                    let line = ChatLine::Assistant {
-                        text: rendered,
-                        message_id,
-                    };
-                    if let Some(t) = valid_turn {
-                        turn_inserts[t].push((line, true));
-                    } else {
-                        tail_inserts.push((line, true));
-                    }
-                }
-            }
-        }
-        splice_turn_inserts(
-            rows,
-            &user_positions,
-            turn_inserts,
-            tail_inserts,
-            &mut tracked_rows,
-        );
-        tracked_rows
+            .unwrap_or_default()
     }
 
     /// Deterministically project owned child Workers' `Verification` (tagged
@@ -2947,61 +2710,9 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return;
         };
-        let Some(router_rec) = engine.session(router_id) else {
-            return;
-        };
-        if router_rec.pending_router_followups.is_empty() {
-            return;
-        }
-        let mut committed_counts: HashMap<String, usize> = HashMap::new();
-        for msg in &router_rec.messages {
-            if work_events::is_visible_user_prompt(msg) {
-                let fallback = msg.text();
-                let label = msg
-                    .display_text
-                    .as_deref()
-                    .unwrap_or(fallback.as_str())
-                    .trim();
-                if !label.is_empty() {
-                    *committed_counts.entry(label.to_owned()).or_insert(0) += 1;
-                }
-            }
-        }
-        let mut projected_counts: HashMap<String, usize> = HashMap::new();
-        for line in rows.iter() {
-            if let ChatLine::User { text, .. } = line {
-                *projected_counts.entry(text.trim().to_owned()).or_insert(0) +=
-                    1;
-            }
-        }
-        let mut extra_projected: HashMap<String, usize> = HashMap::new();
-        for (text, proj) in projected_counts {
-            let committed = committed_counts.get(&text).copied().unwrap_or(0);
-            if proj > committed {
-                extra_projected.insert(text, proj - committed);
-            }
-        }
-        for item in &router_rec.pending_router_followups {
-            let already_committed = router_rec
-                .messages
-                .iter()
-                .any(|m| m.role == Role::User && m.id == item.submission_id);
-            if already_committed {
-                continue;
-            }
-            let key = item.text.trim();
-            if let Some(rem) = extra_projected.get_mut(key)
-                && *rem > 0
-            {
-                *rem -= 1;
-                continue;
-            }
-            rows.push(ChatLine::User {
-                text: item.text.clone(),
-                message_id: Some(item.submission_id.clone()),
-                submission: item.submission.clone().map(Box::new),
-            });
-        }
+        let _ = engine.with_session(router_id, |router_rec| {
+            append_pending_router_followups_for_record(router_rec, rows);
+        });
     }
 
     pub fn turn_status(&self) -> TurnStatus {
@@ -4967,7 +4678,386 @@ pub fn now_ms() -> u64 {
         })
 }
 
+/// Read-only artifact lookup shared by live single-session queries and
+/// preloaded in-memory board snapshots (so `Engine` locks never perform disk I/O).
+#[derive(Clone, Copy)]
+enum ArtifactLookup<'a> {
+    Live(&'a ArtifactStore),
+    Snapshot(&'a HashMap<String, ArtifactRecord>),
+}
+
+impl ArtifactLookup<'_> {
+    fn get(self, artifact_id: &str) -> Option<ArtifactRecord> {
+        match self {
+            Self::Live(store) => store.get(artifact_id).ok().flatten(),
+            Self::Snapshot(records) => records.get(artifact_id).cloned(),
+        }
+    }
+
+    fn payload_readable(self, artifact_id: &str) -> bool {
+        match self {
+            Self::Live(store) => store.read_payload(artifact_id).is_ok(),
+            Self::Snapshot(_) => {
+                debug_assert!(
+                    false,
+                    "ArtifactLookup::Snapshot must not be used for payload_readable"
+                );
+                false
+            }
+        }
+    }
+}
+
+fn index_receipts_by_owner(
+    receipts: &[AcceptedMessage],
+) -> HashMap<&str, Vec<&AcceptedMessage>> {
+    let mut by_owner: HashMap<&str, Vec<&AcceptedMessage>> = HashMap::new();
+    for receipt in receipts {
+        if let Some(sid) = receipt
+            .target_session_id
+            .as_deref()
+            .or(receipt.session_hint.as_deref())
+        {
+            by_owner.entry(sid).or_default().push(receipt);
+        }
+    }
+    by_owner
+}
+
+fn turn_usage_index_for_record(
+    root: &SessionRecord,
+    children: &[&SessionRecord],
+) -> SessionTurnUsageIndex {
+    if root.role != SessionRole::Router {
+        return root.turn_usage_index();
+    }
+    let mut records: Vec<&SessionRecord> =
+        Vec::with_capacity(1 + children.len());
+    records.push(root);
+    let mut sorted_children: Vec<&SessionRecord> = children.to_vec();
+    sorted_children.sort_by_key(|rec| (rec.updated_at, rec.id.as_str()));
+    records.extend(sorted_children);
+    SessionTurnUsageIndex::merge_records(records)
+}
+
+fn append_projected_question_results_for_record(
+    router_rec: &SessionRecord,
+    rows: &mut Vec<ChatLine>,
+) -> BTreeSet<usize> {
+    let mut tracked_rows = BTreeSet::new();
+    if router_rec.question_results.is_empty() {
+        return tracked_rows;
+    }
+    let user_positions: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            matches!(line, ChatLine::User { .. }).then_some(idx)
+        })
+        .collect();
+    let origin_index = attention::build_origin_turn_index(router_rec);
+    let mut turn_inserts: Vec<Vec<(ChatLine, bool)>> =
+        vec![Vec::new(); user_positions.len()];
+    let mut tail_inserts: Vec<(ChatLine, bool)> = Vec::new();
+
+    // Partition committed QuestionResultRecords per `(target_turn, origin_message_id)`
+    // so valid multi-worker optional summaries replace the individual lines strictly
+    // when the summary matches all current records for that origin; otherwise each
+    // committed record stays readable directly under its originating question.
+    let mut grouped: Vec<(
+        Option<usize>,
+        Option<String>,
+        Vec<&flowy_agent_core::QuestionResultRecord>,
+    )> = Vec::new();
+    for result in &router_rec.question_results {
+        if result.delivered_via_router_message || !result.delivered_to_chat {
+            continue;
+        }
+        let unanchored_sync_paste = result.result_key.starts_with("paste:")
+            && result.origin_message_id.is_none();
+        let target_turn = if result.legacy_fallback || unanchored_sync_paste {
+            None
+        } else {
+            let Some(turn) = result
+                .origin_message_id
+                .as_deref()
+                .and_then(|o| origin_index.origin_to_turn.get(o).copied())
+                .filter(|&t| t < user_positions.len())
+            else {
+                // Post-S2 records without a resolvable originating turn in
+                // this Router session must never fall through to
+                // `tail_inserts`, which would attach them onto the latest
+                // user turn.
+                continue;
+            };
+            Some(turn)
+        };
+        let origin_opt = (!result.legacy_fallback)
+            .then(|| result.origin_message_id.clone())
+            .flatten();
+        if let Some(bucket) = origin_opt.as_ref().and_then(|origin| {
+            grouped.iter_mut().find(|(t, o, _)| {
+                *t == target_turn && o.as_deref() == Some(origin.as_str())
+            })
+        }) {
+            bucket.2.push(result);
+        } else {
+            grouped.push((target_turn, origin_opt, vec![result]));
+        }
+    }
+
+    for (target_turn, _origin_opt, group) in grouped {
+        let valid_turn = target_turn.filter(|&t| t < user_positions.len());
+        let (seg_start, seg_end) = match valid_turn {
+            Some(t) => (
+                user_positions[t],
+                user_positions.get(t + 1).copied().unwrap_or(rows.len()),
+            ),
+            None => (user_positions.last().copied().unwrap_or(0), rows.len()),
+        };
+        let max_rev =
+            group.iter().map(|r| r.contract_revision).max().unwrap_or(0);
+        let mut cur_keys: Vec<&str> =
+            group.iter().map(|r| r.result_key.as_str()).collect();
+        cur_keys.sort_unstable();
+        cur_keys.dedup();
+        let valid_summary = group.iter().find_map(|r| {
+            let body = r.summary_body.as_deref()?;
+            let rev = r.summary_contract_revision?;
+            let mut sum_keys: Vec<&str> =
+                r.summary_result_keys.iter().map(String::as_str).collect();
+            sum_keys.sort_unstable();
+            sum_keys.dedup();
+            (rev == max_rev && sum_keys == cur_keys).then_some(body)
+        });
+
+        if let Some(summary) = valid_summary {
+            let combined_raw_body = group
+                .iter()
+                .filter(|r| !r.is_error && !r.body.trim().is_empty())
+                .map(|r| {
+                    let title = work_events::sanitize_user_facing_text(
+                        r.worker_title.trim(),
+                    );
+                    let body =
+                        work_events::sanitize_user_facing_text(r.body.trim());
+                    if title.is_empty() {
+                        body
+                    } else {
+                        format!("**{title}**\n\n{body}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let summary_is_longer = !combined_raw_body.trim().is_empty()
+                && summary.trim().chars().count()
+                    > combined_raw_body.chars().count();
+            if summary_is_longer {
+                let raw_line = ChatLine::Reasoning {
+                    text: combined_raw_body,
+                    duration_secs: 0,
+                    live: false,
+                };
+                if let Some(t) = valid_turn {
+                    turn_inserts[t].push((raw_line, false));
+                } else {
+                    tail_inserts.push((raw_line, false));
+                }
+            }
+            let rendered =
+                work_events::render_origin_group_text(summary, &group);
+            let line = ChatLine::Assistant {
+                text: rendered,
+                message_id: Some(format!(
+                    "qsum:{}:v{max_rev}",
+                    cur_keys.join("+")
+                )),
+            };
+            if let Some(t) = valid_turn {
+                turn_inserts[t].push((line, true));
+            } else {
+                tail_inserts.push((line, true));
+            }
+            continue;
+        }
+
+        for result in group {
+            if result.result_key.starts_with("paste:")
+                && result.artifact_ids.is_empty()
+                && !result.worker_id.starts_with("paste:")
+            {
+                let row = (
+                    ChatLine::ArtifactText {
+                        text: result.body.clone(),
+                    },
+                    true,
+                );
+                if let Some(turn) = valid_turn {
+                    turn_inserts[turn].push(row);
+                } else {
+                    tail_inserts.push(row);
+                }
+                continue;
+            }
+            if result.is_error {
+                let trimmed = result.body.trim();
+                let status_key = if trimmed.starts_with("chat.")
+                    || trimmed.starts_with("notice.")
+                    || trimmed.starts_with("board.")
+                {
+                    trimmed.to_owned()
+                } else {
+                    "chat.status_error".to_owned()
+                };
+                let already = rows[seg_start..seg_end].iter().any(|l| {
+                    matches!(l, ChatLine::Status { text } if text == &status_key)
+                }) || match valid_turn {
+                    Some(t) => turn_inserts[t].iter().any(|(l, _)| {
+                        matches!(l, ChatLine::Status { text } if text == &status_key)
+                    }),
+                    None => tail_inserts.iter().any(|(l, _)| {
+                        matches!(l, ChatLine::Status { text } if text == &status_key)
+                    }),
+                };
+                if !already {
+                    let line = ChatLine::Status { text: status_key };
+                    if let Some(t) = valid_turn {
+                        turn_inserts[t].push((line, false));
+                    } else {
+                        tail_inserts.push((line, true));
+                    }
+                }
+                continue;
+            }
+            let rendered = work_events::render_question_result_text(result);
+            if result.legacy_fallback {
+                let needle = result.body.trim();
+                let existing_pos =
+                    rows[seg_start..seg_end].iter().position(|l| {
+                        matches!(
+                            l,
+                            ChatLine::Assistant { text, .. }
+                                if text == &rendered
+                                    || (!needle.is_empty()
+                                        && text.contains(needle))
+                        )
+                    });
+                if let Some(rel) = existing_pos {
+                    tracked_rows.insert(seg_start + rel);
+                    continue;
+                }
+            }
+            let dup_pending = match valid_turn {
+                Some(t) => turn_inserts[t].iter().any(|(l, _)| {
+                    matches!(l, ChatLine::Assistant { text, .. } if text == &rendered)
+                }),
+                None => tail_inserts.iter().any(|(l, _)| {
+                    matches!(l, ChatLine::Assistant { text, .. } if text == &rendered)
+                }),
+            };
+            if !dup_pending {
+                let message_id = result
+                    .delivered_router_message_id
+                    .clone()
+                    .or_else(|| Some(format!("qres:{}", result.result_key)));
+                let line = ChatLine::Assistant {
+                    text: rendered,
+                    message_id,
+                };
+                if let Some(t) = valid_turn {
+                    turn_inserts[t].push((line, true));
+                } else {
+                    tail_inserts.push((line, true));
+                }
+            }
+        }
+    }
+    splice_turn_inserts(
+        rows,
+        &user_positions,
+        turn_inserts,
+        tail_inserts,
+        &mut tracked_rows,
+    );
+    tracked_rows
+}
+
+fn append_pending_router_followups_for_record(
+    router_rec: &SessionRecord,
+    rows: &mut Vec<ChatLine>,
+) {
+    if router_rec.pending_router_followups.is_empty() {
+        return;
+    }
+    let mut committed_counts: HashMap<String, usize> = HashMap::new();
+    for msg in &router_rec.messages {
+        if work_events::is_visible_user_prompt(msg) {
+            let fallback = msg.text();
+            let label = msg
+                .display_text
+                .as_deref()
+                .unwrap_or(fallback.as_str())
+                .trim();
+            if !label.is_empty() {
+                *committed_counts.entry(label.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut projected_counts: HashMap<String, usize> = HashMap::new();
+    for line in rows.iter() {
+        if let ChatLine::User { text, .. } = line {
+            *projected_counts.entry(text.trim().to_owned()).or_insert(0) += 1;
+        }
+    }
+    let mut extra_projected: HashMap<String, usize> = HashMap::new();
+    for (text, proj) in projected_counts {
+        let committed = committed_counts.get(&text).copied().unwrap_or(0);
+        if proj > committed {
+            extra_projected.insert(text, proj - committed);
+        }
+    }
+    for followup in &router_rec.pending_router_followups {
+        let already_committed = router_rec
+            .messages
+            .iter()
+            .any(|m| m.role == Role::User && m.id == followup.submission_id);
+        if already_committed {
+            continue;
+        }
+        let key = followup.text.trim();
+        if let Some(rem) = extra_projected.get_mut(key)
+            && *rem > 0
+        {
+            *rem -= 1;
+            continue;
+        }
+        rows.push(ChatLine::User {
+            text: followup.text.clone(),
+            message_id: Some(followup.submission_id.clone()),
+            submission: followup.submission.clone().map(Box::new),
+        });
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static THREAD_LOCK_ACQUISITIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_thread_lock_count() {
+    THREAD_LOCK_ACQUISITIONS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn thread_lock_count() -> usize {
+    THREAD_LOCK_ACQUISITIONS.with(std::cell::Cell::get)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    #[cfg(test)]
+    THREAD_LOCK_ACQUISITIONS.with(|count| count.set(count.get() + 1));
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

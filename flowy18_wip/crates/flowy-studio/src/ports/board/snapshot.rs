@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use flowy_agent::{
-    AcceptedMessage, AgentHandle, ChatLine, ReceiptState, SessionSummary,
-    SessionTurnUsageIndex, TurnStatus,
+    AcceptedMessage, AgentHandle, BoardSessionInput, BoardSnapshotInputs,
+    ChatLine, ReceiptState, SessionSummary, SessionTurnUsageIndex, TurnStatus,
 };
 
 use super::activity::{AgentPersonaRole, project_agent_live_activity};
@@ -39,6 +39,17 @@ pub trait BoardDataSource {
         generation: u64,
         localize: &dyn Fn(&str) -> String,
     ) -> WorkBoardSnapshot;
+
+    /// Projects a single root session (plus its owned child Workers) using the
+    /// same projection rules as [`Self::build_board_snapshot`] without loading
+    /// unrelated conversations.
+    fn build_session_board_group(
+        &self,
+        root_session_id: &str,
+        visible_receipts: &[(AcceptedMessage, ReceiptState)],
+        default_space_label: &str,
+        localize: &dyn Fn(&str) -> String,
+    ) -> Option<SessionBoardGroup>;
 }
 
 /// Extracts and redacts the latest non-empty `ChatLine::Assistant` reply,
@@ -221,6 +232,182 @@ pub(super) fn finalize_session_group(
     }
 }
 
+/// Groups all non-terminal visible receipts (`Queued`/`Running`/`Retrying`/
+/// `Quarantined`/`Dead`) by optional session owner without re-reading disk.
+fn group_visible_receipts(
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    dismissed_receipts: &HashSet<String>,
+) -> HashMap<Option<String>, Vec<(AcceptedMessage, ReceiptState)>> {
+    let mut receipts_by_session: HashMap<
+        Option<String>,
+        Vec<(AcceptedMessage, ReceiptState)>,
+    > = HashMap::new();
+    let mut seen_receipt_ids = HashSet::new();
+    for (receipt, state) in visible_receipts {
+        if matches!(state, ReceiptState::Completed | ReceiptState::Cancelled)
+            || (*state != ReceiptState::Running
+                && dismissed_receipts.contains(&receipt.id))
+        {
+            continue;
+        }
+        if seen_receipt_ids.insert(receipt.id.clone()) {
+            let owner = receipt
+                .target_session_id
+                .clone()
+                .or_else(|| receipt.session_hint.clone());
+            receipts_by_session
+                .entry(owner)
+                .or_default()
+                .push((receipt.clone(), *state));
+        }
+    }
+    receipts_by_session
+}
+
+/// Shared single-session projection used by both full-board snapshots and
+/// single-session context reports so both paths stay strictly identical.
+fn project_session_group(
+    entry: BoardSessionInput,
+    inputs: &mut BoardSnapshotInputs,
+    receipts_by_session: &mut HashMap<
+        Option<String>,
+        Vec<(AcceptedMessage, ReceiptState)>,
+    >,
+    default_space_label: &str,
+    localize: &dyn Fn(&str) -> String,
+) -> SessionBoardGroup {
+    let summary = &entry.summary;
+    let lines = &entry.lines;
+    let child_works = &entry.child_works;
+    let is_busy = inputs.busy_session_ids.contains(&summary.id)
+        || child_works
+            .iter()
+            .any(|w| inputs.busy_session_ids.contains(&w.work_id));
+    let delivery_failed = matches!(entry.status, TurnStatus::DeliveryFailed);
+    let live_heartbeat = inputs
+        .busy_session_ids
+        .contains(&summary.id)
+        .then_some(entry.heartbeat.as_ref())
+        .flatten();
+    let session_receipts = receipts_by_session
+        .remove(&Some(summary.id.clone()))
+        .unwrap_or_default();
+    let session_contract = inputs
+        .session_contracts
+        .remove(&summary.id)
+        .and_then(|status| WorkContractProgress::from_status(&status));
+
+    let mut all_branches = project_session_branches(
+        summary,
+        lines,
+        inputs.busy_session_ids.contains(&summary.id),
+        delivery_failed,
+        live_heartbeat,
+        &session_receipts,
+        &inputs.overridden_artifact_hashes,
+        session_contract.clone(),
+        localize,
+        |work_id| inputs.work_contracts.get(work_id).cloned(),
+    );
+
+    let child_workers = if child_works.is_empty() {
+        Vec::new()
+    } else {
+        let (child_branches, mut child_workers) =
+            router_projection::project_router_children(
+                summary,
+                child_works,
+                &inputs.overridden_artifact_hashes,
+                localize,
+                |wid| inputs.worker_lines.remove(wid).unwrap_or_default(),
+                |wid| {
+                    receipts_by_session
+                        .remove(&Some(wid.to_owned()))
+                        .unwrap_or_default()
+                },
+                |wid| {
+                    inputs
+                        .session_contracts
+                        .get(wid)
+                        .cloned()
+                        .or_else(|| inputs.work_contracts.get(wid).cloned())
+                },
+            );
+        for worker in &mut child_workers {
+            worker.context_stats.latest_reported_context = inputs
+                .worker_reported_contexts
+                .get(&worker.session_id)
+                .copied();
+        }
+        if !child_branches.is_empty() {
+            all_branches.retain(|b| !matches!(b.phase, BranchPhase::Idle));
+            all_branches.extend(child_branches);
+        }
+        child_workers
+    };
+
+    let mut group = finalize_session_group(
+        summary,
+        lines,
+        all_branches,
+        child_works,
+        child_workers,
+        is_busy,
+        session_contract,
+        entry.preview,
+        default_space_label,
+    );
+    group.router_context_stats.latest_reported_context =
+        entry.latest_reported_context;
+    group.turn_usage_index = entry.turn_usage_index;
+    let prev_has_error = group.has_error;
+    let prev_has_blocker = group.has_blocker;
+    if matches!(entry.status, TurnStatus::Error { .. }) {
+        group.has_error = true;
+    }
+    let active_attns = inputs
+        .session_attentions
+        .get(&summary.id)
+        .map_or(&[][..], Vec::as_slice);
+    if active_attns.is_empty() {
+        let has_pending_approval = group
+            .branches
+            .iter()
+            .any(|b| matches!(b.phase, BranchPhase::NeedsApproval { .. }));
+        if !has_pending_approval {
+            group.has_blocker = false;
+            group.is_active = group.is_running;
+        }
+    } else {
+        group.has_blocker = true;
+        group.is_active = true;
+    }
+    if group.has_error != prev_has_error
+        || group.has_blocker != prev_has_blocker
+    {
+        let router_owned_branches: Vec<WorkBranchSummary> = group
+            .branches
+            .iter()
+            .filter(|branch| {
+                branch.owner_session_id.is_none()
+                    || branch.owner_session_id.as_deref()
+                        == Some(summary.id.as_str())
+            })
+            .cloned()
+            .collect();
+        group.router_activity = project_agent_live_activity(
+            AgentPersonaRole::Lead,
+            lines,
+            group.is_running,
+            group.has_blocker,
+            group.has_error,
+            group.session_contract.as_ref(),
+            &router_owned_branches,
+        );
+    }
+    group
+}
+
 impl BoardDataSource for AgentHandle {
     fn build_board_snapshot(
         &self,
@@ -230,177 +417,25 @@ impl BoardDataSource for AgentHandle {
         generation: u64,
         localize: &dyn Fn(&str) -> String,
     ) -> WorkBoardSnapshot {
-        let sessions = self.list_sessions();
-        let session_attentions = self.session_attention_map();
-        let busy_ids: HashSet<String> =
-            self.busy_session_ids().into_iter().collect();
-        let overridden_hashes = self.overridden_artifact_hashes();
-        let (mut session_contracts, work_contracts) =
-            self.board_work_contracts(visible_receipts);
-
-        // Group all non-terminal visible receipts (`Queued`/`Running`/`Retrying`/
-        // `Quarantined`/`Dead`) by optional session owner without re-reading disk.
-        let mut receipts_by_session: HashMap<
-            Option<String>,
-            Vec<(AcceptedMessage, ReceiptState)>,
-        > = HashMap::new();
-        let mut seen_receipt_ids = HashSet::new();
-        let dismissed_receipts = self.dismissed_receipt_ids();
-        for (receipt, state) in visible_receipts {
-            if matches!(
-                state,
-                ReceiptState::Completed | ReceiptState::Cancelled
-            ) || (*state != ReceiptState::Running
-                && dismissed_receipts.contains(&receipt.id))
-            {
-                continue;
-            }
-            if seen_receipt_ids.insert(receipt.id.clone()) {
-                let owner = receipt
-                    .target_session_id
-                    .clone()
-                    .or_else(|| receipt.session_hint.clone());
-                receipts_by_session
-                    .entry(owner)
-                    .or_default()
-                    .push((receipt.clone(), *state));
-            }
-        }
+        let mut inputs = self.board_snapshot_inputs(visible_receipts);
+        let sessions = std::mem::take(&mut inputs.sessions);
+        let mut receipts_by_session = group_visible_receipts(
+            visible_receipts,
+            &inputs.dismissed_receipt_ids,
+        );
 
         let mut groups = Vec::with_capacity(sessions.len());
-
-        for summary in &sessions {
-            let lines = self.session_lines(&summary.id);
-            let is_router = self.session_role(&summary.id)
-                == flowy_agent::SessionRole::Router;
-            let child_works = if is_router {
-                self.child_works(&summary.id)
-            } else {
-                Vec::new()
-            };
-            let is_busy = busy_ids.contains(&summary.id)
-                || child_works.iter().any(|w| busy_ids.contains(&w.work_id));
-            let status = self.session_status(&summary.id);
-            let delivery_failed = matches!(status, TurnStatus::DeliveryFailed);
-            let live_heartbeat = busy_ids
-                .contains(&summary.id)
-                .then(|| self.session_heartbeat(&summary.id))
-                .flatten();
-            let session_receipts = receipts_by_session
-                .remove(&Some(summary.id.clone()))
-                .unwrap_or_default();
-            let session_contract = session_contracts
-                .remove(&summary.id)
-                .and_then(|status| WorkContractProgress::from_status(&status));
-
-            let mut all_branches = project_session_branches(
-                summary,
-                &lines,
-                busy_ids.contains(&summary.id),
-                delivery_failed,
-                live_heartbeat.as_ref(),
-                &session_receipts,
-                &overridden_hashes,
-                session_contract.clone(),
-                localize,
-                |work_id| work_contracts.get(work_id).cloned(),
-            );
-
-            let child_workers = if child_works.is_empty() {
-                Vec::new()
-            } else {
-                let (child_branches, mut child_workers) =
-                    router_projection::project_router_children(
-                        summary,
-                        &child_works,
-                        &overridden_hashes,
-                        localize,
-                        |wid| self.session_lines(wid),
-                        |wid| {
-                            receipts_by_session
-                                .remove(&Some(wid.to_owned()))
-                                .unwrap_or_default()
-                        },
-                        |wid| {
-                            session_contracts
-                                .get(wid)
-                                .cloned()
-                                .or_else(|| work_contracts.get(wid).cloned())
-                                .or_else(|| self.session_work_status(wid))
-                        },
-                    );
-                for worker in &mut child_workers {
-                    worker.context_stats.latest_reported_context =
-                        self.latest_reported_context_usage(&worker.session_id);
-                }
-                if !child_branches.is_empty() {
-                    all_branches
-                        .retain(|b| !matches!(b.phase, BranchPhase::Idle));
-                    all_branches.extend(child_branches);
-                }
-                child_workers
-            };
-
-            let raw_preview = self.session_preview(&summary.id);
-            let mut group = finalize_session_group(
-                summary,
-                &lines,
-                all_branches,
-                &child_works,
-                child_workers,
-                is_busy,
-                session_contract,
-                raw_preview,
+        for entry in sessions {
+            groups.push(project_session_group(
+                entry,
+                &mut inputs,
+                &mut receipts_by_session,
                 default_space_label,
-            );
-            group.router_context_stats.latest_reported_context =
-                self.latest_reported_context_usage(&summary.id);
-            group.turn_usage_index = self.session_turn_usage_index(&summary.id);
-            let prev_has_error = group.has_error;
-            let prev_has_blocker = group.has_blocker;
-            if matches!(status, TurnStatus::Error { .. }) {
-                group.has_error = true;
-            }
-            let active_attns = session_attentions
-                .get(&summary.id)
-                .map_or(&[][..], Vec::as_slice);
-            if active_attns.is_empty() {
-                let has_pending_approval = group.branches.iter().any(|b| {
-                    matches!(b.phase, BranchPhase::NeedsApproval { .. })
-                });
-                if !has_pending_approval {
-                    group.has_blocker = false;
-                    group.is_active = group.is_running;
-                }
-            } else {
-                group.has_blocker = true;
-                group.is_active = true;
-            }
-            if group.has_error != prev_has_error
-                || group.has_blocker != prev_has_blocker
-            {
-                let router_owned_branches: Vec<WorkBranchSummary> = group
-                    .branches
-                    .iter()
-                    .filter(|branch| {
-                        branch.owner_session_id.is_none()
-                            || branch.owner_session_id.as_deref()
-                                == Some(summary.id.as_str())
-                    })
-                    .cloned()
-                    .collect();
-                group.router_activity = project_agent_live_activity(
-                    AgentPersonaRole::Lead,
-                    &lines,
-                    group.is_running,
-                    group.has_blocker,
-                    group.has_error,
-                    group.session_contract.as_ref(),
-                    &router_owned_branches,
-                );
-            }
-            groups.push(group);
+                localize,
+            ));
         }
+        let work_contracts = inputs.work_contracts;
+        let session_attentions = inputs.session_attentions;
 
         // Surface all remaining unassigned or orphaned receipts (no session
         // owner, or owner session was deleted/not yet created) as one group so
@@ -542,5 +577,30 @@ impl BoardDataSource for AgentHandle {
             generation,
             session_attentions,
         }
+    }
+
+    fn build_session_board_group(
+        &self,
+        root_session_id: &str,
+        visible_receipts: &[(AcceptedMessage, ReceiptState)],
+        default_space_label: &str,
+        localize: &dyn Fn(&str) -> String,
+    ) -> Option<SessionBoardGroup> {
+        let mut inputs = self
+            .session_board_snapshot_inputs(root_session_id, visible_receipts);
+        let entry = std::mem::take(&mut inputs.sessions)
+            .into_iter()
+            .find(|session| session.summary.id == root_session_id)?;
+        let mut receipts_by_session = group_visible_receipts(
+            visible_receipts,
+            &inputs.dismissed_receipt_ids,
+        );
+        Some(project_session_group(
+            entry,
+            &mut inputs,
+            &mut receipts_by_session,
+            default_space_label,
+            localize,
+        ))
     }
 }

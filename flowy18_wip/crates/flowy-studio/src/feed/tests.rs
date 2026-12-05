@@ -5386,22 +5386,28 @@ fn automation_result_card_redacts_secrets_internal_codes_and_preserves_untitled_
         "non-fallback Interrupted body must redact secrets: {int_out}"
     );
 
+    assert_eq!(
+        automation_card::resolve_card_body("", &int_meta, &t),
+        zh.t("notifications.automation_interrupted"),
+        "empty Interrupted body must resolve directly from typed meta.outcome"
+    );
+
     let untitled_meta = make_meta("", AutomationRunOutcome::Succeeded);
     let markdown_with_heading = "**Weekly Highlights**\n\nAll metrics green.";
     assert_eq!(
-        automation_card::extract_result_body(
+        automation_card::resolve_card_body(
             markdown_with_heading,
             &untitled_meta,
+            &t,
         ),
         markdown_with_heading,
-        "empty meta.title must not strip ordinary bold heading paragraph"
+        "Succeeded card must preserve ordinary bold Markdown heading untouched"
     );
     let titled_meta = make_meta("Daily Brief", AutomationRunOutcome::Succeeded);
+    let titled_markdown = "**Daily Brief**\n\nAll metrics green.";
     assert_eq!(
-        automation_card::extract_result_body(
-            "**Daily Brief (succeeded)**\n\nAll metrics green.",
-            &titled_meta,
-        ),
-        "All metrics green."
+        automation_card::resolve_card_body(titled_markdown, &titled_meta, &t),
+        titled_markdown,
+        "Succeeded card must not strip ordinary bold Markdown headings matching the title"
     );
 }

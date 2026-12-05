@@ -268,6 +268,22 @@ function inspectUnwraps(path, source, prepared) {
   }, prepared);
 }
 
+/** Guard `flowy-studio/src/ports/` read models against GPUI, UI, or i18n imports. */
+function inspectPortsPurity(path, source, prepared) {
+  const normalizedPath = path.replaceAll("\\", "/");
+  if (!normalizedPath.startsWith("flowy-studio/src/ports/")) return [];
+  return scanProduction(normalizedPath, source, (_production, code, add) => {
+    for (const match of code.matchAll(
+      /\b(?:gpui|gpui_kit|flowy_ui|flowy_i18n)\b/g,
+    )) {
+      add(
+        match.index,
+        "flowy-studio/src/ports/ must stay zero-GPUI pure read models (forbidden gpui/gpui_kit/flowy_ui/flowy_i18n reference)",
+      );
+    }
+  }, prepared);
+}
+
 /** Extract sorted unique `{var}` placeholders excluding built-in `{product}`. */
 function requiredPlaceholders(value) {
   const names = new Set();
@@ -987,6 +1003,59 @@ function selfTest() {
     "commented-out macro entry does not hide an orphan SVG",
   ));
 
+  // Zero-GPUI purity gate for flowy-studio/src/ports/
+  const portsPurityMsg = "flowy-studio/src/ports/ must stay zero-GPUI pure read models (forbidden gpui/gpui_kit/flowy_ui/flowy_i18n reference)";
+  check(() => assert.deepEqual(
+    inspectPortsPurity(
+      "flowy-studio/src/ports/context_report.rs",
+      "// Never import gpui::Rgba, gpui_kit, flowy_ui, or flowy_i18n here.\npub fn pure_label() -> &'static str { \"gpui::div gpui_kit flowy_ui flowy_i18n\" }\n#[cfg(test)]\nmod tests { use gpui::px; fn t() { let _ = px(4.); } }",
+    ),
+    [],
+    "clean ports/ file with comments, strings, and #[cfg(test)] passes",
+  ));
+  check(() => assert.deepEqual(
+    inspectPortsPurity(
+      "flowy-studio/src/board/context_report.rs",
+      "use gpui::Rgba; use gpui_kit::div; use flowy_ui as theme; use flowy_i18n::I18n;",
+    ),
+    [],
+    "non-ports/ file may use gpui, gpui_kit, flowy_ui, and flowy_i18n",
+  ));
+  check(() => assert.deepEqual(
+    inspectPortsPurity(
+      "flowy-studio/src/ports/bad.rs",
+      [
+        "use gpui;",
+        "extern crate gpui;",
+        "use {gpui as g};",
+        "use ::{gpui as g2};",
+        "fn a() { let _ = gpui::px(4.); }",
+        "use gpui_kit::div;",
+        "use flowy_ui as theme;",
+        "use flowy_i18n::I18n;",
+      ].join("\n"),
+    ),
+    [
+      `flowy-studio/src/ports/bad.rs:1: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:2: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:3: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:4: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:5: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:6: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:7: ${portsPurityMsg}`,
+      `flowy-studio/src/ports/bad.rs:8: ${portsPurityMsg}`,
+    ],
+    "ports/ violations for bare use/extern/braced gpui, gpui::, gpui_kit, flowy_ui, and flowy_i18n are rejected",
+  ));
+  check(() => assert.deepEqual(
+    inspectPortsPurity(
+      "flowy-studio\\src\\ports\\nested\\win_bad.rs",
+      "use gpui_kit::div;",
+    ),
+    [`flowy-studio/src/ports/nested/win_bad.rs:1: ${portsPurityMsg}`],
+    "Windows backslash ports path cannot bypass purity check",
+  ));
+
   selfTestModuleNaming(check);
 
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
@@ -1018,6 +1087,7 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),
     ...inspectUnwraps(relPath, source, prepared),
+    ...inspectPortsPurity(relPath, source, prepared),
   ];
 }
 

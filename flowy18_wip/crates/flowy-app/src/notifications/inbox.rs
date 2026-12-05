@@ -166,6 +166,17 @@ pub struct NotificationState {
     pub dismissed_keys: Vec<String>,
 }
 
+/// Single-pass unread notification counters for one root conversation row.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "explicitly crate-private return type matching pub(crate) session_unread_summary"
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionUnreadSummary {
+    pub(crate) total: usize,
+    pub(crate) automation: usize,
+}
+
 /// In-memory Notification Center state machine owned by `FlowyApp`.
 #[derive(Clone, Debug)]
 pub struct NotificationInbox {
@@ -489,37 +500,22 @@ impl NotificationInbox {
     }
 
     #[must_use]
-    pub(crate) fn session_unread_count(&self, root_session_id: &str) -> usize {
-        self.state
-            .items
-            .iter()
-            .filter(|item| {
-                !item.read
-                    && item.root_session_id.as_deref() == Some(root_session_id)
-            })
-            .count()
-    }
-
-    #[must_use]
-    pub(crate) fn session_automation_unread_count(
+    pub(crate) fn session_unread_summary(
         &self,
         root_session_id: &str,
-    ) -> usize {
-        self.state
-            .items
-            .iter()
-            .filter(|item| {
-                !item.read
-                    && item.kind == NotificationKind::AutomationFinished
-                    && item.root_session_id.as_deref() == Some(root_session_id)
-            })
-            .count()
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn session_has_unread(&self, root_session_id: &str) -> bool {
-        self.session_unread_count(root_session_id) > 0
+    ) -> SessionUnreadSummary {
+        let mut summary = SessionUnreadSummary::default();
+        for item in &self.state.items {
+            if !item.read
+                && item.root_session_id.as_deref() == Some(root_session_id)
+            {
+                summary.total += 1;
+                if item.kind == NotificationKind::AutomationFinished {
+                    summary.automation += 1;
+                }
+            }
+        }
+        summary
     }
 
     #[must_use]

@@ -54,17 +54,15 @@ impl gpui::Render for DockAndStudioHarness {
     }
 }
 
-fn build_harness<'a>(
-    cx: &'a mut gpui::TestAppContext,
-    tag: &str,
+fn build_harness_at_root(
+    cx: &mut gpui::TestAppContext,
+    root: PathBuf,
     dock_visible: bool,
 ) -> (
     gpui::Entity<StudioPanel>,
     PathBuf,
-    &'a mut gpui::VisualTestContext,
+    &mut gpui::VisualTestContext,
 ) {
-    let root =
-        crate::test_support::temp_test_path(&format!("deliverables-{tag}"));
     let store_root = root.clone();
     let (harness, cx) = cx.add_window_view(move |window, cx| {
         let ui = flowy_ui::UiContext::new(
@@ -87,6 +85,20 @@ fn build_harness<'a>(
     });
     let panel = cx.read_entity(&harness, |h, _| h.panel.clone());
     (panel, root, cx)
+}
+
+fn build_harness<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    tag: &str,
+    dock_visible: bool,
+) -> (
+    gpui::Entity<StudioPanel>,
+    PathBuf,
+    &'a mut gpui::VisualTestContext,
+) {
+    let root =
+        crate::test_support::temp_test_path(&format!("deliverables-{tag}"));
+    build_harness_at_root(cx, root, dock_visible)
 }
 
 fn draw_settled(cx: &mut gpui::VisualTestContext) {
@@ -2200,11 +2212,50 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
         ContextAccuracy, DiagnosticsSubView, InvocationKind, InvocationSpan,
         InvocationStatus, InvocationTelemetry,
     };
-    use flowy_agent::ReportedContextUsage;
 
-    let (panel, root, cx) = build_harness(cx, "v2-telemetry-diag", true);
+    let root = crate::test_support::temp_test_path("v2-telemetry-diag");
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "version": 1,
+            "active": "router-telemetry-diag",
+            "sessions": [
+                {
+                    "id": "router-telemetry-diag",
+                    "title": "Telemetry Diag Session",
+                    "titled": true,
+                    "role": "router",
+                    "updated_at": 1_765_000_000_600_u64,
+                    "status": { "kind": "idle" },
+                    "origin": { "kind": "home" },
+                    "messages": [],
+                    "telemetry": [
+                        {
+                            "kind": "llm_call",
+                            "status": "ok",
+                            "turn_index": 0,
+                            "model_id": "deepseek-v4",
+                            "input_tokens": 64000,
+                            "output_tokens": 450,
+                            "cache_read_tokens": 48000,
+                            "cache_write_tokens": 1000
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history.json");
+
+    let (panel, root, cx) = build_harness_at_root(cx, root, true);
     let sid = panel.update(cx, |panel, cx| {
-        let sid = panel.agent.create_router_session().expect("session");
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let sid = "router-telemetry-diag".to_owned();
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
         panel.refresh_board_snapshot();
@@ -2225,24 +2276,10 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
     draw_settled(cx);
 
     // After initial sync settles `diagnostics_sync_stamp` and drains
-    // `AgentUpdate::Sessions`, seed provider-reported context usage plus a rich
-    // Ok LlmCall span with telemetry and expand it to verify the calm
-    // borderless telemetry detail block renders cleanly.
+    // `AgentUpdate::Sessions`, seed a rich Ok LlmCall span with telemetry and
+    // expand it to verify the calm borderless telemetry detail block renders
+    // cleanly; provider-reported context flows directly from `AgentHandle`.
     panel.update(cx, |panel, cx| {
-        if let Some(group) = panel
-            .board_snapshot
-            .sessions
-            .iter_mut()
-            .find(|g| g.session_id == sid)
-        {
-            group.router_context_stats.latest_reported_context =
-                Some(ReportedContextUsage {
-                    total_input_tokens: 64_000,
-                    output_tokens: 450,
-                    cache_read_tokens: Some(48_000),
-                    cache_write_tokens: Some(1_000),
-                });
-        }
         panel.refresh_active_context_reports();
         panel.cached_diagnostics = Some((
             sid.clone(),
@@ -3050,6 +3087,130 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     );
 
     drop(sub);
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn refresh_active_context_reports_succeeds_even_with_empty_board_snapshot(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "empty-board-ctx", true);
+    let sid = panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        // Simulate Chat context refresh before any global Board snapshot ran.
+        panel.board_snapshot = crate::ports::WorkBoardSnapshot::default();
+        panel.cached_active_context_reports = None;
+        panel.refresh_active_context_reports();
+        sid
+    });
+    panel.read_with(cx, |panel, _| {
+        assert!(
+            panel.board_snapshot.sessions.is_empty(),
+            "single-session context refresh must not depend on populating global board_snapshot"
+        );
+        let report = panel
+            .active_router_context_report(Some(&sid))
+            .expect("router context report computed directly for active session");
+        assert!(report.is_router);
+        assert!(report.used_tokens > 0);
+        assert!(report.context_window_tokens > 0);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn refresh_active_context_reports_ignores_stale_board_snapshot(
+    cx: &mut gpui::TestAppContext,
+) {
+    use flowy_agent::ReportedContextUsage;
+
+    let root = crate::test_support::temp_test_path("stale-board-ctx");
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "version": 1,
+            "active": "router-stale",
+            "sessions": [
+                {
+                    "id": "router-stale",
+                    "title": "Fresh Telemetry Session",
+                    "titled": true,
+                    "role": "router",
+                    "updated_at": 1_765_000_000_500_u64,
+                    "status": { "kind": "idle" },
+                    "origin": { "kind": "home" },
+                    "messages": [],
+                    "telemetry": [
+                        {
+                            "kind": "llm_call",
+                            "status": "ok",
+                            "turn_index": 0,
+                            "model_id": "deepseek-v4",
+                            "input_tokens": 42000,
+                            "output_tokens": 300,
+                            "cache_read_tokens": 12000
+                        }
+                    ]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history.json");
+
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = flowy_ui::UiContext::new(
+            flowy_ui::ThemeOptions::default(),
+            false,
+            cx,
+        );
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.open_session("router-stale", cx);
+        panel.surface = StudioSurface::Chat;
+        panel.refresh_board_snapshot();
+        // Mutate cached board_snapshot to stale usage for the same root_sid.
+        let group = panel
+            .board_snapshot
+            .sessions
+            .iter_mut()
+            .find(|g| g.session_id == "router-stale")
+            .expect("session present in board_snapshot");
+        group.router_context_stats.latest_reported_context =
+            Some(ReportedContextUsage {
+                total_input_tokens: 1_234,
+                output_tokens: 10,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            });
+        panel.cached_active_context_reports = None;
+        panel.refresh_active_context_reports();
+    });
+    panel.read_with(vcx, |panel, _| {
+        let report = panel
+            .active_router_context_report(Some("router-stale"))
+            .expect("fresh router context report computed");
+        assert_eq!(
+            report.used_tokens, 42_000,
+            "refresh_active_context_reports must compute fresh single-session context instead of returning stale board_snapshot (1_234)"
+        );
+        assert_eq!(report.cache_read_tokens, Some(12_000));
+    });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

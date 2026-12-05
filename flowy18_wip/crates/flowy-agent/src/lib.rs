@@ -69,11 +69,12 @@ pub use flowy_skills::{InstallOrigin, InstalledSkill};
 pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
-    AttentionTargetResolution, CancelOutcome, CardAction, CardActionOutcome,
-    CardSelection, ChildWorkState, ChildWorkSummary, DispatchWorkResult,
-    ReportedContextUsage, RoutedPendingCard, SessionInvocationRecord,
-    SessionSearchHit, SessionSummary, SettledSessionResult, StopTarget,
-    StopWorkResult, TaskTarget, WorkStatus, pending_card_summary_title,
+    AttentionTargetResolution, BoardSessionInput, BoardSnapshotInputs,
+    CancelOutcome, CardAction, CardActionOutcome, CardSelection,
+    ChildWorkState, ChildWorkSummary, DispatchWorkResult, ReportedContextUsage,
+    RoutedPendingCard, SessionInvocationRecord, SessionSearchHit,
+    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
+    TaskTarget, WorkStatus, pending_card_summary_title,
     sanitize_user_facing_text,
 };
 pub use index::{CURRENT_INDEX_SCHEMA_VERSION, validate_session_index};

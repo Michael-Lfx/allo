@@ -13,7 +13,7 @@ use flowy_agent_core::{
     SubmissionOutcome, TurnState, classify_failure, evaluate_retry_safety,
 };
 
-use crate::artifact_store::{ArtifactStore, PublicationState};
+use crate::artifact_store::PublicationState;
 use crate::projection::{ChatLine, TurnStatus};
 
 use super::work::latest_session_submission_id;
@@ -91,6 +91,14 @@ fn short_fingerprint(text: &str) -> String {
     format!("{hash:016x}")
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct LiveAttnView<'a> {
+    pub(super) status: &'a TurnStatus,
+    pub(super) lines: &'a [ChatLine],
+    pub(super) title: &'a str,
+    pub(super) updated_at: u64,
+}
+
 #[derive(Clone)]
 struct LiveAttnSnapshot {
     status: TurnStatus,
@@ -99,10 +107,21 @@ struct LiveAttnSnapshot {
     updated_at: u64,
 }
 
+impl LiveAttnSnapshot {
+    fn as_view(&self) -> LiveAttnView<'_> {
+        LiveAttnView {
+            status: &self.status,
+            lines: &self.lines,
+            title: &self.title,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 fn known_delivered_outputs(
     rec: &SessionRecord,
     task_ver: u32,
-    store: Option<&ArtifactStore>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
 ) -> Vec<String> {
     let scope_to_active = !rec.revision_ledger.is_empty() || task_ver > 1;
     let mut out = Vec::new();
@@ -119,7 +138,7 @@ fn known_delivered_outputs(
             continue;
         }
         for aid in &commit.artifact_ids {
-            let Some(item) = store.and_then(|s| s.get(aid).ok()).flatten()
+            let Some(item) = artifacts.and_then(|lookup| lookup.get(aid))
             else {
                 if !out.contains(aid) {
                     out.push(aid.clone());
@@ -203,7 +222,7 @@ pub(super) fn default_origin_message_id(rec: &SessionRecord) -> Option<String> {
 
 fn clean_session_title(
     rec: &SessionRecord,
-    live: Option<&LiveAttnSnapshot>,
+    live: Option<LiveAttnView<'_>>,
 ) -> String {
     let raw = live
         .map(|l| l.title.trim())
@@ -381,9 +400,9 @@ fn disambiguated_card_titles(rec: &SessionRecord) -> HashMap<String, String> {
 fn collect_session_record_attentions(
     rec: &SessionRecord,
     root_rec: Option<&SessionRecord>,
-    live: Option<&LiveAttnSnapshot>,
+    live: Option<LiveAttnView<'_>>,
     receipts: &[&AcceptedMessage],
-    store: Option<&ArtifactStore>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
     verifier: Option<&ExternalEffectVerifier>,
 ) -> Vec<(AttentionItem, bool)> {
     let mut items = Vec::new();
@@ -400,7 +419,7 @@ fn collect_session_record_attentions(
     let updated_at =
         live.map_or(rec.updated_at, |l| l.updated_at.max(rec.updated_at));
     let title = clean_session_title(rec, live);
-    let known_results = known_delivered_outputs(rec, task_ver, store);
+    let known_results = known_delivered_outputs(rec, task_ver, artifacts);
     let latest_sub = latest_session_submission_id(rec);
     let latest_outcome = latest_sub
         .as_deref()
@@ -1204,6 +1223,129 @@ fn disambiguate_root_attention_titles(items: &mut [(AttentionItem, bool)]) {
     }
 }
 
+/// Pre-indexed read-only inputs shared across attention collection passes.
+pub(super) struct AttentionBatchContext<'a> {
+    pub(super) records: &'a [SessionRecord],
+    pub(super) record_by_id: &'a HashMap<&'a str, &'a SessionRecord>,
+    pub(super) known_ids: Option<&'a BTreeSet<&'a str>>,
+    pub(super) all_receipts: &'a [AcceptedMessage],
+    pub(super) receipts_by_owner:
+        &'a HashMap<&'a str, Vec<&'a AcceptedMessage>>,
+    pub(super) artifacts: Option<super::ArtifactLookup<'a>>,
+    pub(super) verifier: Option<&'a ExternalEffectVerifier>,
+}
+
+/// Pure batch collector computing all `(AttentionItem, dismissed)` pairs from
+/// pre-indexed durable records and live views (zero mutex acquisitions, zero
+/// disk I/O when backed by [`ArtifactLookup::Snapshot`]).
+pub(super) fn collect_all_attentions_from_records<'a>(
+    ctx: &AttentionBatchContext<'_>,
+    only_root_id: Option<&str>,
+    live_for: impl Fn(&str) -> Option<LiveAttnView<'a>>,
+) -> HashMap<String, Vec<(AttentionItem, bool)>> {
+    let owned_known_ids: BTreeSet<&str>;
+    let known_ids: &BTreeSet<&str> = if let Some(ids) = ctx.known_ids {
+        ids
+    } else {
+        owned_known_ids = ctx.record_by_id.keys().copied().collect();
+        &owned_known_ids
+    };
+
+    let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
+        HashMap::new();
+    for rec in ctx.records {
+        if let Some(target_root) = only_root_id
+            && rec.id != target_root
+            && rec.root_session_id.as_deref() != Some(target_root)
+        {
+            continue;
+        }
+        let root_rec = rec
+            .root_session_id
+            .as_deref()
+            .and_then(|rid| ctx.record_by_id.get(rid).copied());
+        let owner_receipts = ctx
+            .receipts_by_owner
+            .get(rec.id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let live = live_for(&rec.id);
+        let mut collected = collect_session_record_attentions(
+            rec,
+            root_rec,
+            live,
+            owner_receipts,
+            ctx.artifacts,
+            ctx.verifier,
+        );
+        if rec.role != SessionRole::Worker {
+            collected.extend(collect_orphan_receipt_attentions(
+                rec,
+                known_ids,
+                ctx.all_receipts,
+                ctx.verifier,
+            ));
+        }
+        if collected.is_empty() {
+            continue;
+        }
+        let root_key = rec
+            .root_session_id
+            .clone()
+            .unwrap_or_else(|| rec.id.clone());
+        per_root.entry(root_key).or_default().extend(collected);
+    }
+    for list in per_root.values_mut() {
+        list.sort_by_key(|(item, dismissed)| {
+            let rank = match item.kind {
+                AttentionKind::PendingCard => 0_u8,
+                AttentionKind::NeedsVerification => 1,
+                AttentionKind::DeliveryFailed => 2,
+                AttentionKind::Failed => 3,
+                AttentionKind::VerificationFailed => 4,
+                AttentionKind::Partial => 5,
+                AttentionKind::LegacyCardlessWaiting => 6,
+            };
+            (*dismissed, rank, std::cmp::Reverse(item.updated_at))
+        });
+        disambiguate_root_attention_titles(list);
+    }
+    per_root
+}
+
+/// Derives active (undismissed) per-root attentions and dismissed receipt IDs
+/// from one collected attention map.
+pub(super) fn split_active_attentions_and_dismissed_receipts(
+    all: HashMap<String, Vec<(AttentionItem, bool)>>,
+) -> (HashMap<String, Vec<AttentionItem>>, HashSet<String>) {
+    let mut active_attentions: HashMap<String, Vec<AttentionItem>> =
+        HashMap::new();
+    let mut active_receipts = HashSet::new();
+    let mut dismissed_receipts = HashSet::new();
+    for (root_id, list) in all {
+        let mut active_items = Vec::new();
+        for (item, dismissed) in list {
+            if let Some(rid) = item.receipt_id.as_deref() {
+                if dismissed {
+                    dismissed_receipts.insert(rid.to_owned());
+                } else {
+                    active_receipts.insert(rid.to_owned());
+                }
+            }
+            if !dismissed {
+                active_items.push(item);
+            }
+        }
+        if !active_items.is_empty() {
+            active_attentions.insert(root_id, active_items);
+        }
+    }
+    let dismissed_ids = dismissed_receipts
+        .into_iter()
+        .filter(|rid| !active_receipts.contains(rid))
+        .collect();
+    (active_attentions, dismissed_ids)
+}
+
 impl AgentHandle {
     fn collect_all_attentions_internal(
         &self,
@@ -1212,7 +1354,6 @@ impl AgentHandle {
         let Some(engine) = lock(&self.inner.engine).clone() else {
             return HashMap::new();
         };
-        let records = engine.sessions();
         let live_map: HashMap<String, LiveAttnSnapshot> = {
             let live = lock(&self.inner.state.live);
             live.iter()
@@ -1232,76 +1373,38 @@ impl AgentHandle {
         let all_receipts = AcceptanceQueue::new(self.inner.state.root.clone())
             .all()
             .unwrap_or_default();
-        let store = self.inner.state.artifact_store.get();
+        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let artifact_snapshot =
+            self.inner.state.artifact_store.get().map(|store| {
+                store
+                    .snapshot_committed_records_for(None)
+                    .map_or_default(|(_, records)| records)
+            });
         let verifier = lock(&self.inner.state.external_effect_verifier).clone();
 
-        let record_by_id: HashMap<&str, &SessionRecord> =
-            records.iter().map(|r| (r.id.as_str(), r)).collect();
-        let known_ids: BTreeSet<&str> =
-            records.iter().map(|r| r.id.as_str()).collect();
-        let mut receipts_by_owner: HashMap<&str, Vec<&AcceptedMessage>> =
-            HashMap::new();
-        for r in &all_receipts {
-            if let Some(sid) =
-                r.target_session_id.as_deref().or(r.session_hint.as_deref())
-            {
-                receipts_by_owner.entry(sid).or_default().push(r);
-            }
-        }
-
-        let mut per_root: HashMap<String, Vec<(AttentionItem, bool)>> =
-            HashMap::new();
-        for rec in &records {
-            let root_rec = rec
-                .root_session_id
-                .as_deref()
-                .and_then(|rid| record_by_id.get(rid).copied());
-            let owner_receipts = receipts_by_owner
-                .get(rec.id.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            let live = live_map.get(&rec.id);
-            let mut collected = collect_session_record_attentions(
-                rec,
-                root_rec,
-                live,
-                owner_receipts,
-                store,
-                verifier.as_ref(),
-            );
-            if rec.role != SessionRole::Worker {
-                collected.extend(collect_orphan_receipt_attentions(
-                    rec,
-                    &known_ids,
-                    &all_receipts,
-                    verifier.as_ref(),
-                ));
-            }
-            if !include_dismissed {
-                collected.retain(|(_, dismissed)| !*dismissed);
-            }
-            if collected.is_empty() {
-                continue;
-            }
-            let root_key = rec
-                .root_session_id
-                .clone()
-                .unwrap_or_else(|| rec.id.clone());
-            per_root.entry(root_key).or_default().extend(collected);
-        }
-        for list in per_root.values_mut() {
-            list.sort_by_key(|(item, dismissed)| {
-                let rank = match item.kind {
-                    AttentionKind::PendingCard => 0_u8,
-                    AttentionKind::NeedsVerification => 1,
-                    AttentionKind::DeliveryFailed => 2,
-                    AttentionKind::Failed => 3,
-                    AttentionKind::VerificationFailed => 4,
-                    AttentionKind::Partial => 5,
-                    AttentionKind::LegacyCardlessWaiting => 6,
-                };
-                (*dismissed, rank, std::cmp::Reverse(item.updated_at))
+        let mut per_root = engine.with_sessions(|records| {
+            let record_by_id: HashMap<&str, &SessionRecord> =
+                records.iter().map(|r| (r.id.as_str(), r)).collect();
+            let ctx = AttentionBatchContext {
+                records,
+                record_by_id: &record_by_id,
+                known_ids: None,
+                all_receipts: &all_receipts,
+                receipts_by_owner: &receipts_by_owner,
+                artifacts: artifact_snapshot
+                    .as_ref()
+                    .map(super::ArtifactLookup::Snapshot),
+                verifier: verifier.as_ref(),
+            };
+            collect_all_attentions_from_records(&ctx, None, |sid| {
+                live_map.get(sid).map(LiveAttnSnapshot::as_view)
+            })
+        });
+        if !include_dismissed {
+            per_root.retain(|_, list| {
+                list.retain(|(_, dismissed)| !*dismissed);
+                !list.is_empty()
             });
-            disambiguate_root_attention_titles(list);
         }
         per_root
     }
@@ -1323,24 +1426,10 @@ impl AgentHandle {
     /// `不再提醒` (`dismiss_attention`) and has no active un-dismissed alert.
     #[must_use]
     pub fn dismissed_receipt_ids(&self) -> HashSet<String> {
-        let all = self.collect_all_attentions_internal(true);
-        let mut active_receipts = HashSet::new();
-        let mut dismissed_receipts = HashSet::new();
-        for list in all.values() {
-            for (item, dismissed) in list {
-                if let Some(rid) = item.receipt_id.as_deref() {
-                    if *dismissed {
-                        dismissed_receipts.insert(rid.to_owned());
-                    } else {
-                        active_receipts.insert(rid.to_owned());
-                    }
-                }
-            }
-        }
-        dismissed_receipts
-            .into_iter()
-            .filter(|rid| !active_receipts.contains(rid))
-            .collect()
+        split_active_attentions_and_dismissed_receipts(
+            self.collect_all_attentions_internal(true),
+        )
+        .1
     }
 
     /// Active (undismissed) attention items for `session_id` (plus owned
@@ -1430,9 +1519,9 @@ impl AgentHandle {
             out.extend(collect_session_record_attentions(
                 rec,
                 root_ref,
-                live_map.get(&rec.id),
+                live_map.get(&rec.id).map(LiveAttnSnapshot::as_view),
                 &owner_receipts,
-                store,
+                store.map(super::ArtifactLookup::Live),
                 verifier.as_ref(),
             ));
         }

@@ -11,11 +11,6 @@ use crate::markdown;
 /// section before appending an ellipsis.
 const MAX_DISPLAY_PROMPT_CHARS: usize = 600;
 
-/// Neutral fallback written by `flowy-agent` when an interrupted run had no
-/// captured output or error text; replaced with the active locale copy in UI.
-const INTERRUPTED_FALLBACK_BODY: &str =
-    "Run was interrupted before completion.";
-
 fn format_local_start_time(started_at_ms: Option<i64>) -> Option<String> {
     let ts = started_at_ms?;
     let dt = chrono::DateTime::from_timestamp_millis(ts)?;
@@ -26,28 +21,12 @@ fn format_local_start_time(started_at_ms: Option<i64>) -> Option<String> {
     )
 }
 
-pub(super) fn extract_result_body<'a>(
-    text: &'a str,
-    meta: &AutomationResultMetadata,
-) -> &'a str {
-    let title = meta.title.trim();
-    if let Some((head, rest)) = text.split_once("\n\n")
-        && head.starts_with("**")
-        && head.ends_with("**")
-        && (head.contains('\u{23f0}')
-            || (!title.is_empty() && head.contains(title)))
-    {
-        return rest.trim();
-    }
-    text.trim()
-}
-
 pub(super) fn resolve_card_body(
     text: &str,
     meta: &AutomationResultMetadata,
     t: &dyn Fn(&str) -> String,
 ) -> String {
-    let raw_body = extract_result_body(text, meta);
+    let raw_body = text.trim();
     match meta.outcome {
         AutomationRunOutcome::Succeeded => {
             if raw_body.is_empty() {
@@ -60,7 +39,7 @@ pub(super) fn resolve_card_body(
             crate::pending_card::sanitize_public_error_summary(raw_body, t)
         }
         AutomationRunOutcome::Interrupted => {
-            if raw_body.is_empty() || raw_body == INTERRUPTED_FALLBACK_BODY {
+            if raw_body.is_empty() {
                 t("notifications.automation_interrupted")
             } else {
                 crate::pending_card::sanitize_public_error_summary(raw_body, t)

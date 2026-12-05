@@ -217,8 +217,6 @@ impl AgentRuntime {
     ) -> std::io::Result<bool> {
         const MAX_MODEL_CHARS: usize = 8_000;
         const MAX_META_PROMPT_CHARS: usize = 2_048;
-        const INTERRUPTED_FALLBACK_BODY: &str =
-            "Run was interrupted before completion.";
         if *lock(&self.state.initializing) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
@@ -242,16 +240,7 @@ impl AgentRuntime {
             .or_else(|| {
                 run.error.as_deref().filter(|text| !text.trim().is_empty())
             })
-            .map_or_else(
-                || {
-                    if run.status == RunStatus::Interrupted {
-                        INTERRUPTED_FALLBACK_BODY.to_owned()
-                    } else {
-                        String::new()
-                    }
-                },
-                str::to_owned,
-            );
+            .map_or_default(str::to_owned);
         let duration_secs = match (run.started_at_ms, run.finished_at_ms) {
             (Some(start), Some(end)) => {
                 u64::try_from((end - start).max(0) / 1_000).ok()

@@ -1,19 +1,19 @@
 //! Session-level lightweight Router tools, child Work summaries, ownership
 //! validation, idempotent dispatch, and bounded read-only status header.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    AcceptanceQueue, AttachmentReference, BranchHeartbeat, ContextReference,
-    CorrectionStatus, DependencyMode, DisambiguationOption, DispatchOrigin,
-    DispatchRecord, Engine, FactStatus, GoalPhase, ObjectVerifyState, OpenGoal,
-    PendingCard, PreToolDecision, PreToolHook, PromptSubmission, ReceiptState,
-    SessionOrigin, SessionRecord, SessionRole, SessionWorkspace,
-    SkillInvocationRef, StopHandoffManifest, SubmissionAttribution,
-    SubmissionOutcome, TrackedObject, TrackedObjectKind, TurnState,
-    WorkAccessMode, WorkDependencySpec, brief_fingerprint,
+    AcceptanceQueue, AcceptedMessage, AttachmentReference, BranchHeartbeat,
+    ContextReference, CorrectionStatus, DependencyMode, DisambiguationOption,
+    DispatchOrigin, DispatchRecord, Engine, FactStatus, GoalPhase,
+    ObjectVerifyState, OpenGoal, PendingCard, PreToolDecision, PreToolHook,
+    PromptSubmission, ReceiptState, SessionOrigin, SessionRecord, SessionRole,
+    SessionWorkspace, SkillInvocationRef, StopHandoffManifest,
+    SubmissionAttribution, SubmissionOutcome, TrackedObject, TrackedObjectKind,
+    TurnState, WorkAccessMode, WorkDependencySpec, brief_fingerprint,
     tools::{ToolDefinition, ToolRegistry},
     types::{CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -3031,6 +3031,8 @@ impl AgentRuntime {
             .all()
             .unwrap_or_default();
         let store = self.state.artifact_store.get();
+        let active_ids: HashSet<String> =
+            engine.active_session_ids().into_iter().collect();
         #[derive(Clone)]
         struct ChildLiveSnapshot {
             status: TurnStatus,
@@ -3039,7 +3041,6 @@ impl AgentRuntime {
             updated_at: u64,
             verified_passed: Option<bool>,
         }
-        let now = now_ms();
         let live_snapshot: BTreeMap<String, ChildLiveSnapshot> = {
             let live = lock(&self.state.live);
             children
@@ -3067,210 +3068,25 @@ impl AgentRuntime {
         )
         .override_index()
         .ok();
-        let mut out = Vec::with_capacity(children.len());
-        for rec in children {
-            let snap =
-                live_snapshot.get(&rec.id).cloned().unwrap_or_else(|| {
-                    ChildLiveSnapshot {
-                        status: super::observer::live_status(
-                            rec.status.clone(),
-                        ),
-                        heartbeat: None,
-                        title: rec.title.clone(),
-                        updated_at: rec.updated_at,
-                        verified_passed: None,
-                    }
-                });
-            let live_status = snap.status;
-            let heartbeat = snap.heartbeat;
-            let live_title = snap.title;
-            let live_updated = snap.updated_at;
-            let live_verified = snap.verified_passed;
-            let latest_sub = super::work::latest_session_submission_id(&rec);
-            let latest_outcome = latest_sub
-                .as_deref()
-                .and_then(|sub| rec.submission_outcomes.get(sub));
-            let has_retrying_receipt = all_receipts.iter().any(|r| {
-                r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                    == Some(rec.id.as_str())
-                    && r.state_at(now) == ReceiptState::Retrying
-            });
-            let has_queued_receipt = all_receipts.iter().any(|r| {
-                r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                    == Some(rec.id.as_str())
-                    && r.state_at(now) == ReceiptState::Queued
-            });
-            let has_needs_verification_receipt = all_receipts.iter().any(|r| {
-                r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                    == Some(rec.id.as_str())
-                    && r.dead
-                    && r.needs_verification
-                    && r.completed_at_ms.is_none()
-                    && !r.cancelled
-            });
-            let contract_revision = [
-                rec.active_task_version,
-                latest_sub
-                    .as_deref()
-                    .and_then(|sub| rec.submission_revisions.get(sub).copied()),
-                rec.work_contract.as_ref().map(|c| c.revision),
-            ]
-            .into_iter()
-            .flatten()
-            .max();
-            let has_dead_receipt = all_receipts.iter().any(|r| {
-                r.target_session_id.as_deref().or(r.session_hint.as_deref())
-                    == Some(rec.id.as_str())
-                    && r.dead
-                    && !r.needs_verification
-                    && r.completed_at_ms.is_none()
-                    && contract_revision.is_none_or(|rev| {
-                        r.expected_task_version.is_none_or(|v| v == rev)
-                    })
-            });
-            let scope_to_active_version = !rec.revision_ledger.is_empty()
-                || contract_revision.is_some_and(|v| v > 1);
-            let verified_delivery =
-                super::work_events::verify_submission_deliverables(
-                    &rec,
-                    store,
-                    None,
-                    contract_revision,
-                    scope_to_active_version,
-                    false,
-                );
-            let delivered_artifact_ids =
-                verified_delivery.delivered_artifact_ids;
-            let mut missing_items = match latest_outcome {
-                Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
-                _ => Vec::new(),
-            };
-            let waived_by_override =
-                rec.work_contract.as_ref().is_some_and(|wc| {
-                    wc.objects.iter().any(|o| {
-                        matches!(
-                            o.verify_state,
-                            ObjectVerifyState::Overridden { .. }
-                        )
-                    })
-                });
-            if !waived_by_override {
-                for item in verified_delivery.missing_items {
-                    if !missing_items.contains(&item) {
-                        missing_items.push(item);
-                    }
-                }
-            }
-            let has_corrupt_loss =
-                !verified_delivery.corrupt_or_unreadable_ids.is_empty()
-                    && delivered_artifact_ids.is_empty();
-            let has_registered_correction = rec
-                .revision_ledger
-                .iter()
-                .any(|c| matches!(c.status, CorrectionStatus::Registered));
-            let state = if !rec.pending_cards.is_empty() {
-                ChildWorkState::AwaitingApproval
-            } else if matches!(live_status, TurnStatus::Stopping)
-                || rec.status == TurnState::Stopping
-            {
-                ChildWorkState::Stopping
-            } else if matches!(live_status, TurnStatus::SavingFiles) {
-                ChildWorkState::Verifying
-            } else if matches!(live_status, TurnStatus::Running)
-                || engine.is_active(&rec.id)
-            {
-                ChildWorkState::Running
-            } else if has_needs_verification_receipt {
-                ChildWorkState::NeedsVerification
-            } else if has_retrying_receipt {
-                ChildWorkState::Retrying
-            } else if has_queued_receipt || has_registered_correction {
-                ChildWorkState::Queued
-            } else if matches!(live_status, TurnStatus::Stopped)
-                || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
-            {
-                ChildWorkState::Stopped
-            } else if matches!(
-                live_status,
-                TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
-            ) || matches!(
-                latest_outcome,
-                Some(SubmissionOutcome::Failed { .. })
-            ) || (has_dead_receipt
-                && !matches!(
-                    latest_outcome,
-                    Some(SubmissionOutcome::Completed)
-                ))
-                || (has_corrupt_loss && missing_items.is_empty())
-            {
-                ChildWorkState::Failed
-            } else if matches!(
-                latest_outcome,
-                Some(SubmissionOutcome::Partial { .. })
-            ) || !missing_items.is_empty()
-            {
-                ChildWorkState::Partial
-            } else if !delivered_artifact_ids.is_empty() {
-                ChildWorkState::Delivered
-            } else if matches!(live_status, TurnStatus::Completed)
-                || (!scope_to_active_version
-                    && matches!(
-                        latest_outcome,
-                        Some(SubmissionOutcome::Completed)
-                    ))
-                || (scope_to_active_version
-                    && contract_revision.is_some_and(|rev| {
-                        rec.submission_revisions.iter().any(|(sub, r)| {
-                            *r == rev
-                                && matches!(
-                                    rec.submission_outcomes.get(sub),
-                                    Some(SubmissionOutcome::Completed)
-                                )
-                        })
-                    }))
-            {
-                ChildWorkState::Completed
-            } else {
-                ChildWorkState::Idle
-            };
-            let title = if live_title.is_empty() {
-                rec.title.clone()
-            } else {
-                live_title
-            };
-            let verified_passed = worker_verification_passed(
-                &rec,
-                live_verified,
-                overrides.as_ref(),
-                state,
-                contract_revision,
-            );
-            let objects = rec
-                .work_contract
-                .as_ref()
-                .map_or_default(|wc| wc.objects.clone());
-            out.push(ChildWorkSummary {
-                work_id: rec.id,
-                root_session_id: root_session_id.to_owned(),
-                title,
-                access_mode: rec.access_mode,
-                origin: rec.origin,
-                workspace_root: rec.workspace.map(|ws| ws.root),
-                state,
-                turn_status: live_status,
-                contract_revision,
-                heartbeat,
-                pending_cards: rec.pending_cards,
-                delivered_artifact_ids,
-                verified_passed,
-                missing_items,
-                objects,
-                last_stop_handoff: rec.last_stop_handoff,
-                updated_at: live_updated.max(rec.updated_at),
-            });
-        }
-        out.sort_by_key(|w| std::cmp::Reverse(w.updated_at));
-        out
+        let receipts_by_owner = super::index_receipts_by_owner(&all_receipts);
+        let child_refs: Vec<&SessionRecord> = children.iter().collect();
+        build_child_works_from_records(
+            root_session_id,
+            &child_refs,
+            &receipts_by_owner,
+            store.map(super::ArtifactLookup::Live),
+            overrides.as_ref(),
+            &active_ids,
+            |wid| {
+                live_snapshot.get(wid).map(|snap| ChildLiveView {
+                    status: &snap.status,
+                    heartbeat: snap.heartbeat.as_ref(),
+                    title: &snap.title,
+                    updated_at: snap.updated_at,
+                    verified_passed: snap.verified_passed,
+                })
+            },
+        )
     }
 
     pub(super) fn root_pending_cards(
@@ -3309,7 +3125,220 @@ impl AgentRuntime {
     }
 }
 
-fn live_lines_verification_passed(lines: &[ChatLine]) -> Option<bool> {
+#[derive(Clone, Copy)]
+pub(super) struct ChildLiveView<'a> {
+    pub(super) status: &'a TurnStatus,
+    pub(super) heartbeat: Option<&'a BranchHeartbeat>,
+    pub(super) title: &'a str,
+    pub(super) updated_at: u64,
+    pub(super) verified_passed: Option<bool>,
+}
+
+/// Pure single-pass projection of a Router's owned child Workers from borrowed
+/// `Engine` records and live views (zero mutex acquisitions, zero disk I/O when
+/// backed by [`ArtifactLookup::Snapshot`]).
+pub(super) fn build_child_works_from_records<'a>(
+    root_session_id: &str,
+    children: &[&SessionRecord],
+    receipts_by_owner: &std::collections::HashMap<&str, Vec<&AcceptedMessage>>,
+    artifacts: Option<super::ArtifactLookup<'_>>,
+    overrides: Option<&crate::delivery::OverrideIndex>,
+    active_ids: &HashSet<String>,
+    live_for: impl Fn(&str) -> Option<ChildLiveView<'a>>,
+) -> Vec<ChildWorkSummary> {
+    if children.is_empty() {
+        return Vec::new();
+    }
+    let now = now_ms();
+    let mut out = Vec::with_capacity(children.len());
+    for &rec in children {
+        let live = live_for(&rec.id);
+        let live_status = live.map_or_else(
+            || super::observer::live_status(rec.status.clone()),
+            |snap| snap.status.clone(),
+        );
+        let heartbeat = live.and_then(|snap| snap.heartbeat.cloned());
+        let live_title = live.map_or(rec.title.as_str(), |snap| snap.title);
+        let live_updated = live.map_or(rec.updated_at, |snap| snap.updated_at);
+        let live_verified = live.and_then(|snap| snap.verified_passed);
+        let latest_sub = super::work::latest_session_submission_id(rec);
+        let latest_outcome = latest_sub
+            .as_deref()
+            .and_then(|sub| rec.submission_outcomes.get(sub));
+        let contract_revision = [
+            rec.active_task_version,
+            latest_sub
+                .as_deref()
+                .and_then(|sub| rec.submission_revisions.get(sub).copied()),
+            rec.work_contract.as_ref().map(|c| c.revision),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
+        let owner_receipts = receipts_by_owner
+            .get(rec.id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let (
+            mut has_retrying_receipt,
+            mut has_queued_receipt,
+            mut has_needs_verification_receipt,
+            mut has_dead_receipt,
+        ) = (false, false, false, false);
+        for receipt in owner_receipts {
+            match receipt.state_at(now) {
+                ReceiptState::Retrying => has_retrying_receipt = true,
+                ReceiptState::Queued => has_queued_receipt = true,
+                _ => {}
+            }
+            if receipt.dead && receipt.completed_at_ms.is_none() {
+                if receipt.needs_verification {
+                    if !receipt.cancelled {
+                        has_needs_verification_receipt = true;
+                    }
+                } else if contract_revision.is_none_or(|rev| {
+                    receipt.expected_task_version.is_none_or(|v| v == rev)
+                }) {
+                    has_dead_receipt = true;
+                }
+            }
+        }
+        let scope_to_active_version = !rec.revision_ledger.is_empty()
+            || contract_revision.is_some_and(|v| v > 1);
+        let verified_delivery =
+            super::work_events::verify_submission_deliverables_with_lookup(
+                rec,
+                artifacts,
+                None,
+                contract_revision,
+                scope_to_active_version,
+                false,
+            );
+        let delivered_artifact_ids = verified_delivery.delivered_artifact_ids;
+        let mut missing_items = match latest_outcome {
+            Some(SubmissionOutcome::Partial { missing }) => missing.clone(),
+            _ => Vec::new(),
+        };
+        let waived_by_override = rec.work_contract.as_ref().is_some_and(|wc| {
+            wc.objects.iter().any(|o| {
+                matches!(o.verify_state, ObjectVerifyState::Overridden { .. })
+            })
+        });
+        if !waived_by_override {
+            for missing_item in verified_delivery.missing_items {
+                if !missing_items.contains(&missing_item) {
+                    missing_items.push(missing_item);
+                }
+            }
+        }
+        let has_corrupt_loss =
+            !verified_delivery.corrupt_or_unreadable_ids.is_empty()
+                && delivered_artifact_ids.is_empty();
+        let has_registered_correction = rec
+            .revision_ledger
+            .iter()
+            .any(|c| matches!(c.status, CorrectionStatus::Registered));
+        let state = if !rec.pending_cards.is_empty() {
+            ChildWorkState::AwaitingApproval
+        } else if matches!(live_status, TurnStatus::Stopping)
+            || rec.status == TurnState::Stopping
+        {
+            ChildWorkState::Stopping
+        } else if matches!(live_status, TurnStatus::SavingFiles) {
+            ChildWorkState::Verifying
+        } else if matches!(live_status, TurnStatus::Running)
+            || active_ids.contains(&rec.id)
+        {
+            ChildWorkState::Running
+        } else if has_needs_verification_receipt {
+            ChildWorkState::NeedsVerification
+        } else if has_retrying_receipt {
+            ChildWorkState::Retrying
+        } else if has_queued_receipt || has_registered_correction {
+            ChildWorkState::Queued
+        } else if matches!(live_status, TurnStatus::Stopped)
+            || matches!(latest_outcome, Some(SubmissionOutcome::Aborted))
+        {
+            ChildWorkState::Stopped
+        } else if matches!(
+            live_status,
+            TurnStatus::Error { .. } | TurnStatus::DeliveryFailed
+        ) || matches!(
+            latest_outcome,
+            Some(SubmissionOutcome::Failed { .. })
+        ) || (has_dead_receipt
+            && !matches!(latest_outcome, Some(SubmissionOutcome::Completed)))
+            || (has_corrupt_loss && missing_items.is_empty())
+        {
+            ChildWorkState::Failed
+        } else if matches!(
+            latest_outcome,
+            Some(SubmissionOutcome::Partial { .. })
+        ) || !missing_items.is_empty()
+        {
+            ChildWorkState::Partial
+        } else if !delivered_artifact_ids.is_empty() {
+            ChildWorkState::Delivered
+        } else if matches!(live_status, TurnStatus::Completed)
+            || (!scope_to_active_version
+                && matches!(latest_outcome, Some(SubmissionOutcome::Completed)))
+            || (scope_to_active_version
+                && contract_revision.is_some_and(|rev| {
+                    rec.submission_revisions.iter().any(|(sub, r)| {
+                        *r == rev
+                            && matches!(
+                                rec.submission_outcomes.get(sub),
+                                Some(SubmissionOutcome::Completed)
+                            )
+                    })
+                }))
+        {
+            ChildWorkState::Completed
+        } else {
+            ChildWorkState::Idle
+        };
+        let title = if live_title.is_empty() {
+            rec.title.clone()
+        } else {
+            live_title.to_owned()
+        };
+        let verified_passed = worker_verification_passed(
+            rec,
+            live_verified,
+            overrides,
+            state,
+            contract_revision,
+        );
+        let objects = rec
+            .work_contract
+            .as_ref()
+            .map_or_default(|wc| wc.objects.clone());
+        out.push(ChildWorkSummary {
+            work_id: rec.id.clone(),
+            root_session_id: root_session_id.to_owned(),
+            title,
+            access_mode: rec.access_mode,
+            origin: rec.origin.clone(),
+            workspace_root: rec.workspace.as_ref().map(|ws| ws.root.clone()),
+            state,
+            turn_status: live_status,
+            contract_revision,
+            heartbeat,
+            pending_cards: rec.pending_cards.clone(),
+            delivered_artifact_ids,
+            verified_passed,
+            missing_items,
+            objects,
+            last_stop_handoff: rec.last_stop_handoff.clone(),
+            updated_at: live_updated.max(rec.updated_at),
+        });
+    }
+    out.sort_by_key(|w| std::cmp::Reverse(w.updated_at));
+    out
+}
+
+pub(super) fn live_lines_verification_passed(
+    lines: &[ChatLine],
+) -> Option<bool> {
     let mut latest_by_path: BTreeMap<String, (bool, bool)> = BTreeMap::new();
     for line in lines {
         if let ChatLine::Verification {

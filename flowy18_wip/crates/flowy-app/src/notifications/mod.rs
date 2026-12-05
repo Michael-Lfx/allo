@@ -11,6 +11,11 @@ mod store;
 
 #[cfg(test)]
 pub use inbox::NotificationState;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "explicitly crate-private re-export matching pub(crate) session_unread_summary"
+)]
+pub(crate) use inbox::SessionUnreadSummary;
 pub use inbox::{
     NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
     NotificationTab,

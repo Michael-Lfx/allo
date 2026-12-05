@@ -599,6 +599,24 @@ pub(super) fn verify_submission_deliverables(
     scope_to_active_version: bool,
     verify_payload: bool,
 ) -> VerifiedDeliverables {
+    verify_submission_deliverables_with_lookup(
+        worker_rec,
+        store.map(super::ArtifactLookup::Live),
+        target_sub,
+        target_rev,
+        scope_to_active_version,
+        verify_payload,
+    )
+}
+
+pub(super) fn verify_submission_deliverables_with_lookup(
+    worker_rec: &SessionRecord,
+    artifacts: Option<super::ArtifactLookup<'_>>,
+    target_sub: Option<&str>,
+    target_rev: Option<u32>,
+    scope_to_active_version: bool,
+    verify_payload: bool,
+) -> VerifiedDeliverables {
     let slice = submission_message_slice(&worker_rec.messages, target_sub);
     let sub_tool_call_ids: std::collections::BTreeSet<&str> = target_sub
         .map_or_default(|_| {
@@ -625,9 +643,9 @@ pub(super) fn verify_submission_deliverables(
         let matches_scope = if let Some(sub) = target_sub {
             commit.submission_id == sub
                 || (!sub_tool_call_ids.is_empty()
-                    && store.is_some_and(|s| {
+                    && artifacts.is_some_and(|lookup| {
                         commit.artifact_ids.iter().any(|aid| {
-                            s.get(aid).ok().flatten().is_some_and(|rec| {
+                            lookup.get(aid).is_some_and(|rec| {
                                 sub_tool_call_ids.contains(
                                     rec.manifest.receipt.tool_call_id.as_str(),
                                 )
@@ -651,7 +669,7 @@ pub(super) fn verify_submission_deliverables(
             if !seen_ids.insert(aid.clone()) {
                 continue;
             }
-            let Some(store) = store else {
+            let Some(lookup) = artifacts else {
                 verified_entries.push((
                     aid.clone(),
                     String::new(),
@@ -659,7 +677,7 @@ pub(super) fn verify_submission_deliverables(
                 ));
                 continue;
             };
-            let Ok(Some(rec)) = store.get(aid) else {
+            let Some(rec) = lookup.get(aid) else {
                 corrupt_or_unreadable_ids.push(aid.clone());
                 continue;
             };
@@ -672,7 +690,7 @@ pub(super) fn verify_submission_deliverables(
                 )
                 || rec.manifest.superseded
                 || rec.preference.trashed_at_ms.is_some()
-                || (verify_payload && store.read_payload(aid).is_err())
+                || (verify_payload && !lookup.payload_readable(aid))
             {
                 corrupt_or_unreadable_ids.push(aid.clone());
                 continue;
@@ -726,7 +744,7 @@ pub(super) fn verify_submission_deliverables(
     let mut matched_artifact_ids = Vec::new();
     let mut matched_pairs: Vec<(String, String)> = Vec::new();
     for (aid, fname, dkey) in verified_entries {
-        if store.is_none()
+        if artifacts.is_none()
             || non_scratch_required.iter().any(|req| {
                 deliverable_item_matches_artifact(req, &fname, &dkey)
             })

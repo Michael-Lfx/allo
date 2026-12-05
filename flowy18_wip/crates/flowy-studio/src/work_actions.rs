@@ -311,9 +311,34 @@ impl StudioPanel {
             })
     }
 
-    /// Recomputes the dirty-cached context reports for the active conversation
+    /// Recomputes the dirty-cached context reports directly for the active
+    /// conversation without relying on a potentially stale global `board_snapshot`,
     /// so `Render::render` never allocates or recomputes context estimates.
     pub(crate) fn refresh_active_context_reports(&mut self) {
+        use crate::ports::BoardDataSource as _;
+        let Some(active_sid) = self.agent.active_session_id() else {
+            self.cached_active_context_reports = None;
+            return;
+        };
+        let root_sid = self.agent.root_session_id(&active_sid);
+        let default_label = self.t("studio.space_default_sub");
+        let i18n = self.i18n.clone();
+        let reports = self
+            .agent
+            .build_session_board_group(
+                &root_sid,
+                &self.visible_receipts,
+                &default_label,
+                &|key| i18n.t(key),
+            )
+            .map(|group| self.build_session_context_reports(&group));
+        self.cached_active_context_reports =
+            reports.map(|list| (active_sid, list));
+    }
+
+    /// Updates `cached_active_context_reports` from a freshly rebuilt
+    /// `self.board_snapshot` so `refresh_board_snapshot()` avoids double work.
+    fn sync_active_context_reports_from_board_snapshot(&mut self) {
         let Some(active_sid) = self.agent.active_session_id() else {
             self.cached_active_context_reports = None;
             return;
@@ -1309,7 +1334,7 @@ impl StudioPanel {
         }
         self.refresh_popover_snapshot();
         self.last_context_telemetry_revision = observed_telemetry_rev;
-        self.refresh_active_context_reports();
+        self.sync_active_context_reports_from_board_snapshot();
         self.refresh_trace_cache();
         self.last_board_refresh = Some(std::time::Instant::now());
     }

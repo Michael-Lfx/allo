@@ -7,7 +7,9 @@
 //! `acceptance/journal.jsonl`) directly.
 
 mod board;
+pub(crate) mod context_report;
 mod diagnostics;
+pub(crate) mod execution_steps;
 mod inspect;
 mod local_env;
 mod local_path;
