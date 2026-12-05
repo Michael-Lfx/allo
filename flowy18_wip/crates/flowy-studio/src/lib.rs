@@ -29,6 +29,8 @@ pub(crate) mod selectable;
 mod starter;
 mod studio;
 mod studio_top_bar;
+#[cfg(test)]
+mod test_support;
 mod work_actions;
 mod workspace_picker;
 pub mod workspaces;

@@ -611,9 +611,7 @@ impl StudioPanel {
 
 #[cfg(test)]
 mod tests {
-    use crate::panel::{
-        ActivePopover, StudioConfig, StudioPanel, StudioSurface,
-    };
+    use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
     use flowy_i18n::{I18n, Locale};
     use flowy_ui::{ShellNavState, ThemeOptions, UiContext};
     use gpui::{TestAppContext, px, size};
@@ -622,29 +620,13 @@ mod tests {
     fn shell_nav_sync_and_host_owned_global_popover_seam(
         cx: &mut TestAppContext,
     ) {
-        let root = std::env::temp_dir().join(format!(
-            "flowy-studio-topbar-seam-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos(),
-        ));
+        let root =
+            crate::test_support::temp_test_path("flowy-studio-topbar-seam");
         let store_root = root.clone();
         let (panel, vcx) = cx.add_window_view(move |window, cx| {
             let ui = UiContext::new(ThemeOptions::default(), false, cx);
             StudioPanel::new(
-                StudioConfig {
-                    product: "Flowy",
-                    i18n: I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root,
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: flowy_agent::LlmConfig::default(),
-                },
+                crate::test_support::test_studio_config(store_root),
                 ui,
                 window,
                 cx,

@@ -2409,14 +2409,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
         srv: Some(srv),
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "flowy-feed-s2-t0-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("flowy-feed-s2-t0");
     let _ = std::fs::remove_dir_all(&root);
     let cfg = flowy_agent::LlmConfig {
         api_key: Some("tok".into()),
@@ -2762,14 +2755,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
         srv: Some(srv),
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "flowy-feed-s2-t1-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("flowy-feed-s2-t1");
     let _ = std::fs::remove_dir_all(&root);
     let cfg = flowy_agent::LlmConfig {
         api_key: Some("tok".into()),
@@ -3284,14 +3270,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
         srv: Some(srv),
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "flowy-feed-s2-t0-repro-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("flowy-feed-s2-t0-repro");
     let _ = std::fs::remove_dir_all(&root);
     let cfg = flowy_agent::LlmConfig {
         api_key: Some("tok".into()),
@@ -3612,14 +3591,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
         srv: Some(srv),
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "flowy-feed-s2-t2c-multi-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("flowy-feed-s2-t2c-multi");
     let _ = std::fs::remove_dir_all(&root);
     let cfg = flowy_agent::LlmConfig {
         api_key: Some("tok".into()),
@@ -3962,14 +3934,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
         srv: Some(srv),
     };
 
-    let root = std::env::temp_dir().join(format!(
-        "flowy-feed-s2-t3a-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let root = crate::test_support::temp_test_path("flowy-feed-s2-t3a");
     let _ = std::fs::remove_dir_all(&root);
     let cfg = flowy_agent::LlmConfig {
         api_key: Some("tok".into()),

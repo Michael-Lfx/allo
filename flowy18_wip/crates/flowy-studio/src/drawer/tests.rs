@@ -80,20 +80,7 @@ fn build_harness<'a>(
         );
         let panel = cx.new(|cx| {
             StudioPanel::new(
-                crate::panel::StudioConfig {
-                    product: "Flowy",
-                    i18n: flowy_i18n::I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root,
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: flowy_agent::LlmConfig {
-                        api_key: None,
-                        ..flowy_agent::LlmConfig::default()
-                    },
-                },
+                crate::test_support::test_studio_config(store_root),
                 ui,
                 window,
                 cx,
@@ -1321,14 +1308,9 @@ impl gpui::Render for StepsCollapsibleHarness {
 fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settled(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-deliverables-nested-collapsible-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos(),
-    ));
+    let root = crate::test_support::temp_test_path(
+        "flowy-deliverables-nested-collapsible",
+    );
     let store_root = root.clone();
     let sid = "nested-steps-session".to_owned();
     let lines = vec![
@@ -1372,20 +1354,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
         );
         let panel = cx.new(|cx| {
             StudioPanel::new(
-                crate::panel::StudioConfig {
-                    product: "Flowy",
-                    i18n: flowy_i18n::I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root,
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: flowy_agent::LlmConfig {
-                        api_key: None,
-                        ..flowy_agent::LlmConfig::default()
-                    },
-                },
+                crate::test_support::test_studio_config(store_root),
                 ui,
                 window,
                 cx,
@@ -1520,14 +1489,8 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
 fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-deliverables-lazy-20-turns-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos(),
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy-deliverables-lazy-20-turns");
     let store_root = root.clone();
     let sid = "lazy-20-turns-session".to_owned();
     let lines = bench_history_rows(20);
@@ -1542,20 +1505,7 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
         );
         let panel = cx.new(|cx| {
             StudioPanel::new(
-                crate::panel::StudioConfig {
-                    product: "Flowy",
-                    i18n: flowy_i18n::I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root,
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: flowy_agent::LlmConfig {
-                        api_key: None,
-                        ..flowy_agent::LlmConfig::default()
-                    },
-                },
+                crate::test_support::test_studio_config(store_root),
                 ui,
                 window,
                 cx,
@@ -1615,14 +1565,8 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
 fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = std::env::temp_dir().join(format!(
-        "flowy-deliverables-lazy-glide-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos(),
-    ));
+    let root =
+        crate::test_support::temp_test_path("flowy-deliverables-lazy-glide");
     let store_root = root.clone();
     let sid = "lazy-glide-session".to_owned();
     let lines = vec![
@@ -1667,20 +1611,7 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         );
         let panel = cx.new(|cx| {
             StudioPanel::new(
-                crate::panel::StudioConfig {
-                    product: "Flowy",
-                    i18n: flowy_i18n::I18n::embedded("Flowy"),
-                    model: flowy_agent::Model::Lite,
-                    plan: flowy_agent::Plan::Free,
-                    model_info_version: String::new(),
-                    model_info_open: false,
-                    store_root,
-                    drawer_width: crate::drawer::DRAWER_DEFAULT_W,
-                    llm: flowy_agent::LlmConfig {
-                        api_key: None,
-                        ..flowy_agent::LlmConfig::default()
-                    },
-                },
+                crate::test_support::test_studio_config(store_root),
                 ui,
                 window,
                 cx,
