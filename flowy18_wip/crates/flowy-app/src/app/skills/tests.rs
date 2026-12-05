@@ -111,6 +111,9 @@ fn installed_skill_chips_only_include_real_installed_skills_with_canonical_ids()
         },
         name: "Excel Summary".into(),
         description: "Summarize spreadsheets cleanly.".into(),
+        argument_hint: Some("<sheet.xlsx>".into()),
+        user_invocable: true,
+        disable_model_invocation: false,
         root: std::path::PathBuf::from("."),
         skill_path: std::path::PathBuf::from("SKILL.md"),
         content: String::new(),
@@ -127,6 +130,9 @@ fn installed_skill_chips_only_include_real_installed_skills_with_canonical_ids()
         },
         name: String::new(),
         description: "Digest notes".into(),
+        argument_hint: None,
+        user_invocable: true,
+        disable_model_invocation: false,
         root: std::path::PathBuf::from("."),
         skill_path: std::path::PathBuf::from("SKILL.md"),
         content: String::new(),
@@ -135,14 +141,40 @@ fn installed_skill_chips_only_include_real_installed_skills_with_canonical_ids()
         origin: flowy_skills::InstallOrigin::Community,
         latest_version: None,
     };
+    let internal_only = flowy_skills::InstalledSkill {
+        id: flowy_skills::SkillId {
+            owner_handle: "flowy".into(),
+            slug: "internal-helper".into(),
+            version: "1.0.0".into(),
+        },
+        name: "Internal Helper".into(),
+        description: "Hidden from user menus.".into(),
+        argument_hint: Some("<ignored>".into()),
+        user_invocable: false,
+        disable_model_invocation: false,
+        root: std::path::PathBuf::from("."),
+        skill_path: std::path::PathBuf::from("SKILL.md"),
+        content: String::new(),
+        auto_invoke: true,
+        scripts_enabled: false,
+        origin: flowy_skills::InstallOrigin::Official,
+        latest_version: None,
+    };
 
-    let chips = installed_skill_chips(&[official.clone(), official, community]);
+    let chips = installed_skill_chips(&[
+        official.clone(),
+        official,
+        internal_only,
+        community,
+    ]);
     assert_eq!(chips.len(), 2);
     assert_eq!(chips[0].id, "flowy/xlsx-summary");
     assert_eq!(chips[0].title, "Excel Summary");
+    assert_eq!(chips[0].argument_hint.as_deref(), Some("<sheet.xlsx>"));
     assert!(chips[0].official);
     assert_eq!(chips[1].id, "alice/notes-digest");
     assert_eq!(chips[1].title, "notes-digest");
+    assert_eq!(chips[1].argument_hint, None);
     assert!(!chips[1].official);
 }
 
@@ -171,6 +203,9 @@ fn skill_modals_center_with_24px_inset(cx: &mut gpui::TestAppContext) {
         },
         name: "Excel Summary".into(),
         description: "Summarize spreadsheets cleanly.".into(),
+        argument_hint: None,
+        user_invocable: true,
+        disable_model_invocation: false,
         root: std::path::PathBuf::from("."),
         skill_path: std::path::PathBuf::from("SKILL.md"),
         content: String::new(),
@@ -423,6 +458,119 @@ fn watch_skill_shelf_recovers_from_worker_panic_and_spawn_failure(
         assert!(!app.skills.loading);
         assert!(app.skills.unavailable);
         assert!(app.skills.task.is_none());
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn non_user_invocable_installed_skill_disables_try_out_in_shelf_and_detail_dialogs(
+    cx: &gpui::TestAppContext,
+) {
+    use crate::app::{
+        Screen, Section,
+        state::ActiveDialog,
+        test_support::{open_sized_app, settle_frames, test_root},
+    };
+    use gpui_kit::test::TestQueryExt as _;
+
+    let root = test_root("skills-non-user-invocable-dialogs");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        vcx.run_until_parked();
+        let ready = app.read_with(&vcx, |app, cx| {
+            !app.studio.read(cx).agent.is_initializing()
+        });
+        if ready {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    settle_frames(&mut vcx);
+
+    let hidden_excel = flowy_skills::InstalledSkill {
+        id: flowy_skills::SkillId {
+            owner_handle: "flowy".into(),
+            slug: "excel".into(),
+            version: "1.0.0".into(),
+        },
+        name: "Excel".into(),
+        description: "Internal automation skill.".into(),
+        argument_hint: None,
+        user_invocable: false,
+        disable_model_invocation: false,
+        root: std::path::PathBuf::from("."),
+        skill_path: std::path::PathBuf::from("SKILL.md"),
+        content: String::new(),
+        auto_invoke: true,
+        scripts_enabled: false,
+        origin: flowy_skills::InstallOrigin::Official,
+        latest_version: Some("1.0.0".into()),
+    };
+
+    let (installed_label, try_label) = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.ota.checked = true;
+        app.section = Section::Skills;
+        app.studio.update(cx, |panel, cx| {
+            panel.set_skill_catalog(vec![hidden_excel.clone()], cx);
+        });
+        app.skills.installed = vec![hidden_excel.clone()];
+        app.skills.opened = Some(card("flowy", "excel", true));
+        app.active_dialog = ActiveDialog::RemoteSkill;
+        cx.notify();
+        (app.t("skills.library_installed"), app.t("skills.try_out"))
+    });
+    settle_frames(&mut vcx);
+
+    vcx.update(|window, _| {
+        assert!(
+            window
+                .find_all_by_label(&installed_label)
+                .into_iter()
+                .any(|snap| snap.visible()),
+            "RemoteSkill modal must render Installed label instead of Try out for non-user-invocable skill"
+        );
+        assert!(
+            !window
+                .find_all_by_label(&try_label)
+                .into_iter()
+                .any(|snap| snap.visible()),
+            "RemoteSkill modal must not render Try out for non-user-invocable skill"
+        );
+    });
+
+    app.update(&mut vcx, |app, cx| {
+        app.active_dialog = ActiveDialog::Skill("excel");
+        cx.notify();
+    });
+    settle_frames(&mut vcx);
+
+    vcx.update(|window, _| {
+        assert!(
+            window
+                .find_all_by_label(&installed_label)
+                .into_iter()
+                .any(|snap| snap.visible()),
+            "Skill detail modal must render Installed label instead of Try out for non-user-invocable skill"
+        );
+        assert!(
+            !window
+                .find_all_by_label(&try_label)
+                .into_iter()
+                .any(|snap| snap.visible()),
+            "Skill detail modal must not render Try out for non-user-invocable skill"
+        );
+    });
+
+    // Fail-closed: direct try_installed_skill call keeps dialog/section unchanged.
+    app.update(&mut vcx, |app, cx| {
+        app.try_installed_skill(&hidden_excel, cx);
+        assert_eq!(app.section, Section::Skills);
+        assert_eq!(app.active_dialog, ActiveDialog::Skill("excel"));
     });
 
     drop(app);

@@ -135,6 +135,7 @@ pub struct MentionCandidate {
     pub id: String,
     pub category: MentionCategory,
     pub title: String,
+    pub hint: Option<String>,
     pub subtitle: Option<String>,
     pub token_kind: ContextChipKind,
     pub display_label: String,
@@ -256,6 +257,7 @@ impl MentionSource for WorkspaceFileMentionSource {
                         id,
                         category: MentionCategory::WorkspaceFiles,
                         title: display_label.clone(),
+                        hint: None,
                         subtitle,
                         token_kind: ContextChipKind::WorkspaceFile,
                         display_label: display_label.clone(),
@@ -420,6 +422,7 @@ impl MentionSource for DeliverableArtifactMentionSource {
                     id,
                     category: MentionCategory::DeliverableArtifacts,
                     title: item.display_name.clone(),
+                    hint: None,
                     subtitle: item.subtitle.clone(),
                     token_kind: ContextChipKind::DeliverableArtifact,
                     display_label: item.display_name.clone(),
@@ -484,6 +487,7 @@ impl MentionSource for ConversationThreadMentionSource {
                     id,
                     category: MentionCategory::ConversationThreads,
                     title: thread.title.clone(),
+                    hint: None,
                     subtitle: thread.subtitle.clone(),
                     token_kind: ContextChipKind::ConversationThread,
                     display_label: thread.title.clone(),
@@ -608,6 +612,7 @@ impl MentionSource for KnowledgeMentionSource {
                     id: format!("knowledge:{}", entry.entry_id),
                     category: MentionCategory::KnowledgeEntries,
                     title: entry.name.clone(),
+                    hint: None,
                     subtitle,
                     token_kind: ContextChipKind::KnowledgeEntry,
                     display_label: entry.name.clone(),
@@ -666,6 +671,7 @@ pub fn search_slash_candidates(
                 id,
                 category: MentionCategory::SlashSkill,
                 title: meta.display_label.clone(),
+                hint: skill.argument_hint.clone(),
                 subtitle: (!skill.summary.trim().is_empty())
                     .then(|| skill.summary.clone()),
                 token_kind: meta.kind,
@@ -705,6 +711,7 @@ pub fn search_slash_candidates(
                         id: id.to_owned(),
                         category: MentionCategory::SlashCommand,
                         title: cmd.to_owned(),
+                        hint: None,
                         subtitle: Some(desc.to_owned()),
                         token_kind: ContextChipKind::Skill,
                         display_label: cmd.to_owned(),
@@ -1054,6 +1061,7 @@ mod tests {
             id: id.to_owned(),
             category: MentionCategory::DeliverableArtifacts,
             title: id.to_owned(),
+            hint: None,
             subtitle: None,
             token_kind: ContextChipKind::DeliverableArtifact,
             display_label: id.to_owned(),
@@ -1100,6 +1108,7 @@ mod tests {
             id: "flowy/summary".into(),
             title: "Summary".into(),
             summary: "Summarize text".into(),
+            argument_hint: Some("<file>".into()),
             official: true,
         }];
         // Leading empty `/` places installed skills BEFORE `/new` and `/clear`.
@@ -1107,7 +1116,9 @@ mod tests {
             search_slash_candidates("", true, &skills, "New", "Clear");
         assert_eq!(leading_empty.len(), 3);
         assert_eq!(leading_empty[0].category, MentionCategory::SlashSkill);
+        assert_eq!(leading_empty[0].hint.as_deref(), Some("<file>"));
         assert_eq!(leading_empty[1].id, "cmd:new");
+        assert_eq!(leading_empty[1].hint, None);
         assert_eq!(leading_empty[2].id, "cmd:clear");
 
         // Leading `/new` ranks `/new` first.
@@ -1131,18 +1142,21 @@ mod tests {
                 id: "flowy/code-review".into(),
                 title: "Code Review".into(),
                 summary: "Review code".into(),
+                argument_hint: None,
                 official: true,
             },
             SkillChip {
                 id: "flowy/doc-check".into(),
                 title: "Doc Check".into(),
                 summary: "Check docs".into(),
+                argument_hint: None,
                 official: true,
             },
             SkillChip {
                 id: "flowy/newsletter".into(),
                 title: "Newsletter".into(),
                 summary: "Write newsletter".into(),
+                argument_hint: None,
                 official: true,
             },
         ];
@@ -1245,6 +1259,7 @@ mod tests {
             id: format!("file:{rel}"),
             category: MentionCategory::WorkspaceFiles,
             title: rel.to_owned(),
+            hint: None,
             subtitle: None,
             token_kind: ContextChipKind::WorkspaceFile,
             display_label: rel.to_owned(),

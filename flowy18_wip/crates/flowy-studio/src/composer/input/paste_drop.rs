@@ -151,6 +151,7 @@ impl ComposerView {
             cx.emit(ComposerEvent::Notice("composer.attachment_invalid"));
         }
         if changed {
+            self.history_recall_index = None;
             let content = theme::RichTextarea::read_content(&self.prompt, cx);
             self.host
                 .record_draft_edit(&content, self.state.active_quote.clone());
@@ -205,6 +206,7 @@ impl ComposerView {
                     staged: true,
                 };
                 if self.host.attachment_tray_mut().add_verified(att) {
+                    self.history_recall_index = None;
                     let content =
                         theme::RichTextarea::read_content(&self.prompt, cx);
                     self.host.record_draft_edit(

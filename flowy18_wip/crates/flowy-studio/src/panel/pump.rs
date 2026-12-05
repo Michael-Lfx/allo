@@ -5,6 +5,36 @@ use flowy_agent::ReceiptState;
 use gpui::Context;
 use std::time::Duration;
 
+const MAX_SENT_PROMPT_HISTORY: usize = 64;
+
+pub fn extract_sent_prompt_history(
+    lines: &[flowy_agent::ChatLine],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in lines {
+        let flowy_agent::ChatLine::User {
+            text, submission, ..
+        } = line
+        else {
+            continue;
+        };
+        let body = crate::quote::strip_leading_skill_commands(
+            &crate::quote::clean_user_message_body(text, submission.as_deref()),
+        );
+        let trimmed = body.trim();
+        if trimmed.is_empty() || out.last().map(String::as_str) == Some(trimmed)
+        {
+            continue;
+        }
+        out.push(trimmed.to_owned());
+    }
+    if out.len() > MAX_SENT_PROMPT_HISTORY {
+        let drain = out.len() - MAX_SENT_PROMPT_HISTORY;
+        out.drain(..drain);
+    }
+    out
+}
+
 impl StudioPanel {
     pub(super) fn start_pump(&mut self, cx: &Context<'_, Self>) {
         self.pump = Some(cx.spawn(async move |weak, cx| {
@@ -291,6 +321,62 @@ impl StudioPanel {
         self.refresh_chat_using_state(cx, true, false);
     }
 
+    fn refresh_sent_prompt_history_cache(
+        &mut self,
+        session: Option<&str>,
+        lines: &[flowy_agent::ChatLine],
+    ) {
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut user_count = 0usize;
+        for line in lines {
+            let flowy_agent::ChatLine::User {
+                message_id,
+                text,
+                submission,
+            } = line
+            else {
+                continue;
+            };
+            user_count += 1;
+            message_id.hash(&mut hasher);
+            text.hash(&mut hasher);
+            if let Some(sub) = submission {
+                true.hash(&mut hasher);
+                sub.text.hash(&mut hasher);
+                let has_non_text = !sub.skills.is_empty()
+                    || !sub.references.is_empty()
+                    || !sub.attachments.is_empty()
+                    || sub.quote.is_some();
+                has_non_text.hash(&mut hasher);
+            } else {
+                false.hash(&mut hasher);
+            }
+        }
+        let fingerprint = hasher.finish();
+        let same_key = self.cached_sent_prompts_key.as_ref().is_some_and(
+            |(cached_sid, cached_count, cached_fp)| {
+                cached_sid.as_deref() == session
+                    && *cached_count == user_count
+                    && *cached_fp == fingerprint
+            },
+        );
+        if same_key {
+            return;
+        }
+        self.cached_sent_prompts_key =
+            Some((session.map(str::to_owned), user_count, fingerprint));
+        let next: std::sync::Arc<[String]> = if session.is_some() {
+            extract_sent_prompt_history(lines).into()
+        } else {
+            std::sync::Arc::from([])
+        };
+        if *self.cached_sent_prompts != *next {
+            self.cached_sent_prompts = next;
+        }
+    }
+
     fn refresh_chat_using_state(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -312,6 +398,10 @@ impl StudioPanel {
         }
         let session = self.agent.active_session_id();
         let history = self.agent.chat_history();
+        self.refresh_sent_prompt_history_cache(
+            session.as_deref(),
+            &history.rows,
+        );
         let status = history.status.clone();
         let suppress_trailing_stopped = session
             .as_deref()

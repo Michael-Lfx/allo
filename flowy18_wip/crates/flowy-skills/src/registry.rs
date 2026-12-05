@@ -5,11 +5,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+const ARGUMENT_HINT_MAX_CHARS: usize = 80;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledSkill {
     pub id: SkillId,
     pub name: String,
     pub description: String,
+    pub argument_hint: Option<String>,
+    pub user_invocable: bool,
+    pub disable_model_invocation: bool,
     pub root: PathBuf,
     pub skill_path: PathBuf,
     pub content: String,
@@ -17,6 +22,36 @@ pub struct InstalledSkill {
     pub scripts_enabled: bool,
     pub origin: InstallOrigin,
     pub latest_version: Option<String>,
+}
+
+impl InstalledSkill {
+    /// Returns whether the model may automatically discover/invoke this skill
+    /// without an explicit user `/skill:` invocation.
+    #[must_use]
+    pub const fn model_auto_invocable(&self) -> bool {
+        self.auto_invoke && !self.disable_model_invocation
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillFrontmatter {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub argument_hint: Option<String>,
+    pub user_invocable: bool,
+    pub disable_model_invocation: bool,
+}
+
+impl Default for SkillFrontmatter {
+    fn default() -> Self {
+        Self {
+            name: None,
+            description: None,
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -41,13 +76,18 @@ pub fn project_installed(
 ) -> Result<InstalledSkill, RegistryError> {
     let skill_path = root.join("SKILL.md");
     let source = fs::read_to_string(&skill_path)?;
-    let frontmatter = frontmatter(&source)?;
+    let frontmatter = parse_frontmatter(&source)?;
     Ok(InstalledSkill {
         id: record.id.clone(),
-        name: frontmatter.0.ok_or(RegistryError::MissingField("name"))?,
+        name: frontmatter
+            .name
+            .ok_or(RegistryError::MissingField("name"))?,
         description: frontmatter
-            .1
+            .description
             .ok_or(RegistryError::MissingField("description"))?,
+        argument_hint: frontmatter.argument_hint,
+        user_invocable: frontmatter.user_invocable,
+        disable_model_invocation: frontmatter.disable_model_invocation,
         root: root.to_path_buf(),
         skill_path,
         content: source,
@@ -77,7 +117,7 @@ pub fn load_installed(root: &Path) -> Result<InstalledCatalog, StoreError> {
 pub fn prompt_lines(skills: &[InstalledSkill]) -> Vec<String> {
     skills
         .iter()
-        .filter(|skill| skill.auto_invoke)
+        .filter(|skill| skill.model_auto_invocable())
         .map(|skill| format!("{}: {}", skill.name, skill.description))
         .collect()
 }
@@ -131,8 +171,10 @@ fn render_available_skills(
 /// because descriptions and paths come from installed packages.
 #[must_use]
 pub fn format_available_skills(skills: &[InstalledSkill]) -> String {
-    let mut visible: Vec<&InstalledSkill> =
-        skills.iter().filter(|skill| skill.auto_invoke).collect();
+    let mut visible: Vec<&InstalledSkill> = skills
+        .iter()
+        .filter(|skill| skill.model_auto_invocable())
+        .collect();
     if visible.is_empty() {
         return String::new();
     }
@@ -185,10 +227,10 @@ pub fn escape_xml(value: &str) -> String {
     out
 }
 
-fn frontmatter(
+pub fn parse_frontmatter(
     source: &str,
-) -> Result<(Option<String>, Option<String>), RegistryError> {
-    let mut lines = source.lines();
+) -> Result<SkillFrontmatter, RegistryError> {
+    let mut lines = source.trim_start_matches('\u{feff}').lines();
     let opened = lines
         .by_ref()
         .find(|line| !line.trim().is_empty())
@@ -196,28 +238,83 @@ fn frontmatter(
     if !opened {
         return Err(RegistryError::MalformedFrontmatter);
     }
-    let mut name = None;
-    let mut description = None;
+    let mut parsed = SkillFrontmatter::default();
     let mut closed = false;
     for line in lines {
         if line.trim() == "---" {
             closed = true;
             break;
         }
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let value = unquote(value.trim()).to_owned();
+        let value = unquote(value.trim());
         match key.trim() {
-            "name" => name = Some(value),
-            "description" => description = Some(value),
+            "name" if !value.trim().is_empty() => {
+                parsed.name = Some(value.to_owned());
+            }
+            "description" if !value.trim().is_empty() => {
+                parsed.description = Some(value.to_owned());
+            }
+            "argument-hint" | "argument_hint" => {
+                parsed.argument_hint = normalize_argument_hint(value);
+            }
+            "user-invocable" | "user_invocable" => {
+                if let Some(flag) = parse_bool_flag(value) {
+                    parsed.user_invocable = flag;
+                }
+            }
+            "disable-model-invocation" | "disable_model_invocation" => {
+                if let Some(flag) = parse_bool_flag(value) {
+                    parsed.disable_model_invocation = flag;
+                }
+            }
             _ => {}
         }
     }
     if !closed {
         return Err(RegistryError::MalformedFrontmatter);
     }
-    Ok((name, description))
+    Ok(parsed)
+}
+
+fn parse_bool_flag(value: &str) -> Option<bool> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if trimmed.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn normalize_argument_hint(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            if count + 1 >= ARGUMENT_HINT_MAX_CHARS {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= ARGUMENT_HINT_MAX_CHARS {
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+        if count >= ARGUMENT_HINT_MAX_CHARS {
+            break;
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn unquote(value: &str) -> &str {
@@ -290,9 +387,52 @@ mod tests {
         let skill = project_installed(&dir.path, &record(true)).unwrap();
         assert_eq!(skill.name, "pdf");
         assert_eq!(skill.description, "Fill PDF forms.");
+        assert_eq!(skill.argument_hint, None);
+        assert!(skill.user_invocable);
+        assert!(!skill.disable_model_invocation);
+        assert!(skill.model_auto_invocable());
         assert_eq!(skill.id.slug, "pdf");
         assert!(skill.auto_invoke);
         assert!(skill.content.contains("正文不进入摘要"));
+    }
+
+    #[test]
+    fn parses_optional_frontmatter_flags_clamps_hint_and_enforces_disable_model_invocation()
+     {
+        let dir = TestDir::new("frontmatter-optional");
+        let long_hint = format!("  <file>   {}  ", "a".repeat(90));
+        fs::write(
+            dir.path.join("SKILL.md"),
+            format!(
+                "\u{feff}---\nname: deploy\ndescription: Deploy safely.\nargument-hint: \"{long_hint}\"\nuser-invocable: FALSE\ndisable-model-invocation: true\nmetadata:\n  name: ignored-nested\n  user-invocable: true\n---\n\nRun checks first.\n"
+            ),
+        )
+        .unwrap();
+        let skill = project_installed(&dir.path, &record(true)).unwrap();
+        assert_eq!(skill.name, "deploy");
+        assert_eq!(skill.description, "Deploy safely.");
+        let hint = skill.argument_hint.as_deref().unwrap();
+        assert!(hint.starts_with("<file> aaa"));
+        assert_eq!(hint.chars().count(), ARGUMENT_HINT_MAX_CHARS);
+        assert!(!hint.ends_with(' '));
+        assert!(!skill.user_invocable);
+        assert!(skill.disable_model_invocation);
+        assert!(skill.auto_invoke);
+        assert!(!skill.model_auto_invocable());
+        assert_eq!(
+            prompt_lines(std::slice::from_ref(&skill)),
+            Vec::<String>::new()
+        );
+        assert_eq!(format_available_skills(&[skill]), "");
+
+        // Underscore aliases and invalid booleans fall back to defaults cleanly.
+        let parsed = parse_frontmatter(
+            "---\nname: review\ndescription: Review diffs.\nargument_hint: \"   \"\nuser_invocable: maybe\ndisable_model_invocation: nope\n---\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.argument_hint, None);
+        assert!(parsed.user_invocable);
+        assert!(!parsed.disable_model_invocation);
     }
 
     #[test]
@@ -301,6 +441,9 @@ mod tests {
             id: parse_skill_id("flowy", name, "1.0.0").unwrap(),
             name: name.into(),
             description: format!("{name} description"),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
             root: PathBuf::from(name),
             skill_path: PathBuf::from(name).join("SKILL.md"),
             content: "body".into(),
@@ -326,6 +469,9 @@ mod tests {
             id: parse_skill_id(owner, slug, "1.0.0").unwrap(),
             name: name.to_owned(),
             description: description.to_owned(),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
             skill_path: root.join("SKILL.md"),
             root,
             content: "body".to_owned(),
@@ -406,6 +552,9 @@ mod tests {
             id: parse_skill_id("owner", "slug", "1.0.0").unwrap(),
             name: "my\"<skill>&'".to_owned(),
             description: "desc".to_owned(),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
             skill_path: root.join("SKILL.md"),
             root,
             content: "Instructions body".to_owned(),

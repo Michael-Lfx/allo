@@ -21,9 +21,10 @@ use crate::composer::banners::{
     revision_banner,
 };
 use crate::composer::completion::popover::{
-    ComposerPasteRaw, ComposerPopupConfirm, ComposerPopupCycleCategory,
-    ComposerPopupDismiss, ComposerPopupNext, ComposerPopupPrev,
-    ComposerPopupTabConfirm, install_composer_keybindings,
+    ComposerHistoryNext, ComposerHistoryPrev, ComposerPasteRaw,
+    ComposerPopupConfirm, ComposerPopupCycleCategory, ComposerPopupDismiss,
+    ComposerPopupNext, ComposerPopupPrev, ComposerPopupTabConfirm,
+    install_composer_keybindings,
 };
 use crate::composer::input::auto_link_detector::LinkConversionTrigger;
 use crate::composer::input::paste_drop::SnippetPreviewState;
@@ -58,6 +59,7 @@ pub struct ComposerView {
     pub(super) pulsed_token: Option<(String, u64)>,
     pub(super) token_pulse_epoch: u64,
     pub(super) active_snippet_preview: Option<SnippetPreviewState>,
+    pub(super) history_recall_index: Option<usize>,
     pub(super) draft_save_task: Option<Task<()>>,
     pub(super) mention_search_task: Option<Task<()>>,
     _theme_sub: Subscription,
@@ -129,6 +131,7 @@ impl ComposerView {
             pulsed_token: None,
             token_pulse_epoch: 0,
             active_snippet_preview: None,
+            history_recall_index: None,
             draft_save_task: None,
             mention_search_task: None,
             _theme_sub: theme_sub,
@@ -180,6 +183,14 @@ impl ComposerView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.state != next {
+            if self.state.active_session_id != next.active_session_id
+                || self.state.surface_mode != next.surface_mode
+                || self.state.sent_prompt_history != next.sent_prompt_history
+                || (self.state.active_quote != next.active_quote
+                    && next.active_quote.is_some())
+            {
+                self.history_recall_index = None;
+            }
             self.host.sync_surface_mode(
                 next.surface_mode,
                 next.active_session_id.as_deref(),
@@ -506,6 +517,16 @@ impl ComposerView {
             .capture_action(cx.listener(|this, _: &EditorCut, window, cx| {
                 this.handle_canonical_clipboard(true, window, cx);
             }))
+            .on_action(cx.listener(
+                |this, _: &ComposerHistoryPrev, window, cx| {
+                    this.handle_history_recall(-1, window, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &ComposerHistoryNext, window, cx| {
+                    this.handle_history_recall(1, window, cx);
+                },
+            ))
             .on_action(cx.listener(
                 |this, _: &ComposerPopupPrev, window, cx| {
                     if this.host.is_popup_open() {

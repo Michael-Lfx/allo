@@ -373,60 +373,18 @@ fn read_manifest_metadata(
     path: &Path,
 ) -> Result<(String, String), LocalImportError> {
     let source = fs::read_to_string(path)?;
-    let mut lines = source.lines();
-    let opened = lines
-        .by_ref()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| line.trim() == "---");
-    if !opened {
-        return Err(LocalImportError::InvalidMetadata(
-            "frontmatter must start with ---".to_owned(),
-        ));
-    }
-    let mut name = None;
-    let mut description = None;
-    let mut closed = false;
-    for line in lines {
-        if line.trim() == "---" {
-            closed = true;
-            break;
-        }
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = unquote(value.trim());
-        match key.trim() {
-            "name" if !value.trim().is_empty() => name = Some(value.to_owned()),
-            "description" if !value.trim().is_empty() => {
-                description = Some(value.to_owned());
-            }
-            _ => {}
-        }
-    }
-    if !closed {
-        return Err(LocalImportError::InvalidMetadata(
-            "frontmatter is not closed".to_owned(),
-        ));
-    }
-    let name = name.ok_or_else(|| {
+    let parsed = crate::registry::parse_frontmatter(&source).map_err(|_| {
+        LocalImportError::InvalidMetadata(
+            "frontmatter must be bounded by ---".to_owned(),
+        )
+    })?;
+    let name = parsed.name.ok_or_else(|| {
         LocalImportError::InvalidMetadata("name is required".to_owned())
     })?;
-    let description = description.ok_or_else(|| {
+    let description = parsed.description.ok_or_else(|| {
         LocalImportError::InvalidMetadata("description is required".to_owned())
     })?;
     Ok((name, description))
-}
-
-fn unquote(value: &str) -> &str {
-    let bytes = value.as_bytes();
-    if bytes.len() >= 2
-        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
-    {
-        &value[1..value.len() - 1]
-    } else {
-        value
-    }
 }
 
 fn slug_for_name(

@@ -47,16 +47,24 @@ pub struct ComposerPopupDismiss;
 #[action(namespace = flowy_studio)]
 pub struct ComposerPasteRaw;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
+#[action(namespace = flowy_studio)]
+pub struct ComposerHistoryPrev;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, gpui::Action)]
+#[action(namespace = flowy_studio)]
+pub struct ComposerHistoryNext;
+
 #[derive(Default)]
 struct ComposerKeybindingsInstalled;
 
 impl Global for ComposerKeybindingsInstalled {}
 
-/// Installs late `Some("ComposerPopupOpen > Input")` and
-/// `Some("ComposerSnippetOpen > Input")` keybindings so
-/// `Up`/`Down`/`Enter`/`Tab`/`Esc` are consumed only while the `@`/`/` caret
-/// popover or snippet preview is open and pass through untouched everywhere
-/// else, plus `Ctrl+Shift+V` raw paste.
+/// Installs late `Some("ComposerPopupOpen > Input")`,
+/// `Some("ComposerSnippetOpen > Input")`, and `Some("ComposerEditor > Input")`
+/// keybindings so completion navigation and empty-box sent-prompt recall stay
+/// strictly scoped to the composer editor without leaking into other inputs,
+/// plus `Ctrl+Shift+V` raw paste.
 pub fn install_composer_keybindings(cx: &mut App) {
     if cx.has_global::<ComposerKeybindingsInstalled>() {
         return;
@@ -64,6 +72,7 @@ pub fn install_composer_keybindings(cx: &mut App) {
     cx.set_global(ComposerKeybindingsInstalled);
     let ctx = Some("ComposerPopupOpen > Input");
     let snippet_ctx = Some("ComposerSnippetOpen > Input");
+    let editor_ctx = Some("ComposerEditor > Input");
     cx.bind_keys([
         KeyBinding::new("up", ComposerPopupPrev, ctx),
         KeyBinding::new("down", ComposerPopupNext, ctx),
@@ -72,6 +81,8 @@ pub fn install_composer_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-tab", ComposerPopupCycleCategory, ctx),
         KeyBinding::new("escape", ComposerPopupDismiss, ctx),
         KeyBinding::new("escape", ComposerPopupDismiss, snippet_ctx),
+        KeyBinding::new("up", ComposerHistoryPrev, editor_ctx),
+        KeyBinding::new("down", ComposerHistoryNext, editor_ctx),
         KeyBinding::new("ctrl-shift-v", ComposerPasteRaw, Some("Input")),
         KeyBinding::new("cmd-shift-v", ComposerPasteRaw, Some("Input")),
     ]);
@@ -521,6 +532,42 @@ impl ComposerView {
         } else {
             item.subtitle.clone()
         };
+        let title_el = div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .truncate()
+            .font(theme::ui_font())
+            .text_size(self.theme.helper_size())
+            .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
+            .text_color(self.theme.ink())
+            .child(item.title.clone());
+        let has_hint = item.hint.is_some();
+        let primary_col: AnyElement = if let Some(hint) = item.hint.clone() {
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(title_el.flex_shrink(1.0))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(1.0)
+                        .max_w(px(96.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .font(theme::mono_font())
+                        .text_size(self.theme.caption_size())
+                        .text_color(self.theme.muted())
+                        .child(hint),
+                )
+                .into_any_element()
+        } else {
+            title_el.flex_1().into_any_element()
+        };
         div()
             .id(("composer-popup-row", index as u64))
             .debug_selector(move || format!("composer-popup-row-{index}"))
@@ -542,25 +589,11 @@ impl ComposerView {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .font(theme::ui_font())
-                            .text_size(self.theme.helper_size())
-                            .when(selected, |el| {
-                                el.font_weight(FontWeight::MEDIUM)
-                            })
-                            .text_color(self.theme.ink())
-                            .child(item.title.clone()),
-                    )
+                    .child(primary_col)
                     .when_some(subtitle, |row, sub| {
                         row.child(
                             div()
-                                .max_w(px(132.))
+                                .max_w(px(if has_hint { 108. } else { 132. }))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()

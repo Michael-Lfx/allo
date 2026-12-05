@@ -475,6 +475,8 @@ impl StudioPanel {
             cached_mention_deliverables: Vec::new(),
             cached_mention_threads: Vec::new(),
             knowledge_catalog: std::sync::Arc::from([]),
+            cached_sent_prompts: std::sync::Arc::from([]),
+            cached_sent_prompts_key: None,
             board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,

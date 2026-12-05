@@ -48,6 +48,7 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
             id: "flowy/review".into(),
             title: "Code Review".into(),
             summary: "Review changes".into(),
+            argument_hint: Some("<pr-number>".into()),
             official: false,
         }],
         deliverables: vec![DeliverableMentionSeed {
@@ -61,6 +62,7 @@ fn test_state(mode: ComposerSurfaceMode, legacy: bool) -> ComposerViewState {
             subtitle: None,
         }],
         knowledge: std::sync::Arc::from([]),
+        sent_prompt_history: std::sync::Arc::from([]),
         active_quote: None,
         revision_target: None,
         draft_recovery: None,
@@ -1099,36 +1101,42 @@ fn slice3_multi_skill_shared_path_dedups_and_caps_at_five(
             id: "flowy/review".into(),
             title: "Code Review".into(),
             summary: "Review changes".into(),
+            argument_hint: None,
             official: false,
         },
         crate::ports::SkillChip {
             id: "flowy/excel".into(),
             title: "Excel Helper".into(),
             summary: "Spreadsheets".into(),
+            argument_hint: None,
             official: true,
         },
         crate::ports::SkillChip {
             id: "flowy/pdf".into(),
             title: "PDF Reader".into(),
             summary: "PDFs".into(),
+            argument_hint: None,
             official: true,
         },
         crate::ports::SkillChip {
             id: "flowy/sql".into(),
             title: "SQL Helper".into(),
             summary: "Queries".into(),
+            argument_hint: None,
             official: false,
         },
         crate::ports::SkillChip {
             id: "flowy/slides".into(),
             title: "Slides Deck".into(),
             summary: "Decks".into(),
+            argument_hint: None,
             official: false,
         },
         crate::ports::SkillChip {
             id: "flowy/extra".into(),
             title: "Sixth Skill".into(),
             summary: "Over limit".into(),
+            argument_hint: None,
             official: false,
         },
     ];
@@ -1432,6 +1440,7 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
                     id: "flowy/excel".into(),
                     title: "Excel Helper".into(),
                     summary: "Spreadsheets & CSV".into(),
+                    argument_hint: None,
                     official: true,
                 }],
                 cx,
@@ -3921,4 +3930,375 @@ fn pr2b_mention_category_bar_ctrl_tab_dir_drill_down_and_knowledge_chip(
     }
 
     let _ = std::fs::remove_dir_all(&ws_root);
+}
+
+#[test]
+fn extract_sent_prompt_history_cleans_dedups_and_caps_64() {
+    use flowy_agent::{ChatLine, PromptSubmission};
+
+    let mut lines: Vec<ChatLine> = vec![
+        ChatLine::User {
+            message_id: None,
+            text: compose_quoted_prompt(
+                Some(&ActiveQuote::plain(QuoteRole::Assistant, "Quoted")),
+                "first ask",
+            ),
+            submission: None,
+        },
+        ChatLine::Assistant {
+            message_id: None,
+            text: "reply".into(),
+        },
+        // Consecutive duplicate after cleaning must collapse.
+        ChatLine::User {
+            message_id: None,
+            text: "first ask".into(),
+            submission: None,
+        },
+        // Attachment-only submission with empty text must be skipped.
+        ChatLine::User {
+            message_id: None,
+            text: String::new(),
+            submission: Some(Box::new(PromptSubmission {
+                text: String::new(),
+                display_text: None,
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: vec![flowy_agent::AttachmentReference {
+                    path: "a.png".into(),
+                    display_name: "a.png".into(),
+                    mime: "image/png".into(),
+                    byte_len: 10,
+                    staged: false,
+                }],
+                quote: None,
+            })),
+        },
+        ChatLine::User {
+            message_id: None,
+            text: "/skill:flowy/review".into(),
+            submission: None,
+        },
+        ChatLine::User {
+            message_id: None,
+            text: "/skill:flowy/review legacy ask".into(),
+            submission: None,
+        },
+        ChatLine::User {
+            message_id: None,
+            text: "/skill:flowy/review check diff".into(),
+            submission: Some(Box::new(PromptSubmission {
+                text: "/skill:flowy/review check diff".into(),
+                display_text: None,
+                skills: Vec::new(),
+                references: Vec::new(),
+                attachments: Vec::new(),
+                quote: None,
+            })),
+        },
+    ];
+    let extracted = crate::panel::extract_sent_prompt_history(&lines);
+    assert_eq!(extracted, vec!["first ask", "legacy ask", "check diff"]);
+
+    lines.clear();
+    for i in 0..80 {
+        lines.push(ChatLine::User {
+            message_id: None,
+            text: format!("msg-{i}"),
+            submission: None,
+        });
+    }
+    let capped = crate::panel::extract_sent_prompt_history(&lines);
+    assert_eq!(capped.len(), 64);
+    assert_eq!(capped.first().map(String::as_str), Some("msg-16"));
+    assert_eq!(capped.last().map(String::as_str), Some("msg-79"));
+}
+
+#[gpui::test]
+fn composer_empty_box_up_down_recall_respects_multiline_ime_quotes_and_suppresses_slash_popup(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+
+    let history: std::sync::Arc<[String]> = std::sync::Arc::from([
+        "first prompt".to_owned(),
+        "/review check PR".to_owned(),
+        "line 1\nline 2".to_owned(),
+    ]);
+
+    let (composer, vcx) = cx.add_window_view({
+        let history = std::sync::Arc::clone(&history);
+        move |window, cx| {
+            let ui = theme::UiContext::new(
+                theme::ThemeOptions::default(),
+                false,
+                cx,
+            );
+            let prompt = cx.new(|cx| TextareaState::new(window, cx));
+            let mut view = ComposerView::new(
+                ui,
+                prompt,
+                I18n::embedded("Flowy"),
+                Model::Lite,
+                None,
+                cx,
+            );
+            let mut state = test_state(ComposerSurfaceMode::HomeDraft, false);
+            state.sent_prompt_history = std::sync::Arc::clone(&history);
+            view.sync_state(state, cx);
+            view
+        }
+    });
+
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| view.focus_prompt(window, cx));
+        window.draw(cx).clear(cx);
+    });
+
+    // HomeDraft must NOT recall even when empty and history slice is populated.
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(view.prompt.read(cx).value().as_ref(), "");
+    });
+
+    // Switch to ActiveChat and verify multi-line boundary + `/` popup suppression.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.sent_prompt_history = std::sync::Arc::clone(&history);
+            view.sync_state(state, cx);
+            view.focus_prompt(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+
+    // 1st Up on empty box -> newest prompt ("line 1\nline 2"), caret on line 1.
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        let ed = view.prompt.read(cx);
+        assert_eq!(ed.value().as_ref(), "line 1\nline 2");
+        assert_eq!(ed.cursor_position().line, 1);
+    });
+
+    // 2nd Up inside multi-line prompt -> moves caret to line 0 WITHOUT stepping history.
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        let ed = view.prompt.read(cx);
+        assert_eq!(ed.value().as_ref(), "line 1\nline 2");
+        assert_eq!(ed.cursor_position().line, 0);
+    });
+
+    // 3rd Up at line 0 -> steps to "/review check PR" and suppresses `/` popup.
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(view.prompt.read(cx).value().as_ref(), "/review check PR");
+        assert!(
+            !view.host().is_popup_open(),
+            "recalling a leading `/` prompt must suppress slash completion popup"
+        );
+    });
+
+    // 4th & 5th Up -> steps to "first prompt" and clamps at index 0.
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(view.prompt.read(cx).value().as_ref(), "first prompt");
+    });
+
+    // Down steps forward through "/review check PR" -> "line 1\nline 2" -> empty "".
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(view.prompt.read(cx).value().as_ref(), "/review check PR");
+    });
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(view.prompt.read(cx).value().as_ref(), "line 1\nline 2");
+        assert_eq!(view.prompt.read(cx).cursor_position().line, 1);
+    });
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(view.prompt.read(cx).value().as_ref(), "");
+    });
+
+    // Active quote blocks entering recall on empty box.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.sent_prompt_history = std::sync::Arc::clone(&history);
+            state.active_quote = Some(ActiveQuote {
+                role: QuoteRole::Assistant,
+                excerpt: "quoted answer".into(),
+                source_message_id: None,
+                attachment_summary: None,
+                preview_image: None,
+            });
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(
+            view.prompt.read(cx).value().as_ref(),
+            "",
+            "Up must not enter recall while an active quote is mounted"
+        );
+    });
+
+    // Clear quote, recall newest, then manually edit -> exits recall so next Up does NOT overwrite user edit.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.sent_prompt_history = std::sync::Arc::clone(&history);
+            view.sync_state(state, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("!");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(
+            view.prompt.read(cx).value().as_ref(),
+            "line 1\nline 2!",
+            "manual edit must exit recall mode so Up only moves caret"
+        );
+        assert_eq!(view.prompt.read(cx).cursor_position().line, 0);
+    });
+
+    // IME preedit guard: marked text prevents recall from clobbering composition.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.apply_programmatic_content(
+                theme::InputContent::new(""),
+                window,
+                cx,
+            );
+            view.prompt.update(cx, |ed, cx| {
+                ed.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            });
+            view.handle_history_recall(-1, window, cx);
+            assert_eq!(view.prompt.read(cx).value().as_ref(), "ni");
+            assert!(view.prompt.update(cx, |ed, cx| {
+                ed.marked_text_range(window, cx).is_some()
+            }));
+            view.prompt.update(cx, |ed, cx| ed.unmark_text(window, cx));
+        });
+    });
+
+    // Mounting a quote mid-recall exits recall cleanly (even if quote is later removed).
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.apply_programmatic_content(
+                theme::InputContent::new(""),
+                window,
+                cx,
+            );
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.sent_prompt_history = std::sync::Arc::clone(&history);
+            state.active_quote = Some(ActiveQuote::plain(
+                QuoteRole::Assistant,
+                "mid-recall quote",
+            ));
+            view.sync_state(state, cx);
+            let mut cleared =
+                test_state(ComposerSurfaceMode::ActiveChat, false);
+            cleared.sent_prompt_history = std::sync::Arc::clone(&history);
+            view.sync_state(cleared, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(
+            view.prompt.read(cx).value().as_ref(),
+            "line 1\nline 2",
+            "mounting a quote mid-recall must permanently exit recall for that draft"
+        );
+    });
+
+    // Soft-wrapped long paragraph (0 explicit `\n`) moves across visual rows before stepping history.
+    let wrapped_prompt = "alpha beta gamma delta epsilon ".repeat(14);
+    let wrapped_history: std::sync::Arc<[String]> =
+        std::sync::Arc::from(["older item".to_owned(), wrapped_prompt.clone()]);
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            let mut state = test_state(ComposerSurfaceMode::ActiveChat, false);
+            state.sent_prompt_history = std::sync::Arc::clone(&wrapped_history);
+            view.sync_state(state, cx);
+            view.apply_programmatic_content(
+                theme::InputContent::new(""),
+                window,
+                cx,
+            );
+            view.focus_prompt(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let visual_rows = vcx.read_entity(&composer, |view, cx| {
+        let ed = view.prompt.read(cx);
+        assert_eq!(ed.value().as_ref(), wrapped_prompt.as_str());
+        ed.display_map().display_row_count()
+    });
+    assert!(
+        visual_rows >= 2,
+        "long recalled prompt must soft-wrap into >=2 visual rows, got {visual_rows}"
+    );
+    vcx.simulate_keystrokes("up");
+    vcx.run_until_parked();
+    vcx.read_entity(&composer, |view, cx| {
+        assert_eq!(
+            view.prompt.read(cx).value().as_ref(),
+            wrapped_prompt.as_str(),
+            "first Up from bottom visual row of soft-wrapped prompt must stay in prompt"
+        );
+    });
+
+    // Verify `/` completion popup draws cleanly with `argument_hint` on SkillChip.
+    vcx.update(|window, cx| {
+        composer.update(cx, |view, cx| {
+            view.apply_programmatic_content(
+                theme::InputContent::new(""),
+                window,
+                cx,
+            );
+        });
+        window.draw(cx).clear(cx);
+    });
+    vcx.simulate_keystrokes("/");
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.read_entity(&composer, |view, _| {
+        assert!(view.host().is_popup_open());
+        let first = view.host().popup_candidates().first().expect("skill row");
+        assert_eq!(first.hint.as_deref(), Some("<pr-number>"));
+    });
 }

@@ -233,6 +233,7 @@ mod tests {
                     id: "flowy/excel@1.0.0".into(),
                     title: "Excel".into(),
                     summary: "Spreadsheets".into(),
+                    argument_hint: None,
                     official: true,
                 }],
                 cx,

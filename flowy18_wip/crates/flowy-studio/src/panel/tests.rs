@@ -1970,6 +1970,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
             id: "flowy/xlsx-summary".into(),
             title: "表格总结".into(),
             summary: String::new(),
+            argument_hint: None,
             official: true,
         };
         let prefill = panel.composer.update(cx, |composer, _| {
@@ -2964,6 +2965,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
                     title: format!("Skill {i}"),
                     summary: "Long enough skill summary for menu overflow"
                         .into(),
+                    argument_hint: None,
                     official: true,
                 })
                 .collect(),
