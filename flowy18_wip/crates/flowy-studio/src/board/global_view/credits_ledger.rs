@@ -377,52 +377,10 @@ impl StudioPanel {
                     .child(scroll_content),
             );
 
-        div()
+        theme::PanelCard::new(self.t("board.ledger_title"))
             .id("board-ledger-band")
-            .w_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(
-                                        self.t("board.ledger_title"),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(
-                                        self.t("board.ledger_subtitle"),
-                                    )),
-                            ),
-                    )
-                    .child(seg),
-            )
+            .subtitle(self.t("board.ledger_subtitle"))
+            .trailing(seg)
             .child(fixed_scroll)
             .child(
                 div()

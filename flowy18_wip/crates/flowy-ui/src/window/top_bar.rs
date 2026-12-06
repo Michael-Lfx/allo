@@ -2,13 +2,13 @@
 
 use crate::prelude::*;
 use crate::{
-    Density, IconButton, ResolvedTheme, TextRole, UiContext, anchor_trigger,
-    h_divider, icons, interactive, scroll_area, ui_font,
+    Density, IconButton, ResolvedTheme, TextRole, UiContext, h_divider, icons,
+    interactive, scroll_area, ui_font,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
-    ParentElement, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled,
-    Window, div, prelude::*, px,
+    ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    Styled, Window, div, prelude::*, px,
 };
 use gpui_kit::base::TestSupportExt as _;
 
@@ -56,6 +56,7 @@ impl TopBarSurface {
 
 /// Fixed-height (`44px`) single-row top bar with leading, center, and trailing
 /// slots plus an optional bottom `1px` hairline divider.
+#[derive(IntoElement)]
 #[must_use]
 pub struct TopBar {
     id: ElementId,
@@ -66,6 +67,8 @@ pub struct TopBar {
     leading: Option<AnyElement>,
     center: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    debug_selector: Option<SharedString>,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl TopBar {
@@ -79,6 +82,8 @@ impl TopBar {
             leading: None,
             center: None,
             trailing: None,
+            debug_selector: None,
+            theme_override: None,
         }
     }
 
@@ -119,8 +124,20 @@ impl TopBar {
         self
     }
 
-    #[must_use]
-    pub fn render(self, theme: &ResolvedTheme) -> Stateful<Div> {
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
+    }
+
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for TopBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let bar_id = self.id;
         let pad_left = if self.leading_inset > px(12.) {
             self.leading_inset
@@ -138,16 +155,13 @@ impl TopBar {
             px(8.)
         };
 
-        let mut row = div()
+        let mut row = h_flex()
             .id((bar_id.clone(), "row"))
             .flex_1()
             .min_h_0()
             .w_full()
             .pl(pad_left)
             .pr(pad_right)
-            .flex()
-            .flex_row()
-            .items_center()
             .gap(slot_gap);
 
         if self.draggable {
@@ -179,26 +193,15 @@ impl TopBar {
         if let Some(center) = self.center {
             if let Some(leading) = self.leading {
                 row = row.child(
-                    div()
+                    h_flex()
                         .flex_none()
-                        .flex()
-                        .items_center()
                         .when(self.draggable, InteractiveElement::occlude)
                         .child(leading),
                 );
             }
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .child(center),
-            );
+            row = row.child(h_flex().flex_fill().h_full().child(center));
         } else {
-            let leading_slot =
-                div().flex_1().min_w_0().h_full().flex().items_center();
+            let leading_slot = h_flex().flex_fill().h_full();
             row = row.child(match self.leading {
                 Some(leading) => leading_slot.child(leading),
                 None => leading_slot,
@@ -206,29 +209,29 @@ impl TopBar {
         }
         if let Some(trailing) = self.trailing {
             row = row.child(
-                div()
+                h_flex()
                     .flex_none()
-                    .flex()
-                    .items_center()
                     .when(self.draggable, InteractiveElement::occlude)
                     .child(trailing),
             );
         }
 
-        div()
+        let mut bar = v_flex()
             .id(bar_id)
             .w_full()
             .h(px(TOP_BAR_HEIGHT))
             .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .bg(self.surface.background(*theme))
+            .bg(self.surface.background(theme))
             .text_color(theme.ink())
             .font(ui_font())
             .child(row)
             .when(self.bottom_divider, |bar| {
-                bar.child(h_divider().theme(*theme))
-            })
+                bar.child(h_divider().theme(theme))
+            });
+        if let Some(key) = self.debug_selector {
+            bar = bar.debug_selector(move || key.to_string());
+        }
+        bar
     }
 }
 
@@ -243,7 +246,7 @@ impl std::fmt::Debug for TopBar {
             .field("has_leading", &self.leading.is_some())
             .field("has_center", &self.center.is_some())
             .field("has_trailing", &self.trailing.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -502,6 +505,7 @@ impl std::fmt::Debug for TopBarTab {
 
 /// Single-row horizontally scrollable strip sharing one visual language for
 /// pinned and dynamic tabs, with an optional trailing `+` trigger.
+#[derive(IntoElement)]
 #[must_use]
 pub struct TopBarTabStrip {
     id: ElementId,
@@ -511,6 +515,7 @@ pub struct TopBarTabStrip {
     tabs: Vec<TopBarTab>,
     on_add: Option<(ElementId, SharedString, ClickHandler)>,
     add_anchor: Option<(SharedString, UiContext)>,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl TopBarTabStrip {
@@ -526,6 +531,7 @@ impl TopBarTabStrip {
             tabs: Vec::new(),
             on_add: None,
             add_anchor: None,
+            theme_override: None,
         }
     }
 
@@ -565,24 +571,28 @@ impl TopBarTabStrip {
         self
     }
 
-    #[must_use]
-    pub fn render(self, theme: &ResolvedTheme) -> Stateful<Div> {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for TopBarTabStrip {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let strip_id = self.id;
         let scroll_a11y =
             self.scroll_a11y_label.unwrap_or_else(|| self.label.clone());
-        let tab_list = div()
+        let tab_list = h_flex()
             .id((strip_id.clone(), "tablist"))
             .role(Role::TabList)
             .aria_label(self.label)
-            .flex()
-            .flex_row()
             .flex_none()
-            .items_center()
             .gap(px(4.))
-            .children(self.tabs.into_iter().map(|tab| tab.render(*theme)))
+            .children(self.tabs.into_iter().map(|tab| tab.render(theme)))
             .test_support();
 
-        let mut scroll = scroll_area((strip_id.clone(), "scroll"), theme)
+        let mut scroll = scroll_area((strip_id.clone(), "scroll"), &theme)
             .horizontal()
             .a11y_label(scroll_a11y)
             .min_w_0()
@@ -593,33 +603,25 @@ impl TopBarTabStrip {
             scroll = scroll.track_scroll(handle);
         }
 
-        let mut row = div()
+        let mut row = h_flex()
             .id(strip_id)
             .max_w_full()
             .min_w_0()
-            .flex()
-            .flex_row()
-            .items_center()
             .gap(px(4.))
             .occlude()
             .child(scroll);
 
         if let Some((add_id, add_label, on_add)) = self.on_add {
-            let anchor_wrap_id: ElementId = (add_id.clone(), "anchor").into();
-            let add_btn =
+            let mut add_btn =
                 IconButton::new(add_id, add_label, icons::plus().size(px(14.)))
-                    .extent(top_bar_control_height(theme))
-                    .theme(*theme)
+                    .extent(top_bar_control_height(&theme))
+                    .flex_none()
+                    .theme(theme)
                     .on_click(on_add);
             if let Some((anchor_id, ui)) = self.add_anchor {
-                row = row.child(anchor_trigger(
-                    div().id(anchor_wrap_id).flex_none().child(add_btn),
-                    anchor_id,
-                    &ui,
-                ));
-            } else {
-                row = row.child(div().flex_none().child(add_btn));
+                add_btn = add_btn.anchor(anchor_id, &ui);
             }
+            row = row.child(add_btn);
         }
         row
     }
@@ -827,10 +829,8 @@ pub fn shell_nav_caption_controls(
         *theme,
         on_command,
     );
-    div()
-        .flex()
+    h_flex()
         .flex_none()
-        .items_center()
         .gap(px(8.))
         .occlude()
         .child(leading)
@@ -851,10 +851,8 @@ pub fn shell_nav_controls(
 ) -> Div {
     let (leading, trailing) =
         shell_nav_split_groups(state, labels, false, theme, on_command);
-    div()
-        .flex()
+    h_flex()
         .flex_none()
-        .items_center()
         .gap(px(2.))
         .occlude()
         .child(leading)

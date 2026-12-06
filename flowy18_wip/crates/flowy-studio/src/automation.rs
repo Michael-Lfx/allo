@@ -92,16 +92,12 @@ impl StudioPanel {
                     ),
             )
             .child(
-                div().mt(self.theme.space(24.)).child(
-                    ui::notice(
-                        "automation-welcome-note",
-                        self.t("auto.later"),
-                        ui::NoticeKind::Info,
-                        &self.theme,
-                    )
-                    .border_1()
-                    .border_color(self.theme.hairline()),
-                ),
+                ui::Notice::new(
+                    "automation-welcome-note",
+                    self.t("auto.later"),
+                )
+                .bordered()
+                .mt(self.theme.space(24.)),
             )
     }
 

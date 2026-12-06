@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   inspectCrateLayerDag,
   inspectGodStructSpread,
+  inspectLegacyThemeRender,
   inspectProdFileSizeCap,
   inspectStaleArchitectureAllowlists,
   selfTestArchitectureGates,
@@ -1118,6 +1119,7 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
     ...(checkUi ? inspect(relPath, source, prepared) : []),
     ...inspectModuleNaming(relPath),
     ...inspectGodStructSpread(relPath, prepared),
+    ...inspectLegacyThemeRender(crateName, relPath, prepared),
     ...inspectProdFileSizeCap(crateName, relPath, source, prepared),
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),

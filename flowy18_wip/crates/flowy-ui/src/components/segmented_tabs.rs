@@ -6,8 +6,9 @@ use crate::{
 use gpui::{
     AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Div, Element,
     ElementId, Entity, FontWeight, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ParentElement, Pixels, Role, SharedString,
-    SpringAnimation, Stateful, Window, div, prelude::*, px,
+    IntoElement, LayoutId, ParentElement, Pixels, Refineable as _, RenderOnce,
+    Role, SharedString, SpringAnimation, StyleRefinement, Styled, Window, div,
+    prelude::*, px,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -55,12 +56,14 @@ pub fn filter_chip(
 }
 
 /// Shared layout and accessibility semantics for page-level category tabs.
+#[derive(IntoElement)]
 #[must_use]
 pub struct FilterTabs {
     id: ElementId,
     label: SharedString,
     children: Vec<gpui::AnyElement>,
     single_row: bool,
+    style: StyleRefinement,
 }
 
 impl FilterTabs {
@@ -73,12 +76,8 @@ impl FilterTabs {
             label: label.into(),
             children: Vec::new(),
             single_row: false,
+            style: StyleRefinement::default(),
         }
-    }
-
-    pub fn child(mut self, child: impl IntoElement) -> Self {
-        self.children.push(child.into_any_element());
-        self
     }
 
     /// Keeps every tab on one row at its natural width, so a host can wrap
@@ -87,8 +86,22 @@ impl FilterTabs {
         self.single_row = true;
         self
     }
+}
 
-    pub fn render(self) -> Stateful<Div> {
+impl Styled for FilterTabs {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for FilterTabs {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for FilterTabs {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let tabs = div()
             .id(self.id)
             .role(Role::TabList)
@@ -96,11 +109,13 @@ impl FilterTabs {
             .flex()
             .items_center()
             .gap(px(4.));
-        if self.single_row {
+        let mut tabs = if self.single_row {
             tabs.flex_none().children(self.children)
         } else {
             tabs.w_full().flex_wrap().children(self.children)
-        }
+        };
+        tabs.style().refine(&self.style);
+        tabs
     }
 }
 

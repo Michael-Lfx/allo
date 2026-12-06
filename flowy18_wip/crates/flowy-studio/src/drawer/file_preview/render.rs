@@ -767,16 +767,15 @@ impl StudioPanel {
         &self,
         key: &'static str,
     ) -> AnyElement {
-        div()
-            .w_full()
-            .px(self.theme.space(8.))
-            .py(px(4.))
-            .rounded(self.theme.radius_control())
-            .bg(self.theme.soft())
-            .text_xs()
-            .text_color(self.theme.muted())
-            .whitespace_normal()
-            .child(crate::selectable::label(self.t(key)))
-            .into_any_element()
+        theme::Notice::new(
+            gpui::SharedString::from(format!("drawer-preview-notice-{key}")),
+            self.t(key),
+        )
+        .w_full()
+        .px(self.theme.space(8.))
+        .py(px(4.))
+        .rounded(self.theme.radius_control())
+        .text_xs()
+        .into_any_element()
     }
 }

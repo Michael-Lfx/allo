@@ -224,7 +224,6 @@ impl FlowyApp {
                 )
                 .placeholder(self.t("more.import_placeholder"))
                 .height(px(120.))
-                .render(&self.theme, cx)
                 .on_action(cx.listener({
                     let state = self.persona.import_paste.clone();
                     move |app, _: &flowy_studio::SubmitComposer, window, cx| {
@@ -288,8 +287,7 @@ impl FlowyApp {
                             name_label,
                             self.persona.knowledge_name.clone(),
                         )
-                        .placeholder(self.t("more.knowledge_name_placeholder"))
-                        .render(&self.theme, cx),
+                        .placeholder(self.t("more.knowledge_name_placeholder")),
                     ),
             )
             .child(
@@ -305,8 +303,7 @@ impl FlowyApp {
                             when_label,
                             self.persona.knowledge_usage.clone(),
                         )
-                        .placeholder(self.t("more.knowledge_when_placeholder"))
-                        .render(&self.theme, cx),
+                        .placeholder(self.t("more.knowledge_when_placeholder")),
                     ),
             )
             .child(
@@ -598,7 +595,6 @@ impl FlowyApp {
             theme::TextAreaField::new(spec.id, spec.label, state.clone())
                 .placeholder(spec.placeholder)
                 .height(px(spec.height))
-                .render(&self.theme, cx)
                 .on_action(cx.listener(
                     move |app, _: &flowy_studio::SubmitComposer, window, cx| {
                         app.insert_line_break(&state, window, cx);

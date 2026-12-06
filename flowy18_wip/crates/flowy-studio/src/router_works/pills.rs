@@ -364,12 +364,10 @@ impl StudioPanel {
                             .truncate()
                             .child(crate::selectable::label(status_text)),
                     )
-                    .child(theme::status_pill(
-                        self.theme.status_active_bg(),
-                        self.theme.status_active(),
-                        self.t("chat.bg_task_running"),
-                        None,
-                    )),
+                    .child(
+                        theme::StatusPill::new(self.t("chat.bg_task_running"))
+                            .active(),
+                    ),
             );
         }
 

@@ -2,6 +2,7 @@ use super::Picker;
 use crate::app::FlowyApp;
 use crate::prefs::{Accent, Density, ThemeMode};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
 impl FlowyApp {
@@ -63,7 +64,7 @@ impl FlowyApp {
                 theme::SettingSection::new("")
                     .top_divider()
                     .child(self.accent_block(cx))
-                    .child(self.font_block(cx))
+                    .child(self.font_block())
                     .child(self.density_block(cx))
                     .child(self.activity_block(cx)),
             )
@@ -207,42 +208,35 @@ impl FlowyApp {
     }
 
     fn accent_block(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let control = theme::anchor_trigger(
-            theme::SelectField::new(
-                "accent-button",
-                self.t("look.accent"),
-                self.t(self.prefs.accent.key()),
-            )
-            .leading(dot(&self.theme, self.prefs.accent))
-            .width(px(220.))
-            .expanded(self.settings.picker == Picker::Accent)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.settings.picker =
-                        if app.settings.picker == Picker::Accent {
-                            Picker::None
-                        } else {
-                            Picker::Accent
-                        };
-                    cx.notify();
-                }),
-            ),
+        let control = theme::SelectField::new(
             "accent-button",
-            &self.ui,
-        );
+            self.t("look.accent"),
+            self.t(self.prefs.accent.key()),
+        )
+        .leading(dot(&self.theme, self.prefs.accent))
+        .width(px(220.))
+        .expanded(self.settings.picker == Picker::Accent)
+        .anchor("accent-button", &self.ui)
+        .on_click(cx.listener(|app, _event, _window, cx| {
+            app.settings.picker = if app.settings.picker == Picker::Accent {
+                Picker::None
+            } else {
+                Picker::Accent
+            };
+            cx.notify();
+        }));
         theme::SettingRow::new(self.t("look.accent"), control)
             .description(self.t("look.accent_body"))
     }
 
-    fn font_block(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn font_block(&self) -> impl IntoElement {
         theme::SettingRow::new(
             self.t("look.font"),
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(self.font_field(cx))
+                .child(self.font_field())
                 .child(
                     div()
                         .font(theme::ui_font())
@@ -255,40 +249,32 @@ impl FlowyApp {
         .description(self.t("look.font_body"))
     }
 
-    fn font_field(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn font_field(&self) -> impl IntoElement {
         theme::TextField::new(
             "font-size",
             self.t("look.font"),
             self.appearance.font_size_field.clone(),
         )
-        .render(&self.theme, cx)
         .w(px(76.))
     }
 
     fn density_block(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let control = theme::anchor_trigger(
-            theme::SelectField::new(
-                "density-button",
-                self.t("look.density"),
-                self.t(self.prefs.density.key()),
-            )
-            .width(px(220.))
-            .expanded(self.settings.picker == Picker::Density)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.settings.picker =
-                        if app.settings.picker == Picker::Density {
-                            Picker::None
-                        } else {
-                            Picker::Density
-                        };
-                    cx.notify();
-                }),
-            ),
+        let control = theme::SelectField::new(
             "density-button",
-            &self.ui,
-        );
+            self.t("look.density"),
+            self.t(self.prefs.density.key()),
+        )
+        .width(px(220.))
+        .expanded(self.settings.picker == Picker::Density)
+        .anchor("density-button", &self.ui)
+        .on_click(cx.listener(|app, _event, _window, cx| {
+            app.settings.picker = if app.settings.picker == Picker::Density {
+                Picker::None
+            } else {
+                Picker::Density
+            };
+            cx.notify();
+        }));
         theme::SettingRow::new(self.t("look.density"), control)
             .description(self.t("look.density_body"))
     }
@@ -301,15 +287,12 @@ impl FlowyApp {
                 self.t("look.activity"),
                 self.prefs.activity,
             )
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, window, cx| {
-                    app.prefs.activity = !app.prefs.activity;
-                    app.prefs.save(app.store.root());
-                    app.apply_appearance(window, cx);
-                    cx.notify();
-                }),
-            ),
+            .on_change(cx.listener(|app, _checked, window, cx| {
+                app.prefs.activity = !app.prefs.activity;
+                app.prefs.save(app.store.root());
+                app.apply_appearance(window, cx);
+                cx.notify();
+            })),
         )
         .description(self.t("look.activity_body"))
     }

@@ -2,7 +2,7 @@
 //! All demonstration values live here, outside production application state.
 use flowy_ui::{
     Accent, Button, Choice, Density, GlobalTheme, IconButton, InputMode,
-    RadioGroup, ResolvedTheme, Switch, Tabs, TextField, ThemeMode,
+    Notice, RadioGroup, ResolvedTheme, Switch, Tabs, TextField, ThemeMode,
     ThemeOptions, prelude::*,
 };
 use gpui::{
@@ -27,7 +27,7 @@ struct Catalogue {
 impl Render for Catalogue {
     fn render(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let t = self.theme;
@@ -103,8 +103,7 @@ impl Render for Catalogue {
                     "Editable field",
                     self.input.clone(),
                 )
-                .placeholder("Type or paste text")
-                .render(&t, cx),
+                .placeholder("Type or paste text"),
             )
             .child(
                 TextField::new(
@@ -112,8 +111,7 @@ impl Render for Catalogue {
                     "Read-only field",
                     self.readonly.clone(),
                 )
-                .mode(InputMode::ReadOnly)
-                .render(&t, cx),
+                .mode(InputMode::ReadOnly),
             )
             .child(
                 TextField::new(
@@ -121,17 +119,14 @@ impl Render for Catalogue {
                     "Disabled field",
                     self.readonly.clone(),
                 )
-                .mode(InputMode::Disabled)
-                .render(&t, cx),
+                .mode(InputMode::Disabled),
             )
             .child(
-                Switch::new("switch", "Enable setting", self.enabled).render(
-                    &t,
-                    cx.listener(|this, value, _, cx| {
+                Switch::new("switch", "Enable setting", self.enabled)
+                    .on_change(cx.listener(|this, value, _, cx| {
                         this.enabled = *value;
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .child(
                 RadioGroup::new(
@@ -143,7 +138,7 @@ impl Render for Catalogue {
                         Choice::new("second", "Second"),
                     ],
                 )
-                .render(&t, window, cx, select_radio),
+                .on_change(select_radio),
             )
             .child(
                 Tabs::new(
@@ -155,13 +150,11 @@ impl Render for Catalogue {
                         Choice::new("second", "Second"),
                     ],
                 )
-                .render(&t, window, cx, select_tab),
+                .on_change(select_tab),
             )
-            .child(flowy_ui::notice(
+            .child(Notice::new(
                 "catalogue-notice",
                 "Component preview values are isolated from the application.",
-                flowy_ui::NoticeKind::Info,
-                &t,
             ))
     }
 }

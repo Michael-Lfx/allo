@@ -1,10 +1,11 @@
 //! Platform-adaptive custom `36px` window caption bar for Windows and Linux CSD.
 
+use crate::prelude::*;
 use crate::{ResolvedTheme, h_divider, icons, interactive, ui_font};
 use gpui::{
     AnyElement, App, Decorations, Div, ElementId, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, Window, WindowControlArea, WindowControls,
-    div, prelude::*, px,
+    RenderOnce, SharedString, Stateful, Styled, Window, WindowControlArea,
+    WindowControls, div, prelude::*, px,
 };
 
 /// Canonical height for the custom window caption bar on Windows and Linux CSD.
@@ -50,12 +51,15 @@ pub struct WindowCaptionLabels {
 
 /// Custom `36px` warm-ink top bar with optional leading controls, full-width
 /// drag spacer, and platform-aware Minimize / Maximize / Close controls.
+#[derive(IntoElement)]
 #[must_use]
 pub struct WindowCaptionBar {
     id: ElementId,
     labels: WindowCaptionLabels,
     leading: Option<AnyElement>,
     on_close: Option<CloseHandler>,
+    debug_selector: Option<SharedString>,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl WindowCaptionBar {
@@ -65,6 +69,8 @@ impl WindowCaptionBar {
             labels,
             leading: None,
             on_close: None,
+            debug_selector: None,
+            theme_override: None,
         }
     }
 
@@ -81,20 +87,14 @@ impl WindowCaptionBar {
         self
     }
 
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(clippy::needless_pass_by_ref_mut)
-    )]
-    #[must_use]
-    pub fn render(
-        self,
-        window: &mut Window,
-        cx: &mut App,
-        theme: &ResolvedTheme,
-    ) -> Stateful<Div> {
-        let controls = window.window_controls();
-        let maximized = window.is_maximized();
-        self.render_with_controls(window, cx, controls, maximized, *theme)
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
+    }
+
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
     }
 
     #[cfg_attr(
@@ -300,7 +300,7 @@ impl WindowCaptionBar {
             close_btn.debug_selector(|| "window-caption-close".to_owned());
         buttons = buttons.child(close_btn);
 
-        div()
+        let mut root = div()
             .id(bar_id)
             .w_full()
             .h(px(WINDOW_CAPTION_HEIGHT))
@@ -322,7 +322,20 @@ impl WindowCaptionBar {
                     .child(drag)
                     .child(buttons),
             )
-            .child(h_divider().theme(theme))
+            .child(h_divider().theme(theme));
+        if let Some(key) = self.debug_selector {
+            root = root.debug_selector(move || key.to_string());
+        }
+        root
+    }
+}
+
+impl RenderOnce for WindowCaptionBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let controls = window.window_controls();
+        let maximized = window.is_maximized();
+        self.render_with_controls(window, cx, controls, maximized, theme)
     }
 }
 
@@ -333,7 +346,7 @@ impl std::fmt::Debug for WindowCaptionBar {
             .field("labels", &self.labels)
             .field("has_leading", &self.leading.is_some())
             .field("has_on_close", &self.on_close.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -414,20 +427,22 @@ mod tests {
                 let closed = Rc::clone(&self.closed);
                 let bar =
                     WindowCaptionBar::new("test-caption-bar", test_labels())
+                        .debug_selector("test-caption-bar")
                         .on_close(move |_, _| {
                             closed.set(closed.get() + 1);
                         });
                 let rendered = match self.controls {
-                    Some(controls) => bar.render_with_controls(
-                        window,
-                        cx,
-                        controls,
-                        self.maximized,
-                        self.theme,
-                    ),
-                    None => bar.render(window, cx, &self.theme),
-                }
-                .debug_selector(|| "test-caption-bar".to_owned());
+                    Some(controls) => bar
+                        .render_with_controls(
+                            window,
+                            cx,
+                            controls,
+                            self.maximized,
+                            self.theme,
+                        )
+                        .into_any_element(),
+                    None => bar.theme(self.theme).into_any_element(),
+                };
                 div().w(px(600.)).h(px(120.)).child(rendered)
             }
         }
@@ -511,8 +526,8 @@ mod tests {
         impl Render for LeadingHarness {
             fn render(
                 &mut self,
-                window: &mut Window,
-                cx: &mut Context<'_, Self>,
+                _window: &mut Window,
+                _cx: &mut Context<'_, Self>,
             ) -> impl IntoElement {
                 let mut bar = WindowCaptionBar::new(
                     "test-leading-caption",
@@ -536,8 +551,8 @@ mod tests {
                     );
                 }
                 div().w(px(600.)).h(px(120.)).child(
-                    bar.render(window, cx, &self.theme)
-                        .debug_selector(|| "test-leading-caption".to_owned()),
+                    bar.theme(self.theme)
+                        .debug_selector("test-leading-caption"),
                 )
             }
         }

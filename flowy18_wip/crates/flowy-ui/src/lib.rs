@@ -23,6 +23,7 @@ pub use components::button::{
 pub use components::feedback::*;
 pub use components::form_controls::*;
 pub use components::overlays::*;
+pub use components::panel_card::PanelCard;
 pub use components::progress_ring::ProgressRing;
 pub use components::scroll::{
     self, ScrollArea, ScrollbarAxis, ScrollbarMode, install_scrollbar_motion,

@@ -399,13 +399,12 @@ impl StudioPanel {
 
         let bar = theme::TopBar::new("drawer-top-bar")
             .surface(theme::TopBarSurface::Card)
-            .leading(strip.render(&self.theme))
-            .trailing(trailing);
+            .leading(strip)
+            .trailing(trailing)
+            .debug_selector("drawer-top-bar");
         #[cfg(target_os = "macos")]
         let bar = bar.draggable(true);
-        bar.render(&self.theme)
-            .debug_selector(|| "drawer-top-bar".to_owned())
-            .into_any_element()
+        bar.into_any_element()
     }
 
     /// Popover menu opened by the drawer's `+` button: opens the `Steps` tab

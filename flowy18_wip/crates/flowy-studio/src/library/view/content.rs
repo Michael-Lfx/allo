@@ -190,38 +190,35 @@ impl LibraryPanel {
         }
     }
 
-    fn item_status_pills(
-        &self,
-        item: &LibraryItem,
-        t: theme::ResolvedTheme,
-    ) -> Vec<gpui::AnyElement> {
+    fn item_status_pills(&self, item: &LibraryItem) -> Vec<gpui::AnyElement> {
         let mut pills = Vec::new();
         match item.availability {
             ArtifactAvailability::Available => {}
             ArtifactAvailability::Missing => {
-                pills.push(theme::status_pill(
-                    t.status_attention_bg(),
-                    t.status_attention(),
-                    self.t("library.availability.missing"),
-                    None,
-                ));
+                pills.push(
+                    theme::StatusPill::new(
+                        self.t("library.availability.missing"),
+                    )
+                    .warning()
+                    .into_any_element(),
+                );
             }
             ArtifactAvailability::Corrupt => {
-                pills.push(theme::status_pill(
-                    t.danger().opacity(0.14),
-                    t.danger(),
-                    self.t("library.availability.corrupt"),
-                    None,
-                ));
+                pills.push(
+                    theme::StatusPill::new(
+                        self.t("library.availability.corrupt"),
+                    )
+                    .danger()
+                    .into_any_element(),
+                );
             }
         }
         if item.override_used {
-            pills.push(theme::status_pill(
-                t.status_attention_bg(),
-                t.status_attention(),
-                self.t("verify.override.badge"),
-                None,
-            ));
+            pills.push(
+                theme::StatusPill::new(self.t("verify.override.badge"))
+                    .warning()
+                    .into_any_element(),
+            );
         }
         pills
     }
@@ -275,7 +272,7 @@ impl LibraryPanel {
         let more_id = SharedString::from(format!("library-more-{}", item.id));
         let menu_item = item.id.clone();
         let menu_anchor = more_id.clone();
-        let status_pills = self.item_status_pills(item, t);
+        let status_pills = self.item_status_pills(item);
         let send_btn = self.send_to_composer_button(item, "library-send-", cx);
         let more = theme::IconButton::new(
             more_id.clone(),
@@ -473,7 +470,7 @@ impl LibraryPanel {
         let more_id =
             SharedString::from(format!("library-card-more-{}", item.id));
         let menu_anchor = more_id.clone();
-        let status_pills = self.item_status_pills(item, t);
+        let status_pills = self.item_status_pills(item);
         let card_send_btn =
             self.send_to_composer_button(item, "library-card-send-", cx);
         let more = theme::IconButton::new(

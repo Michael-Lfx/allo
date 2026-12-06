@@ -707,7 +707,7 @@ impl FlowyApp {
                     app.confirm_conversation_rename(cx);
                 },
             ))
-            .child(field.render(&self.theme, cx))
+            .child(field)
             .when_some(self.conversation_rename.error, |col, key| {
                 col.child(
                     div()

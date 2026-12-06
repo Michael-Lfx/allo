@@ -2,7 +2,7 @@
 use flowy_ui::{
     ControlSize, Density, EDITOR_PADDING_X, EDITOR_PADDING_Y, InputMode,
     ResolvedTheme, SearchField, SelectField, TextAreaField, TextField,
-    ThemeOptions,
+    ThemeOptions, prelude::*,
 };
 use gpui::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render,
@@ -118,7 +118,7 @@ impl Render for FieldHarness {
     fn render(
         &mut self,
         _: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         div()
             .size_full()
@@ -127,7 +127,7 @@ impl Render for FieldHarness {
             .child(
                 TextField::new("field", "Search", self.input.clone())
                     .placeholder("搜索")
-                    .render(&self.theme, cx)
+                    .theme(self.theme)
                     .w(px(236.)),
             )
     }
@@ -191,7 +191,7 @@ impl Render for AllModesFieldHarness {
     fn render(
         &mut self,
         _: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         // Deliberately assign an oversized parent text_size (28px) and
         // line_height (40px) to prove every field locks its own `body_size()`
@@ -211,7 +211,7 @@ impl Render for AllModesFieldHarness {
                     self.editable.clone(),
                 )
                 .placeholder("Type here")
-                .render(&self.theme, cx)
+                .theme(self.theme)
                 .w(px(240.)),
             )
             .child(
@@ -222,7 +222,7 @@ impl Render for AllModesFieldHarness {
                 )
                 .mode(InputMode::ReadOnly)
                 .text_debug_selector("readonly-text")
-                .render(&self.theme, cx)
+                .theme(self.theme)
                 .w(px(240.)),
             )
             .child(
@@ -233,7 +233,7 @@ impl Render for AllModesFieldHarness {
                 )
                 .mode(InputMode::Disabled)
                 .text_debug_selector("disabled-text")
-                .render(&self.theme, cx)
+                .theme(self.theme)
                 .w(px(240.)),
             )
             .child(
@@ -249,7 +249,8 @@ impl Render for AllModesFieldHarness {
             .child(
                 SelectField::new("select-field", "Select field", "English")
                     .width(px(220.))
-                    .render(&self.theme, |_, _, _| {}),
+                    .theme(self.theme)
+                    .on_click(|_, _, _| {}),
             )
     }
 }
@@ -397,7 +398,7 @@ impl Render for TextAreaHarness {
     fn render(
         &mut self,
         _: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         // Deliberately supply mismatched parent font size & line height to
         // verify TextAreaField locks `body_size()` and `multiline_line_height()`.
@@ -411,7 +412,7 @@ impl Render for TextAreaHarness {
                     .placeholder("Write a note")
                     .height(px(140.))
                     .placeholder_debug_selector("notes-placeholder")
-                    .render(&self.theme, cx)
+                    .theme(self.theme)
                     .w(px(320.)),
             )
     }
@@ -556,7 +557,7 @@ impl Render for ClipAndFocusHarness {
     fn render(
         &mut self,
         _: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         const LONG_HINT: &str = "Very long localized placeholder text that must clip cleanly inside narrow input bounds";
         let probe_color = self.theme.accent();
@@ -582,7 +583,7 @@ impl Render for ClipAndFocusHarness {
                     .placeholder(LONG_HINT)
                     .size(ControlSize::Small)
                     .text_debug_selector("narrow-text-hint")
-                    .render(&self.theme, cx)
+                    .theme(self.theme)
                     .w(px(60.))
                     .children(attach_probe(self.with_clip_probe)),
             )
@@ -595,7 +596,7 @@ impl Render for ClipAndFocusHarness {
                 .placeholder(LONG_HINT)
                 .height(px(48.))
                 .placeholder_debug_selector("narrow-area-hint")
-                .render(&self.theme, cx)
+                .theme(self.theme)
                 .w(px(88.))
                 .children(attach_probe(self.with_clip_probe)),
             )

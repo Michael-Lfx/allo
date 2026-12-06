@@ -114,12 +114,10 @@ impl StudioPanel {
                                 )
                             }),
                     )
-                    .child(theme::status_pill(
-                        self.theme.soft(),
-                        state_fg,
-                        state_label,
-                        None,
-                    ))
+                    .child(
+                        theme::StatusPill::new(state_label)
+                            .colors(self.theme.soft(), state_fg),
+                    )
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         panel.open_work_inspector(
                             crate::drawer::InspectedWork::Receipt(Box::new(
@@ -190,41 +188,30 @@ impl StudioPanel {
         };
         let badge_key = work_row_badge_key(work);
         let state_text = self.t(badge_key);
-        let (dot_color, pill_bg, pill_fg) = if badge_key == "verify.card.passed"
-        {
-            (
-                self.theme.status_verified(),
-                self.theme.status_verified_bg(),
-                self.theme.status_verified(),
-            )
+        let (dot_color, pill_tone) = if badge_key == "verify.card.passed" {
+            (self.theme.status_verified(), theme::PillTone::Success)
         } else {
             match work.state {
                 ChildWorkState::AwaitingApproval
                 | ChildWorkState::NeedsVerification
-                | ChildWorkState::Retrying => (
-                    self.theme.status_attention(),
-                    self.theme.status_attention_bg(),
-                    self.theme.status_attention(),
-                ),
+                | ChildWorkState::Retrying => {
+                    (self.theme.status_attention(), theme::PillTone::Warning)
+                }
                 ChildWorkState::Stopped
                 | ChildWorkState::Queued
                 | ChildWorkState::Stopping => {
-                    (self.theme.muted(), self.theme.soft(), self.theme.muted())
+                    (self.theme.muted(), theme::PillTone::Neutral)
                 }
-                ChildWorkState::Failed | ChildWorkState::Partial => (
-                    self.theme.danger(),
-                    self.theme.danger_bg(),
-                    self.theme.danger(),
-                ),
+                ChildWorkState::Failed | ChildWorkState::Partial => {
+                    (self.theme.danger(), theme::PillTone::Danger)
+                }
                 ChildWorkState::Running
                 | ChildWorkState::Verifying
                 | ChildWorkState::Delivered
                 | ChildWorkState::Completed
-                | ChildWorkState::Idle => (
-                    self.theme.status_active(),
-                    self.theme.status_active_bg(),
-                    self.theme.status_active(),
-                ),
+                | ChildWorkState::Idle => {
+                    (self.theme.status_active(), theme::PillTone::Active)
+                }
             }
         };
         // A root's waiting card is resolved through its existing open action;
@@ -364,7 +351,7 @@ impl StudioPanel {
                             )
                         }),
                 )
-                .child(theme::status_pill(pill_bg, pill_fg, state_text, None))
+                .child(theme::StatusPill::new(state_text).tone(pill_tone))
                 .on_click(cx.listener(
                     move |panel, _, _, cx| {
                         if is_waiting_card {

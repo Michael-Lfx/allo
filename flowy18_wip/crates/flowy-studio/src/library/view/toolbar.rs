@@ -87,8 +87,7 @@ impl LibraryPanel {
                 theme::TopBar::new("library-top-bar")
                     .surface(theme::TopBarSurface::Canvas)
                     .center(center)
-                    .render(&t)
-                    .debug_selector(|| "library-top-bar".to_owned()),
+                    .debug_selector("library-top-bar"),
             );
         }
         col.child(
@@ -242,7 +241,7 @@ impl LibraryPanel {
             .a11y_label(self.t("library.categories"))
             .w_full()
             .viewport_style(|style| style.pb(px(10.)))
-            .child(filters.single_row().render())
+            .child(filters.single_row())
     }
 
     /// Spinner plus placeholder rows so loading and retrying show progress.
@@ -333,57 +332,36 @@ impl LibraryPanel {
         let t = self.theme(cx);
         let retryable =
             matches!(key, "library.error.catalog" | "library.error.source");
+        let mut banner = theme::Notice::new("library-status", self.t(key))
+            .bordered()
+            .debug_selector("library-status")
+            .icon(
+                theme::icons::circle_alert()
+                    .size(px(14.))
+                    .text_color(t.status_attention()),
+            )
+            .w_full()
+            .rounded(t.radius_control())
+            .text_color(t.ink());
+        if retryable {
+            banner = banner.trailing(test_control(
+                "library-retry",
+                theme::Button::new("library-retry", self.t("library.retry"))
+                    .size(theme::ControlSize::Small)
+                    .variant(theme::ControlVariant::Ghost)
+                    .icon(theme::icons::refresh_cw().size(px(12.)))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(LibraryEvent::RetryLoadRequested);
+                    })),
+            ));
+        }
         div()
-            .id("library-status")
-            .debug_selector(|| "library-status".to_owned())
-            .role(gpui::Role::Status)
             .w_full()
             .max_w(px(960.))
             .mx_auto()
             .px(px(24.))
             .py(px(8.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(t.radius_control())
-                    .border_1()
-                    .border_color(t.hairline())
-                    .bg(t.soft())
-                    .child(
-                        theme::icons::circle_alert()
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .text_color(t.status_attention()),
-                    )
-                    .child(
-                        theme::Text::new(theme::TextRole::Body, self.t(key))
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal(),
-                    )
-                    .when(retryable, |row| {
-                        row.child(test_control(
-                            "library-retry",
-                            theme::Button::new(
-                                "library-retry",
-                                self.t("library.retry"),
-                            )
-                            .size(theme::ControlSize::Small)
-                            .variant(theme::ControlVariant::Ghost)
-                            .icon(theme::icons::refresh_cw().size(px(12.)))
-                            .on_click(cx.listener(
-                                |_, _, _, cx| {
-                                    cx.emit(LibraryEvent::RetryLoadRequested);
-                                },
-                            )),
-                        ))
-                    }),
-            )
+            .child(banner)
             .into_any_element()
     }
 

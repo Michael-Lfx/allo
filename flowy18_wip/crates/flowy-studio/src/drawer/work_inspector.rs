@@ -5,7 +5,6 @@
 use flowy_agent::{ReceiptState, TurnStatus};
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
-use flowy_ui::status_pill;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
@@ -214,46 +213,20 @@ impl StudioPanel {
             })
         };
         let status_badge = match badge_kind {
-            "running" => status_pill(
-                self.theme.status_active_bg(),
-                self.theme.status_active(),
-                self.t(badge_key),
-                Some(crate::motion::live_dot(
+            "running" => theme::StatusPill::new(self.t(badge_key))
+                .active()
+                .leading(crate::motion::live_dot(
                     "inspector-running-dot",
                     self.theme.status_active(),
                     policy,
                 )),
-            ),
-            "awaiting_approval" | "retrying" => status_pill(
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-                self.t(badge_key),
-                None,
-            ),
-            "error" => status_pill(
-                self.theme.danger_bg(),
-                self.theme.danger(),
-                self.t(badge_key),
-                None,
-            ),
-            "passed" => status_pill(
-                self.theme.status_verified_bg(),
-                self.theme.status_verified(),
-                self.t(badge_key),
-                None,
-            ),
-            "delivered" => status_pill(
-                self.theme.status_active_bg(),
-                self.theme.status_active(),
-                self.t(badge_key),
-                None,
-            ),
-            _ => status_pill(
-                self.theme.soft(),
-                self.theme.muted(),
-                self.t(badge_key),
-                None,
-            ),
+            "awaiting_approval" | "retrying" => {
+                theme::StatusPill::new(self.t(badge_key)).warning()
+            }
+            "error" => theme::StatusPill::new(self.t(badge_key)).danger(),
+            "passed" => theme::StatusPill::new(self.t(badge_key)).success(),
+            "delivered" => theme::StatusPill::new(self.t(badge_key)).active(),
+            _ => theme::StatusPill::new(self.t(badge_key)),
         };
         let root_for_locate = root_id;
 
@@ -773,14 +746,12 @@ impl StudioPanel {
             && receipt.failure_class
                 != Some(flowy_agent::FailureClass::Deterministic);
         let retrying = self.retrying_receipts.contains(receipt.id.as_str());
-        let (pill_bg, pill_fg, pill_text) = if receipt.needs_verification {
-            (
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-                self.t("chat.status_needs_verification"),
-            )
+        let status_pill = if receipt.needs_verification {
+            theme::StatusPill::new(self.t("chat.status_needs_verification"))
+                .warning()
         } else {
-            (self.theme.soft(), state_fg, state_label)
+            theme::StatusPill::new(state_label)
+                .colors(self.theme.soft(), state_fg)
         };
         div()
             .w_full()
@@ -812,9 +783,7 @@ impl StudioPanel {
                                     .text_color(self.theme.muted())
                                     .child(crate::selectable::label(owner)),
                             )
-                            .child(status_pill(
-                                pill_bg, pill_fg, pill_text, None,
-                            )),
+                            .child(status_pill),
                     )
                     .child(
                         div()

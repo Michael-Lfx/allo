@@ -281,7 +281,7 @@ impl Render for FlowyApp {
                 app.open_search(cx);
             }));
         if self.custom_caption_bar {
-            root = root.child(self.window_caption_bar(window, cx));
+            root = root.child(self.window_caption_bar(cx));
         }
         let background = if self.screen == Screen::Login {
             let login_root = div()
@@ -504,45 +504,32 @@ impl Render for FlowyApp {
         {
             let dismiss = self.t("model.got_it");
             root = root.child(
-                div()
-                    .id("session-storage-error")
-                    .role(gpui::Role::Alert)
-                    .absolute()
-                    .top(px(16.))
-                    .right(px(16.))
-                    .max_w(px(480.))
-                    .p_3()
-                    .rounded(self.theme.radius_card())
-                    .bg(self.theme.card())
-                    .border_1()
-                    .border_color(self.theme.danger())
-                    .font(flowy_ui::ui_font())
-                    .text_size(self.theme.body_size())
-                    .line_height(self.theme.control_line_height())
-                    .text_color(self.theme.ink())
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(self.t("notice.session_storage_failed")),
+                flowy_ui::Notice::new(
+                    "session-storage-error",
+                    self.t("notice.session_storage_failed"),
+                )
+                .error()
+                .bordered()
+                .trailing(
+                    flowy_ui::Button::new(
+                        "dismiss-session-storage-error",
+                        dismiss,
                     )
-                    .child(
-                        flowy_ui::Button::new(
-                            "dismiss-session-storage-error",
-                            dismiss,
-                        )
-                        .secondary()
-                        .size(flowy_ui::ControlSize::Small)
-                        .on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.dismiss_storage_error(cx);
-                            },
-                        )),
-                    ),
+                    .secondary()
+                    .size(flowy_ui::ControlSize::Small)
+                    .on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.dismiss_storage_error(cx);
+                        },
+                    )),
+                )
+                .absolute()
+                .top(px(16.))
+                .right(px(16.))
+                .max_w(px(480.))
+                .p_3()
+                .bg(self.theme.card())
+                .text_color(self.theme.ink()),
             );
         }
         root

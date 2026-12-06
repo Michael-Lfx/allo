@@ -437,42 +437,26 @@ impl StudioPanel {
             self.t("env.state_off")
         };
         let a11y_label = format!("{verify_label} \u{00b7} {verify_state}");
-        let status_pill = div()
-            .flex_none()
-            .px(px(8.))
-            .py(px(2.))
-            .rounded(self.theme.radius_pill())
-            .border_1()
-            .border_color(if verify_on {
+        let status_pill = theme::StatusPill::new(verify_state)
+            .tone(if verify_on {
+                theme::PillTone::Success
+            } else {
+                theme::PillTone::Neutral
+            })
+            .bordered(if verify_on {
                 self.theme.status_verified().opacity(0.45)
             } else {
                 self.theme.control_border()
             })
-            .bg(if verify_on {
-                self.theme.status_verified_bg()
-            } else {
-                self.theme.soft()
-            })
-            .flex()
-            .items_center()
-            .gap(px(3.))
-            .font(theme::ui_font())
-            .text_size(self.theme.caption_size())
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if verify_on {
-                self.theme.status_verified()
-            } else {
-                self.theme.muted()
-            })
             .when(verify_on, |pill| {
-                pill.child(
+                pill.leading(
                     theme::icons::check()
                         .size(px(10.))
                         .flex_none()
                         .text_color(self.theme.status_verified()),
                 )
             })
-            .child(verify_state)
+            .gap(px(3.))
             .into_any_element();
 
         self.add_menu_choice_row(

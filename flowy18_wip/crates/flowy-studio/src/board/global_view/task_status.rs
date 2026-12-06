@@ -234,53 +234,11 @@ impl StudioPanel {
                 .into_any_element()
         });
 
-        div()
+        theme::PanelCard::new(self.t("board.multi_task_title"))
             .id("board-multi-task-band")
-            .debug_selector(|| "board-multi-task-band".to_owned())
-            .w_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(
-                                        self.t("board.multi_task_title"),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(
-                                        self.t("board.multi_task_hint"),
-                                    )),
-                            ),
-                    )
-                    .child(seg),
-            )
+            .debug_selector("board-multi-task-band")
+            .subtitle(self.t("board.multi_task_hint"))
+            .trailing(seg)
             .child(list)
             .when_some(toggle_footer, gpui::ParentElement::child)
             .into_any_element()

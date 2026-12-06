@@ -132,18 +132,9 @@ impl StudioPanel {
                             .child(agent_title),
                     )
                     .child(
-                        div()
-                            .flex_none()
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(self.theme.radius_pill())
-                            .border_1()
-                            .border_color(self.theme.hairline())
-                            .bg(self.theme.soft())
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.muted())
-                            .child(role_label),
+                        theme::StatusPill::new(role_label)
+                            .bordered(self.theme.hairline())
+                            .px(px(7.)),
                     )
                     .child(
                         div()
@@ -546,18 +537,9 @@ impl StudioPanel {
                             .child(crate::selectable::label(title_display)),
                     )
                     .child(
-                        div()
-                            .flex_none()
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(self.theme.radius_pill())
-                            .border_1()
-                            .border_color(self.theme.hairline())
-                            .bg(self.theme.soft())
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.muted())
-                            .child(role_label),
+                        theme::StatusPill::new(role_label)
+                            .bordered(self.theme.hairline())
+                            .px(px(7.)),
                     )
                     .child(
                         div()

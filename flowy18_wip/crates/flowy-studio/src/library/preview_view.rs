@@ -435,7 +435,6 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> (gpui::AnyElement, gpui::AnyElement) {
-        let t = self.ui.theme.read(cx).resolved();
         let count = self.document.as_ref().map_or(0, |doc| doc.dims.len());
         let previous = super::test_control(
             "preview-previous",
@@ -469,8 +468,7 @@ impl PreviewPanel {
                     self.t("library.preview.page"),
                     self.page_field(window, cx),
                 )
-                .size(ui::ControlSize::Small)
-                .render(&t, cx),
+                .size(ui::ControlSize::Small),
             )
             .on_action(cx.listener(
                 |this, _: &gpui_kit::base::input::Enter, _, cx| {
@@ -542,20 +540,17 @@ impl PreviewPanel {
     }
 
     fn truncated_banner(&self, t: ui::ResolvedTheme) -> impl IntoElement {
-        div()
-            .id("preview-truncated-banner")
-            .debug_selector(|| "preview-truncated-banner".to_owned())
-            .w_full()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(t.radius_control())
-            .bg(t.card())
-            .border_1()
-            .border_color(t.hairline())
-            .text_xs()
-            .text_color(t.muted())
-            .whitespace_normal()
-            .child(crate::selectable::label(self.t("drawer.preview_truncated")))
+        ui::Notice::new(
+            "preview-truncated-banner",
+            self.t("drawer.preview_truncated"),
+        )
+        .bordered()
+        .debug_selector("preview-truncated-banner")
+        .w_full()
+        .py(px(6.))
+        .rounded(t.radius_control())
+        .bg(t.card())
+        .text_xs()
     }
 }
 

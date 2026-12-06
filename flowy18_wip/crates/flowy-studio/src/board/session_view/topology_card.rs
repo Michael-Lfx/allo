@@ -1,6 +1,7 @@
 //! Band 1 container of Single-Session Board: topology mode switch
 //! (`OrchestrationTree` | `Gantt`) and live Lead mission banner.
 
+use flowy_ui as theme;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use super::AgentVisualState;
@@ -74,49 +75,9 @@ impl StudioPanel {
         let intervention_strip =
             self.render_actionable_intervention_strip(group, works, cx);
 
-        div()
-            .w_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(
-                                        self.t("board.topo_title"),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(self.theme.muted())
-                                    .child(crate::selectable::label(
-                                        self.t("board.topo_click_hint"),
-                                    )),
-                            ),
-                    )
-                    .child(seg),
-            )
+        theme::PanelCard::new(self.t("board.topo_title"))
+            .subtitle(self.t("board.topo_click_hint"))
+            .trailing(seg)
             .child(mission_banner)
             .child(
                 div()

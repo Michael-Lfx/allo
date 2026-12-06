@@ -409,138 +409,112 @@ impl StudioPanel {
             )
         };
 
-        div()
-            .w_full()
-            .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
+        let header_leading = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .justify_between()
-            .gap(self.theme.space(10.))
+            .gap(px(2.))
             .child(
                 div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(
-                                        self.t("board.checkin_title"),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("board-checkin-total-days")
-                                    .role(Role::Status)
-                                    .aria_label(total_days_label.clone())
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(self.theme.muted())
-                                    .child(total_days_label)
-                                    .test_support(),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                theme::IconButton::new(
-                                    "board-cal-prev",
-                                    self.t("board.cal_prev_month"),
-                                    theme::icons::chevron_left().size(px(13.)),
-                                )
-                                .framed()
-                                .extent(px(24.))
-                                .on_click(
-                                    cx.listener(move |panel, _, _, cx| {
-                                        if let Some(ym) = panel
-                                            .board_state
-                                            .shift_calendar_month(
-                                                -1, cur_y, cur_m,
-                                            )
-                                        {
-                                            let dim = panel
-                                                .board_state
-                                                .granularity
-                                                .to_consumption_dim();
-                                            cx.emit(
-                                            StudioEvent::RefreshBoardCredits {
-                                                dim,
-                                                month: ym,
-                                            },
-                                        );
-                                            cx.notify();
-                                        }
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .min_w(px(68.))
-                                    .text_center()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(format!(
-                                        "{cal_y}-{cal_m:02}"
-                                    ))),
-                            )
-                            .child(
-                                theme::IconButton::new(
-                                    "board-cal-next",
-                                    self.t("board.cal_next_month"),
-                                    theme::icons::chevron_right().size(px(13.)),
-                                )
-                                .framed()
-                                .extent(px(24.))
-                                .disabled(is_current_month)
-                                .on_click(
-                                    cx.listener(move |panel, _, _, cx| {
-                                        if let Some(ym) = panel
-                                            .board_state
-                                            .shift_calendar_month(
-                                                1, cur_y, cur_m,
-                                            )
-                                        {
-                                            let dim = panel
-                                                .board_state
-                                                .granularity
-                                                .to_consumption_dim();
-                                            cx.emit(
-                                            StudioEvent::RefreshBoardCredits {
-                                                dim,
-                                                month: ym,
-                                            },
-                                        );
-                                            cx.notify();
-                                        }
-                                    }),
-                                ),
-                            ),
-                    ),
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.ink())
+                    .child(crate::selectable::label(
+                        self.t("board.checkin_title"),
+                    )),
             )
+            .child(
+                div()
+                    .id("board-checkin-total-days")
+                    .role(Role::Status)
+                    .aria_label(total_days_label.clone())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(total_days_label)
+                    .test_support(),
+            );
+        let month_nav = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                theme::IconButton::new(
+                    "board-cal-prev",
+                    self.t("board.cal_prev_month"),
+                    theme::icons::chevron_left().size(px(13.)),
+                )
+                .framed()
+                .extent(px(24.))
+                .on_click(cx.listener(
+                    move |panel, _, _, cx| {
+                        if let Some(ym) = panel
+                            .board_state
+                            .shift_calendar_month(-1, cur_y, cur_m)
+                        {
+                            let dim = panel
+                                .board_state
+                                .granularity
+                                .to_consumption_dim();
+                            cx.emit(StudioEvent::RefreshBoardCredits {
+                                dim,
+                                month: ym,
+                            });
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .min_w(px(68.))
+                    .text_center()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.ink())
+                    .child(crate::selectable::label(format!(
+                        "{cal_y}-{cal_m:02}"
+                    ))),
+            )
+            .child(
+                theme::IconButton::new(
+                    "board-cal-next",
+                    self.t("board.cal_next_month"),
+                    theme::icons::chevron_right().size(px(13.)),
+                )
+                .framed()
+                .extent(px(24.))
+                .disabled(is_current_month)
+                .on_click(cx.listener(
+                    move |panel, _, _, cx| {
+                        if let Some(ym) = panel
+                            .board_state
+                            .shift_calendar_month(1, cur_y, cur_m)
+                        {
+                            let dim = panel
+                                .board_state
+                                .granularity
+                                .to_consumption_dim();
+                            cx.emit(StudioEvent::RefreshBoardCredits {
+                                dim,
+                                month: ym,
+                            });
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+
+        theme::PanelCard::new("")
+            .header_leading(header_leading)
+            .trailing(month_nav)
+            .h_full()
+            .justify_between()
             .child(banner)
             .child(
                 div()

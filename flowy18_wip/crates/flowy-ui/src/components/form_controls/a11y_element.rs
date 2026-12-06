@@ -9,7 +9,6 @@ pub struct A11yElement<E> {
     busy: bool,
     invalid: bool,
     disabled: bool,
-    toggled: Option<bool>,
 }
 impl<E> A11yElement<E> {
     pub const fn new(element: E) -> Self {
@@ -18,13 +17,7 @@ impl<E> A11yElement<E> {
             busy: false,
             invalid: false,
             disabled: false,
-            toggled: None,
         }
-    }
-    /// Marks a toggle button as pressed (`true`) or not pressed (`false`).
-    pub const fn toggled(mut self, value: Option<bool>) -> Self {
-        self.toggled = value;
-        self
     }
     pub const fn busy(mut self, value: bool) -> Self {
         self.busy = value;
@@ -92,13 +85,6 @@ impl<E: gpui::Element> gpui::Element for A11yElement<E> {
         }
         if self.disabled {
             node.set_disabled();
-        }
-        if let Some(pressed) = self.toggled {
-            node.set_toggled(if pressed {
-                accesskit::Toggled::True
-            } else {
-                accesskit::Toggled::False
-            });
         }
     }
     fn a11y_synthetic_children(
