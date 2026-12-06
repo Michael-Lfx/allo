@@ -1,0 +1,524 @@
+//! Multi-source Notification Center state, cold-start reconciliation,
+//! cross-page unread clearing, and per-account lifecycle management.
+
+use std::path::Path;
+
+use flowy_agent::{AgentHandle, SettledSessionResult};
+use flowy_automation::{AutomationService, Run, RunId, RunStatus};
+use flowy_studio::StudioSurface;
+use flowy_studio::ports::{now_epoch_ms, redact_trace_text};
+
+use crate::app::runtime::ota::UpdateStatus;
+use crate::app::{Screen, Section};
+use crate::i18n::I18n;
+use crate::notifications::{
+    NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
+    NotificationStore, NotificationTab, SessionUnreadSummary,
+    account_storage_key,
+};
+use crate::session::Session;
+
+/// Navigation or dialog side effect returned when activating a notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum NotificationNavEffect {
+    Session(String),
+    AutomationRun(RunId),
+    SettingsAbout,
+}
+
+/// Narrow read-only snapshot passed into [`NotificationCenter`] sync methods.
+pub(in crate::app) struct NotificationSyncContext<'a> {
+    pub(in crate::app) store_root: &'a Path,
+    pub(in crate::app) i18n: &'a I18n,
+    pub(in crate::app) window_active: bool,
+    pub(in crate::app) active_screen: Screen,
+    pub(in crate::app) active_section: Section,
+    pub(in crate::app) studio_surface: StudioSurface,
+    pub(in crate::app) agent: &'a AgentHandle,
+    pub(in crate::app) automation_service: Option<&'a AutomationService>,
+    pub(in crate::app) ota_status: &'a UpdateStatus,
+}
+
+/// Pure owned state and multi-source synchronization coordinator for the
+/// Notification Center.
+#[derive(Debug, Default)]
+pub(in crate::app) struct NotificationCenter {
+    popover_open: bool,
+    tab: NotificationTab,
+    inbox: NotificationInbox,
+    last_automation_runs_rev: u64,
+}
+
+impl NotificationCenter {
+    pub(in crate::app) const fn popover_open(&self) -> bool {
+        self.popover_open
+    }
+    pub(in crate::app) const fn set_popover_open(&mut self, open: bool) {
+        self.popover_open = open;
+    }
+    pub(in crate::app) const fn tab(&self) -> NotificationTab {
+        self.tab
+    }
+    #[cfg(test)]
+    pub(in crate::app) const fn inbox_mut(&mut self) -> &mut NotificationInbox {
+        &mut self.inbox
+    }
+    #[cfg(test)]
+    pub(in crate::app) const fn set_last_automation_runs_rev(
+        &mut self,
+        rev: u64,
+    ) {
+        self.last_automation_runs_rev = rev;
+    }
+    pub(in crate::app) fn unread_count(&self) -> usize {
+        self.inbox.unread_count()
+    }
+    pub(in crate::app) fn unread_count_for(
+        &self,
+        tab: NotificationTab,
+    ) -> usize {
+        self.inbox.unread_count_for(tab)
+    }
+    pub(in crate::app) fn session_unread_summary(
+        &self,
+        session_id: &str,
+    ) -> SessionUnreadSummary {
+        self.inbox.session_unread_summary(session_id)
+    }
+    pub(in crate::app) fn items(
+        &self,
+        tab: NotificationTab,
+    ) -> Vec<&NotificationItem> {
+        self.inbox.items(tab)
+    }
+
+    /// Loads the signed-in account's persisted notification inbox (or clears
+    /// in-memory state when signed out) and reconciles post-baseline results.
+    pub(in crate::app) fn load_account(
+        &mut self,
+        session: Option<&Session>,
+        sync: &NotificationSyncContext<'_>,
+    ) -> bool {
+        let Some(session) = session else {
+            self.clear_for_sign_out();
+            return true;
+        };
+        let key = account_storage_key(session.user_id, &session.email);
+        let store = NotificationStore::new(sync.store_root.to_path_buf());
+        self.inbox = store.load_or_init(&key, now_epoch_ms());
+        self.last_automation_runs_rev = 0;
+        let _ = self.reconcile(sync);
+        true
+    }
+
+    /// Reconciles post-baseline settled sessions, finished automation runs, and
+    /// active OTA update status into the current account's inbox.
+    pub(in crate::app) fn reconcile(
+        &mut self,
+        sync: &NotificationSyncContext<'_>,
+    ) -> bool {
+        if self.inbox.account_key().is_none() {
+            return false;
+        }
+        let baseline_ms = self.inbox.baseline_ms();
+        let mut changed = false;
+        for result in sync.agent.settled_session_results_since(baseline_ms) {
+            let viewing = is_viewing_session(sync, &result.root_session_id);
+            let item = session_result_to_notification(sync.i18n, &result);
+            changed |= self.inbox.ingest(item, viewing);
+        }
+        changed |= self.sync_automation_runs(sync);
+        changed |= self.sync_ota_status(sync.i18n, sync.ota_status);
+        self.persist(sync.store_root);
+        changed
+    }
+
+    pub(in crate::app) const fn toggle_popover(&mut self) -> bool {
+        self.popover_open = !self.popover_open;
+        self.popover_open
+    }
+    pub(in crate::app) const fn close_popover(&mut self) -> bool {
+        let was_open = self.popover_open;
+        self.popover_open = false;
+        was_open
+    }
+    pub(in crate::app) fn select_tab(&mut self, tab: NotificationTab) -> bool {
+        if self.tab == tab {
+            return false;
+        }
+        self.tab = tab;
+        true
+    }
+    pub(in crate::app) fn mark_all_read(&mut self, root: &Path) -> bool {
+        let c = self.inbox.mark_all_read(self.tab);
+        self.persist_if(root, c)
+    }
+
+    pub(in crate::app) fn activate(
+        &mut self,
+        root: &Path,
+        event_key: &str,
+        action: NotificationAction,
+    ) -> Option<NotificationNavEffect> {
+        self.popover_open = false;
+        let _ = self.inbox.mark_read(event_key);
+        let effect = match action {
+            NotificationAction::Session { root_session_id } => {
+                let _ = self.inbox.mark_session_read(&root_session_id);
+                Some(NotificationNavEffect::Session(root_session_id))
+            }
+            NotificationAction::AutomationRun {
+                run_id,
+                conversation_id,
+            } => {
+                if let Some(conv_id) = conversation_id
+                    && !conv_id.trim().is_empty()
+                {
+                    let _ = self.inbox.mark_session_read(&conv_id);
+                    Some(NotificationNavEffect::Session(conv_id))
+                } else {
+                    RunId::parse(&run_id)
+                        .ok()
+                        .map(NotificationNavEffect::AutomationRun)
+                }
+            }
+            NotificationAction::SettingsAbout => {
+                Some(NotificationNavEffect::SettingsAbout)
+            }
+        };
+        self.persist(root);
+        effect
+    }
+
+    pub(in crate::app) fn activate_key(
+        &mut self,
+        root: &Path,
+        event_key: &str,
+    ) -> Option<NotificationNavEffect> {
+        let action = self
+            .inbox
+            .items(NotificationTab::All)
+            .into_iter()
+            .find(|item| item.event_key == event_key)
+            .map(|item| item.action.clone());
+        if let Some(action) = action {
+            return self.activate(root, event_key, action);
+        }
+        self.popover_open = false;
+        let _ = self.inbox.mark_read(event_key);
+        self.persist(root);
+        None
+    }
+
+    pub(in crate::app) fn on_session_result_settled(
+        &mut self,
+        result: &SettledSessionResult,
+        sync: &NotificationSyncContext<'_>,
+    ) -> bool {
+        if self.inbox.account_key().is_none() {
+            return false;
+        }
+        let viewing = is_viewing_session(sync, &result.root_session_id);
+        let item = session_result_to_notification(sync.i18n, result);
+        let c = self.inbox.ingest(item, viewing);
+        self.persist_if(sync.store_root, c)
+    }
+    pub(in crate::app) fn sync_automation_notifications(
+        &mut self,
+        sync: &NotificationSyncContext<'_>,
+    ) -> bool {
+        let c = self.sync_automation_runs(sync);
+        self.persist_if(sync.store_root, c)
+    }
+    pub(in crate::app) fn sync_ota_notification(
+        &mut self,
+        root: &Path,
+        i18n: &I18n,
+        status: &UpdateStatus,
+    ) -> bool {
+        let c = self.sync_ota_status(i18n, status);
+        self.persist_if(root, c)
+    }
+    pub(in crate::app) fn mark_session_read(
+        &mut self,
+        root: &Path,
+        session_id: &str,
+    ) -> bool {
+        let c = self.inbox.mark_session_read(session_id);
+        self.persist_if(root, c)
+    }
+    pub(in crate::app) fn mark_automation_read(&mut self, root: &Path) -> bool {
+        let c = self.inbox.mark_all_automations_read();
+        self.persist_if(root, c)
+    }
+    pub(in crate::app) fn mark_ota_read(
+        &mut self,
+        root: &Path,
+        version: &str,
+    ) -> bool {
+        let key = NotificationItem::app_update_key(version);
+        let c = self.inbox.mark_read(&key);
+        self.persist_if(root, c)
+    }
+    pub(in crate::app) fn mark_current_ota_read(
+        &mut self,
+        root: &Path,
+        status: &UpdateStatus,
+    ) -> bool {
+        let version = match status {
+            UpdateStatus::Available { version, .. }
+            | UpdateStatus::Downloading { version, .. }
+            | UpdateStatus::Ready { version } => Some(version.as_str()),
+            _ => None,
+        };
+        version.is_some_and(|ver| self.mark_ota_read(root, ver))
+    }
+    pub(in crate::app) fn prune_session(
+        &mut self,
+        root: &Path,
+        session_id: &str,
+        permanent: bool,
+    ) -> bool {
+        let c = self.inbox.prune_session(session_id, permanent);
+        self.persist_if(root, c)
+    }
+    pub(in crate::app) fn clear_for_sign_out(&mut self) {
+        self.popover_open = false;
+        self.tab = NotificationTab::All;
+        self.last_automation_runs_rev = 0;
+        self.inbox.clear_for_sign_out(now_epoch_ms());
+    }
+
+    fn sync_automation_runs(
+        &mut self,
+        sync: &NotificationSyncContext<'_>,
+    ) -> bool {
+        let Some(service) = sync.automation_service else {
+            return false;
+        };
+        let rev = service.runs_revision();
+        if self.inbox.account_key().is_none()
+            || self.last_automation_runs_rev == rev
+        {
+            return false;
+        }
+        let Ok(automations) = service.list() else {
+            return false;
+        };
+        self.last_automation_runs_rev = rev;
+        let baseline_ms = self.inbox.baseline_ms();
+        let viewing_auto = sync.window_active
+            && sync.active_screen == Screen::Main
+            && sync.active_section == Section::Automation;
+        let mut changed = false;
+        for auto in automations {
+            let Ok(runs) = service.history(auto.id, 5) else {
+                continue;
+            };
+            let title = if auto.title.trim().is_empty() {
+                sync.i18n.t("dock.automation")
+            } else {
+                redact_trace_text(auto.title.trim())
+            };
+            let conv_id = &auto.conversation_id;
+            let viewing = viewing_auto || is_viewing_session(sync, conv_id);
+            for run in runs {
+                let item = automation_run_item(
+                    sync.i18n,
+                    baseline_ms,
+                    &title,
+                    conv_id,
+                    &run,
+                );
+                if let Some(item) = item {
+                    changed |= self.inbox.ingest(item, viewing);
+                }
+            }
+        }
+        changed
+    }
+
+    fn sync_ota_status(&mut self, i18n: &I18n, status: &UpdateStatus) -> bool {
+        if self.inbox.account_key().is_none() {
+            return false;
+        }
+        let (version, title, summary) = match status {
+            UpdateStatus::Available { version, notes } => {
+                let v = version.as_str();
+                let title = i18n.tf(
+                    "notifications.update_available_title",
+                    &[("version", v)],
+                );
+                let summary = notes
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|raw| {
+                        sanitize_summary(i18n, raw)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        i18n.t("notifications.update_available_body")
+                    });
+                (v, title, summary)
+            }
+            UpdateStatus::Ready { version } => {
+                let v = version.as_str();
+                let title = i18n
+                    .tf("notifications.update_ready_title", &[("version", v)]);
+                (v, title, i18n.t("notifications.update_ready_body"))
+            }
+            _ => return false,
+        };
+        let event_key = NotificationItem::app_update_key(version);
+        let item = NotificationItem {
+            event_key,
+            kind: NotificationKind::AppUpdate,
+            title,
+            summary,
+            created_at_ms: now_epoch_ms(),
+            read: false,
+            root_session_id: None,
+            action: NotificationAction::SettingsAbout,
+        };
+        self.inbox.ingest(item, false)
+    }
+
+    fn persist_if(&mut self, root: &Path, changed: bool) -> bool {
+        if changed {
+            self.persist(root);
+        }
+        changed
+    }
+    fn persist(&mut self, root: &Path) {
+        if !self.inbox.is_dirty() {
+            return;
+        }
+        let store = NotificationStore::new(root.to_path_buf());
+        if let Err(error) = store.save_if_dirty(&mut self.inbox) {
+            tracing::warn!(
+                target: "flowy.notifications",
+                %error,
+                "could not persist notification inbox"
+            );
+        }
+    }
+}
+
+fn automation_run_item(
+    i18n: &I18n,
+    baseline_ms: u64,
+    title: &str,
+    conv_id: &str,
+    run: &Run,
+) -> Option<NotificationItem> {
+    let status_key = match run.status {
+        RunStatus::Succeeded => "notifications.automation_succeeded",
+        RunStatus::Failed => "notifications.automation_failed",
+        RunStatus::Interrupted => "notifications.automation_interrupted",
+        RunStatus::Missed => "notifications.automation_missed",
+        _ => return None,
+    };
+    let ts = run.finished_at_ms.unwrap_or(run.created_at_ms);
+    let created_at_ms = u64::try_from(ts).ok()?;
+    if created_at_ms <= baseline_ms {
+        return None;
+    }
+    let status_text = i18n.t(status_key);
+    let detail = run
+        .output
+        .as_deref()
+        .or(run.error.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_default(|s| sanitize_summary(i18n, s));
+    let summary = if detail.is_empty() {
+        status_text
+    } else {
+        format!("{status_text} · {detail}")
+    };
+    let run_id = run.id.to_string();
+    let action = NotificationAction::AutomationRun {
+        run_id: run_id.clone(),
+        conversation_id: Some(conv_id.to_owned()),
+    };
+    Some(NotificationItem {
+        event_key: NotificationItem::automation_run_key(&run_id),
+        kind: NotificationKind::AutomationFinished,
+        title: title.to_owned(),
+        summary,
+        created_at_ms,
+        read: false,
+        root_session_id: Some(conv_id.to_owned()),
+        action,
+    })
+}
+
+fn sanitize_summary(i18n: &I18n, raw: &str) -> String {
+    flowy_studio::sanitize_user_facing_summary(raw, &|k| i18n.t(k))
+}
+
+fn is_viewing_session(
+    sync: &NotificationSyncContext<'_>,
+    root_session_id: &str,
+) -> bool {
+    let active_root = sync
+        .agent
+        .active_session_id()
+        .map(|id| sync.agent.root_session_id(&id));
+    sync.window_active
+        && sync.active_screen == Screen::Main
+        && sync.active_section == Section::Studio
+        && sync.studio_surface == StudioSurface::Chat
+        && active_root.as_deref() == Some(root_session_id)
+}
+
+fn session_result_to_notification(
+    i18n: &I18n,
+    result: &SettledSessionResult,
+) -> NotificationItem {
+    let trimmed = result.title.trim();
+    let title = if trimmed.is_empty() {
+        i18n.t("dock.new_task")
+    } else {
+        redact_trace_text(trimmed)
+    };
+    let clean = if result.summary.trim().is_empty() {
+        String::new()
+    } else {
+        sanitize_summary(i18n, &result.summary)
+    };
+    let summary = if result.deliverable_count > 0 {
+        let count = result.deliverable_count.to_string();
+        let prefix =
+            i18n.tf("notifications.delivered_files", &[("count", &count)]);
+        if clean.is_empty() {
+            prefix
+        } else {
+            format!("{prefix} · {clean}")
+        }
+    } else if clean.is_empty() {
+        i18n.t("notifications.session_completed_fallback")
+    } else {
+        clean
+    };
+    let root_id = result.root_session_id.clone();
+    NotificationItem {
+        event_key: NotificationItem::session_result_key(
+            &root_id,
+            &result.settlement_key,
+        ),
+        kind: NotificationKind::SessionCompleted,
+        title,
+        summary,
+        created_at_ms: result.completed_at_ms,
+        read: false,
+        root_session_id: Some(root_id.clone()),
+        action: NotificationAction::Session {
+            root_session_id: root_id,
+        },
+    }
+}

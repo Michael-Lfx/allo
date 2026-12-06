@@ -651,22 +651,28 @@ mod tests {
         // 1. Login send_login_code recovers synchronously from OS thread spawn failure.
         app.update(&mut vcx, |app, cx| {
             let _guard = fail_next_thread_spawn();
-            app.send_login_code(cx);
+            app.auth
+                .update(cx, crate::app::auth::AuthController::send_login_code);
         });
-        app.read_with(&vcx, |app, _| {
-            assert_eq!(app.auth.phase, LoginPhase::Idle);
-            assert_eq!(app.auth.message, Some("auth.unknown"));
-            assert!(app.auth.task.is_none());
+        app.read_with(&vcx, |app, cx| {
+            let auth = app.auth.read(cx);
+            assert_eq!(auth.phase(), LoginPhase::Idle);
+            assert_eq!(auth.message(), Some("auth.unknown"));
+            assert!(!auth.has_task_for_test());
         });
 
         // 2. Login network diagnose recovers synchronously from OS thread spawn failure.
         app.update(&mut vcx, |app, cx| {
             let _guard = fail_next_thread_spawn();
-            app.run_login_diagnose(cx);
+            app.auth.update(
+                cx,
+                crate::app::auth::AuthController::run_login_diagnose,
+            );
         });
-        app.read_with(&vcx, |app, _| {
-            assert_eq!(app.auth.message, Some("login.diagnose_failed"));
-            assert!(app.auth.task.is_none());
+        app.read_with(&vcx, |app, cx| {
+            let auth = app.auth.read(cx);
+            assert_eq!(auth.message(), Some("login.diagnose_failed"));
+            assert!(!auth.has_task_for_test());
         });
 
         drop(app);

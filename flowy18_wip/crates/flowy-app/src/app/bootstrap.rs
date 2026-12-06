@@ -609,7 +609,7 @@ mod wake_tests {
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
                 app.screen = Screen::Main;
-                app.ota.checked = true;
+                app.ota.update(cx, |ota, _| ota.set_checked(true));
                 app.start_shell_watch(cx);
                 apply_pending_deep_links(app, cx);
             });
@@ -625,9 +625,9 @@ mod wake_tests {
             Vec::<String>::new(),
             "apply_pending_deep_links must drain enqueued legacy URLs"
         );
-        vcx.read_entity(&app, |app, _| {
+        vcx.read_entity(&app, |app, cx| {
             assert_eq!(
-                app.invite.inbound_code.as_deref(),
+                app.settings.read(cx).invite_inbound_code(),
                 Some("LEGACY_COLD_1")
             );
             assert_eq!(app.active_dialog, ActiveDialog::Invite);
@@ -650,9 +650,9 @@ mod wake_tests {
         );
         assert_eq!(flowy_shell::take_wake(&root), None);
         assert_eq!(flowy_shell::take_pending(), Vec::<String>::new());
-        vcx.read_entity(&app, |app, _| {
+        vcx.read_entity(&app, |app, cx| {
             assert_eq!(
-                app.invite.inbound_code.as_deref(),
+                app.settings.read(cx).invite_inbound_code(),
                 Some("LEGACY_COLD_1")
             );
         });

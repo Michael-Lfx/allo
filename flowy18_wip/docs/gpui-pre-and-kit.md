@@ -309,7 +309,7 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    - 涉及退出/重启交接的控制器应显式分离「准备 → 后台拉起交接进程 → `cx.quit()`」并在 `#[cfg(test)]` 维护退出请求计数，确保 `#[gpui::test]` 可确定性断言退出触发与失败回滚。
 5. **后台 OS 线程统一加固与 `WeakEntity` 防泄漏**：
    - 阻塞式 I/O / HTTP 后台 OS 线程严禁裸调 `std::thread::spawn` + 无退出条件的 40ms 轮询循环：一旦工作线程 panic、OS 拒绝创建线程或宿主 `Entity` 提前释放，会导致 UI `Loading` 状态永久卡死或定时器空转泄漏。
-   - `flowy-app` 的常规阻塞工作线程统一经 `crates/flowy-app/src/app/runtime/background_worker.rs`（`spawn_one_shot` / `spawn_stream`）派发命名线程（`<= 15` 字节兼容 Linux `PR_SET_NAME`），统一覆盖 `catch_unwind`、静默早退兜底、线程创建失败同步兜底、poison-safe 队列恢复与 `weak.upgrade().is_none()` 即时退出（仅 `crates/flowy-app/src/app/runtime/ota.rs` 因两段式交接与 `SlotRollbackGuard` 保留独立的 `flowy-ota` 命名线程并遵守同等不变量）；`cx.on_action` / 窗口租借期内涉及 `ensure_main_window` 的回调须经 `cx.defer` / 前台 `cx.spawn` 延后，避免租借窗口未归还前误判无主窗。
+   - `flowy-app` 的常规阻塞工作线程统一经 `crates/flowy-app/src/app/runtime/background_worker.rs`（`spawn_one_shot` / `spawn_stream`）派发命名线程（`<= 15` 字节兼容 Linux `PR_SET_NAME`），统一覆盖 `catch_unwind`、静默早退兜底、线程创建失败同步兜底、poison-safe 队列恢复与 `weak.upgrade().is_none()` 即时退出（仅 `crates/flowy-app/src/app/runtime/ota/mod.rs` 因两段式交接与 `SlotRollbackGuard` 保留独立的 `flowy-ota` 命名线程并遵守同等不变量）；`cx.on_action` / 窗口租借期内涉及 `ensure_main_window` 的回调须经 `cx.defer` / 前台 `cx.spawn` 延后，避免租借窗口未归还前误判无主窗。
 
 ## 相关文档
 

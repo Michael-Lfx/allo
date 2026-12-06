@@ -2,7 +2,7 @@
 
 [← 文档总索引](../README.md)
 
-账号模型目录的现行入口见 [目录请求](../../crates/flowy-auth/src/client.rs) 和[应用同步](../../crates/flowy-app/src/app/runtime/cloud_sync.rs)。下表保留接入阶段的记录与验证证据。
+账号模型目录的现行入口见 [目录请求](../../crates/flowy-auth/src/client.rs) 和[应用同步](../../crates/flowy-app/src/app/runtime/cloud_sync/mod.rs)。下表保留接入阶段的记录与验证证据。
 
 | 文档 | 用途 |
 | --- | --- |

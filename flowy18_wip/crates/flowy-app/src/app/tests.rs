@@ -104,7 +104,7 @@ fn skills_and_personalization_are_direct_navigation_items(
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
         app.section = Section::More;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     let (plugins, more, skills, personalization, automation, mine, explore) =
@@ -226,7 +226,7 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     app.update(cx, |app, cx| {
@@ -344,7 +344,7 @@ fn flat_task_section_lists_bound_and_default_sessions_and_collapses_cleanly(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     app.update(cx, |app, cx| {
@@ -422,7 +422,7 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
                 cx,
             );
             app.screen = Screen::Main;
-            app.ota.checked = true;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
             app
         });
         draw(cx);
@@ -554,7 +554,7 @@ fn startup_home_picker_long_folder_chip_and_mru_pin_contract(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
 
@@ -646,7 +646,7 @@ fn quick_search_matches_bound_session_by_folder_name_without_projects_scope(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     cx.run_until_parked();
@@ -704,21 +704,23 @@ fn unavailable_or_locked_tiers_never_change_the_selected_route(
         app.update(cx, |app, cx| {
             // Inject the session after construction so the startup refresh
             // never opens a network request in tests.
-            app.auth.session = Some(flowy_auth::Session {
-                access_token: "test-token".into(),
-                email: "test@example.com".into(),
-                display_name: "test".into(),
-                user_id: Some(1),
+            app.auth.update(cx, |auth, _| {
+                auth.set_session_for_test(Some(flowy_auth::Session {
+                    access_token: "test-token".into(),
+                    email: "test@example.com".into(),
+                    display_name: "test".into(),
+                    user_id: Some(1),
+                }));
             });
             app.prefs.model = flowy_agent::Model::Lite;
-            app.effective_tier = 0;
+            app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(0));
 
             // The mapped id is missing: unavailable must not move the
             // selection or pretend the route was applied.
             app.select_tier(flowy_agent::Model::Standard, cx);
             assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
             assert_eq!(app.notice, Some("notice.model_unavailable"));
-            assert_eq!(app.applied_tier, None);
+            assert_eq!(app.cloud_sync.read(cx).applied_tier(), None);
 
             app.studio.update(cx, |panel, _| {
                 panel.catalog.replace(vec![flowy_agent::CatalogModel {
@@ -732,7 +734,7 @@ fn unavailable_or_locked_tiers_never_change_the_selected_route(
             app.select_tier(flowy_agent::Model::Max, cx);
             assert_eq!(app.prefs.model, flowy_agent::Model::Lite);
             assert_eq!(app.notice, Some("notice.upgrade_later"));
-            assert_eq!(app.applied_tier, None);
+            assert_eq!(app.cloud_sync.read(cx).applied_tier(), None);
         });
     });
     drop(app);
@@ -1082,9 +1084,15 @@ fn receive_invite_code_on_main_preserves_deep_link_status(
             app.screen = Screen::Main;
             app.receive_invite_code("INV123".into(), cx);
             assert_eq!(app.active_dialog, state::ActiveDialog::Invite);
-            assert_eq!(app.invite.inbound_code.as_deref(), Some("INV123"));
-            assert_eq!(app.invite.status, Some("invite.deep_link_received"));
-            assert!(!app.invite.pending_open);
+            assert_eq!(
+                app.settings.read(cx).invite_inbound_code(),
+                Some("INV123")
+            );
+            assert_eq!(
+                app.settings.read(cx).invite_status(),
+                Some("invite.deep_link_received")
+            );
+            assert!(!app.settings.read(cx).invite_pending_open());
         });
     });
     drop(app);
@@ -1104,15 +1112,24 @@ fn receive_invite_code_on_login_defers_dialog_until_main(
             assert_eq!(app.screen, Screen::Login);
             app.receive_invite_code("LOGIN789".into(), cx);
             assert_eq!(app.active_dialog, state::ActiveDialog::None);
-            assert_eq!(app.invite.inbound_code.as_deref(), Some("LOGIN789"));
-            assert_eq!(app.invite.status, Some("invite.deep_link_received"));
-            assert!(app.invite.pending_open);
+            assert_eq!(
+                app.settings.read(cx).invite_inbound_code(),
+                Some("LOGIN789")
+            );
+            assert_eq!(
+                app.settings.read(cx).invite_status(),
+                Some("invite.deep_link_received")
+            );
+            assert!(app.settings.read(cx).invite_pending_open());
 
             app.screen = Screen::Main;
             app.flush_pending_invite(cx);
             assert_eq!(app.active_dialog, state::ActiveDialog::Invite);
-            assert_eq!(app.invite.status, Some("invite.deep_link_received"));
-            assert!(!app.invite.pending_open);
+            assert_eq!(
+                app.settings.read(cx).invite_status(),
+                Some("invite.deep_link_received")
+            );
+            assert!(!app.settings.read(cx).invite_pending_open());
         });
     });
     drop(app);
@@ -1262,7 +1279,7 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
         app.section = Section::Studio;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     let deadline =
@@ -1535,7 +1552,7 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
         app.screen = Screen::Main;
         app.section = Section::Studio;
         app.dock_visible = true;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     let deadline =
@@ -1791,7 +1808,7 @@ fn activate_dialog_clears_skills_create_menu_and_library_popup(
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
         app.section = Section::Skills;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.skills.create_menu = true;
         app
     });
@@ -1849,7 +1866,7 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
         app.section = Section::More;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     draw(cx);
@@ -1928,8 +1945,8 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
         app.section = Section::Studio;
-        app.ota.checked = true;
-        app.notifications = NotificationStore::new(root.clone())
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        *app.notifications.inbox_mut() = NotificationStore::new(root.clone())
             .load_or_init("test-account-auto", 1_000);
         app
     });
@@ -1949,12 +1966,13 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
 
     // 1. Ingest 1 unread AutomationFinished -> dock renders calm 6px dot.
     app.update(cx, |app, cx| {
-        assert!(app.notifications.ingest(
+        let summary = app.t("notifications.automation_interrupted");
+        assert!(app.notifications.inbox_mut().ingest(
             NotificationItem {
                 event_key: NotificationItem::automation_run_key("run-int-1"),
                 kind: NotificationKind::AutomationFinished,
                 title: "Morning Digest".to_owned(),
-                summary: app.t("notifications.automation_interrupted"),
+                summary,
                 created_at_ms: 2_000,
                 read: false,
                 root_session_id: Some(conv_a.clone()),
@@ -1975,12 +1993,13 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
 
     // 2. Ingest 2nd unread for same session -> dock upgrades to compact pill.
     app.update(cx, |app, cx| {
-        assert!(app.notifications.ingest(
+        let summary = app.t("notifications.automation_succeeded");
+        assert!(app.notifications.inbox_mut().ingest(
             NotificationItem {
                 event_key: NotificationItem::automation_run_key("run-ok-2"),
                 kind: NotificationKind::AutomationFinished,
                 title: "Evening Digest".to_owned(),
-                summary: app.t("notifications.automation_succeeded"),
+                summary,
                 created_at_ms: 3_000,
                 read: false,
                 root_session_id: Some(conv_a.clone()),
@@ -2046,8 +2065,9 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     ) = app.update(cx, |app, cx| {
         let service = app
             .automations
-            .service
-            .clone()
+            .read(cx)
+            .service()
+            .cloned()
             .expect("automation service running");
         let pending = service
             .create_pending(&conv_a, task_input("Unconfirmed Task"))
@@ -2122,8 +2142,9 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     app.update(cx, |app, cx| {
         let service = app
             .automations
-            .service
-            .clone()
+            .read(cx)
+            .service()
+            .cloned()
             .expect("automation service running");
 
         // RunNow from Chat surface surfaces "auto.retry_started" (not "auto.saved"),
@@ -2140,7 +2161,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             &AutomationUiAction::RunNow(reminder_page_id),
             cx,
         );
-        assert_eq!(app.automations.feedback, Some("auto.saved"));
+        assert_eq!(app.automations.read(cx).feedback(), Some("auto.saved"));
         app.section = Section::Studio;
 
         // Missing automation -> "auto.not_found".
@@ -2187,7 +2208,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         interrupted.finished_at_ms = Some(5_000);
         store.save_run(&interrupted).unwrap();
         drop(store);
-        app.last_automation_runs_rev = u64::MAX;
+        app.notifications.set_last_automation_runs_rev(u64::MAX);
         app.sync_automation_notifications(cx);
         assert_eq!(
             app.notifications.session_unread_summary(&conv_b).automation,

@@ -7,13 +7,10 @@ use flowy_studio::{StudioEvent, StudioPanel};
 use gpui::{Context, Window, prelude::*};
 use gpui_kit::base::input::InputEvent;
 
-use super::state::{
-    AppearanceState, AuthState, InviteState, LoginPhase, LoginStep,
-    PersonaState, SettingsState, SkillsState,
-};
+use super::state::{PendingInputQueue, PersonaState, SkillsState};
 use super::{
-    FlowyApp, Screen, Section, input_field, personalization, place, runtime,
-    settings, shell, state, textarea_field,
+    FlowyApp, Screen, Section, auth, input_field, notifications,
+    personalization, place, runtime, settings, shell, state, textarea_field,
 };
 use crate::i18n::I18n;
 use crate::prefs::Preferences;
@@ -71,11 +68,37 @@ impl FlowyApp {
             locale = %prefs.locale.code(),
             "ui + i18n ready"
         );
-        let email = input_field(window, cx);
-        let code = input_field(window, cx);
-        let settings_query = input_field(window, cx);
-        let invite_email = input_field(window, cx);
-        let invite_book = settings::invite::load(store.root());
+        let pending_inputs = PendingInputQueue::default();
+        let store_root = store.root().to_path_buf();
+        let auth_entity = {
+            let root = store_root.clone();
+            let pending = pending_inputs.clone();
+            cx.new(|cx| {
+                auth::AuthController::new(root, session, pending, window, cx)
+            })
+        };
+        let settings_entity = {
+            let root = store_root.clone();
+            let font_size = prefs.font_size;
+            let pending = pending_inputs.clone();
+            cx.new(|cx| {
+                settings::SettingsController::new(
+                    root, font_size, pending, window, cx,
+                )
+            })
+        };
+        let cloud_sync =
+            cx.new(|_| runtime::cloud_sync::CloudSyncRuntime::new());
+        let ota = {
+            let root = store_root.clone();
+            cx.new(|_| runtime::ota::OtaController::new(root))
+        };
+        let automations = {
+            let root = store_root.clone();
+            cx.new(|_| {
+                runtime::automation_runtime::AutomationRuntime::new(root)
+            })
+        };
         let saved = crate::persona::load(store.root());
         let nickname = input_field(window, cx);
         let occupation = input_field(window, cx);
@@ -85,7 +108,6 @@ impl FlowyApp {
         let knowledge_name = input_field(window, cx);
         let knowledge_usage = input_field(window, cx);
         let knowledge_body = textarea_field(window, cx);
-        let font_size_field = input_field(window, cx);
         let skills_query = input_field(window, cx);
         let quick_search_query = input_field(window, cx);
         let conversation_rename_input = input_field(window, cx);
@@ -94,7 +116,6 @@ impl FlowyApp {
         place(window, &occupation, &saved.occupation, cx);
         place(window, &about, &saved.about, cx);
         place(window, &instructions, &saved.instructions, cx);
-        place(window, &font_size_field, &prefs.font_size.to_string(), cx);
         tracing::debug!(
             target: "flowy.boot",
             stage = "FlowyApp::new",
@@ -102,13 +123,10 @@ impl FlowyApp {
         );
         let studio = {
             let product = crate::brand::product();
-            let store_root = store.root().to_path_buf();
             let i18n = i18n.clone();
             let model = prefs.model;
             let plan = prefs.plan;
             let model_info_version = prefs.model_info_version.clone();
-            // The cloud model catalog owns the live LLM config. Never fall back
-            // to environment/BYOK configuration here.
             let llm = Self::disconnected_config();
             let drawer_width = prefs.drawer_width;
             let ui = ui.clone();
@@ -125,8 +143,6 @@ impl FlowyApp {
                     drawer_width,
                 };
                 let mut panel = if cfg!(test) {
-                    // The deterministic GPUI harness uses the synchronous
-                    // constructor; production restores storage in the background.
                     StudioPanel::new(config, ui, window, cx)
                 } else {
                     StudioPanel::new_background(config, ui, window, cx)
@@ -152,18 +168,51 @@ impl FlowyApp {
         };
         let subscriptions = vec![
             cx.on_app_quit(|app, cx| {
-                // Stop scheduled automation runs and drop the worker before
-                // flushing agent state so no background run races shutdown.
-                app.stop_automation_runtime();
-                // Run bounded graceful shutdown synchronously inside `on_app_quit`
-                // so GPUI's 200ms async `SHUTDOWN_TIMEOUT` does not abort
-                // `persist_index()` or finalizing delivery commits mid-flight.
+                app.stop_automation_runtime(cx);
                 let agent = app.studio.read(cx).agent.clone();
                 agent.set_automation_service(None);
                 agent
                     .prepare_shutdown_with_timeout(Duration::from_millis(1200));
                 async {}
             }),
+            cx.observe(&auth_entity, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &auth_entity,
+                |app, _, event: &auth::AuthEvent, cx| {
+                    app.on_auth_event(event, cx);
+                },
+            ),
+            cx.observe(&settings_entity, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &settings_entity,
+                |app, _, event: &settings::SettingsEvent, cx| {
+                    app.on_settings_event(event, cx);
+                },
+            ),
+            cx.observe(&cloud_sync, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &cloud_sync,
+                |app, _, event: &runtime::cloud_sync::CloudSyncEvent, cx| {
+                    app.on_cloud_sync_event(event, cx);
+                },
+            ),
+            cx.observe(&ota, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &ota,
+                |app, _, event: &runtime::ota::OtaEvent, cx| {
+                    app.on_ota_event(event, cx);
+                },
+            ),
+            cx.observe(&automations, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &automations,
+                |app,
+                 _,
+                 event: &runtime::automation_runtime::AutomationRuntimeEvent,
+                 cx| {
+                    app.on_automation_event(event, cx);
+                },
+            ),
             cx.subscribe(&library, |app, _, event: &LibraryEvent, cx| {
                 app.library_event(event, cx);
             }),
@@ -209,16 +258,6 @@ impl FlowyApp {
                 app.theme = app.ui.theme.read(cx).resolved();
                 cx.notify();
             }),
-            cx.subscribe(&email, |_, _, _: &InputEvent, cx| cx.notify()),
-            cx.subscribe(&code, |app, _, _: &InputEvent, cx| {
-                app.on_otp_changed(cx);
-            }),
-            cx.subscribe(&settings_query, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
-            cx.subscribe(&invite_email, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
             cx.subscribe(&nickname, |app, _, _: &InputEvent, cx| {
                 app.touch_profile(cx);
             }),
@@ -242,9 +281,6 @@ impl FlowyApp {
             }),
             cx.subscribe(&knowledge_body, |_, _, _: &InputEvent, cx| {
                 cx.notify();
-            }),
-            cx.subscribe(&font_size_field, |app, _, _: &InputEvent, cx| {
-                app.touch_font_size(cx);
             }),
             cx.subscribe(&skills_query, |app, _, _: &InputEvent, cx| {
                 app.touch_skills_query(cx);
@@ -346,20 +382,7 @@ impl FlowyApp {
             nav_forward: Vec::new(),
             notice: None,
             storage_error: false,
-            auth: AuthState {
-                session,
-                email,
-                code,
-                step: LoginStep::Email,
-                phase: LoginPhase::Idle,
-                message: None,
-                pending_req_no: None,
-                attempted_code: String::new(),
-                cooldown_left: 0,
-                generation: 0,
-                task: None,
-                cooldown_task: None,
-            },
+            auth: auth_entity,
             studio,
             library,
             library_generation: 0,
@@ -409,21 +432,8 @@ impl FlowyApp {
                 catalog_task: None,
                 script_confirm: None,
             },
-            ota: runtime::ota::OtaController::new(),
-            settings: SettingsState {
-                page: settings::Page::General,
-                picker: settings::Picker::None,
-                query: settings_query,
-            },
-            invite: InviteState {
-                panel: settings::invite::InviteTab::Share,
-                status: None,
-                code: invite_book.code,
-                inbound_code: None,
-                pending_open: false,
-                emails: invite_book.emails,
-                email: invite_email,
-            },
+            ota,
+            settings: settings_entity,
             tasks_open: true,
             persona: PersonaState {
                 tab: personalization::Tab::Profile,
@@ -438,42 +448,20 @@ impl FlowyApp {
                 knowledge_usage,
                 knowledge_body,
             },
-            appearance: AppearanceState {
-                known: false,
-                forced: None,
-                font_size_field,
-            },
             user_menu: false,
-            notification_popover: false,
-            notification_tab: crate::notifications::NotificationTab::All,
-            notifications: crate::notifications::NotificationInbox::default(),
-            last_automation_runs_rev: 0,
+            notifications: notifications::NotificationCenter::default(),
             prefs,
             dock_resize: None,
             i18n,
-            catalog_task: None,
-            catalog_generation: 0,
+            cloud_sync,
             workspace_picker_generation: 0,
-            catalog_loading: false,
-            effective_tier: 0,
-            applied_tier: None,
-            credits_task: None,
-            credits_generation: 0,
-            credits_poll: None,
-            board_credits_task: None,
-            board_credits_generation: 0,
-            board_credits_dim: flowy_studio::ConsumptionDim::Day,
-            checkin_task: None,
-            checkin_generation: 0,
-            checkin_completed_day: None,
-            turn_usage_generation: 0,
-            turn_usage_tasks: std::collections::HashMap::new(),
             locale_watch: None,
-            automations: runtime::automation::AutomationState::default(),
+            automations,
             shell_watch: None,
             subscriptions,
             custom_caption_bar,
-            pending_input_text: std::cell::RefCell::new(Vec::new()),
+            appearance_dirty: false,
+            pending_inputs,
         };
         tracing::debug!(
             target: "flowy.boot",

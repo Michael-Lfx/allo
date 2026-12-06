@@ -44,7 +44,7 @@ impl FlowyApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let name = self.auth.session.as_ref().map_or_else(
+        let name = self.auth.read(cx).session().map_or_else(
             || self.t("dock.user_fallback"),
             |session| session.display_name.clone(),
         );
@@ -1013,7 +1013,8 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let unread_count = self.notifications.unread_count();
-        let bell_color = if self.notification_popover {
+        let popover_open = self.notifications.popover_open();
+        let bell_color = if popover_open {
             self.theme.ink()
         } else {
             self.theme.toolbar_icon()
@@ -1088,7 +1089,7 @@ impl FlowyApp {
                             cx.stop_propagation();
                             app.toggle_notification_popover(cx);
                         }))
-                        .when(self.notification_popover, |btn| {
+                        .when(popover_open, |btn| {
                             btn.bg(self.theme.dock_selected())
                         })
                         .anchor("dock-bell", &self.ui),
@@ -1297,7 +1298,7 @@ mod tests {
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.screen = Screen::Main;
-                app.ota.checked = true;
+                app.ota.update(cx, |ota, _| ota.set_checked(true));
                 cx.notify();
             });
             window.simulate_next_frame(cx);

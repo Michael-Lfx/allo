@@ -22,7 +22,7 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.prepare_dock_popover_toggle(cx);
-        self.notification_popover = false;
+        self.notifications.set_popover_open(false);
         self.user_menu = !self.user_menu;
         cx.notify();
     }
@@ -42,7 +42,7 @@ impl FlowyApp {
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let name = self.auth.session.as_ref().map_or_else(
+        let name = self.auth.read(cx).session().map_or_else(
             || self.t("dock.user_fallback"),
             |session| session.display_name.clone(),
         );
@@ -72,7 +72,7 @@ impl FlowyApp {
         .on_click(cx.listener(|_app, _event, _window, cx| {
             cx.stop_propagation();
         }))
-        .child(self.account_menu_header(&name, &initial))
+        .child(self.account_menu_header(&name, &initial, cx))
         .child(self.account_menu_plan_card(&credits, cx))
         .child(self.account_menu_row(
             "user-account",
@@ -128,11 +128,12 @@ impl FlowyApp {
         &self,
         name: &str,
         initial: &str,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let subtitle = self
             .auth
-            .session
-            .as_ref()
+            .read(cx)
+            .session()
             .map(|s| s.email.trim())
             .filter(|email| !email.is_empty() && *email != name.trim())
             .map_or_else(|| self.t("dock.account_personal"), ToOwned::to_owned);
@@ -387,7 +388,7 @@ mod tests {
         let (about_label, home_label, docs_label) =
             app.update(&mut vcx, |app, cx| {
                 app.screen = Screen::Main;
-                app.ota.checked = true;
+                app.ota.update(cx, |ota, _| ota.set_checked(true));
                 app.user_menu = true;
                 cx.notify();
                 (

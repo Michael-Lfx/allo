@@ -1,46 +1,96 @@
-//! Automation wiring: the store, worker and service behind the automation
-//! page and the Worker tools. Runs report inside their own conversation, so
-//! there are no separate run notifications here.
+//! Standalone GPUI entity owning the automation store, worker, service,
+//! polling loop, and UI action dispatch behind the automation page and worker
+//! tools. Runs report inside their own conversation, so there are no separate
+//! run notifications here.
 
+use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flowy_agent::AgentHandle;
 use flowy_automation::{
-    Automation, AutomationService, AutomationStore, Run, RunExecutor,
-    ServiceError, Worker, WorkerConfig, now_ms,
+    Automation, AutomationId, AutomationService, AutomationStore, Run,
+    RunExecutor, ServiceError, Worker, WorkerConfig, now_ms,
 };
 use flowy_studio::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
-use gpui::{Context, Task};
-
-use crate::app::{FlowyApp, Section};
+use gpui::{Context, EventEmitter, Task};
 
 /// Finished runs kept per automation.
 const KEEP_RUNS: usize = 20;
 const REFRESH: Duration = Duration::from_millis(500);
 
-#[derive(Default)]
-pub(in crate::app) struct AutomationState {
-    pub(in crate::app) service: Option<Arc<AutomationService>>,
-    pub(in crate::app) view: AutomationView,
-    pub(in crate::app) feedback: Option<&'static str>,
-    watch: Option<Task<()>>,
+/// Host side effects emitted by [`AutomationRuntime`] for polling updates and
+/// UI action outcomes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum AutomationRuntimeEvent {
+    PageUpdated(Option<AutomationPage>),
+    ConversationAutomationsUpdated(Vec<ConversationAutomation>),
+    /// Background 500ms refresh tick emitted by the polling loop.
+    PollTick,
+    /// Signals that finished automation runs should be synced into notifications.
+    RunsChanged,
+    Notice(&'static str),
+    OpenConversation(String),
+    OpenAutomationsPopover {
+        session_id: String,
+        target: Option<AutomationId>,
+    },
+    CloseEditor,
 }
 
-impl FlowyApp {
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "GPUI Context is forwarded to entity updates"
-    )]
-    pub(in crate::app) fn start_automation(
+/// Standalone GPUI entity owning automation persistence, background scheduling
+/// worker, view/feedback state, and periodic polling.
+pub(in crate::app) struct AutomationRuntime {
+    service: Option<Arc<AutomationService>>,
+    view: AutomationView,
+    feedback: Option<&'static str>,
+    poll_task: Option<Task<()>>,
+    generation: u64,
+    store_root: PathBuf,
+}
+
+impl EventEmitter<AutomationRuntimeEvent> for AutomationRuntime {}
+
+impl fmt::Debug for AutomationRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AutomationRuntime")
+            .field("running", &self.service.is_some())
+            .field("view", &self.view)
+            .field("feedback", &self.feedback)
+            .field("generation", &self.generation)
+            .field("runs_rev", &self.runs_rev())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AutomationRuntime {
+    #[must_use]
+    pub(in crate::app) const fn new(store_root: PathBuf) -> Self {
+        Self {
+            service: None,
+            view: AutomationView::List,
+            feedback: None,
+            poll_task: None,
+            generation: 0,
+            store_root,
+        }
+    }
+
+    /// Opens the SQLite automation store, marks interrupted runs from prior
+    /// exits, delivers any undelivered interrupted run cards without rerunning,
+    /// starts the scheduling worker, attaches the service to `agent`, and
+    /// begins periodic refresh polling.
+    pub(in crate::app) fn start(
         &mut self,
-        cx: &mut Context<'_, Self>,
+        agent: &AgentHandle,
+        signed_in: bool,
+        cx: &Context<'_, Self>,
     ) {
-        let agent = self.studio.read(cx).agent.clone();
         let path = self
-            .store
-            .root()
+            .store_root
             .join("automation")
             .join("automations.sqlite3");
         let store = match AutomationStore::open(&path) {
@@ -53,7 +103,10 @@ impl FlowyApp {
         let interrupted = match store.mark_running_interrupted(now_ms()) {
             Ok(runs) => runs,
             Err(error) => {
-                tracing::warn!(%error, "could not mark running automations interrupted");
+                tracing::warn!(
+                    %error,
+                    "could not mark running automations interrupted"
+                );
                 Vec::new()
             }
         };
@@ -83,13 +136,24 @@ impl FlowyApp {
             });
         }
         let service = Arc::new(AutomationService::new(store, worker));
-        service.set_signed_in(self.auth.session.is_some());
+        service.set_signed_in(signed_in);
         agent.set_automation_service(Some(Arc::clone(&service)));
-        self.automations.service = Some(service);
-        self.automations.watch = Some(cx.spawn(async move |weak, cx| {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.service = Some(service);
+        self.poll_task = Some(cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
-                if weak.update(cx, Self::refresh_automation).is_err() {
+                let keep_polling = weak
+                    .update(cx, |rt, cx| {
+                        if rt.generation != generation {
+                            return false;
+                        }
+                        cx.emit(AutomationRuntimeEvent::PollTick);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
                     break;
                 }
             }
@@ -97,18 +161,19 @@ impl FlowyApp {
     }
 
     /// Runs only happen while signed in; signing out cancels them.
-    pub(in crate::app) fn set_automation_signed_in(&self, signed_in: bool) {
-        if let Some(service) = &self.automations.service {
+    pub(in crate::app) fn set_signed_in(&self, signed_in: bool) {
+        if let Some(service) = &self.service {
             service.set_signed_in(signed_in);
         }
     }
 
     /// Stops scheduled runs, cancels in-flight runs, and drops the worker and
     /// refresh task before agent shutdown flushes session state.
-    pub(in crate::app) fn stop_automation_runtime(&mut self) {
-        self.set_automation_signed_in(false);
-        self.automations.watch = None;
-        self.automations.service = None;
+    pub(in crate::app) fn stop(&mut self) {
+        self.set_signed_in(false);
+        self.generation = self.generation.wrapping_add(1);
+        self.poll_task = None;
+        self.service = None;
     }
 
     /// A deleted conversation takes its automations with it.
@@ -116,7 +181,7 @@ impl FlowyApp {
         &self,
         conversation: &str,
     ) {
-        if let Some(service) = &self.automations.service
+        if let Some(service) = &self.service
             && let Err(error) = service.delete_conversation(conversation)
         {
             tracing::warn!(%error, "could not delete conversation automations");
@@ -124,19 +189,19 @@ impl FlowyApp {
     }
 
     /// The open conversation's scheduled tasks, for the chat top bar.
+    #[must_use]
     fn conversation_automations(
         &self,
-        cx: &Context<'_, Self>,
+        conversation: Option<&str>,
     ) -> Vec<ConversationAutomation> {
-        let Some(service) = &self.automations.service else {
+        let Some(service) = &self.service else {
             return Vec::new();
         };
-        let Some(conversation) = self.studio.read(cx).agent.active_session_id()
-        else {
+        let Some(conversation) = conversation else {
             return Vec::new();
         };
         service
-            .list_for(&conversation)
+            .list_for(conversation)
             .unwrap_or_default()
             .into_iter()
             .map(|automation| {
@@ -154,11 +219,12 @@ impl FlowyApp {
 
     /// How many scheduled tasks a conversation owns, for the delete
     /// confirmation.
+    #[must_use]
     pub(in crate::app) fn conversation_automation_count(
         &self,
         conversation: &str,
     ) -> usize {
-        self.automations.service.as_ref().map_or(0, |service| {
+        self.service.as_ref().map_or(0, |service| {
             service
                 .list_for(conversation)
                 .map_or(0, |items| items.len())
@@ -172,7 +238,7 @@ impl FlowyApp {
         conversation: &str,
         archived: bool,
     ) -> usize {
-        let Some(service) = &self.automations.service else {
+        let Some(service) = &self.service else {
             return 0;
         };
         let result = if archived {
@@ -193,36 +259,17 @@ impl FlowyApp {
         }
     }
 
-    pub(in crate::app) fn refresh_automation(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.sync_automation_notifications(cx);
-        let items = self.conversation_automations(cx);
-        self.studio.update(cx, |panel, cx| {
-            panel.set_conversation_automations(items, cx);
-        });
-        if self.section != Section::Automation {
-            return;
-        }
-        let page = self.automation_page();
-        // An empty list shows the welcome canvas.
-        let page = (page.view != AutomationView::List
-            || !page.automations.is_empty()
-            || page.error.is_some())
-        .then_some(page);
-        self.studio
-            .update(cx, |panel, cx| panel.set_automation_page(page, cx));
-    }
-
+    /// Builds the full [`AutomationPage`] snapshot for the active `view` and
+    /// `feedback`.
+    #[must_use]
     fn automation_page(&self) -> AutomationPage {
-        let view = self.automations.view;
+        let view = self.view();
         let mut page = AutomationPage {
             view,
-            feedback: self.automations.feedback,
+            feedback: self.feedback,
             ..AutomationPage::default()
         };
-        let Some(service) = &self.automations.service else {
+        let Some(service) = &self.service else {
             page.error = Some("auto.load_error");
             return page;
         };
@@ -243,25 +290,56 @@ impl FlowyApp {
         page
     }
 
+    /// Returns `Some(page)` when the automation manager should render it, or
+    /// `None` so an empty list shows the welcome canvas.
+    #[must_use]
+    fn visible_automation_page(&self) -> Option<AutomationPage> {
+        let page = self.automation_page();
+        (page.view != AutomationView::List
+            || !page.automations.is_empty()
+            || page.error.is_some())
+        .then_some(page)
+    }
+
+    /// Computes refresh events for the current active conversation and section.
+    #[must_use]
+    pub(in crate::app) fn refresh(
+        &self,
+        active_session_id: Option<&str>,
+        on_automation_section: bool,
+    ) -> Vec<AutomationRuntimeEvent> {
+        let mut events = Vec::with_capacity(3);
+        events.push(AutomationRuntimeEvent::RunsChanged);
+        events.push(AutomationRuntimeEvent::ConversationAutomationsUpdated(
+            self.conversation_automations(active_session_id),
+        ));
+        if on_automation_section {
+            events.push(AutomationRuntimeEvent::PageUpdated(
+                self.visible_automation_page(),
+            ));
+        }
+        events
+    }
+
+    /// Executes one [`AutomationUiAction`] against the backing service and
+    /// returns the ordered host UI side effects to apply synchronously.
     pub(in crate::app) fn handle_automation_action(
         &mut self,
         action: &AutomationUiAction,
-        cx: &mut Context<'_, Self>,
-    ) {
+        active_session_id: Option<&str>,
+        on_automation_section: bool,
+    ) -> Vec<AutomationRuntimeEvent> {
         use AutomationUiAction as A;
         match action {
             A::Navigate(view) => {
-                self.automations.view = *view;
-                self.automations.feedback = None;
-                self.refresh_automation(cx);
-                return;
+                self.view = *view;
+                self.feedback = None;
+                return self.refresh(active_session_id, on_automation_section);
             }
             A::OpenConversation(conversation) => {
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.open_session(conversation, cx);
-                });
-                return;
+                return vec![AutomationRuntimeEvent::OpenConversation(
+                    conversation.clone(),
+                )];
             }
             _ => {}
         }
@@ -274,13 +352,13 @@ impl FlowyApp {
                 | A::Pause(_)
                 | A::Resume(_)
         );
-        let Some(service) = self.automations.service.clone() else {
-            if self.section != Section::Automation && chat_action {
-                self.studio.update(cx, |panel, cx| {
-                    panel.note("auto.unavailable", cx);
-                });
+        let Some(service) = self.service.clone() else {
+            if !on_automation_section && chat_action {
+                return vec![AutomationRuntimeEvent::Notice(
+                    "auto.unavailable",
+                )];
             }
-            return;
+            return Vec::new();
         };
         let result = match action {
             A::Save(id, input) => {
@@ -289,7 +367,7 @@ impl FlowyApp {
             A::Pause(id) => service.pause(*id).map(|_| "auto.saved"),
             A::Resume(id) => service.resume(*id).map(|_| "auto.saved"),
             A::Delete(id) => service.delete(*id).map(|()| {
-                self.automations.view = AutomationView::List;
+                self.view = AutomationView::List;
                 "auto.saved"
             }),
             A::Cancel(run_id) => Ok(if service.cancel(*run_id) {
@@ -298,7 +376,7 @@ impl FlowyApp {
                 "auto.invalid"
             }),
             A::RunNow(id) => service.run_now(*id).map(|_| {
-                if self.section == Section::Automation {
+                if on_automation_section {
                     "auto.saved"
                 } else {
                     "auto.retry_started"
@@ -308,7 +386,7 @@ impl FlowyApp {
                 service.retry_run(*id).map(|_| "auto.retry_started")
             }
             A::Confirm(id) => service.confirm(*id).map(|_| "auto.saved"),
-            A::Navigate(_) | A::OpenConversation(_) => return,
+            A::Navigate(_) | A::OpenConversation(_) => return Vec::new(),
         };
         let saved = matches!(action, A::Save(..)) && result.is_ok();
         let retry_target = match action {
@@ -343,20 +421,57 @@ impl FlowyApp {
                 | flowy_automation::StartError::NotReady,
             )) => "auto.unavailable",
         };
-        self.automations.feedback = Some(feedback_key);
+        self.feedback = Some(feedback_key);
+        let mut events = Vec::new();
         if saved {
-            self.studio
-                .update(cx, flowy_studio::StudioPanel::close_automation_editor);
+            events.push(AutomationRuntimeEvent::CloseEditor);
         }
-        self.refresh_automation(cx);
-        if self.section != Section::Automation && chat_action {
-            self.studio.update(cx, |panel, cx| {
-                panel.note(feedback_key, cx);
-                if let Some(target_id) = needs_confirm_popover {
-                    panel.open_automations_popover(Some(target_id), cx);
-                }
-            });
+        events.extend(self.refresh(active_session_id, on_automation_section));
+        if !on_automation_section && chat_action {
+            events.push(AutomationRuntimeEvent::Notice(feedback_key));
+            if let (Some(target_id), Some(sid)) =
+                (needs_confirm_popover, active_session_id)
+            {
+                events.push(AutomationRuntimeEvent::OpenAutomationsPopover {
+                    session_id: sid.to_owned(),
+                    target: Some(target_id),
+                });
+            }
         }
+        events
+    }
+
+    #[must_use]
+    const fn view(&self) -> AutomationView {
+        self.view
+    }
+
+    pub(in crate::app) const fn set_view(&mut self, view: AutomationView) {
+        self.view = view;
+        self.feedback = None;
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::app) const fn feedback(&self) -> Option<&'static str> {
+        self.feedback
+    }
+
+    #[must_use]
+    pub(in crate::app) const fn service(
+        &self,
+    ) -> Option<&Arc<AutomationService>> {
+        match &self.service {
+            Some(service) => Some(service),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    fn runs_rev(&self) -> u64 {
+        self.service
+            .as_ref()
+            .map_or(0, |service| service.runs_revision())
     }
 }
 
