@@ -1573,3 +1573,112 @@ fn occupied_stale_view_copy_is_skipped_without_blocking_other_evictions() {
     assert!(!store.root().join("views").join(&locked.request_id).exists());
     assert!(!store.view_meta_path(&locked.request_id).is_file());
 }
+
+#[test]
+fn snapshot_committed_records_for_none_and_some_match_with_missing_manifest_and_deleted_session()
+ {
+    use std::collections::BTreeSet;
+
+    let scratch = Scratch::new();
+    let store = store(&scratch.0);
+
+    // One delivery marker referencing both a valid artifact and an artifact
+    // whose manifest will be removed after commit.
+    fs::write(scratch.0.join("workspace/outputs/valid.md"), b"valid body")
+        .unwrap();
+    fs::write(
+        scratch.0.join("workspace/outputs/missing-manifest.md"),
+        b"missing manifest body",
+    )
+    .unwrap();
+    let valid = store
+        .prepare(request(&scratch.0, "outputs/valid.md", "valid"))
+        .unwrap();
+    let missing = store
+        .prepare(request(
+            &scratch.0,
+            "outputs/missing-manifest.md",
+            "missing-manifest",
+        ))
+        .unwrap();
+    store
+        .commit_delivery(&DeliveryCommit {
+            session_id: "session-1".into(),
+            submission_id: "submission-1".into(),
+            artifact_ids: vec![
+                valid.artifact_id.clone(),
+                missing.artifact_id.clone(),
+            ],
+            completed_successfully: true,
+            origin: SessionOrigin::Home,
+            origin_title_snapshot: "Home task".into(),
+            dependency: None,
+            committed_at_ms: 42,
+        })
+        .unwrap();
+
+    // Corrupt manifest under a separate committed delivery marker.
+    fs::write(
+        scratch.0.join("workspace/outputs/corrupt.md"),
+        b"corrupt body",
+    )
+    .unwrap();
+    let mut corrupt_req =
+        request(&scratch.0, "outputs/corrupt.md", "corrupt-manifest");
+    corrupt_req.submission_id = "submission-corrupt".into();
+    let corrupt = store.prepare(corrupt_req).unwrap();
+    store.commit_delivery(&commit(&corrupt)).unwrap();
+
+    // Valid manifest belonging to a session that has an active deletion plan.
+    fs::write(
+        scratch.0.join("workspace/outputs/deleted.md"),
+        b"deleted body",
+    )
+    .unwrap();
+    let mut deleted_req =
+        request(&scratch.0, "outputs/deleted.md", "deleted-session");
+    deleted_req.session_id = "session-deleted".into();
+    deleted_req.submission_id = "submission-deleted".into();
+    let deleted = store.prepare(deleted_req).unwrap();
+    store.commit_delivery(&commit(&deleted)).unwrap();
+    store
+        .prepare_session_deletion(
+            "session-deleted",
+            std::slice::from_ref(&deleted.artifact_id),
+            &["submission-deleted".to_owned()],
+        )
+        .unwrap();
+
+    // Simulate post-commit on-disk manifest loss and corruption.
+    fs::remove_file(store.item_dir(&missing.artifact_id).join("manifest.json"))
+        .unwrap();
+    fs::write(
+        store.item_dir(&corrupt.artifact_id).join("manifest.json"),
+        b"{not valid json",
+    )
+    .unwrap();
+
+    let wanted = BTreeSet::from([
+        valid.artifact_id.clone(),
+        missing.artifact_id,
+        corrupt.artifact_id,
+        deleted.artifact_id,
+        "../escape".to_owned(),
+    ]);
+    let (unscoped_ids, unscoped_records) =
+        store.snapshot_committed_records_for(None).unwrap();
+    let (scoped_ids, scoped_records) =
+        store.snapshot_committed_records_for(Some(&wanted)).unwrap();
+    let (empty_ids, empty_records) = store
+        .snapshot_committed_records_for(Some(&BTreeSet::new()))
+        .unwrap();
+
+    let expected_ids = BTreeSet::from([valid.artifact_id.clone()]);
+    assert_eq!(unscoped_ids, expected_ids);
+    assert_eq!(scoped_ids, unscoped_ids);
+    assert_eq!(unscoped_records.len(), 1);
+    assert!(unscoped_records.contains_key(&valid.artifact_id));
+    assert_eq!(scoped_records, unscoped_records);
+    assert!(empty_ids.is_empty());
+    assert!(empty_records.is_empty());
+}
