@@ -3,9 +3,6 @@
 //! generic `PreToolDecision::Ask` approval recovery.
 
 use std::collections::HashSet;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,295 +16,34 @@ use flowy_agent_core::{
 };
 use serde_json::{Value, json};
 
-use super::{
-    AgentHandle, AgentWorkspace, CardAction, CardSelection, next_stamp,
+use super::router_tests::common::{
+    MockReply as MockHttpReply, PromptGate,
+    RecordedRequest as RecordedHttpTurn, RouterMockServer, temp_dir as scratch,
+    wait_until,
 };
+use super::{AgentHandle, AgentWorkspace, CardAction, CardSelection};
 use crate::config::LlmConfig;
-
-#[derive(Clone, Debug)]
-struct RecordedHttpTurn {
-    tool_names: Vec<String>,
-    system_prompt: String,
-    last_user: String,
-    last_tool_result: Option<String>,
-}
-
-enum MockHttpReply {
-    Text(String),
-    ToolCalls(Vec<(String, String, Value)>),
-}
 
 type HttpHandler =
     Arc<dyn Fn(&RecordedHttpTurn) -> MockHttpReply + Send + Sync>;
 
-struct MockLlmServer {
-    address: SocketAddr,
-    stopped: Arc<AtomicBool>,
-    recorded: Arc<Mutex<Vec<RecordedHttpTurn>>>,
-    thread: Option<thread::JoinHandle<()>>,
-}
+struct MockLlmServer(RouterMockServer);
 
 impl MockLlmServer {
     fn start(handler: HttpHandler) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let stopped = Arc::new(AtomicBool::new(false));
-        let recorded = Arc::new(Mutex::new(Vec::new()));
-        let stopped_c = Arc::clone(&stopped);
-        let recorded_c = Arc::clone(&recorded);
-        let thread = thread::spawn(move || {
-            while !stopped_c.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((mut socket, _)) => {
-                        if stopped_c.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let _ = socket.set_nonblocking(false);
-                        let rec = Arc::clone(&recorded_c);
-                        let h = Arc::clone(&handler);
-                        thread::spawn(move || {
-                            let Some(req) = read_http_json(&mut socket) else {
-                                return;
-                            };
-                            let turn = parse_recorded_turn(&req);
-                            if turn.tool_names.is_empty() {
-                                let _ = write_sse_text(&mut socket, "title");
-                                return;
-                            }
-                            rec.lock().unwrap().push(turn.clone());
-                            match h(&turn) {
-                                MockHttpReply::Text(text) => {
-                                    let _ = write_sse_text(&mut socket, &text);
-                                }
-                                MockHttpReply::ToolCalls(calls) => {
-                                    let _ = write_sse_tool_calls(
-                                        &mut socket,
-                                        &calls,
-                                    );
-                                }
-                            }
-                        });
-                    }
-                    Err(err)
-                        if err.kind() == std::io::ErrorKind::WouldBlock =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-        Self {
-            address,
-            stopped,
-            recorded,
-            thread: Some(thread),
-        }
+        Self(RouterMockServer::start(
+            PromptGate::new(),
+            Arc::new(move |req, _| handler(req)),
+        ))
     }
 
     fn config(&self) -> LlmConfig {
-        LlmConfig {
-            api_key: Some("provider-test-token".into()),
-            provider: "openai".into(),
-            model: "provider-test-model".into(),
-            base_url: format!("http://{}/v1", self.address),
-            ..LlmConfig::default()
-        }
+        self.0.config()
     }
 
     fn recorded(&self) -> Vec<RecordedHttpTurn> {
-        self.recorded.lock().unwrap().clone()
+        self.0.recorded()
     }
-}
-
-impl Drop for MockLlmServer {
-    fn drop(&mut self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.address);
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn parse_recorded_turn(req: &Value) -> RecordedHttpTurn {
-    let mut tool_names: Vec<String> =
-        req["tools"].as_array().map_or_default(|arr| {
-            arr.iter()
-                .filter_map(|t| {
-                    t["function"]["name"].as_str().map(str::to_owned)
-                })
-                .collect()
-        });
-    tool_names.sort();
-    let messages = req["messages"].as_array().cloned().unwrap_or_default();
-    let system_prompt = messages
-        .iter()
-        .find_map(|m| {
-            (m["role"].as_str() == Some("system"))
-                .then(|| m["content"].as_str())
-                .flatten()
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    let last_user = messages
-        .iter()
-        .rev()
-        .find_map(|m| {
-            (m["role"].as_str() == Some("user"))
-                .then(|| m["content"].as_str())
-                .flatten()
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    let last_tool_result = messages
-        .last()
-        .filter(|m| m["role"].as_str() == Some("tool"))
-        .and_then(|m| m["content"].as_str())
-        .map(str::to_owned);
-    RecordedHttpTurn {
-        tool_names,
-        system_prompt,
-        last_user,
-        last_tool_result,
-    }
-}
-
-fn read_http_json(socket: &mut TcpStream) -> Option<Value> {
-    socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        if let Some(idx) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-            break idx + 4;
-        }
-        let mut buf = [0_u8; 4096];
-        let n = socket.read(&mut buf).ok()?;
-        if n == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    };
-    let headers = std::str::from_utf8(&bytes[..header_end]).ok()?;
-    let content_len = headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.eq_ignore_ascii_case("content-length")
-            .then(|| value.trim().parse::<usize>().ok())
-            .flatten()
-    })?;
-    while bytes.len() < header_end + content_len {
-        let mut buf = [0_u8; 4096];
-        let n = socket.read(&mut buf).ok()?;
-        if n == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    serde_json::from_slice(&bytes[header_end..header_end + content_len]).ok()
-}
-
-fn write_sse_text(socket: &mut TcpStream, text: &str) -> std::io::Result<()> {
-    let chunk = json!({
-        "id": "p-chunk",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "provider-test-model",
-        "choices": [{
-            "index": 0,
-            "delta": { "role": "assistant", "content": text },
-            "finish_reason": null
-        }]
-    });
-    let finish = json!({
-        "id": "p-chunk",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "provider-test-model",
-        "choices": [{
-            "index": 0,
-            "delta": {},
-            "finish_reason": "stop"
-        }]
-    });
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
-    )?;
-    socket.flush()
-}
-
-fn write_sse_tool_calls(
-    socket: &mut TcpStream,
-    calls: &[(String, String, Value)],
-) -> std::io::Result<()> {
-    let tool_deltas: Vec<Value> = calls
-        .iter()
-        .enumerate()
-        .map(|(idx, (id, name, args))| {
-            json!({
-                "index": idx,
-                "id": id,
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": serde_json::to_string(args).unwrap()
-                }
-            })
-        })
-        .collect();
-    let chunk = json!({
-        "id": "p-tool-chunk",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "provider-test-model",
-        "choices": [{
-            "index": 0,
-            "delta": { "role": "assistant", "tool_calls": tool_deltas },
-            "finish_reason": null
-        }]
-    });
-    let finish = json!({
-        "id": "p-tool-chunk",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "provider-test-model",
-        "choices": [{
-            "index": 0,
-            "delta": {},
-            "finish_reason": "tool_calls"
-        }]
-    });
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
-    )?;
-    socket.flush()
-}
-
-struct ScratchDir(PathBuf);
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn scratch(tag: &str) -> ScratchDir {
-    let root = std::env::temp_dir()
-        .join(format!("flowy-provider-{tag}-{}", next_stamp()));
-    std::fs::create_dir_all(&root).unwrap();
-    ScratchDir(root)
-}
-
-fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool, msg: &str) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if cond() {
-            return;
-        }
-        thread::sleep(Duration::from_millis(15));
-    }
-    panic!("timed out waiting for: {msg}");
 }
 
 #[derive(Default)]

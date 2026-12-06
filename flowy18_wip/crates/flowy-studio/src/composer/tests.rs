@@ -462,8 +462,7 @@ fn composer_icon_popovers_anchor_6px_above_triggers_without_floating_above_card(
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-anchor");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-anchor");
 
     let (panel, vcx) = cx.add_window_view({
         let store_root = store_root.clone();
@@ -643,8 +642,7 @@ fn cross_session_and_home_draft_isolation_preserves_disk_drafts_without_reopenin
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-draft-iso");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-draft-iso");
 
     let (panel, vcx) = cx.add_window_view({
         let store_root = store_root.clone();
@@ -794,8 +792,7 @@ fn queued_prompt_pending_content_preserves_inline_tokens_on_submit_and_switch_be
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-pending-rich");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-pending-rich");
 
     let (panel, vcx) = cx.add_window_view({
         let store_root = store_root.clone();
@@ -916,8 +913,7 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-submit-tx");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-submit-tx");
 
     let (panel, vcx) = cx.add_window_view({
         let store_root = store_root.clone();
@@ -1420,8 +1416,7 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-slice3");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-slice3");
 
     let (panel, vcx) = cx.add_window_view({
         let store_root = store_root.clone();
@@ -1774,8 +1769,7 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
     use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
-    let root = crate::test_support::temp_test_path("flowy-slice4-gc");
-    std::fs::create_dir_all(&root).expect("create root");
+    let root = crate::test_support::temp_test_dir("flowy-slice4-gc");
 
     let (sid, staged_file, byte_len, line_count) =
         staged_storage::stage_pasted_text(&root, "line1\nline2")
@@ -2030,8 +2024,7 @@ fn slice4_long_paste_fold_preview_raw_paste_and_clipboard_image(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(gpui_kit::base::init);
-    let store_root = crate::test_support::temp_test_path("flowy-slice4-paste");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+    let store_root = crate::test_support::temp_test_dir("flowy-slice4-paste");
 
     let prompt_holder: Rc<RefCell<Option<gpui::Entity<TextareaState>>>> =
         Rc::new(RefCell::new(None));
@@ -2175,8 +2168,7 @@ fn slice4_home_restart_recovery_pill_and_missing_attachment_guard(
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-slice4-recovery");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-slice4-recovery");
     let keep_file = store_root.join("keep.txt");
     let gone_file = store_root.join("gone.txt");
     std::fs::write(&keep_file, b"keep payload").expect("write keep");
@@ -2318,8 +2310,7 @@ fn slice4_session_switch_and_new_task_clear_tray_without_losing_disk_draft(
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-slice4-session-isolation");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-slice4-session-isolation");
     let brief = store_root.join("brief.pdf");
     std::fs::write(&brief, b"%PDF-1.4\n").expect("write brief.pdf");
 
@@ -2415,41 +2406,6 @@ fn slice4_session_switch_and_new_task_clear_tray_without_losing_disk_draft(
     let _ = std::fs::remove_dir_all(&store_root);
 }
 
-fn open_wide_window<V: gpui::Render + 'static>(
-    cx: &gpui::TestAppContext,
-    width: f32,
-    height: f32,
-    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<'_, V>) -> V + 'static,
-) -> (gpui::Entity<V>, gpui::VisualTestContext) {
-    let mut view_slot = None;
-    let mut handle_slot = None;
-    cx.update(|cx| {
-        let bounds = gpui::Bounds::centered(
-            None,
-            gpui::size(gpui::px(width), gpui::px(height)),
-            cx,
-        );
-        let handle = cx
-            .open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                    ..gpui::WindowOptions::default()
-                },
-                |window, cx| {
-                    let entity = cx.new(|cx| build(window, cx));
-                    view_slot = Some(entity.clone());
-                    entity
-                },
-            )
-            .expect("open wide test window");
-        handle_slot = Some(handle);
-    });
-    let view = view_slot.expect("window view created");
-    let handle = handle_slot.expect("window handle created");
-    let vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
-    (view, vcx)
-}
-
 #[gpui::test]
 fn composer_editor_height_has_no_feedback_loop_and_shrinks_back_to_min(
     cx: &gpui::TestAppContext,
@@ -2460,8 +2416,11 @@ fn composer_editor_height_has_no_feedback_loop_and_shrinks_back_to_min(
         Rc::new(RefCell::new(None));
     let prompt_init = Rc::clone(&prompt_holder);
 
-    let (_composer, mut vcx) =
-        open_wide_window(cx, 1280.0, 720.0, move |window, cx| {
+    let (_composer, mut vcx) = crate::test_support::open_sized_window(
+        cx,
+        1280.0,
+        720.0,
+        move |window, cx| {
             let ui = theme::UiContext::new(
                 theme::ThemeOptions::default(),
                 false,
@@ -2477,7 +2436,8 @@ fn composer_editor_height_has_no_feedback_loop_and_shrinks_back_to_min(
                 None,
                 cx,
             )
-        });
+        },
+    );
 
     let prompt = prompt_holder
         .borrow()
@@ -2589,12 +2549,14 @@ fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
     cx.update(gpui_kit::base::init);
     cx.update(|cx| cx.set_reduce_motion(false));
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-center");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-center");
 
     let root_clone = store_root.clone();
-    let (panel, mut vcx) =
-        open_wide_window(cx, 1280.0, 720.0, move |window, cx| {
+    let (panel, mut vcx) = crate::test_support::open_sized_window(
+        cx,
+        1280.0,
+        720.0,
+        move |window, cx| {
             let ui = theme::UiContext::new(
                 theme::ThemeOptions::default(),
                 false,
@@ -2607,7 +2569,8 @@ fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
             let mut panel = crate::StudioPanel::new(config, ui, window, cx);
             panel.cloud_ready = true;
             panel
-        });
+        },
+    );
 
     let assert_card_centered = |vcx: &mut gpui::VisualTestContext,
                                 stage: &str| {
@@ -2668,8 +2631,7 @@ fn composer_card_stays_centered_on_home_and_after_home_to_chat_flip(
 
 fn canonical_temp_dir(tag: &str) -> std::path::PathBuf {
     let raw =
-        crate::test_support::temp_test_path(&format!("flowy-composer-{tag}"));
-    std::fs::create_dir_all(&raw).expect("create temp dir");
+        crate::test_support::temp_test_dir(&format!("flowy-composer-{tag}"));
     crate::ports::resolve_safe_local_dir(&raw).expect("canonicalize temp dir")
 }
 
@@ -3174,8 +3136,7 @@ fn vision_unsupported_cue_gates_strictly_on_flex_non_vision_with_valid_image(
     use flowy_agent::AttachmentReference;
 
     cx.update(gpui_kit::base::init);
-    let root = crate::test_support::temp_test_path("composer-vision-cue");
-    std::fs::create_dir_all(&root).expect("create temp dir");
+    let root = crate::test_support::temp_test_dir("composer-vision-cue");
     let image_path = root.join("shot.png");
     let svg_path = root.join("diagram.svg");
     let gif_path = root.join("anim.gif");
@@ -3484,8 +3445,7 @@ fn context_ring_visibility_colors_tooltip_and_click_event(
 #[test]
 fn stage_composer_image_bytes_validates_extension_and_stages_safely() {
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-stage-bytes");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-stage-bytes");
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
 
     let (staged_path, byte_len) = staged_storage::stage_composer_image_bytes(
@@ -3543,8 +3503,7 @@ fn attachment_tray_lightbox_emits_original_display_name_and_hides_send_back(
 ) {
     cx.update(gpui_kit::base::init);
     let store_root =
-        crate::test_support::temp_test_path("flowy-composer-att-lightbox");
-    std::fs::create_dir_all(&store_root).expect("create temp store");
+        crate::test_support::temp_test_dir("flowy-composer-att-lightbox");
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
     let (staged_path, byte_len) = staged_storage::stage_composer_image_bytes(
         &store_root,

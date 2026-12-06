@@ -19,11 +19,15 @@ use crate::drawer::{
     compute_drawer_width_expanded, load_file_preview, probe_file_index_status,
 };
 use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
+use crate::test_support::draw_settled;
 
 fn scratch(prefix: &str, name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "flowy-drawer-{prefix}-{}-{name}",
-        std::process::id()
+    let base = crate::test_support::temp_test_path(&format!("drawer-{prefix}"));
+    base.with_file_name(format!(
+        "{}-{name}",
+        base.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("drawer")
     ))
 }
 
@@ -99,24 +103,6 @@ fn build_harness<'a>(
     let root =
         crate::test_support::temp_test_path(&format!("deliverables-{tag}"));
     build_harness_at_root(cx, root, dock_visible)
-}
-
-fn draw_settled(cx: &mut gpui::VisualTestContext) {
-    for step in 0..24 {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(48));
-        cx.run_until_parked();
-        let callbacks = cx.update(|window, cx| {
-            let pending = window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
-            pending
-        });
-        if step >= 4 && callbacks == 0 {
-            break;
-        }
-    }
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 // --- Tab Deck State Machine Tests ---
@@ -2652,9 +2638,7 @@ fn try_create_symlink(
 #[test]
 fn office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely()
 {
-    let dir = crate::test_support::temp_test_path("drawer-office-loader-suite");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = crate::test_support::temp_test_dir("drawer-office-loader-suite");
 
     let docx = dir.join("summary.docx");
     std::fs::write(&docx, sample_docx_bytes()).expect("write docx");

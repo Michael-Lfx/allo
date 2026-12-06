@@ -1054,14 +1054,25 @@ fn concurrent_session_switch_between_bind_and_submit_keeps_work_on_session_a() {
 
 #[test]
 fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer,
+    };
     use flowy_agent_core::{AcceptanceQueue, ReceiptState};
 
     let scratch = Scratch::new();
-    // Margins are wide enough for a loaded CI runner: a 600ms lease renews
-    // every 200ms, so a renewal may stall up to ~400ms without expiring.
-    let provider = ProviderFixture::start_delayed_text(1_500, "done slowly");
+    let gate = PromptGate::new();
+    let provider = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(|_req, gate| {
+            gate.enter_and_wait("lease-renew");
+            MockReply::Text("done slowly".into())
+        }),
+    );
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
     let _session = handle.create_home_session().unwrap();
+    // Keep the CI-hardened 600ms lease (renews every 200ms) while the provider
+    // turn stays parked on `gate`, then verify renewal genuinely carries the
+    // active claim past the initial lease expiry.
     handle.set_accepted_lease_ms_for_test(600);
 
     let receipt = handle
@@ -1072,8 +1083,52 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
         .expect("dispatch")
         .expect("claimed");
 
-    // Wait well past the initial 300ms lease expiry while the 750ms turn runs.
-    thread::sleep(Duration::from_millis(420));
+    let initial_lease_until_ms =
+        fs::read_to_string(AcceptanceQueue::path(&scratch.0))
+            .expect("read acceptance journal after claim")
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|entry| {
+                entry.get("event").and_then(Value::as_str) == Some("taken")
+            })
+            .and_then(|entry| {
+                entry.get("lease_until_ms").and_then(Value::as_u64)
+            })
+            .expect("taken journal entry must record initial lease_until_ms");
+
+    let now_ms = || {
+        u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX)
+    };
+
+    gate.wait_for_key("lease-renew", Duration::from_secs(5));
+    let renewal_deadline = Instant::now() + Duration::from_secs(5);
+    let mut renewed_past_initial = false;
+    while Instant::now() < renewal_deadline {
+        let past_initial = now_ms() > initial_lease_until_ms;
+        let lease_extended = handle
+            .receipt_by_id(&receipt.id)
+            .and_then(|msg| msg.lease)
+            .is_some_and(|lease| lease.expires_at_ms > initial_lease_until_ms);
+        let periodic_renewals =
+            fs::read_to_string(AcceptanceQueue::path(&scratch.0)).is_ok_and(
+                |journal| journal.matches(r#""event":"renewed""#).count() >= 2,
+            );
+        if past_initial && lease_extended && periodic_renewals {
+            renewed_past_initial = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        renewed_past_initial,
+        "heartbeat must renew and advance lease past initial expiry ({initial_lease_until_ms})"
+    );
     assert_eq!(
         handle.receipt_state(&receipt.id),
         Some(ReceiptState::Running),
@@ -1084,6 +1139,7 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
         "a heartbeated running receipt must not re-enter pending"
     );
 
+    gate.release("lease-renew");
     let deadline = Instant::now() + Duration::from_secs(15);
     while handle.has_busy_session() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
@@ -1097,8 +1153,8 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
     let journal =
         fs::read_to_string(AcceptanceQueue::path(&scratch.0)).unwrap();
     assert!(
-        journal.contains(r#""event":"renewed""#),
-        "acceptance journal must contain lease renewal entries: {journal}"
+        journal.matches(r#""event":"renewed""#).count() >= 2,
+        "acceptance journal must contain periodic lease renewal entries: {journal}"
     );
 }
 

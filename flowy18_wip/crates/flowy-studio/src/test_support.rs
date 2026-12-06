@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flowy_agent::{LlmConfig, Model, Plan};
 use flowy_i18n::I18n;
+use gpui::AppContext as _;
 
 use crate::panel::StudioConfig;
 
@@ -31,6 +32,71 @@ pub fn temp_test_path(tag: &str) -> PathBuf {
         "flowy-studio-{normalized}-{}-{stamp}-{seq}",
         std::process::id(),
     ))
+}
+
+/// Creates and returns a clean, collision-free temporary directory under
+/// `std::env::temp_dir()`.
+pub fn temp_test_dir(tag: &str) -> PathBuf {
+    let root = temp_test_path(tag);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create temp test dir");
+    root
+}
+
+/// Advances the GPUI test clock and draws frames until animations and deferred
+/// work settle (bounded to 24 frames to guard against infinite repaint loops).
+pub fn draw_settled(cx: &mut gpui::VisualTestContext) {
+    for step in 0..24 {
+        cx.executor().advance_clock(Duration::from_millis(48));
+        cx.run_until_parked();
+        let pending = cx.update(|window, cx| {
+            let pending = window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            pending
+        });
+        if step >= 4 && pending == 0 {
+            break;
+        }
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+/// Opens a centered GPUI test window with explicit logical dimensions and
+/// returns its root entity plus [`gpui::VisualTestContext`].
+pub fn open_sized_window<V: gpui::Render + 'static>(
+    cx: &gpui::TestAppContext,
+    width: f32,
+    height: f32,
+    build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<'_, V>) -> V + 'static,
+) -> (gpui::Entity<V>, gpui::VisualTestContext) {
+    let mut view_slot = None;
+    let mut handle_slot = None;
+    cx.update(|cx| {
+        let bounds = gpui::Bounds::centered(
+            None,
+            gpui::size(gpui::px(width), gpui::px(height)),
+            cx,
+        );
+        let handle = cx
+            .open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    ..gpui::WindowOptions::default()
+                },
+                |window, cx| {
+                    let entity = cx.new(|cx| build(window, cx));
+                    view_slot = Some(entity.clone());
+                    entity
+                },
+            )
+            .expect("open sized test window");
+        handle_slot = Some(handle);
+    });
+    let view = view_slot.expect("window view created");
+    let handle = handle_slot.expect("window handle created");
+    let vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+    (view, vcx)
 }
 
 /// Default offline `StudioConfig` (`Flowy` / `Lite` / `Free` / default drawer width).

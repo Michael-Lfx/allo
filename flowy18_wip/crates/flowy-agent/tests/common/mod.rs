@@ -102,6 +102,38 @@ impl PromptGate {
         drop(guard);
     }
 
+    pub fn wait_for_arrivals(&self, expected: usize, timeout: Duration) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let deadline = Instant::now() + timeout;
+        while guard.arrived.len() < expected {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                let arrived = guard.arrived.clone();
+                drop(guard);
+                panic!(
+                    "timed out waiting for {expected} prompt arrivals; saw {arrived:?}"
+                );
+            }
+            let (next, _) = self
+                .cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = next;
+        }
+        drop(guard);
+    }
+
+    pub fn arrived_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .arrived
+            .len()
+    }
+
     pub fn release(&self, key: &str) {
         self.inner
             .lock()

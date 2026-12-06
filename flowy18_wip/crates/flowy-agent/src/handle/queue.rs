@@ -428,6 +428,14 @@ impl AgentHandle {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_accepted_release_base_ms_for_test(&self, base_ms: u64) {
+        self.inner
+            .state
+            .accepted_release_base_ms
+            .store(base_ms, Ordering::Release);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_before_accepted_bind_hook(
         &self,
         hook: Option<AcceptedSubmitHook>,
@@ -1329,7 +1337,7 @@ impl AgentRuntime {
         let backoff_ms = if settled_completed || gave_up || rebind_dependency {
             0
         } else {
-            release_backoff(claim.attempts)
+            release_backoff_for_state(&self.state, claim.attempts)
         };
         let retry_class = retry_class_label(&decision);
         let result = if settled_completed {
@@ -1836,11 +1844,26 @@ const fn retry_class_label(
     }
 }
 
-pub(super) fn release_backoff(attempts: u32) -> u64 {
+fn release_backoff_with_base(base_ms: u64, attempts: u32) -> u64 {
     let shift = attempts.saturating_sub(1).min(6);
-    ACCEPTED_RELEASE_BASE_MS
+    base_ms
         .saturating_mul(1 << shift)
         .min(ACCEPTED_RELEASE_MAX_MS)
+}
+
+pub(super) fn release_backoff(attempts: u32) -> u64 {
+    release_backoff_with_base(ACCEPTED_RELEASE_BASE_MS, attempts)
+}
+
+fn release_backoff_for_state(state: &HostState, attempts: u32) -> u64 {
+    #[cfg(test)]
+    let base_ms = state.accepted_release_base_ms.load(Ordering::Acquire);
+    #[cfg(not(test))]
+    let base_ms = {
+        let _ = state;
+        ACCEPTED_RELEASE_BASE_MS
+    };
+    release_backoff_with_base(base_ms, attempts)
 }
 
 pub(super) fn settle_failed_attempt(

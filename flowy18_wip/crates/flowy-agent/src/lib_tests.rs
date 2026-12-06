@@ -797,6 +797,7 @@ fn an_accepted_receipt_runs_once_and_completes() {
 fn a_released_receipt_is_retried() {
     let root = temp_root("accepted-retry");
     let handle = mock_handle(&root);
+    handle.set_accepted_release_base_ms_for_test(250);
     let receipt = handle.accept_deferred("retry the receipt").expect("accept");
     let first = handle.run_accepted_once().expect("run").expect("claimed");
     for _ in 0..200 {
@@ -811,7 +812,13 @@ fn a_released_receipt_is_retried() {
         0,
         "a released receipt waits for its backoff"
     );
-    std::thread::sleep(std::time::Duration::from_millis(5_100));
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while handle.pending_acceptances().is_empty()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
     assert_eq!(handle.pending_acceptances().len(), 1);
     let second = handle
         .run_accepted_once()
@@ -827,6 +834,32 @@ fn a_released_receipt_is_retried() {
     }
     handle.finish_accepted(true).expect("complete");
     assert_eq!(handle.pending_acceptances().len(), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_released_receipt_stays_unclaimable_before_backoff_expires() {
+    let root = temp_root("accepted-retry-backoff-guard");
+    let handle = mock_handle(&root);
+    let _receipt = handle
+        .accept_deferred("hold behind backoff")
+        .expect("accept");
+    let _first = handle.run_accepted_once().expect("run").expect("claimed");
+    wait_for_turn(&handle);
+    handle.finish_accepted(false).expect("release");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(
+        handle.pending_acceptances().len(),
+        0,
+        "receipt must remain unclaimable while inside its backoff window"
+    );
+    assert!(
+        handle
+            .run_accepted_once()
+            .expect("poll during backoff")
+            .is_none(),
+        "run_accepted_once must not claim a receipt before backoff elapses"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
