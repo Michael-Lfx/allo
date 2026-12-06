@@ -129,7 +129,7 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     cx.run_until_parked();
@@ -220,7 +220,7 @@ fn p1_1_more_section_credit_pill_mounts_root_credit_card_and_dismisses(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.push_section(Section::More, cx);
     });
     settle_frames(&mut vcx);
@@ -370,7 +370,7 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     let (back_label, toggle_label) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.push_section(Section::More, cx);
         app.push_section(Section::Studio, cx);
         app.studio.update(cx, |panel, cx| {
@@ -515,9 +515,9 @@ fn dock_top_bar_nav_is_symmetrical_at_248px_and_sits_below_caption_bar(
     let root = test_root("dock-nav-symmetry");
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     let (toggle_label, search_label, back_label, forward_label) =
-        app.update(&mut vcx, |app, _| {
+        app.update(&mut vcx, |app, cx| {
             app.screen = Screen::Main;
-            app.ota.checked = true;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
             app.dock_visible = true;
             (
                 app.t("titlebar.toggle_dock"),
@@ -704,9 +704,9 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
 
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     let (mine_label, create_label, explore_label, new_skill_label) = app
-        .update(&mut vcx, |app, _| {
+        .update(&mut vcx, |app, cx| {
             app.screen = Screen::Main;
-            app.ota.checked = true;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
             (
                 app.t("skills.mine"),
                 app.t("skills.create"),
@@ -1007,7 +1007,7 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     let create_label = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.push_section(Section::Library, cx);
         app.t("skills.create")
     });
@@ -1156,7 +1156,7 @@ fn top_bar_controls_respect_32px_ceiling_at_comfortable_16px_font(
     let (mine_label, create_label, explore_label) = vcx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.screen = Screen::Main;
-            app.ota.checked = true;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
             app.prefs.density = crate::prefs::Density::Comfortable;
             app.prefs.font_size = 16;
             app.apply_appearance(window, cx);

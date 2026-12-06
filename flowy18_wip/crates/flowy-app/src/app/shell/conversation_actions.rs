@@ -449,7 +449,9 @@ impl FlowyApp {
             self.studio.update(cx, |panel, cx| panel.note(key, cx));
         } else {
             let paused_automations = self
-                .set_conversation_automations_archived(session_id, archived);
+                .set_conversation_automations_archived(
+                    session_id, archived, cx,
+                );
             self.studio.update(cx, |panel, cx| {
                 if archived && was_active {
                     if in_studio {
@@ -509,6 +511,7 @@ impl FlowyApp {
             let _ = self.set_conversation_automations_archived(
                 &entry.session_id,
                 false,
+                cx,
             );
             let should_reopen = entry.was_viewing_active
                 && self.studio.read(cx).agent.active_session_id().is_none();
@@ -792,7 +795,7 @@ impl FlowyApp {
             .conversation_delete
             .id
             .as_deref()
-            .map_or(0, |id| self.conversation_automation_count(id));
+            .map_or(0, |id| self.conversation_automation_count(id, cx));
         let helper_size = self.theme.helper_size();
         let body = div()
             .w_full()
@@ -934,7 +937,7 @@ impl FlowyApp {
                 self.active_dialog = ActiveDialog::None;
             }
             self.archive_undo.clear_if_session(&request.id);
-            self.delete_conversation_automations(&request.id);
+            self.delete_conversation_automations(&request.id, cx);
             self.prune_session_notifications(&request.id, true, cx);
             // The host deletion already succeeded even when its confirmation
             // is no longer current. Refresh global source/catalog projections.

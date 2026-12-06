@@ -36,7 +36,7 @@ const infrastructure = new Map();
 // Illustration/media surfaces intentionally retain authored asset colors.
 // New ordinary UI colors belong in ResolvedTheme, never in this allowlist.
 const authoredColors = new Map([
-  ["flowy-app/src/app/settings/invite.rs", new Set(["envelope"])],
+  ["flowy-app/src/app/settings/invite_view.rs", new Set(["envelope"])],
   // Fixed skill hero artwork; action controls and marks in the same file must
   // still use theme tokens and shared interaction primitives.
   ["flowy-app/src/app/skills/detail_dialogs.rs", new Set(["skill_hero"])],
@@ -54,10 +54,10 @@ const rawEditorOwnerPaths = new Set([
 ]);
 
 // Shrink-only allowlist of legacy raw text_input(...) / text_area(...) calls
-// outside flowy-ui/src/components/form_controls/{editors,rich_textarea,text_fields}.rs. Only the invisible OTP overlay in login_view.rs
+// outside flowy-ui/src/components/form_controls/{editors,rich_textarea,text_fields}.rs. Only the invisible OTP overlay in auth/view.rs
 // remains; all other call sites must stay at 0.
 const rawTextEditorAllowlist = new Map([
-  ["flowy-app/src/app/auth/login_view.rs", 1],
+  ["flowy-app/src/app/auth/view.rs", 1],
 ]);
 
 // Shrink-only allowlist of legacy non-test window.viewport_size() calls across
@@ -731,7 +731,7 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_hero() { rgb(tint); rgba(tint); }`), [], "skill_hero retains authored artwork colors"));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_mark() { rgb(0xffffff); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_mark color exception stays closed"));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_cover() { rgb(tint); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_cover artwork exception stays closed"));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/settings/invite.rs", `fn social_row() { rgb(tint); }`), ["flowy-app/src/app/settings/invite.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired invite social_row color exception stays closed"));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/settings/invite_view.rs", `fn social_row() { rgb(tint); }`), ["flowy-app/src/app/settings/invite_view.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired invite social_row color exception stays closed"));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_hero() { rgb(tint); } fn skills_create_button() { rgb(0xffffff); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: raw UI color outside an explicitly named illustration/media function"], "ordinary Skills controls still require theme tokens"));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", `fn skill_hero() { rgb(tint); }`), ["flowy-app/src/example.rs:1: raw UI color outside an explicitly named illustration/media function"], "artwork color exceptions are scoped to the exact source file"));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_hero() { div().bg(rgb(tint)).on_click(callback); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: operation controls must use flowy_ui primitives (raw div id=dynamic/absent)"], "artwork color exceptions do not exempt raw operation controls"));
@@ -812,8 +812,8 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, a, _, _| a.render_default_pill(ctx)); }"), []));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/editors.rs", "fn field() { text_input(\"a\", &s, &t); Input::new(&s); Textarea::new(&a); }"), []));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/selection.rs", "fn field() { Input::new(&s); }"), ["flowy-ui/src/components/form_controls/selection.rs:1: direct Input::new() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { text_input(\"otp\", &s, &t); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/auth/login_view.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/view.rs", "fn otp() { text_input(\"otp\", &s, &t); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/view.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/auth/view.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/segmented_tabs.rs", "fn search() { text_input(\"q\", &s, &t); }"), ["flowy-ui/src/components/segmented_tabs.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { gpui_kit::base::input::Input::new(&s); }"), ["flowy-app/src/app/auth/login_view.rs:1: direct Input::new() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));

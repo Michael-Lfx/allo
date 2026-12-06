@@ -1,11 +1,68 @@
 use super::personalization;
-use super::settings;
-use super::settings::invite;
 use super::skills;
-use crate::session::Session;
-use gpui::{Entity, ScrollHandle, Task, WindowAppearance};
+use gpui::{Context, Entity, ScrollHandle, SharedString, Task, Window};
 use gpui_kit::base::input::{InputState, TextareaState};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// One field's programmatic text, waiting for the window that `set_value` needs.
+enum QueuedInputText {
+    Single(Entity<InputState>, SharedString),
+    Multi(Entity<TextareaState>, SharedString),
+}
+
+/// Shared UI-thread queue of programmatic `InputState`/`TextareaState` text
+/// updates drained at the top of `FlowyApp::render`.
+#[derive(Clone, Default)]
+pub(in crate::app) struct PendingInputQueue(Rc<RefCell<Vec<QueuedInputText>>>);
+
+impl PendingInputQueue {
+    pub(in crate::app) fn set_input<E: 'static>(
+        &self,
+        state: &Entity<InputState>,
+        text: impl Into<SharedString>,
+        cx: &mut Context<'_, E>,
+    ) {
+        self.0
+            .borrow_mut()
+            .push(QueuedInputText::Single(state.clone(), text.into()));
+        cx.notify();
+    }
+
+    pub(in crate::app) fn set_textarea<E: 'static>(
+        &self,
+        state: &Entity<TextareaState>,
+        text: impl Into<SharedString>,
+        cx: &mut Context<'_, E>,
+    ) {
+        self.0
+            .borrow_mut()
+            .push(QueuedInputText::Multi(state.clone(), text.into()));
+        cx.notify();
+    }
+
+    pub(in crate::app) fn drain<E: 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, E>,
+    ) {
+        let pending = std::mem::take(&mut *self.0.borrow_mut());
+        for queued in pending {
+            match queued {
+                QueuedInputText::Single(state, text) => {
+                    state.update(cx, |state, cx| {
+                        state.set_value(text, window, cx);
+                    });
+                }
+                QueuedInputText::Multi(state, text) => {
+                    state.update(cx, |state, cx| {
+                        state.set_value(text, window, cx);
+                    });
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginStep {
@@ -43,21 +100,6 @@ impl LegalDoc {
             Self::Terms => include_str!("../../res/legal/terms.txt"),
         }
     }
-}
-
-pub(super) struct AuthState {
-    pub(super) session: Option<Session>,
-    pub(super) email: Entity<InputState>,
-    pub(super) code: Entity<InputState>,
-    pub(super) step: LoginStep,
-    pub(super) phase: LoginPhase,
-    pub(super) message: Option<&'static str>,
-    pub(super) pending_req_no: Option<String>,
-    pub(super) attempted_code: String,
-    pub(super) cooldown_left: u64,
-    pub(super) generation: u64,
-    pub(super) task: Option<Task<()>>,
-    pub(super) cooldown_task: Option<Task<()>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,22 +140,6 @@ pub(super) struct SkillsState {
     pub(super) script_confirm: Option<flowy_skills::SkillId>,
 }
 
-pub struct SettingsState {
-    pub(super) page: settings::Page,
-    pub(super) picker: settings::Picker,
-    pub(super) query: Entity<InputState>,
-}
-
-pub struct InviteState {
-    pub(super) panel: invite::InviteTab,
-    pub(super) status: Option<&'static str>,
-    pub(super) code: String,
-    pub(super) inbound_code: Option<String>,
-    pub(super) pending_open: bool,
-    pub(super) emails: Vec<String>,
-    pub(super) email: Entity<InputState>,
-}
-
 pub struct PersonaState {
     pub(super) tab: personalization::Tab,
     pub(super) status: Option<&'static str>,
@@ -126,12 +152,6 @@ pub struct PersonaState {
     pub(super) knowledge_name: Entity<InputState>,
     pub(super) knowledge_usage: Entity<InputState>,
     pub(super) knowledge_body: Entity<TextareaState>,
-}
-
-pub struct AppearanceState {
-    pub(super) known: bool,
-    pub(super) forced: Option<WindowAppearance>,
-    pub(super) font_size_field: Entity<InputState>,
 }
 
 /// The sole business owner of the window's main dialog.

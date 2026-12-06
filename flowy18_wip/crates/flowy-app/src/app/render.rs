@@ -1,13 +1,17 @@
 //! Root window `Render` implementation, main canvas layout, and appearance sync.
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use flowy_studio::StudioSurface;
 use flowy_ui::prelude::*;
-use gpui::{Context, Window, WindowAppearance, div, prelude::*, px};
+use gpui::{Context, Window, div, prelude::*, px};
 use gpui_kit::base::input::Copy;
 
 use super::{
     FlowyApp, FocusNext, FocusPrevious, InsertIndent, NavigateBack,
-    NavigateForward, OpenSearch, Screen, Section, ToggleDock, settings, state,
+    NavigateForward, OpenSearch, Screen, Section, ToggleDock, auth,
+    notifications, runtime, settings, state,
 };
 use crate::prefs::Preferences;
 
@@ -87,6 +91,10 @@ impl Render for FlowyApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
+        if self.appearance_dirty {
+            self.appearance_dirty = false;
+            self.apply_appearance(window, cx);
+        }
         let custom_caption_bar = flowy_ui::should_render_custom_caption_bar(
             cfg!(target_os = "macos"),
             cfg!(target_os = "windows"),
@@ -136,16 +144,16 @@ impl Render for FlowyApp {
                     | Section::Library
             ) && !self.studio.read(cx).has_board_drawer()
                 && self.studio.read(cx).surface != StudioSurface::Automation;
-        let popup = match self.settings.picker {
+        let settings_picker = self.settings.read(cx).picker();
+        let notification_popover = self.notifications.popover_open();
+        let popup = match settings_picker {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
             settings::Picker::Density => Some("density-menu"),
             settings::Picker::None if !modal_open && self.user_menu => {
                 Some("user-menu")
             }
-            settings::Picker::None
-                if !modal_open && self.notification_popover =>
-            {
+            settings::Picker::None if !modal_open && notification_popover => {
                 Some("notification-popover")
             }
             settings::Picker::None if self.session_menu.is_some() => {
@@ -196,8 +204,8 @@ impl Render for FlowyApp {
             panel.drain_evicted_images(window, cx);
         });
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
-        if self.screen == Screen::Main && !self.ota.checked {
-            self.ota.checked = true;
+        if self.screen == Screen::Main && !self.ota.read(cx).checked() {
+            self.ota.update(cx, |ota, _| ota.set_checked(true));
             if !flowy_shell::is_isolated_e2e() {
                 self.start_update_check(cx);
             }
@@ -315,10 +323,10 @@ impl Render for FlowyApp {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.login_canvas(window, cx)),
+                        .child(self.render_login_view(cx)),
                 );
             #[cfg(not(target_os = "macos"))]
-            let login_root = login_root.child(self.login_canvas(window, cx));
+            let login_root = login_root.child(self.render_login_view(cx));
             login_root
         } else {
             div()
@@ -334,7 +342,7 @@ impl Render for FlowyApp {
         root = match self.active_dialog {
             state::ActiveDialog::None => root,
             state::ActiveDialog::Settings => {
-                root.child(self.settings_layer(window, cx))
+                root.child(self.render_settings_modal(cx))
             }
             state::ActiveDialog::RemoteSkill => {
                 root.child(self.skill_shelf_layer(window, cx))
@@ -361,13 +369,19 @@ impl Render for FlowyApp {
                 root.child(self.skill_script_confirm_layer(window, cx))
             }
             state::ActiveDialog::Invite => {
-                root.child(self.invite_layer(window, cx))
+                root.child(settings::render_invite_layer(
+                    &self.settings,
+                    &self.i18n,
+                    self.theme,
+                    &self.ui,
+                    cx,
+                ))
             }
             state::ActiveDialog::Import | state::ActiveDialog::Knowledge => {
                 root.child(self.more_layer(window, cx))
             }
-            state::ActiveDialog::Legal(_) => {
-                root.child(self.legal_layer(window, cx))
+            state::ActiveDialog::Legal(doc) => {
+                root.child(self.render_legal_modal(doc, cx))
             }
             state::ActiveDialog::ArtifactPreview => {
                 root.child(self.artifact_preview_layer(cx))
@@ -390,34 +404,55 @@ impl Render for FlowyApp {
         {
             root = root.child(board_modal);
         }
-        let menu = match self.settings.picker {
+        let menu = match settings_picker {
             settings::Picker::Language => Some((
                 "language-menu",
                 "language-button",
-                self.language_menu(cx).into_any_element(),
+                settings::render_language_menu(
+                    &self.settings,
+                    &self.i18n,
+                    self.theme,
+                    &self.ui,
+                    cx,
+                )
+                .into_any_element(),
             )),
             settings::Picker::Accent => Some((
                 "accent-menu",
                 "accent-button",
-                self.accent_menu(cx).into_any_element(),
+                settings::render_accent_menu(
+                    &self.settings,
+                    self.prefs.accent,
+                    &self.i18n,
+                    self.theme,
+                    &self.ui,
+                    cx,
+                )
+                .into_any_element(),
             )),
             settings::Picker::Density => Some((
                 "density-menu",
                 "density-button",
-                self.density_menu(cx).into_any_element(),
+                settings::render_density_menu(
+                    &self.settings,
+                    self.prefs.density,
+                    &self.i18n,
+                    self.theme,
+                    &self.ui,
+                    cx,
+                )
+                .into_any_element(),
             )),
             settings::Picker::None if !modal_open && self.user_menu => Some((
                 "user-menu",
                 "dock-user",
                 self.user_menu_content(cx).into_any_element(),
             )),
-            settings::Picker::None
-                if !modal_open && self.notification_popover =>
-            {
+            settings::Picker::None if !modal_open && notification_popover => {
                 Some((
                     "notification-popover",
                     "dock-bell",
-                    self.notification_popover_content(cx).into_any_element(),
+                    self.render_notification_popover(cx).into_any_element(),
                 ))
             }
             settings::Picker::None
@@ -491,7 +526,9 @@ impl Render for FlowyApp {
             root = root.child(popover);
         }
         if self.prefs.activity && self.screen == Screen::Main {
-            root = root.child(self.activity_floater());
+            root = root.child(settings::render_activity_floater(
+                &self.i18n, self.theme,
+            ));
         }
         if self.screen == Screen::Main
             && !self.ui.overlays.read(cx).modal_active()
@@ -538,6 +575,126 @@ impl Render for FlowyApp {
 }
 
 impl FlowyApp {
+    fn login_view_action_handler(
+        cx: &Context<'_, Self>,
+    ) -> auth::LoginViewActionHandler {
+        let weak = cx.entity().downgrade();
+        Rc::new(move |action, _window, cx| {
+            let _ = weak.update(cx, |app, cx| match action {
+                auth::LoginViewAction::Submit => app.submit_login(cx),
+                auth::LoginViewAction::Resend => {
+                    app.auth.update(cx, auth::AuthController::send_login_code);
+                }
+                auth::LoginViewAction::Diagnose => {
+                    app.auth
+                        .update(cx, auth::AuthController::run_login_diagnose);
+                }
+                auth::LoginViewAction::ChangeEmail => {
+                    app.auth
+                        .update(cx, auth::AuthController::reset_login_to_email);
+                }
+                auth::LoginViewAction::OpenLegal(doc) => {
+                    app.open_legal(doc, cx);
+                }
+                auth::LoginViewAction::CloseLegal => app.close_legal(cx),
+            });
+        })
+    }
+
+    fn render_login_view(&self, cx: &Context<'_, Self>) -> auth::LoginView {
+        auth::LoginView::from_controller(
+            self.auth.read(cx),
+            self.active_dialog == state::ActiveDialog::None,
+            self.i18n.clone(),
+            self.ui.clone(),
+            Self::login_view_action_handler(cx),
+        )
+    }
+
+    fn render_legal_modal(
+        &self,
+        doc: state::LegalDoc,
+        cx: &Context<'_, Self>,
+    ) -> auth::LegalModalView {
+        auth::LegalModalView::new(
+            doc,
+            self.i18n.clone(),
+            self.ui.clone(),
+            Self::login_view_action_handler(cx),
+        )
+    }
+
+    fn render_settings_modal(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let weak = cx.entity().downgrade();
+        let on_ota_action: runtime::ota::AboutSettingsActionHandler =
+            Arc::new(move |action, _window, cx| {
+                let _ = weak.update(cx, |app, cx| match action {
+                    runtime::ota::AboutSettingsAction::CheckNow => {
+                        app.start_update_check(cx);
+                    }
+                    runtime::ota::AboutSettingsAction::Download => {
+                        app.start_update_download(cx);
+                    }
+                    runtime::ota::AboutSettingsAction::Install => {
+                        app.start_update_install(cx);
+                    }
+                });
+            });
+        let ota = self.ota.read(cx);
+        let about_body = runtime::ota::AboutSettingsView {
+            status: ota.status().clone(),
+            error_detail: ota.error_detail().map(str::to_owned),
+            theme: self.theme,
+            i18n: self.i18n.clone(),
+            on_action: on_ota_action,
+        }
+        .into_any_element();
+        settings::render_settings_layer(
+            settings::SettingsLayerProps {
+                settings: &self.settings,
+                session: self.auth.read(cx).session(),
+                plan: self.prefs.plan,
+                credits: &self.studio.read(cx).credits,
+                prefs: &self.prefs,
+                i18n: &self.i18n,
+                ui: &self.ui,
+                theme: self.theme,
+                about_body,
+            },
+            cx,
+        )
+    }
+
+    fn render_notification_popover(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> notifications::NotificationsPopover {
+        let weak = cx.entity().downgrade();
+        let on_action: notifications::NotificationsPopoverActionHandler =
+            Rc::new(move |action, _window, cx| {
+                let _ = weak.update(cx, |app, cx| match action {
+                    notifications::NotificationsPopoverAction::SelectTab(
+                        tab,
+                    ) => app.select_notification_tab(tab, cx),
+                    notifications::NotificationsPopoverAction::MarkAllRead => {
+                        app.mark_all_notifications_read(cx);
+                    }
+                    notifications::NotificationsPopoverAction::Activate(
+                        key,
+                    ) => app.activate_notification_by_key(&key, cx),
+                });
+            });
+        notifications::NotificationsPopover::from_center(
+            &self.notifications,
+            self.i18n.clone(),
+            self.ui.clone(),
+            on_action,
+        )
+    }
+
     pub(super) const fn theme_options(
         prefs: &Preferences,
     ) -> flowy_ui::ThemeOptions {
@@ -554,25 +711,10 @@ impl FlowyApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let forced = match self.prefs.theme {
-            crate::prefs::ThemeMode::Light => Some(WindowAppearance::Light),
-            crate::prefs::ThemeMode::Dark => Some(WindowAppearance::Dark),
-            crate::prefs::ThemeMode::Auto => None,
-        };
-        if !self.appearance.known || self.appearance.forced != forced {
-            self.appearance.known = true;
-            self.appearance.forced = forced;
-            cx.set_window_appearance(forced);
-        }
-        let system_dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        let dark = match self.prefs.theme {
-            crate::prefs::ThemeMode::Dark => true,
-            crate::prefs::ThemeMode::Light => false,
-            crate::prefs::ThemeMode::Auto => system_dark,
-        };
+        let mode = self.prefs.theme;
+        let dark = self.settings.update(cx, |settings, cx| {
+            settings.sync_window_appearance(mode, window, cx)
+        });
         let options = Self::theme_options(&self.prefs);
         self.ui
             .theme

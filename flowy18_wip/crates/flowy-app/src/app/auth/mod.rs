@@ -1,4 +1,11 @@
-//! Authentication screens, email OTP login controller, and sign-out cleanup.
+//! Authentication screens and email OTP login controller.
 
-mod login_controller;
-mod login_view;
+mod controller;
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub(in crate::app) use controller::{AuthController, AuthEvent};
+pub(in crate::app) use view::{
+    LegalModalView, LoginView, LoginViewAction, LoginViewActionHandler,
+};

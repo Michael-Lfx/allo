@@ -1,11 +1,17 @@
 //! Programmatic input text queueing, prompt helpers, and Studio event routing.
 
 use flowy_library::LibraryEvent;
-use flowy_studio::{StudioEvent, StudioSurface};
+use flowy_studio::{BillingMode, ConsumptionDim, StudioEvent, StudioSurface};
 use gpui::{Context, Entity, Focusable, SharedString, Window};
 use gpui_kit::base::input::{InputState, TextareaState};
 
-use super::{FlowyApp, PendingText, Section, runtime};
+use super::runtime::cloud_sync::{
+    BillingContext, CatalogRefreshInput, CatalogSelectionInput, CloudSyncEvent,
+    CloudSyncHostFollowUp, CloudSyncPanelHost, apply_cloud_sync_event_to_panel,
+    billing_token, current_local_year_month, detect_billing_mode,
+    disconnected_config,
+};
+use super::{FlowyApp, Section};
 
 impl FlowyApp {
     /// Queue programmatic text for an input field.
@@ -24,10 +30,7 @@ impl FlowyApp {
         text: impl Into<SharedString>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.pending_input_text
-            .borrow_mut()
-            .push(PendingText::Single(state.clone(), text.into()));
-        cx.notify();
+        self.pending_inputs.set_input(state, text, cx);
     }
 
     /// Multi-line counterpart of [`FlowyApp::set_input_text`].
@@ -37,10 +40,7 @@ impl FlowyApp {
         text: impl Into<SharedString>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.pending_input_text
-            .borrow_mut()
-            .push(PendingText::Multi(state.clone(), text.into()));
-        cx.notify();
+        self.pending_inputs.set_textarea(state, text, cx);
     }
 
     /// Write a line break into a multi-line field.
@@ -64,28 +64,14 @@ impl FlowyApp {
         state.update(cx, |state, cx| state.insert("\n", window, cx));
     }
 
-    /// Installs input text queued by [`FlowyApp::set_input_text`].
+    /// Installs input text queued by [`FlowyApp::set_input_text`] and child
+    /// controllers sharing [`Self::pending_inputs`].
     pub(super) fn apply_pending_input_text(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let pending =
-            std::mem::take(&mut *self.pending_input_text.borrow_mut());
-        for queued in pending {
-            match queued {
-                PendingText::Single(state, text) => {
-                    state.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                    });
-                }
-                PendingText::Multi(state, text) => {
-                    state.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                    });
-                }
-            }
-        }
+        self.pending_inputs.drain(window, cx);
     }
 
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
@@ -156,8 +142,8 @@ impl FlowyApp {
                     panel.set_notice(notice, cx);
                 });
                 self.refresh_board_credits(
-                    self.board_credits_dim,
-                    runtime::cloud_sync::current_local_year_month(),
+                    self.cloud_sync.read(cx).board_credits_dim(),
+                    current_local_year_month(),
                     cx,
                 );
             }
@@ -210,8 +196,8 @@ impl FlowyApp {
             self.section = Section::Board;
             self.sync_studio_shell_nav(cx);
             self.refresh_board_credits(
-                self.board_credits_dim,
-                runtime::cloud_sync::current_local_year_month(),
+                self.cloud_sync.read(cx).board_credits_dim(),
+                current_local_year_month(),
                 cx,
             );
             return true;
@@ -409,5 +395,256 @@ impl FlowyApp {
             }
         })
         .detach();
+    }
+
+    pub(in crate::app) fn disconnected_config() -> flowy_agent::LlmConfig {
+        disconnected_config()
+    }
+
+    fn current_billing_mode(&self, cx: &Context<'_, Self>) -> BillingMode {
+        let llm = self.studio.read(cx).agent.current_config();
+        detect_billing_mode(self.auth.read(cx).session(), Some(&llm))
+    }
+
+    fn current_billing_token(&self, cx: &Context<'_, Self>) -> Option<String> {
+        let llm = self.studio.read(cx).agent.current_config();
+        billing_token(self.auth.read(cx).session(), Some(&llm))
+    }
+
+    fn with_billing_context<R>(
+        &self,
+        cx: &mut Context<'_, Self>,
+        f: impl FnOnce(&BillingContext<'_>, &mut Context<'_, Self>) -> R,
+    ) -> R {
+        let session = self.auth.read(cx).session().cloned();
+        let (llm, credits, board_credits) = {
+            let panel = self.studio.read(cx);
+            (
+                panel.agent.current_config(),
+                panel.credits.clone(),
+                panel.board_credits.clone(),
+            )
+        };
+        let billing = BillingContext {
+            session: session.as_ref(),
+            active_llm: Some(&llm),
+            current_credits: &credits,
+            current_board_credits: &board_credits,
+        };
+        f(&billing, cx)
+    }
+
+    pub(in crate::app) fn publish_tier_state(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let models = self.studio.read(cx).catalog.models.clone();
+        let (views, plan) = {
+            let rt = self.cloud_sync.read(cx);
+            (rt.tier_views(&models, self.prefs.model), rt.current_plan())
+        };
+        self.studio.update(cx, |panel, cx| {
+            panel.set_tiers(views, cx);
+            panel.plan = plan;
+            panel.model = self.prefs.model;
+            cx.notify();
+        });
+    }
+
+    pub(in crate::app) fn select_tier(
+        &mut self,
+        tier: flowy_agent::Model,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let session = self.auth.read(cx).session().cloned();
+        let (agent, models) = {
+            let panel = self.studio.read(cx);
+            (panel.agent.clone(), panel.catalog.models.clone())
+        };
+        let input = CatalogSelectionInput {
+            session: session.as_ref(),
+            agent: &agent,
+            models: &models,
+            selected_model: self.prefs.model,
+        };
+        let events = self
+            .cloud_sync
+            .update(cx, |rt, cx| rt.select_tier(tier, &input, cx));
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn apply_selected_tier(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let session = self.auth.read(cx).session().cloned();
+        let (agent, models) = {
+            let panel = self.studio.read(cx);
+            (panel.agent.clone(), panel.catalog.models.clone())
+        };
+        let input = CatalogSelectionInput {
+            session: session.as_ref(),
+            agent: &agent,
+            models: &models,
+            selected_model: self.prefs.model,
+        };
+        let (tier, events) = self
+            .cloud_sync
+            .update(cx, |rt, cx| rt.apply_selected_tier(&input, cx));
+        self.prefs.model = tier;
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn refresh_models(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let session = self.auth.read(cx).session().cloned();
+        let (agent_busy, was_cloud_ready) = {
+            let panel = self.studio.read(cx);
+            (panel.agent.turn_status().is_busy(), panel.cloud_ready)
+        };
+        let current_model_account = self.prefs.model_account.clone();
+        let input = CatalogRefreshInput {
+            session: session.as_ref(),
+            agent_busy,
+            was_cloud_ready,
+            current_model_account: &current_model_account,
+        };
+        let events = self
+            .cloud_sync
+            .update(cx, |rt, cx| rt.refresh_models(&input, cx));
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn sync_billing_mode(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> BillingMode {
+        let (mode, events) = self.with_billing_context(cx, |billing, cx| {
+            self.cloud_sync
+                .update(cx, |rt, cx| rt.sync_billing_mode(billing, cx))
+        });
+        self.apply_cloud_sync_events(&events, cx);
+        mode
+    }
+
+    pub(in crate::app) fn refresh_credits(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.with_billing_context(cx, |billing, cx| {
+            self.cloud_sync
+                .update(cx, |rt, cx| rt.refresh_credits(billing, cx))
+        });
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    fn poll_credits_if_capable(&mut self, cx: &mut Context<'_, Self>) {
+        let events = self.with_billing_context(cx, |billing, cx| {
+            self.cloud_sync
+                .update(cx, |rt, cx| rt.poll_credits_if_capable(billing, cx))
+        });
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn trigger_daily_checkin(
+        &mut self,
+        force_retry: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.with_billing_context(cx, |billing, cx| {
+            self.cloud_sync.update(cx, |rt, cx| {
+                rt.trigger_daily_checkin(force_retry, billing, cx)
+            })
+        });
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn refresh_board_credits(
+        &mut self,
+        dim: ConsumptionDim,
+        month: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.with_billing_context(cx, |billing, cx| {
+            self.cloud_sync.update(cx, |rt, cx| {
+                rt.refresh_board_credits(dim, month, billing, cx)
+            })
+        });
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn fetch_turn_usage(
+        &mut self,
+        turn_id: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.with_billing_context(cx, |billing, cx| {
+            self.cloud_sync
+                .update(cx, |rt, cx| rt.fetch_turn_usage(turn_id, billing, cx))
+        });
+        self.apply_cloud_sync_events(&events, cx);
+    }
+
+    pub(in crate::app) fn start_credits_poll(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.cloud_sync
+            .update(cx, |rt, cx| rt.start_credits_poll(cx));
+    }
+
+    fn apply_cloud_sync_events(
+        &mut self,
+        events: &[CloudSyncEvent],
+        cx: &mut Context<'_, Self>,
+    ) {
+        for event in events {
+            self.on_cloud_sync_event(event, cx);
+        }
+    }
+
+    pub(super) fn on_cloud_sync_event(
+        &mut self,
+        event: &CloudSyncEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let session_token = self
+            .auth
+            .read(cx)
+            .session()
+            .map(|session| session.access_token.clone());
+        let current_mode = self.current_billing_mode(cx);
+        let current_token = self.current_billing_token(cx);
+        let follow_up = {
+            let mut host = CloudSyncPanelHost {
+                studio: &self.studio,
+                cloud_sync: &self.cloud_sync,
+                prefs: &mut self.prefs,
+                store_root: self.store.root(),
+                session_token: session_token.as_deref(),
+                on_board_section: self.section == Section::Board,
+                current_mode,
+                current_token: current_token.as_deref(),
+            };
+            apply_cloud_sync_event_to_panel(&mut host, event, cx)
+        };
+        match follow_up {
+            CloudSyncHostFollowUp::None => {}
+            CloudSyncHostFollowUp::SignOut => self.sign_out(cx),
+            CloudSyncHostFollowUp::Notice(key) => self.note(key, cx),
+            CloudSyncHostFollowUp::AfterCatalogLoaded => {
+                self.publish_tier_state(cx);
+                self.apply_selected_tier(cx);
+                let _ = self.prefs.save_checked(self.store.root());
+            }
+            CloudSyncHostFollowUp::RefreshBoardCredits { dim, month } => {
+                self.refresh_board_credits(dim, month, cx);
+            }
+            CloudSyncHostFollowUp::PollCreditsRequested => {
+                self.poll_credits_if_capable(cx);
+            }
+        }
     }
 }

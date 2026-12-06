@@ -220,7 +220,7 @@ fn skill_modals_center_with_24px_inset(cx: &mut gpui::TestAppContext) {
     let close_label = vcx.update(|_window, cx| {
         app.update(cx, |app, cx| {
             app.screen = Screen::Main;
-            app.ota.checked = true;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
             let mut shelf = card("flowy", "excel", true);
             shelf.title = "Excel Automation Shelf".into();
             app.skills.opened = Some(shelf);
@@ -348,7 +348,7 @@ fn my_saved_cards_keep_actions_in_full_width_footer_without_clipping_in_3_col_gr
     let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
     let (install_label, remove_label) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.section = Section::MySkills;
         app.skills.mine_tab = MySkillsTab::Saved;
         app.prefs.skills = vec![
@@ -513,7 +513,7 @@ fn non_user_invocable_installed_skill_disables_try_out_in_shelf_and_detail_dialo
 
     let (installed_label, try_label) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.section = Section::Skills;
         app.studio.update(cx, |panel, cx| {
             panel.set_skill_catalog(vec![hidden_excel.clone()], cx);

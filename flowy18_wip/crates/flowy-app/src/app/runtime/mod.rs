@@ -1,6 +1,6 @@
-//! Background worker primitives, cloud account/billing sync, OTA updates, and automation wiring.
+//! Background worker primitives, cloud account/billing sync, OTA updates, and automation runtime.
 
-pub(super) mod automation;
-pub(super) mod background_worker;
-pub(super) mod cloud_sync;
-pub(super) mod ota;
+pub(in crate::app) mod automation_runtime;
+pub(in crate::app) mod background_worker;
+pub(in crate::app) mod cloud_sync;
+pub(in crate::app) mod ota;

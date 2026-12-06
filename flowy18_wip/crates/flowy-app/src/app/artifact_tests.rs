@@ -118,7 +118,7 @@ fn app_with_loaded_artifact(
         app.screen = Screen::Main;
         app.section = Section::Library;
         app.active_dialog = ActiveDialog::None;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     // FlowyApp owns the asynchronous library query; no test-only row is
@@ -294,7 +294,7 @@ fn app_startup_guards_pending_queue_and_hydrates_library_override_badge(
         app.screen = Screen::Main;
         app.section = Section::Studio;
         app.active_dialog = ActiveDialog::None;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     for _ in 0..8 {
@@ -544,7 +544,7 @@ fn library_send_to_composer_stages_vision_image_inserts_non_image_and_preserves_
         app.screen = Screen::Main;
         app.section = Section::Library;
         app.active_dialog = ActiveDialog::None;
-        app.ota.checked = true;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
     vcx.run_until_parked();

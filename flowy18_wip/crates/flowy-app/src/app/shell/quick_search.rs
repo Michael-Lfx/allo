@@ -1026,7 +1026,7 @@ mod tests {
         vcx.update(|_window, cx| {
             app.update(cx, |app, cx| {
                 app.screen = Screen::Main;
-                app.ota.checked = true;
+                app.ota.update(cx, |ota, _| ota.set_checked(true));
                 app.open_search(cx);
                 assert_eq!(app.active_dialog, ActiveDialog::QuickSearch);
             });
@@ -1065,7 +1065,7 @@ mod tests {
             vcx.update(|_window, cx| {
                 app.update(cx, |app, cx| {
                     app.screen = Screen::Main;
-                    app.ota.checked = true;
+                    app.ota.update(cx, |ota, _| ota.set_checked(true));
                     let agent = app.studio.read(cx).agent.clone();
                     for idx in 0..16 {
                         if let Ok(id) = agent.create_session() {

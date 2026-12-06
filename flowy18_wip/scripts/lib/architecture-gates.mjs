@@ -61,21 +61,11 @@ export const STUDIO_PANEL_LEGACY_ALLOWLIST = new Set([]);
 // carry inherent `impl FlowyApp` blocks. Never add new entries; remove each
 // entry in the same PR that finishes extracting it.
 export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([
-  "flowy-app/src/app/auth/login_controller.rs",
-  "flowy-app/src/app/auth/login_view.rs",
-  "flowy-app/src/app/notifications/popover.rs",
-  "flowy-app/src/app/notifications/sync.rs",
   "flowy-app/src/app/personalization/canvas.rs",
   "flowy-app/src/app/personalization/memory.rs",
   "flowy-app/src/app/personalization/mod.rs",
   "flowy-app/src/app/personalization/profile.rs",
   "flowy-app/src/app/personalization/tabs.rs",
-  "flowy-app/src/app/runtime/automation.rs",
-  "flowy-app/src/app/runtime/cloud_sync.rs",
-  "flowy-app/src/app/runtime/ota.rs",
-  "flowy-app/src/app/settings/appearance.rs",
-  "flowy-app/src/app/settings/invite.rs",
-  "flowy-app/src/app/settings/mod.rs",
   "flowy-app/src/app/shell/account_menu.rs",
   "flowy-app/src/app/shell/artifact_preview.rs",
   "flowy-app/src/app/shell/conversation_actions.rs",
@@ -96,9 +86,6 @@ export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([
 // PROD_FILE_MAX_LINES (800 non-test lines). Values are exact baseline caps;
 // never raise a cap or add new files, and remove entries once <= 800 lines.
 export const PROD_FILE_LINE_ALLOWLIST = new Map([
-  ["flowy-app/src/app/runtime/cloud_sync.rs", 1298],
-  ["flowy-app/src/app/runtime/ota.rs", 910],
-  ["flowy-app/src/app/settings/mod.rs", 936],
   ["flowy-app/src/app/shell/conversation_actions.rs", 952],
   ["flowy-app/src/app/shell/dock.rs", 1298],
   ["flowy-app/src/app/shell/quick_search.rs", 933],
