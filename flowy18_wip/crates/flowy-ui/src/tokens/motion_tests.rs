@@ -11,8 +11,6 @@ fn durations_follow_the_carbon_ladder() {
     assert_eq!(COPY_FEEDBACK.as_millis(), 1200);
     assert_eq!(DRAWER_COPY_FEEDBACK.as_millis(), 1500);
     assert_eq!(ARCHIVE_UNDO_TIMEOUT.as_secs(), 5);
-    assert_eq!(DRAW_STROKE.as_millis(), 280);
-    assert_eq!(DRAW_ICON_REARM_COOLDOWN.as_millis(), 120);
     assert_eq!(TOKEN_SETTLE.as_millis(), 190);
     assert_eq!(SPARKLE_NOD.as_millis(), 320);
     assert_eq!(STOP_AFTER_SEND_GUARD.as_millis(), 400);

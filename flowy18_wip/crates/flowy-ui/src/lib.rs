@@ -6,8 +6,6 @@
 //! are all behaviours that compile fine and fail only when run.
 
 mod components;
-#[path = "icons/drawn.rs"]
-pub mod drawn_icon;
 pub mod icons;
 mod tokens;
 mod window;

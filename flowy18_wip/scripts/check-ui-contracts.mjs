@@ -5,6 +5,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
+  inspectCrateLayerDag,
+  inspectGodStructSpread,
+  inspectProdFileSizeCap,
+  inspectStaleArchitectureAllowlists,
+  selfTestArchitectureGates,
+} from "./lib/architecture-gates.mjs";
+import {
   inspectModuleNaming,
   selfTestModuleNaming,
 } from "./lib/module-naming.mjs";
@@ -1057,6 +1064,7 @@ function selfTest() {
   ));
 
   selfTestModuleNaming(check);
+  selfTestArchitectureGates(check);
 
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
@@ -1084,6 +1092,8 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
   return [
     ...(checkUi ? inspect(relPath, source, prepared) : []),
     ...inspectModuleNaming(relPath),
+    ...inspectGodStructSpread(relPath, prepared),
+    ...inspectProdFileSizeCap(crateName, relPath, source, prepared),
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),
     ...inspectUnwraps(relPath, source, prepared),
@@ -1098,6 +1108,8 @@ if (process.argv.includes("--self-test")) {
   const workspaceSources = loadWorkspaceProductionSources();
   const issues = [
     ...workspaceSources.flatMap(entry => sourceEntryIssues(entry, baseState.base)),
+    ...inspectStaleArchitectureAllowlists(workspaceSources),
+    ...inspectCrateLayerDag(join(root, "crates")),
     ...localeIssues(baseState),
     ...iconIssues(workspaceSources),
   ];

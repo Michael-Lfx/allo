@@ -48,11 +48,6 @@ pub const COPY_FEEDBACK: Duration = Duration::from_millis(1200);
 pub const DRAWER_COPY_FEEDBACK: Duration = Duration::from_millis(1500);
 /// Auto-dismiss window for conversation archive undo notices.
 pub const ARCHIVE_UNDO_TIMEOUT: Duration = Duration::from_secs(5);
-/// Vector stroke-draw animation duration for [`crate::drawn_icon::DrawnIcon`] hover playback.
-pub const DRAW_STROKE: Duration = Duration::from_millis(280);
-/// Minimum pointer-leave duration before [`crate::drawn_icon::DrawnIcon`] re-arms hover playback.
-pub(crate) const DRAW_ICON_REARM_COOLDOWN: Duration =
-    Duration::from_millis(120);
 /// Inline token paper-settle reveal duration.
 const TOKEN_SETTLE: Duration = Duration::from_millis(190);
 /// Composer sparkle nod / greeting gesture duration.

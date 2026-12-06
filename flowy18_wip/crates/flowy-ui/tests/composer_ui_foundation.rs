@@ -2,20 +2,16 @@
 //! - [`RichTextarea`], [`InlineTokenAppearance`], [`InlineTokenHandlers`],
 //!   [`InputContent`] sync, and no-nested-`Role::Button` accessibility guard
 //! - [`TextareaCaretAnchor`] caret and range window-space geometry
-//! - [`flowy_ui::drawn_icon::DrawnIcon`] public self-hover & controller
-//!   playback, `MotionPolicy::Reduced` zero-frame path, and cached sibling
-//!   isolation
 //! - [`flowy_ui::motion`] composer tokens and zero-overshoot primitives
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use flowy_ui::motion::{
-    DRAW_STROKE, FlipState, SPARKLE_NOD, STOP_AFTER_SEND_GUARD,
-    home_to_chat_flip, horizontal_flip_row, send_launch, soft_wrap_spring,
-    sparkle_nod, text_crossfade, token_revive, token_settle,
+    FlipState, SPARKLE_NOD, STOP_AFTER_SEND_GUARD, home_to_chat_flip,
+    horizontal_flip_row, send_launch, soft_wrap_spring, sparkle_nod,
+    text_crossfade, token_revive, token_settle,
 };
 use flowy_ui::{
     InlineToken, InlineTokenAppearance, InlineTokenHandlers, InputContent,
@@ -26,7 +22,7 @@ use gpui::{
     AppContext, Context, Entity, EntityInputHandler as _, InteractiveElement,
     IntoElement, Modifiers, MouseMoveEvent, ParentElement, Render, Role,
     StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext,
-    Window, div, point, px,
+    Window, div, px,
 };
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestQueryExt as _;
@@ -355,120 +351,7 @@ fn rich_textarea_runtime_guard_panics_on_any_element_nested_button_in_debug(
 }
 
 // ---------------------------------------------------------------------------
-// 2. DrawnIcon Public Behavior (Self-Hover, Controller & Reduced Motion)
-// ---------------------------------------------------------------------------
-
-#[gpui::test]
-fn drawn_icon_standalone_self_hover_draws_all_five_glyphs(
-    cx: &mut TestAppContext,
-) {
-    struct AllGlyphsHarness;
-
-    impl Render for AllGlyphsHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<'_, Self>,
-        ) -> impl IntoElement {
-            let mut row = div()
-                .w(px(160.))
-                .h(px(32.))
-                .p(px(8.))
-                .flex()
-                .items_start()
-                .gap(px(8.));
-            for (idx, glyph) in StrokeGlyph::ALL.into_iter().enumerate() {
-                row = row.child(
-                    DrawnIcon::new(("glyph", idx), glyph)
-                        .size(px(14.))
-                        .policy(MotionPolicy::Full),
-                );
-            }
-            row
-        }
-    }
-
-    let (_view, cx) = cx.add_window_view(|_, _| AllGlyphsHarness);
-    cx.run_until_parked();
-    assert_eq!(cx.update(Window::simulate_next_frame), 0);
-
-    // Hover directly over the first 14x14 glyph at (15, 15) inside p(8).
-    cx.simulate_event(MouseMoveEvent {
-        position: point(px(15.), px(15.)),
-        pressed_button: None,
-        modifiers: Modifiers::default(),
-    });
-    cx.run_until_parked();
-    assert!(
-        cx.update(Window::simulate_next_frame) > 0,
-        "standalone self-hover over DrawnIcon must schedule stroke animation"
-    );
-
-    cx.executor().advance_clock(DRAW_STROKE);
-    cx.update(Window::simulate_next_frame);
-    cx.run_until_parked();
-    assert_eq!(
-        cx.update(Window::simulate_next_frame),
-        0,
-        "standalone self-hover DrawnIcon must settle cleanly after DRAW_STROKE"
-    );
-}
-
-#[gpui::test]
-fn drawn_icon_controller_drives_row_hover_without_rerendering_reduced_motion(
-    cx: &mut TestAppContext,
-) {
-    struct ControllerHarness {
-        policy: MotionPolicy,
-        controller: Option<DrawnIconController>,
-        renders: Rc<Cell<usize>>,
-    }
-
-    impl Render for ControllerHarness {
-        fn render(
-            &mut self,
-            window: &mut Window,
-            cx: &mut Context<'_, Self>,
-        ) -> impl IntoElement {
-            self.renders.set(self.renders.get() + 1);
-            let controller = self
-                .controller
-                .get_or_insert_with(|| {
-                    DrawnIconController::use_for("row-icon", window, cx)
-                })
-                .clone();
-            div().size(px(40.)).child(
-                DrawnIcon::new("row-icon", StrokeGlyph::ShieldCheck)
-                    .size(px(14.))
-                    .policy(self.policy)
-                    .controller(controller),
-            )
-        }
-    }
-
-    let renders = Rc::new(Cell::new(0));
-    let (view, cx) = cx.add_window_view({
-        let renders = renders.clone();
-        move |_, _| ControllerHarness {
-            policy: MotionPolicy::Reduced,
-            controller: None,
-            renders,
-        }
-    });
-    cx.run_until_parked();
-    let controller = cx
-        .read_entity(&view, |view, _| view.controller.clone())
-        .expect("controller initialized");
-    let before = renders.get();
-
-    cx.update(|_, cx| controller.set_hovered(true, cx));
-    cx.run_until_parked();
-    assert_eq!(cx.update(Window::simulate_next_frame), 0);
-    assert_eq!(renders.get(), before);
-}
-
-// ---------------------------------------------------------------------------
-// 3. Composer Motion Constants & Primitives (Full & Reduced)
+// 2. Composer Motion Constants & Primitives (Full & Reduced)
 // ---------------------------------------------------------------------------
 
 struct MotionPrimitivesHarness {
@@ -534,7 +417,6 @@ impl Render for MotionPrimitivesHarness {
 fn composer_motion_primitives_respect_constants_reduced_motion_and_settle(
     cx: &mut TestAppContext,
 ) {
-    assert_eq!(DRAW_STROKE.as_millis(), 280);
     assert_eq!(SPARKLE_NOD.as_millis(), 320);
     assert_eq!(STOP_AFTER_SEND_GUARD.as_millis(), 400);
 

@@ -38,8 +38,20 @@
 ## 3. 拆分与测试组织准绳（按职责拆，不按行数硬切）
 
 - **职责优先**：当单模块同时承担 ≥2 个正交职责（如数据状态机 + 复杂弹窗渲染 + 持久化）时拆分；禁止为凑行数机械切出 `*_part2.rs` / `*_extra.rs`。
-- **体量复核信号**：新建或重构的生产文件建议保持在 **300–600 行**；超过 **600 行**复核是否存在多职责混写；超过 **1,000 行**（不含 `#[cfg(test)]`）应在 PR 中说明为何保持内聚，或顺手按子职责拆分。
+- **体量复核信号与 CI 硬上限**：新建或重构的生产文件（不含 `#[cfg(test)]`）建议保持在 **300–600 行**；超过 **600 行**作为职责复核信号，检查是否存在多职责混写；UI 架构相关 crate 的单文件生产代码以 **800 行**为 CI 硬上限（由 [`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectProdFileSizeCap` 校验，历史超限文件仅登记在只减不增的 `PROD_FILE_LINE_ALLOWLIST` 账本中；禁止为绕过上限机械切出 `*_part2.rs` / `*_extra.rs`，必须按子职责或独立组件拆解）。
 - **目录模块 `mod.rs` 可见性红线**：`foo/mod.rs` 中的私有项天然对所有 `foo/*` 子模块可见；**切勿为给子模块复用而在 `foo/mod.rs` 写 `pub(super)`**（在 `foo/mod.rs` 内 `super` 指向 `foo` 的父模块，在顶层 `src/foo/mod.rs` 等价于静默扩成 `pub(crate)`）。仅在嵌套 `parent/foo/mod.rs` 需单向暴露给 `parent` 时使用 `pub(super)`，顶层模块确需跨模块暴露时显式写 `pub(crate)`。
 - **黑盒/白盒测试分层**：纯公开 API 测试放 `crates/<crate>/tests/<domain>.rs`（独立集成测试 target，迭代期支持 `cargo test -p <crate> --test <target>` 秒级单跑；**绝不为外置测试将私有项放宽为 `pub`**；提交前完整门禁对含 `tests/` 的 crate 禁带 `--lib`）；白盒内部测试留 `src/` 侧，超 ~200 行经 `#[cfg(test)] mod tests;` 外置到 `tests.rs` 或 `*_tests.rs`，目录化子模块避免巨型内联 `mod sub { ... }`。
 - **共享测试夹具边界**：`tests/common/mod.rs` 仅放 **≥2 个测试文件复用**的辅助代码，单消费者辅助放回对应测试文件；测试临时目录优先复用各 crate 共享原语（如 `crates/flowy-studio/src/test_support.rs` 的 `temp_test_path`），禁写重复 `std::env::temp_dir().join(...)` 样板。
-- **提交前门禁**：在 `flowy18_wip/` 下运行 `bun scripts/check-fast.mjs`（[`scripts/check-fast.mjs`](../scripts/check-fast.mjs)，覆盖 UI 契约、Docs/ScrollArea/活文档路径门禁与 `rustfmt`）与 `cargo clippy -p <crate> --all-targets --locked -- -D warnings`（全仓验证用 `--workspace`）。
+- **提交前门禁**：在 `flowy18_wip/` 下运行 `bun scripts/check-fast.mjs`（[`scripts/check-fast.mjs`](../scripts/check-fast.mjs)，覆盖 UI 契约、架构防膨胀硬门禁、Docs/ScrollArea/活文档路径门禁与 `rustfmt`）与 `cargo clippy -p <crate> --all-targets --locked -- -D warnings`（全仓验证用 `--workspace`）。
+
+## 4. UI 变更第一性原理五问自检与 L2 审查卡口
+
+每次涉及 UI crate（`flowy-ui`、`flowy-studio`、`flowy-app`、`flowy-desktop`、`flowy-shell`、`flowy-i18n` 及拆出的只读端口/特性 crate）的 PR，在提交与 L2 独立审查前都必须逐条过以下五问，并同步通过 [`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的自动化门禁：
+
+1. **`flowy-ui` 共享原语是否已优先复用？** 所需的控件、语义令牌、动效常量、弹窗壳（`ModalShell` / `SplitModalShell`）、滚动容器（`scroll_area` / `scroll_list_host`）或图标是否已在 `flowy-ui` 存在？能直接复用或通过最小参数扩展复用的，绝不在业务 crate 另起炉灶，严禁绕开令牌硬编码裸色值、裸字体或裸可点击 `div`。
+2. **是否优先选择 `RenderOnce` 而非扩充 `Entity` / God Struct 方法？** 新 UI 片段能否实现为纯渲染函数或 `#[derive(IntoElement)]` + `RenderOnce` 组件，而非继续向 `StudioPanel` / `FlowyApp` 追加 `impl` 方法或引入重型 `Entity`？[`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectGodStructSpread` 已硬禁在核心文件与只减不增历史账本之外新增 `impl StudioPanel` / `impl FlowyApp`。
+3. **状态是否最小且保持单一真源？** 新增字段是否确实无法由现有读模型派生？是否确保父子视图、派生缓存与持久化层之间不出现多份同步镜像状态，且创建、更新、重置、恢复路径语义一致？
+4. **是否零反向依赖与零投机预留代码？** crate 运行时依赖是否严格遵守单向分层 DAG（`flowy-ui` 禁依赖任何 `flowy-*`；`flowy-studio-ports` 零 GPUI / `flowy-ui` / `flowy-i18n`；`flowy-library` / `flowy-composer` / `flowy-board` 禁反向依赖 `flowy-studio` / `flowy-app` / `flowy-shell` / `flowy-desktop`；`flowy-studio` 禁反向依赖 `flowy-app` / `flowy-shell` / `flowy-desktop`，由 `inspectCrateLayerDag` 自动拦截），且不含未接线的死代码、空架子抽象或多余过渡兼容层？
+5. **净代码量与只减不增历史账本是否收敛？** 变更后的净增代码是否克制、受影响生产文件是否严格守住 **800 行**（不含 `#[cfg(test)]`）CI 硬上限，且能否在同 PR 中移除已清零的历史白名单条目？[`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectStaleArchitectureAllowlists` 会在任意历史条目对应的文件已删除或不再违例时直接判红，强制账本只减不增。
+
+> **L2 审查卡口**：凡非琐碎 UI 变更（`>150` 行，或新增模块/共享原语/状态机/跨 crate 边界/持久化交互），不可仅凭单测或 E2E 全绿放行，必须由独立只读审查者对照上述五问与 `bun scripts/check-fast.mjs` 结果完成 L2 审查并清零全部 `[Required]` 项后方可合入。

@@ -1,0 +1,775 @@
+/**
+ * Flowy 1.8 anti-bloat architecture CI gates:
+ * 1. God Struct spread cap (forbids new inherent `impl StudioPanel` / `impl FlowyApp`
+ *    outside core files and shrink-only legacy ledgers).
+ * 2. Production file size cap (800 non-test lines across UI architecture crates,
+ *    with a shrink-only legacy ledger).
+ * 3. Shrink-only stale allowlist detection (forces contributors to delete retired
+ *    ledger entries as soon as files are decomposed or deleted).
+ * 4. Crate layer DAG enforcement (prevents reverse runtime dependencies in Cargo.toml).
+ *
+ * Safe to import from Bun or Node.
+ */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { codeOnly, stripTestCode, testItemEnd } from "./rust-scan.mjs";
+
+export const UI_ARCH_CRATES = new Set([
+  "flowy-ui",
+  "flowy-studio",
+  "flowy-app",
+  "flowy-desktop",
+  "flowy-shell",
+  "flowy-i18n",
+  "flowy-studio-ports",
+  "flowy-library",
+  "flowy-composer",
+  "flowy-board",
+]);
+
+export const PROD_FILE_MAX_LINES = 800;
+
+export const STUDIO_PANEL_CORE_FILES = new Set([
+  "flowy-studio/src/panel/init.rs",
+  "flowy-studio/src/panel/mod.rs",
+  "flowy-studio/src/panel/nav.rs",
+  "flowy-studio/src/panel/pump.rs",
+  "flowy-studio/src/panel/render.rs",
+  "flowy-studio/src/panel/submit.rs",
+]);
+
+export const FLOWY_APP_CORE_FILES = new Set([
+  "flowy-app/src/app/bootstrap.rs",
+  "flowy-app/src/app/init.rs",
+  "flowy-app/src/app/mod.rs",
+  "flowy-app/src/app/overlays.rs",
+  "flowy-app/src/app/render.rs",
+  "flowy-app/src/app/studio_bridge.rs",
+]);
+
+// Shrink-only legacy ledger of files outside STUDIO_PANEL_CORE_FILES that still
+// carry inherent `impl StudioPanel` blocks. Never add new entries; remove each
+// entry in the same PR that finishes extracting it.
+export const STUDIO_PANEL_LEGACY_ALLOWLIST = new Set([
+  "flowy-studio/src/automation.rs",
+  "flowy-studio/src/automation_page.rs",
+  "flowy-studio/src/board/context_report.rs",
+  "flowy-studio/src/board/global_view/activity_heatmap.rs",
+  "flowy-studio/src/board/global_view/charts_trio.rs",
+  "flowy-studio/src/board/global_view/checkin_calendar.rs",
+  "flowy-studio/src/board/global_view/credits_ledger.rs",
+  "flowy-studio/src/board/global_view/kpi_band.rs",
+  "flowy-studio/src/board/global_view/local_insights.rs",
+  "flowy-studio/src/board/global_view/mod.rs",
+  "flowy-studio/src/board/global_view/task_status.rs",
+  "flowy-studio/src/board/mod.rs",
+  "flowy-studio/src/board/modal.rs",
+  "flowy-studio/src/board/session_view/context_compare.rs",
+  "flowy-studio/src/board/session_view/gantt_timeline.rs",
+  "flowy-studio/src/board/session_view/intervention_strip.rs",
+  "flowy-studio/src/board/session_view/mod.rs",
+  "flowy-studio/src/board/session_view/orchestration_tree.rs",
+  "flowy-studio/src/board/session_view/session_credits.rs",
+  "flowy-studio/src/board/session_view/session_overview.rs",
+  "flowy-studio/src/board/session_view/topology_card.rs",
+  "flowy-studio/src/board/session_view/work_node_card.rs",
+  "flowy-studio/src/board/trace_panel.rs",
+  "flowy-studio/src/chat.rs",
+  "flowy-studio/src/composer/add_menu.rs",
+  "flowy-studio/src/composer/mod.rs",
+  "flowy-studio/src/drawer/diagnostics/calls_pane.rs",
+  "flowy-studio/src/drawer/diagnostics/context_pane.rs",
+  "flowy-studio/src/drawer/diagnostics/context_summary.rs",
+  "flowy-studio/src/drawer/diagnostics/mod.rs",
+  "flowy-studio/src/drawer/diagnostics/telemetry_detail.rs",
+  "flowy-studio/src/drawer/execution_steps.rs",
+  "flowy-studio/src/drawer/file_preview/office.rs",
+  "flowy-studio/src/drawer/file_preview/render.rs",
+  "flowy-studio/src/drawer/hub_view.rs",
+  "flowy-studio/src/drawer/shell.rs",
+  "flowy-studio/src/drawer/tab_bar.rs",
+  "flowy-studio/src/drawer/work_inspector.rs",
+  "flowy-studio/src/home.rs",
+  "flowy-studio/src/menus.rs",
+  "flowy-studio/src/panel/drawer.rs",
+  "flowy-studio/src/panel/drawer/diagnostics.rs",
+  "flowy-studio/src/panel/drawer/preview.rs",
+  "flowy-studio/src/panel/drawer/steps.rs",
+  "flowy-studio/src/panel/drawer/workspace_sync.rs",
+  "flowy-studio/src/pending_card/approval_card.rs",
+  "flowy-studio/src/pending_card/attention_banners.rs",
+  "flowy-studio/src/pending_card/disambiguation_card.rs",
+  "flowy-studio/src/pending_card/handoff.rs",
+  "flowy-studio/src/pending_card/mod.rs",
+  "flowy-studio/src/router_works/mod.rs",
+  "flowy-studio/src/router_works/pills.rs",
+  "flowy-studio/src/router_works/rows.rs",
+  "flowy-studio/src/router_works/snapshot.rs",
+  "flowy-studio/src/starter/mod.rs",
+  "flowy-studio/src/studio.rs",
+  "flowy-studio/src/studio_top_bar.rs",
+  "flowy-studio/src/work_actions.rs",
+  "flowy-studio/src/workspace_picker.rs",
+]);
+
+// Shrink-only legacy ledger of files outside FLOWY_APP_CORE_FILES that still
+// carry inherent `impl FlowyApp` blocks. Never add new entries; remove each
+// entry in the same PR that finishes extracting it.
+export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([
+  "flowy-app/src/app/auth/login_controller.rs",
+  "flowy-app/src/app/auth/login_view.rs",
+  "flowy-app/src/app/notifications/popover.rs",
+  "flowy-app/src/app/notifications/sync.rs",
+  "flowy-app/src/app/personalization/canvas.rs",
+  "flowy-app/src/app/personalization/mod.rs",
+  "flowy-app/src/app/runtime/automation.rs",
+  "flowy-app/src/app/runtime/cloud_sync.rs",
+  "flowy-app/src/app/runtime/ota.rs",
+  "flowy-app/src/app/settings/appearance.rs",
+  "flowy-app/src/app/settings/invite.rs",
+  "flowy-app/src/app/settings/mod.rs",
+  "flowy-app/src/app/shell/account_menu.rs",
+  "flowy-app/src/app/shell/artifact_preview.rs",
+  "flowy-app/src/app/shell/conversation_actions.rs",
+  "flowy-app/src/app/shell/dock.rs",
+  "flowy-app/src/app/shell/library_actions.rs",
+  "flowy-app/src/app/shell/quick_search.rs",
+  "flowy-app/src/app/shell/top_bar.rs",
+  "flowy-app/src/app/skills/catalog.rs",
+  "flowy-app/src/app/skills/detail_dialogs.rs",
+  "flowy-app/src/app/skills/jobs.rs",
+  "flowy-app/src/app/skills/mine.rs",
+  "flowy-app/src/app/skills/shelf_dialog.rs",
+  "flowy-app/src/app/skills/shelf_loader.rs",
+  "flowy-app/src/app/skills/shelf_view.rs",
+]);
+
+// Shrink-only legacy ledger of UI architecture production files exceeding
+// PROD_FILE_MAX_LINES (800 non-test lines). Values are exact baseline caps;
+// never raise a cap or add new files, and remove entries once <= 800 lines.
+export const PROD_FILE_LINE_ALLOWLIST = new Map([
+  ["flowy-app/src/app/runtime/cloud_sync.rs", 1298],
+  ["flowy-app/src/app/runtime/ota.rs", 910],
+  ["flowy-app/src/app/settings/mod.rs", 936],
+  ["flowy-app/src/app/shell/conversation_actions.rs", 952],
+  ["flowy-app/src/app/shell/dock.rs", 1298],
+  ["flowy-app/src/app/shell/quick_search.rs", 933],
+  ["flowy-desktop/src/migration.rs", 1306],
+  ["flowy-studio/src/automation_page.rs", 1189],
+  ["flowy-studio/src/board/mod.rs", 899],
+  ["flowy-studio/src/composer/completion/mention_search.rs", 990],
+  ["flowy-studio/src/composer/editor_events.rs", 863],
+  ["flowy-studio/src/composer/state.rs", 950],
+  ["flowy-studio/src/drawer/execution_steps.rs", 1348],
+  ["flowy-studio/src/drawer/hub_view.rs", 1388],
+  ["flowy-studio/src/drawer/work_inspector.rs", 895],
+  ["flowy-studio/src/feed/cards.rs", 946],
+  ["flowy-studio/src/feed/mod.rs", 1336],
+  ["flowy-studio/src/feed/process_blocks.rs", 807],
+  ["flowy-studio/src/library/preview_view.rs", 1158],
+  ["flowy-studio/src/markdown.rs", 1085],
+  ["flowy-studio/src/panel/nav.rs", 880],
+  ["flowy-studio/src/panel/submit.rs", 1061],
+  ["flowy-studio/src/ports/diagnostics.rs", 1120],
+  ["flowy-studio/src/work_actions.rs", 1485],
+  ["flowy-ui/src/components/scroll.rs", 1122],
+  ["flowy-ui/src/tokens/motion.rs", 839],
+  ["flowy-ui/src/window/backdrop_blur.rs", 955],
+  ["flowy-ui/src/window/top_bar.rs", 870],
+]);
+
+// Match inherent `impl [<>] [(] [path::] Type` blocks (including generic/lifetime
+// params, parenthesized types, and qualified paths) without matching trait impls.
+const godStructRegex = (typeName) =>
+  new RegExp(
+    `\\bimpl(?:\\s*<[^>]*>)?\\s+(?:\\(\\s*)*(?:::\\s*)?(?:\\w+\\s*::\\s*)*${typeName}\\b`,
+    "g",
+  );
+
+const GOD_STRUCT_RULES = [
+  {
+    key: "studioPanel",
+    typeName: "StudioPanel",
+    allowlistName: "STUDIO_PANEL_LEGACY_ALLOWLIST",
+    coreFiles: STUDIO_PANEL_CORE_FILES,
+    legacyAllowlist: STUDIO_PANEL_LEGACY_ALLOWLIST,
+    regex: godStructRegex("StudioPanel"),
+    coreLabel: "core panel files",
+    guidance: "extract a RenderOnce/Entity component or pure state module instead",
+  },
+  {
+    key: "flowyApp",
+    typeName: "FlowyApp",
+    allowlistName: "FLOWY_APP_LEGACY_ALLOWLIST",
+    coreFiles: FLOWY_APP_CORE_FILES,
+    legacyAllowlist: FLOWY_APP_LEGACY_ALLOWLIST,
+    regex: godStructRegex("FlowyApp"),
+    coreLabel: "core app files",
+    guidance: "extract a RenderOnce/Entity component or focused controller instead",
+  },
+];
+
+const STUDIO_PORTS_FORBIDDEN_DEPS = new Set([
+  "flowy-ui",
+  "flowy-i18n",
+  "flowy-shell",
+  "flowy-library",
+  "flowy-composer",
+  "flowy-board",
+  "flowy-studio",
+  "flowy-app",
+  "flowy-desktop",
+]);
+
+const FEATURE_CRATE_FORBIDDEN_DEPS = new Set([
+  "flowy-studio",
+  "flowy-app",
+  "flowy-shell",
+  "flowy-desktop",
+]);
+
+const STUDIO_FORBIDDEN_DEPS = new Set(["flowy-app", "flowy-shell", "flowy-desktop"]);
+const FEATURE_CRATES = new Set(["flowy-library", "flowy-composer", "flowy-board"]);
+
+const SUBTABLE_PKG_RE = /^(?:package|"package"|'package')\s*=\s*(?:"([^"]+)"|'([^']+)')/;
+const INLINE_PKG_RE = /(?:^|[\s{,])(?:package|"package"|'package')\s*=\s*(?:"([^"]+)"|'([^']+)')/g;
+const QUOTED_VALUE_RE = /^(?:"([^"]+)"|'([^']+)')/;
+
+const normalizePath = (relPath) => relPath.replaceAll("\\", "/");
+
+function resolvePreparedCode(sourceOrPrepared) {
+  if (typeof sourceOrPrepared === "string") {
+    const production = stripTestCode(sourceOrPrepared);
+    return { production, code: codeOnly(production) };
+  }
+  const production = sourceOrPrepared.production;
+  return { production, code: (sourceOrPrepared.code ??= codeOnly(production)) };
+}
+
+function hasMatch(regex, text) {
+  regex.lastIndex = 0;
+  return regex.test(text);
+}
+
+/**
+ * Count physical lines of production code, excluding `#[cfg(test)]` items/blocks.
+ * Uses `rust-scan.mjs`'s `codeOnly` + `testItemEnd` so comment/string mentions of
+ * `#[cfg(test)]` are ignored and inline unit tests never trigger the 800-line cap.
+ */
+export function countProductionLines(source) {
+  const masked = codeOnly(source);
+  const ranges = [];
+  let coveredUntil = 0;
+  for (const match of masked.matchAll(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g)) {
+    if (match.index < coveredUntil) continue;
+    const end = testItemEnd(masked, match.index + match[0].length);
+    ranges.push([match.index, end]);
+    coveredUntil = end;
+  }
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    let cutStart = start;
+    let cutEnd = end;
+    const prevNl = start > 0 ? source.lastIndexOf("\n", start - 1) : -1;
+    const lineStart = prevNl + 1;
+    const nextNl = source.indexOf("\n", end);
+    const lineEnd = nextNl < 0 ? source.length : nextNl;
+    if (
+      /^[ \t]*$/.test(source.slice(lineStart, start)) &&
+      /^[ \t\r]*$/.test(source.slice(end, lineEnd))
+    ) {
+      cutStart = Math.max(cursor, lineStart);
+      cutEnd = nextNl < 0 ? source.length : nextNl + 1;
+    }
+    out += source.slice(cursor, cutStart);
+    cursor = cutEnd;
+  }
+  out += source.slice(cursor);
+  const normalized = out.replace(/\r\n/g, "\n").trimEnd();
+  return normalized.length === 0 ? 0 : normalized.split("\n").length;
+}
+
+/**
+ * Guard against spreading new inherent `impl StudioPanel` or `impl FlowyApp` blocks
+ * into additional source files outside core files and shrink-only legacy ledgers.
+ */
+export function inspectGodStructSpread(relPath, prepared) {
+  const normalized = normalizePath(relPath);
+  const { production, code } = resolvePreparedCode(prepared);
+  const issues = [];
+  for (const rule of GOD_STRUCT_RULES) {
+    if (rule.coreFiles.has(normalized) || rule.legacyAllowlist.has(normalized)) continue;
+    rule.regex.lastIndex = 0;
+    for (const match of code.matchAll(rule.regex)) {
+      const line = production.slice(0, match.index).split("\n").length;
+      issues.push(
+        `${normalized}:${line}: new inherent 'impl ${rule.typeName}' outside ${rule.coreLabel} is forbidden — ${rule.guidance}; see flowy18_wip/docs/conventions.md`,
+      );
+    }
+  }
+  return issues;
+}
+
+/**
+ * Guard UI architecture crates against production source files exceeding
+ * PROD_FILE_MAX_LINES (800 non-test lines) or their shrink-only legacy baseline.
+ */
+export function inspectProdFileSizeCap(crateName, relPath, source, prepared) {
+  if (!UI_ARCH_CRATES.has(crateName)) return [];
+  const normalized = normalizePath(relPath);
+  const lineCount = prepared
+    ? (prepared.prodLineCount ??= countProductionLines(source))
+    : countProductionLines(source);
+  const maxAllowed = PROD_FILE_LINE_ALLOWLIST.get(normalized) ?? PROD_FILE_MAX_LINES;
+  if (lineCount > maxAllowed) {
+    const budgetLabel = PROD_FILE_LINE_ALLOWLIST.has(normalized)
+      ? `shrink-only legacy baseline (${maxAllowed} lines)`
+      : `CI ceiling (${PROD_FILE_MAX_LINES} lines)`;
+    return [
+      `${normalized}: production line count ${lineCount} exceeds ${budgetLabel} (excluding #[cfg(test)]) — decompose by responsibility into focused components/modules instead of growing this file; see flowy18_wip/docs/conventions.md`,
+    ];
+  }
+  return [];
+}
+
+/**
+ * Ensure all shrink-only architecture allowlists stay strictly accurate: every entry
+ * must still exist in workspace production sources and still violate the underlying
+ * rule; otherwise CI fails and instructs the contributor to remove the retired entry.
+ */
+export function inspectStaleArchitectureAllowlists(
+  workspaceSources,
+  allowlists = {
+    studioPanel: STUDIO_PANEL_LEGACY_ALLOWLIST,
+    flowyApp: FLOWY_APP_LEGACY_ALLOWLIST,
+    prodFileLines: PROD_FILE_LINE_ALLOWLIST,
+  },
+) {
+  const byPath = new Map(workspaceSources.map((entry) => [normalizePath(entry.relPath), entry]));
+  const issues = [];
+
+  for (const rule of GOD_STRUCT_RULES) {
+    for (const allowPath of allowlists[rule.key]) {
+      const entry = byPath.get(allowPath);
+      if (!entry) {
+        issues.push(
+          `${allowPath}: stale entry in ${rule.allowlistName} (file no longer exists in production sources) — remove it from scripts/lib/architecture-gates.mjs`,
+        );
+        continue;
+      }
+      const { code } = resolvePreparedCode(entry.prepared ?? entry.source);
+      if (!hasMatch(rule.regex, code)) {
+        issues.push(
+          `${allowPath}: stale entry in ${rule.allowlistName} (no longer contains inherent 'impl ${rule.typeName}') — remove it from scripts/lib/architecture-gates.mjs`,
+        );
+      }
+    }
+  }
+
+  for (const [allowPath] of allowlists.prodFileLines) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(
+        `${allowPath}: stale entry in PROD_FILE_LINE_ALLOWLIST (file no longer exists in production sources) — remove it from scripts/lib/architecture-gates.mjs`,
+      );
+      continue;
+    }
+    const lineCount = entry.prepared
+      ? (entry.prepared.prodLineCount ??= countProductionLines(entry.source))
+      : countProductionLines(entry.source);
+    if (lineCount <= PROD_FILE_MAX_LINES) {
+      issues.push(
+        `${allowPath}: stale entry in PROD_FILE_LINE_ALLOWLIST (production lines ${lineCount} <= ${PROD_FILE_MAX_LINES}) — remove it from scripts/lib/architecture-gates.mjs`,
+      );
+    }
+  }
+
+  return issues;
+}
+
+/** Walk unquoted characters in a TOML fragment, stopping early if `onChar` returns false. */
+function scanTomlUnquoted(text, onChar) {
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (onChar(ch, i) === false) return i;
+  }
+  return text.length;
+}
+
+function unquoteTomlSegment(segment) {
+  const trimmed = segment.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, "$1");
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function splitTomlKeySegments(rawKey) {
+  const segments = [];
+  let start = 0;
+  scanTomlUnquoted(rawKey, (ch, i) => {
+    if (ch === ".") {
+      segments.push(unquoteTomlSegment(rawKey.slice(start, i)));
+      start = i + 1;
+    }
+  });
+  if (rawKey.slice(start).trim()) segments.push(unquoteTomlSegment(rawKey.slice(start)));
+  return segments;
+}
+
+function stripTomlComment(line) {
+  return line.slice(0, scanTomlUnquoted(line, (ch) => ch !== "#"));
+}
+
+function findTomlEquals(line) {
+  const idx = scanTomlUnquoted(line, (ch) => ch !== "=");
+  return idx < line.length ? idx : -1;
+}
+
+function updateTomlNesting(text, depth) {
+  scanTomlUnquoted(text, (ch) => {
+    if (ch === "{" || ch === "[") depth++;
+    else if ((ch === "}" || ch === "]") && depth > 0) depth--;
+  });
+  return depth;
+}
+
+function classifyManifestHeader(header) {
+  const segs = splitTomlKeySegments(header);
+  if (segs.length === 1 && segs[0] === "dependencies") return { kind: "deps", depName: null };
+  if (segs.length === 2 && segs[0] === "dependencies") return { kind: "dep-subtable", depName: segs[1] };
+  if (segs.length === 3 && segs[0] === "target" && segs[2] === "dependencies") {
+    return { kind: "deps", depName: null };
+  }
+  if (segs.length === 4 && segs[0] === "target" && segs[2] === "dependencies") {
+    return { kind: "dep-subtable", depName: segs[3] };
+  }
+  return { kind: "none", depName: null };
+}
+
+function pushInlinePackages(text, line, deps) {
+  INLINE_PKG_RE.lastIndex = 0;
+  for (const match of text.matchAll(INLINE_PKG_RE)) {
+    deps.push({ name: match[1] ?? match[2], line });
+  }
+}
+
+/**
+ * Extract runtime dependency names from root dotted keys, `[dependencies]`, and
+ * `[target.*.dependencies]` tables (including `.dep` sub-tables and renamed
+ * `package = "..."` / `"package" = "..."` entries), ignoring dev/build deps & comments.
+ */
+function parseRuntimeDependencies(cargoTomlText) {
+  const deps = [];
+  const lines = cargoTomlText.split(/\r?\n/);
+  let sectionKind = "root";
+  let nestingDepth = 0;
+  let trackNestedPackages = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNo = i + 1;
+    const stripped = stripTomlComment(lines[i]).trim();
+    if (!stripped) continue;
+
+    if (nestingDepth === 0 && stripped.startsWith("[") && stripped.endsWith("]")) {
+      if (stripped.startsWith("[[")) {
+        sectionKind = "none";
+        continue;
+      }
+      const classified = classifyManifestHeader(stripped.slice(1, -1).trim());
+      sectionKind = classified.kind;
+      if (classified.depName) deps.push({ name: classified.depName, line: lineNo });
+      continue;
+    }
+
+    if (sectionKind === "dep-subtable") {
+      const pkgMatch = stripped.match(SUBTABLE_PKG_RE);
+      if (pkgMatch) deps.push({ name: pkgMatch[1] ?? pkgMatch[2], line: lineNo });
+      continue;
+    }
+
+    if (sectionKind !== "deps" && sectionKind !== "root") continue;
+
+    if (nestingDepth === 0) {
+      const eqIndex = findTomlEquals(stripped);
+      if (eqIndex <= 0) continue;
+      const segments = splitTomlKeySegments(stripped.slice(0, eqIndex));
+      const rhs = stripped.slice(eqIndex + 1).trim();
+      let depSegs = null;
+      if (sectionKind === "deps") {
+        depSegs = segments;
+      } else if (segments[0] === "dependencies" && segments.length >= 2) {
+        depSegs = segments.slice(1);
+      } else if (segments[0] === "target" && segments.length >= 4 && segments[2] === "dependencies") {
+        depSegs = segments.slice(3);
+      }
+      trackNestedPackages = Boolean(depSegs);
+      if (depSegs) {
+        deps.push({ name: depSegs[0], line: lineNo });
+        if (depSegs.length === 2 && depSegs[1] === "package") {
+          const valMatch = rhs.match(QUOTED_VALUE_RE);
+          if (valMatch) deps.push({ name: valMatch[1] ?? valMatch[2], line: lineNo });
+        }
+        pushInlinePackages(rhs, lineNo, deps);
+      }
+      nestingDepth = updateTomlNesting(rhs, 0);
+    } else {
+      if (trackNestedPackages) pushInlinePackages(stripped, lineNo, deps);
+      nestingDepth = updateTomlNesting(stripped, nestingDepth);
+    }
+  }
+
+  return deps;
+}
+
+function forbiddenDepReason(crateName, depName) {
+  const normalizedDep = depName.replaceAll("_", "-");
+  if (crateName === "flowy-ui" && normalizedDep.startsWith("flowy-")) {
+    return "flowy-ui is the shared UI foundation and must not depend on any flowy-* workspace crate";
+  }
+  if (
+    crateName === "flowy-studio-ports" &&
+    (normalizedDep === "gpui" ||
+      normalizedDep.startsWith("gpui-") ||
+      STUDIO_PORTS_FORBIDDEN_DEPS.has(normalizedDep))
+  ) {
+    return "flowy-studio-ports must remain zero-GPUI/zero-UI pure read models";
+  }
+  if (FEATURE_CRATES.has(crateName) && FEATURE_CRATE_FORBIDDEN_DEPS.has(normalizedDep)) {
+    return `${crateName} is a feature crate below flowy-studio and must not depend upward on ${normalizedDep}`;
+  }
+  if (crateName === "flowy-studio" && STUDIO_FORBIDDEN_DEPS.has(normalizedDep)) {
+    return `flowy-studio must not depend upward on host crate ${normalizedDep}`;
+  }
+  return null;
+}
+
+/** Pure manifest-text checker for crate layer DAG rules (unit-testable without disk I/O). */
+export function inspectCrateManifestDeps(crateName, cargoTomlText) {
+  const issues = [];
+  const seen = new Set();
+  for (const { name, line } of parseRuntimeDependencies(cargoTomlText)) {
+    const reason = forbiddenDepReason(crateName, name);
+    if (!reason) continue;
+    const key = `${name.replaceAll("_", "-")}:${line}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    issues.push(
+      `${crateName}/Cargo.toml:${line}: forbidden runtime dependency '${name}' — ${reason}; see flowy18_wip/docs/conventions.md`,
+    );
+  }
+  return issues;
+}
+
+/** Scan every workspace crate's `Cargo.toml` under `cratesRoot` and enforce UI layer DAG. */
+export function inspectCrateLayerDag(cratesRoot) {
+  if (!existsSync(cratesRoot)) return [];
+  const issues = [];
+  const crates = readdirSync(cratesRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  for (const crateName of crates) {
+    const manifestPath = join(cratesRoot, crateName, "Cargo.toml");
+    if (!existsSync(manifestPath)) continue;
+    issues.push(...inspectCrateManifestDeps(crateName, readFileSync(manifestPath, "utf8")));
+  }
+  return issues;
+}
+
+/** Unit fixtures executed by `check-ui-contracts.mjs --self-test`. */
+export function selfTestArchitectureGates(check) {
+  const prep = (source) => ({ production: stripTestCode(source) });
+  const lines = (n) => Array.from({ length: n }, (_, i) => `fn f${i}() {}`).join("\n") + "\n";
+
+  // 1. God Struct spread gate (core, legacy, new, generic/paren/qualified bypasses, non-inherent ignores)
+  for (const [path, src] of [
+    ["flowy-studio/src/panel/render.rs", "impl StudioPanel {}"],
+    ["flowy-app/src/app/render.rs", "impl FlowyApp {}"],
+    ["flowy-studio/src/menus.rs", "impl StudioPanel {}"],
+    ["flowy-app/src/app/shell/dock.rs", "impl FlowyApp {}"],
+    [
+      "flowy-studio/src/new_feature.rs",
+      [
+        "// impl StudioPanel {}",
+        'const S: &str = "impl FlowyApp {}";',
+        "impl Render for StudioPanel {}",
+        "impl<T> Trait for StudioPanel {}",
+        "impl std::fmt::Debug for FlowyApp {}",
+        "#[cfg(test)]\nimpl StudioPanel {}",
+      ].join("\n"),
+    ],
+  ]) {
+    check(() => assert.deepEqual(inspectGodStructSpread(path, prep(src)), [], `allowed: ${path}`));
+  }
+
+  for (const [path, src, expected] of [
+    ["flowy-studio/src/new_feature.rs", "impl StudioPanel {}", /new_feature\.rs:1:.*impl StudioPanel/],
+    ["flowy-studio\\src\\nested\\win.rs", "impl crate::panel::StudioPanel {}", /nested\/win\.rs:1:.*impl StudioPanel/],
+    ["flowy-studio/src/gen.rs", "impl<> StudioPanel {}", /gen\.rs:1:.*impl StudioPanel/],
+    ["flowy-studio/src/lt.rs", "impl<'a> StudioPanel {}", /lt\.rs:1:.*impl StudioPanel/],
+    ["flowy-studio/src/paren.rs", "impl (StudioPanel) {}", /paren\.rs:1:.*impl StudioPanel/],
+    ["flowy-app/src/app/new_view.rs", "fn ok() {}\nimpl FlowyApp {}", /new_view\.rs:2:.*impl FlowyApp/],
+    ["flowy-app/src/app/gen_app.rs", "impl<> (FlowyApp) {}", /gen_app\.rs:1:.*impl FlowyApp/],
+  ]) {
+    check(() => assert.match(inspectGodStructSpread(path, prep(src))[0] ?? "", expected));
+  }
+
+  // 2. Production file size cap gate (800L ceiling, #[cfg(test)] excluded, shrink-only baselines)
+  check(() => assert.deepEqual(inspectProdFileSizeCap("flowy-studio", "flowy-studio/src/new.rs", lines(800)), []));
+  check(() =>
+    assert.match(
+      inspectProdFileSizeCap("flowy-studio", "flowy-studio\\src\\new.rs", lines(801))[0] ?? "",
+      /flowy-studio\/src\/new\.rs: production line count 801 exceeds CI ceiling \(800 lines\)/,
+    ),
+  );
+  check(() =>
+    assert.deepEqual(
+      inspectProdFileSizeCap("flowy-ui", "flowy-ui/src/w.rs", `#[cfg(test)]\nmod t {\n${lines(300)}}\n${lines(10)}`),
+      [],
+      "leading #[cfg(test)] block at index 0 is excluded cleanly",
+    ),
+  );
+  check(() => assert.deepEqual(inspectProdFileSizeCap("flowy-agent", "flowy-agent/src/e.rs", lines(1200)), []));
+  check(() => assert.deepEqual(inspectProdFileSizeCap("flowy-studio", "flowy-studio/src/panel/nav.rs", lines(880)), []));
+  check(() =>
+    assert.match(
+      inspectProdFileSizeCap("flowy-studio", "flowy-studio/src/panel/nav.rs", lines(881))[0] ?? "",
+      /exceeds shrink-only legacy baseline \(880 lines\)/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectProdFileSizeCap("flowy-ui", "flowy-ui/src/icons/drawn.rs", lines(801))[0] ?? "",
+      /exceeds CI ceiling \(800 lines\)/,
+    ),
+  );
+
+  // 3. Stale allowlist detection & live ledger invariants
+  const staleIssues = inspectStaleArchitectureAllowlists(
+    [
+      { crateName: "flowy-studio", relPath: "flowy-studio/src/a.rs", source: "impl StudioPanel {}", prepared: prep("impl StudioPanel {}") },
+      { crateName: "flowy-studio", relPath: "flowy-studio/src/cleaned.rs", source: "fn ok() {}", prepared: prep("fn ok() {}") },
+      { crateName: "flowy-app", relPath: "flowy-app/src/b.rs", source: "impl FlowyApp {}", prepared: prep("impl FlowyApp {}") },
+      { crateName: "flowy-app", relPath: "flowy-app/src/cleaned_app.rs", source: "// impl FlowyApp {}", prepared: prep("// impl FlowyApp {}") },
+      { crateName: "flowy-studio", relPath: "flowy-studio/src/big.rs", source: lines(850), prepared: prep(lines(850)) },
+      { crateName: "flowy-studio", relPath: "flowy-studio/src/shrunk.rs", source: lines(780), prepared: prep(lines(780)) },
+    ],
+    {
+      studioPanel: new Set(["flowy-studio/src/a.rs", "flowy-studio/src/missing.rs", "flowy-studio/src/cleaned.rs"]),
+      flowyApp: new Set(["flowy-app/src/b.rs", "flowy-app/src/cleaned_app.rs"]),
+      prodFileLines: new Map([
+        ["flowy-studio/src/big.rs", 900],
+        ["flowy-studio/src/shrunk.rs", 850],
+        ["flowy-ui/src/deleted.rs", 950],
+      ]),
+    },
+  );
+  check(() => assert.equal(staleIssues.length, 5, "detects all 5 stale entries across 3 allowlists"));
+  check(() => {
+    for (const p of STUDIO_PANEL_LEGACY_ALLOWLIST) assert.equal(STUDIO_PANEL_CORE_FILES.has(p), false);
+    for (const p of FLOWY_APP_LEGACY_ALLOWLIST) assert.equal(FLOWY_APP_CORE_FILES.has(p), false);
+    assert.equal(PROD_FILE_LINE_ALLOWLIST.has("flowy-ui/src/icons/drawn.rs"), false);
+    for (const [, cap] of PROD_FILE_LINE_ALLOWLIST) assert.ok(cap > PROD_FILE_MAX_LINES);
+  });
+
+  // 4. Crate layer DAG gate (including escaped quotes, quoted headers/package, root dotted keys, gpui-pre)
+  check(() =>
+    assert.deepEqual(
+      inspectCrateManifestDeps(
+        "flowy-ui",
+        '[package]\nname = "flowy-ui"\n[dependencies]\ngpui = { workspace = true }\n# flowy-studio = { workspace = true }\n[target.\'cfg(windows)\'.dependencies]\nwindows = { version = "0.62", features = [\n  "Win32_Foundation",\n] }\n[dev-dependencies]\nflowy-core = { workspace = true }\n[build-dependencies]\nflowy-core = { workspace = true }\n',
+      ),
+      [],
+    ),
+  );
+  check(() =>
+    assert.equal(
+      inspectCrateManifestDeps(
+        "flowy-ui",
+        '[dependencies]\nflowy-core = { workspace = true }\n[target.\'cfg(windows)\'.dependencies]\nflowy-i18n = { workspace = true }\n[dependencies.alias_pkg]\npackage = "flowy-studio"\n',
+      ).length,
+      3,
+    ),
+  );
+  check(() =>
+    assert.equal(
+      inspectCrateManifestDeps(
+        "flowy-studio-ports",
+        [
+          "[dependencies]",
+          "gpui = { workspace = true }",
+          "gpui-pre = { workspace = true }",
+          "gpui-kit.workspace = true",
+          'ui = { package = "flowy-ui", workspace = true }',
+          "flowy-i18n = { workspace = true }",
+          "flowy-shell = { workspace = true }",
+          "flowy-library = { workspace = true }",
+          "flowy-studio = { workspace = true }",
+          "flowy-app = { workspace = true }",
+          "flowy-desktop = { workspace = true }",
+        ].join("\n"),
+      ).length,
+      10,
+      "flowy-studio-ports rejects gpui/gpui-pre/gpui-kit/flowy-ui/i18n/shell/library/studio/app/desktop",
+    ),
+  );
+  check(() =>
+    assert.equal(
+      inspectCrateManifestDeps(
+        "flowy-board",
+        [
+          'dependencies.flowy-studio = { workspace = true }',
+          '["dependencies"]',
+          'alias1 = { "package" = "flowy-app", workspace = true }',
+          '[target."cfg(target_os = \\"windows\\")".dependencies]',
+          "flowy-shell = { workspace = true }",
+          '[target."cfg(target_os = \\"linux\\")".dependencies.flowy-desktop]',
+          "workspace = true",
+          '[target.\'cfg(unix)\'."dependencies"]',
+          "flowy-studio = { workspace = true }",
+          "[dependencies.alias2]",
+          '"package" = "flowy-studio"',
+        ].join("\n"),
+      ).length,
+      6,
+      "TOML bypass forms (root dotted keys, quoted headers/package, escaped target cfg quotes) all fail closed",
+    ),
+  );
+  for (const crateName of FEATURE_CRATES) {
+    check(() =>
+      assert.deepEqual(
+        inspectCrateManifestDeps(
+          crateName,
+          '[dependencies]\nflowy-ui = { workspace = true }\nflowy-studio-ports = { workspace = true }\n[target.\'cfg(unix)\'.dev-dependencies]\nflowy-studio = { workspace = true }\n',
+        ),
+        [],
+      ),
+    );
+  }
+  check(() =>
+    assert.equal(
+      inspectCrateManifestDeps("flowy-studio", "[dependencies]\nflowy-app = true\nflowy-shell = true\nflowy-desktop = true\n").length,
+      3,
+    ),
+  );
+}
