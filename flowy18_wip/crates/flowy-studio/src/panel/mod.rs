@@ -527,10 +527,4 @@ fn prompt_accessibility(
 }
 
 #[cfg(test)]
-use crate::feed::OpenDeliverables;
-#[cfg(test)]
-use gpui::{AppContext, Context, Window};
-#[cfg(test)]
-use std::time::Duration;
-#[cfg(test)]
 mod tests;
