@@ -8,44 +8,9 @@ use flowy_agent::{
 };
 use gpui::{Context, Window};
 
+pub use flowy_studio_ports::{AttentionNavTarget, StaleAttentionNotice};
+
 use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
-
-/// Target specification used identically by all 4 attention entry points
-/// (original chat question, background queue, sidebar dock, and Progress Board).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttentionNavTarget {
-    pub root_session_id: String,
-    pub owner_session_id: Option<String>,
-    pub card_id: Option<String>,
-    pub receipt_id: Option<String>,
-    pub event_key: Option<String>,
-    pub fallback_title: Option<String>,
-}
-
-impl AttentionNavTarget {
-    #[must_use]
-    pub fn from_item(item: &AttentionItem) -> Self {
-        Self {
-            root_session_id: item.root_session_id.clone(),
-            owner_session_id: Some(item.owner_session_id.clone()),
-            card_id: item.card_id.clone(),
-            receipt_id: item.receipt_id.clone(),
-            event_key: Some(item.event_key.clone()),
-            fallback_title: (!item.title.trim().is_empty())
-                .then(|| item.title.clone()),
-        }
-    }
-}
-
-/// Inline status banner shown when a targeted card or task is already resolved,
-/// superseded, archived, or missing — preventing blind fallback to card #1.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StaleAttentionNotice {
-    pub root_session_id: String,
-    pub owner_session_id: Option<String>,
-    pub title: String,
-    pub detail_key: &'static str,
-}
 
 /// Validates and opens a local file in the OS default application.
 ///

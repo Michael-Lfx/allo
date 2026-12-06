@@ -58,7 +58,8 @@ impl StudioPanel {
     ) -> AnyElement {
         match &self.board_credits.billing_mode {
             BillingMode::FlowyApiKey => {
-                let bal = self.board_credits.balance.label(&self.i18n);
+                let bal =
+                    self.board_credits.balance.format_label(|k| self.i18n.t(k));
                 return self.render_degraded_card(
                     self.t("board.checkin_title"),
                     self.t("board.billing_flowy_key_tag"),

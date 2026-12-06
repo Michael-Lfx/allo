@@ -9,20 +9,15 @@ mod board;
 mod chat;
 mod composer;
 mod context_chips;
-mod credits;
 mod drawer;
 mod feed;
-mod file_kind;
 mod history;
 mod home;
-pub mod library;
-mod markdown;
 mod media;
 mod menus;
 mod motion;
 mod panel;
 mod pending_card;
-pub mod ports;
 mod quote;
 mod router_works;
 pub(crate) mod selectable;
@@ -33,17 +28,24 @@ mod studio_top_bar;
 mod test_support;
 mod work_actions;
 mod workspace_picker;
-pub mod workspaces;
+
+use flowy_library as library;
+use flowy_library::markdown;
+pub use flowy_studio_ports as ports;
+pub use flowy_studio_ports::workspaces;
+use flowy_studio_ports::{credits, file_kind};
 
 pub use composer::{
     KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
 };
-pub use panel::{
-    LocalFilePreviewRequest, StudioConfig, StudioEvent, StudioPanel,
-    StudioSurface, TierView,
+pub use flowy_studio_ports::{
+    AttentionNavTarget, LocalFilePreviewRequest, SkillChip,
+    StaleAttentionNotice, WorkBoardSnapshot,
 };
-pub use ports::{SkillChip, WorkBoardSnapshot};
-pub use work_actions::{AttentionNavTarget, open_safe_local_file};
+pub use panel::{
+    StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
+};
+pub use work_actions::open_safe_local_file;
 pub use workspaces::{RecentWorkspace, WorkspaceError};
 
 pub use credits::{

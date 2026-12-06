@@ -1,5 +1,5 @@
 use crate::app::{FlowyApp, Screen, Section, state::ActiveDialog};
-use flowy_studio::library::{
+use flowy_library::{
     ArtifactAvailability, LibraryEvent, LibraryItem, MAX_LOCAL_PREVIEW_BYTES,
     PreviewEvent, PreviewPanel,
 };

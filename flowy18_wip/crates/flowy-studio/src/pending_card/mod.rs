@@ -9,16 +9,15 @@ mod approval_card;
 mod attention_banners;
 mod disambiguation_card;
 mod handoff;
-mod sanitize;
 #[cfg(test)]
 mod tests;
 
-pub use handoff::stop_handoff_has_details;
-pub use sanitize::{
+pub use flowy_studio_ports::sanitize::{
     format_heartbeat_line_localized, localize_heartbeat_action,
     public_tool_stage_key, sanitize_public_error_summary,
     sanitize_public_progress_segment,
 };
+pub use handoff::stop_handoff_has_details;
 
 use flowy_agent::{
     AttentionItem, AttentionKind, CardAction, CardSelection, PendingCard,

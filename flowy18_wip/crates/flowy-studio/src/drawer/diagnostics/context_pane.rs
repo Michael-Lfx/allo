@@ -6,8 +6,8 @@ use gpui::{
 };
 
 use crate::board::context_report::{
-    AgentContextReport, cache_hit_pct, context_pressure_color,
-    format_tokens_with_accuracy, format_window_k,
+    AgentContextReport, cache_hit_pct, context_category_color,
+    context_pressure_color, format_tokens_with_accuracy, format_window_k,
 };
 use crate::drawer::shell::{DrawerCollapsibleReveal, effective_motion_policy};
 use crate::panel::StudioPanel;
@@ -196,7 +196,7 @@ impl StudioPanel {
                 div()
                     .h_full()
                     .w(gpui::relative(frac))
-                    .bg(cat.kind.color(self.theme))
+                    .bg(context_category_color(cat.kind, self.theme))
                     .when(ix == 0, |seg| seg.rounded_l(pill_radius))
                     .when(ix == last_ix, |seg| seg.rounded_r(pill_radius)),
             );
@@ -256,7 +256,7 @@ impl StudioPanel {
             let expanded =
                 self.diagnostics_drawer.expanded_ctx_cats.contains(&cat_key);
             let cat_label = self.t(cat.kind.label_key());
-            let cat_color = cat.kind.color(self.theme);
+            let cat_color = context_category_color(cat.kind, self.theme);
             let toggle_key = cat_key.clone();
 
             let head = theme::interactive(

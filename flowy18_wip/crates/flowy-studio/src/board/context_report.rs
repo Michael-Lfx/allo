@@ -21,16 +21,17 @@ pub use crate::ports::context_report::{
 };
 use crate::ports::{ContextAccuracy, SessionBoardGroup};
 
-impl ContextCategoryKind {
-    #[must_use]
-    pub fn color(self, theme: theme::ResolvedTheme) -> Rgba {
-        match self {
-            Self::SystemPrompt => theme.viz_ctx_normal(),
-            Self::ToolDefinitions => theme.viz_purple(),
-            Self::SkillsMcp => theme.viz_teal(),
-            Self::WorkSnapshots => theme.viz_blue(),
-            Self::ConversationHistory => theme.viz_fawn(),
-        }
+#[must_use]
+pub fn context_category_color(
+    kind: ContextCategoryKind,
+    theme: theme::ResolvedTheme,
+) -> Rgba {
+    match kind {
+        ContextCategoryKind::SystemPrompt => theme.viz_ctx_normal(),
+        ContextCategoryKind::ToolDefinitions => theme.viz_purple(),
+        ContextCategoryKind::SkillsMcp => theme.viz_teal(),
+        ContextCategoryKind::WorkSnapshots => theme.viz_blue(),
+        ContextCategoryKind::ConversationHistory => theme.viz_fawn(),
     }
 }
 
@@ -165,7 +166,7 @@ impl StudioPanel {
                         )
                     ),
                     value: cat.tokens as f32,
-                    color: cat.kind.color(self.theme),
+                    color: context_category_color(cat.kind, self.theme),
                 }
             })
             .collect();
@@ -243,7 +244,7 @@ impl StudioPanel {
 
         for (cat_idx, cat) in report.categories.iter().enumerate() {
             let cat_name = self.t(cat.kind.label_key());
-            let cat_color = cat.kind.color(self.theme);
+            let cat_color = context_category_color(cat.kind, self.theme);
             let share = ((cat.tokens as f32) / total_used_f).clamp(0.03, 1.0);
             let aid = report.agent_id.clone();
             let sid = session_id.to_owned();

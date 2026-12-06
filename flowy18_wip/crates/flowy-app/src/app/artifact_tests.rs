@@ -7,7 +7,7 @@ use crate::session::SessionStore;
 use flowy_agent::{
     ArtifactStore, DeliveryCommit, PrepareArtifact, SessionOrigin,
 };
-use flowy_studio::library::LibraryEvent;
+use flowy_library::LibraryEvent;
 use gpui::{AppContext as _, Entity, TestAppContext};
 use gpui_kit::test::TestQueryExt as _;
 use std::fs;

@@ -11,7 +11,6 @@ use gpui::{
 use crate::composer::persistence::draft_store::DraftAttachmentRecord;
 use crate::composer::state::ComposerEvent;
 use crate::composer::view::ComposerView;
-use crate::file_kind::FileKind;
 use crate::media::{
     ThumbnailFallbackTone, ThumbnailState, ThumbnailTileSpec,
     is_image_attachment, render_thumbnail_tile, supports_raster_thumbnail,
@@ -313,7 +312,7 @@ impl ComposerView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(FileKind::Image.icon().size(px(16.)))
+                    .child(theme::icons::jpg_file().size(px(16.)))
                     .into_any_element()
             } else if invalid {
                 theme::icons::circle_alert()

@@ -965,7 +965,7 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
     );
     app.update(&mut vcx, |app, cx| {
         app.library
-            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
+            .update(cx, flowy_library::LibraryPanel::close_popup);
     });
     settle_frames(&mut vcx);
 

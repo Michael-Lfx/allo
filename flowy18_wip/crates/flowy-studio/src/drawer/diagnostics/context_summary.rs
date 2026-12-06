@@ -6,8 +6,8 @@ use gpui::{
 };
 
 use crate::board::context_report::{
-    ContextCategoryKind, context_pressure_color, format_tokens_with_accuracy,
-    format_window_k,
+    ContextCategoryKind, context_category_color, context_pressure_color,
+    format_tokens_with_accuracy, format_window_k,
 };
 use crate::panel::StudioPanel;
 use crate::ports::{ContextAccuracy, DiagnosticsSubView};
@@ -116,7 +116,7 @@ impl StudioPanel {
                 div()
                     .h_full()
                     .w(gpui::relative(frac))
-                    .bg(cat.kind.color(self.theme))
+                    .bg(context_category_color(cat.kind, self.theme))
                     .when(ix == 0, |seg| seg.rounded_l(pill_radius))
                     .when(ix == last_ix, |seg| seg.rounded_r(pill_radius)),
             );

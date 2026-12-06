@@ -913,3 +913,40 @@ fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn credits_view_state_labels_are_distinct_from_real_zero_in_all_locales() {
+    use crate::CreditsViewState;
+    use flowy_i18n::{I18n, Locale};
+
+    for locale in Locale::ALL {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let states = [
+            CreditsViewState::Unavailable,
+            CreditsViewState::Error,
+            CreditsViewState::Loading,
+            CreditsViewState::Ready {
+                total: 0,
+                free: Some(0),
+                daily: None,
+            },
+        ];
+        let labels: Vec<_> = states
+            .iter()
+            .map(|state| state.format_label(|k| i18n.t(k)))
+            .collect();
+        assert_eq!(labels[3], "0");
+        for (i, label) in labels.iter().enumerate() {
+            assert!(!label.starts_with("credits."), "{locale:?}: {label}");
+            for (j, other) in labels.iter().enumerate() {
+                if i != j {
+                    assert_ne!(
+                        label, other,
+                        "duplicate credits label in {locale:?}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,5 @@
 use crate::app::{FlowyApp, Section, state::ActiveDialog};
-use flowy_studio::library::LibraryEvent;
+use flowy_library::LibraryEvent;
 use gpui::Context;
 use std::collections::HashSet;
 use std::io;
@@ -219,9 +219,7 @@ impl FlowyApp {
             );
             return;
         };
-        if item.availability
-            != flowy_studio::library::ArtifactAvailability::Available
-        {
+        if item.availability != flowy_library::ArtifactAvailability::Available {
             self.report_artifact_feedback(
                 &feedback,
                 Some("library.preview.unavailable"),
@@ -375,7 +373,21 @@ impl FlowyApp {
         artifact_id: &str,
         cx: &Context<'_, Self>,
     ) {
-        let Some(name) = self.library.read(cx).model.items.iter().find(|item| item.id == artifact_id && item.availability == flowy_studio::library::ArtifactAvailability::Available).map(|item| item.title.clone()) else { return; };
+        let Some(name) = self
+            .library
+            .read(cx)
+            .model
+            .items
+            .iter()
+            .find(|item| {
+                item.id == artifact_id
+                    && item.availability
+                        == flowy_library::ArtifactAvailability::Available
+            })
+            .map(|item| item.title.clone())
+        else {
+            return;
+        };
         let suggested_name = Path::new(&name)
             .file_name()
             .and_then(|name| name.to_str())
