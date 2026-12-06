@@ -1,69 +1,79 @@
 //! Honest stop-handoff summary slot and rollback hint localization.
 
-use flowy_agent::{StopHandoffManifest, TurnStatus};
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use flowy_agent::StopHandoffManifest;
+use flowy_i18n::I18n;
+use flowy_ui::prelude::*;
+use gpui::{App, FontWeight, IntoElement, Window, div, prelude::*, px};
 
-use crate::panel::StudioPanel;
+/// Quiet, honest stop-handoff summary shown when a stopped turn left
+/// modified files, verified effects, pending checks, or rollback advice.
+#[derive(Clone, Debug, IntoElement)]
+pub(crate) struct StopHandoffView {
+    pub(crate) manifest: StopHandoffManifest,
+    pub(crate) i18n: I18n,
+}
 
-impl StudioPanel {
-    /// Quiet, honest stop-handoff summary shown when a stopped turn left
-    /// modified files, verified effects, pending checks, or rollback advice.
-    pub(crate) fn stop_handoff_slot(
-        &self,
-        _cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        if !matches!(self.status, TurnStatus::Stopped) {
+impl StopHandoffView {
+    #[must_use]
+    pub(crate) const fn new(manifest: StopHandoffManifest, i18n: I18n) -> Self {
+        Self { manifest, i18n }
+    }
+}
+
+impl RenderOnce for StopHandoffView {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !stop_handoff_has_details(&self.manifest) {
             return div().into_any_element();
         }
-        let Some(session_id) = self.agent.active_session_id() else {
-            return div().into_any_element();
-        };
-        let Some(manifest) = self.agent.session_stop_handoff(&session_id)
-        else {
-            return div().into_any_element();
-        };
-        if !stop_handoff_has_details(&manifest) {
-            return div().into_any_element();
-        }
-        let title = self.t("card.stop_handoff_title");
-        let modified_line = (!manifest.modified_files.is_empty()).then(|| {
-            let names: Vec<String> = manifest
-                .modified_files
-                .iter()
-                .map(|p| {
-                    crate::ports::redact_trace_text(&crate::ports::basename(p))
-                })
-                .collect();
-            self.tf(
-                "card.stop_handoff_modified",
-                &[("files", &names.join(", "))],
-            )
-        });
+        let theme = cx.theme();
+        let title = self.i18n.t("card.stop_handoff_title");
+        let modified_line =
+            (!self.manifest.modified_files.is_empty()).then(|| {
+                let names: Vec<String> = self
+                    .manifest
+                    .modified_files
+                    .iter()
+                    .map(|p| {
+                        crate::ports::redact_trace_text(
+                            &crate::ports::basename(p),
+                        )
+                    })
+                    .collect();
+                self.i18n.tf(
+                    "card.stop_handoff_modified",
+                    &[("files", &names.join(", "))],
+                )
+            });
         let verified_line =
-            (!manifest.verified_effects.is_empty()).then(|| {
-                let items: Vec<String> = manifest
+            (!self.manifest.verified_effects.is_empty()).then(|| {
+                let items: Vec<String> = self
+                    .manifest
                     .verified_effects
                     .iter()
                     .map(|item| crate::ports::redact_trace_text(item))
                     .collect();
-                self.tf(
+                self.i18n.tf(
                     "card.stop_handoff_verified",
                     &[("items", &items.join(", "))],
                 )
             });
-        let pending_line = (!manifest.pending_checks.is_empty()).then(|| {
-            let items: Vec<String> = manifest
-                .pending_checks
-                .iter()
-                .map(|item| crate::ports::redact_trace_text(item))
-                .collect();
-            self.tf(
-                "card.stop_handoff_pending",
-                &[("items", &items.join(", "))],
-            )
-        });
+        let pending_line =
+            (!self.manifest.pending_checks.is_empty()).then(|| {
+                let items: Vec<String> = self
+                    .manifest
+                    .pending_checks
+                    .iter()
+                    .map(|item| crate::ports::redact_trace_text(item))
+                    .collect();
+                self.i18n.tf(
+                    "card.stop_handoff_pending",
+                    &[("items", &items.join(", "))],
+                )
+            });
         let rollback =
-            localize_rollback_hint(&manifest.rollback_hint, &|k| self.t(k));
+            localize_rollback_hint(&self.manifest.rollback_hint, &|k| {
+                self.i18n.t(k)
+            });
 
         div()
             .w_full()
@@ -72,19 +82,20 @@ impl StudioPanel {
             .child(
                 div()
                     .id("stop-handoff-card")
+                    .debug_selector(|| "stop-handoff-card".to_owned())
                     .role(gpui::Role::Status)
                     .aria_label(title.clone())
                     .flex_1()
                     .min_w_0()
                     .max_w(px(crate::STAGE_MAX_W))
-                    .mx(self.theme.space(32.))
-                    .mb(self.theme.space(6.))
-                    .px(self.theme.space(12.))
-                    .py(self.theme.space(8.))
-                    .rounded(self.theme.radius_card())
+                    .mx(theme.space(32.))
+                    .mb(theme.space(6.))
+                    .px(theme.space(12.))
+                    .py(theme.space(8.))
+                    .rounded(theme.radius_card())
                     .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.soft().opacity(0.55))
+                    .border_color(theme.hairline())
+                    .bg(theme.soft().opacity(0.55))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -92,14 +103,14 @@ impl StudioPanel {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.ink())
+                            .text_color(theme.ink())
                             .child(crate::selectable::label(title)),
                     )
                     .when_some(modified_line, |col, text| {
                         col.child(
                             div()
                                 .text_xs()
-                                .text_color(self.theme.muted())
+                                .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(text)),
                         )
@@ -108,7 +119,7 @@ impl StudioPanel {
                         col.child(
                             div()
                                 .text_xs()
-                                .text_color(self.theme.muted())
+                                .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(text)),
                         )
@@ -117,7 +128,7 @@ impl StudioPanel {
                         col.child(
                             div()
                                 .text_xs()
-                                .text_color(self.theme.muted())
+                                .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(text)),
                         )
@@ -126,7 +137,7 @@ impl StudioPanel {
                         col.child(
                             div()
                                 .text_xs()
-                                .text_color(self.theme.muted())
+                                .text_color(theme.muted())
                                 .whitespace_normal()
                                 .child(crate::selectable::label(rollback)),
                         )

@@ -1,5 +1,6 @@
 use super::handoff::localize_rollback_hint;
 use super::*;
+use crate::StudioPanel;
 use flowy_agent::{
     BranchHeartbeat, DisambiguationOption, StopHandoffManifest, TurnStatus,
 };
@@ -158,63 +159,99 @@ fn stopping_and_waiting_statuses_localize_and_cards_render(
             _: &mut gpui::Window,
             cx: &mut gpui::Context<'_, Self>,
         ) -> impl IntoElement {
-            let disambig = self.panel.update(cx, |panel, cx| {
-                panel.render_disambiguation_card(
-                    "s-test",
-                    "s-test",
-                    None,
-                    "card-disambig",
-                    "把刚才那份的报价改成 32 万元",
-                    "我只改你选的那份，其余保持 30 万元",
-                    &[
-                        DisambiguationOption {
-                            object_id: "obj-1".into(),
-                            label: "青禾项目报价汇报.pptx".into(),
-                            anchor_summary: "首页日期 2026-11-30".into(),
-                            extension: "pptx".into(),
-                        },
-                        DisambiguationOption {
-                            object_id: "obj-2".into(),
-                            label: "青禾项目内部讨论稿.pptx".into(),
-                            anchor_summary: "首页日期 2026-12-02".into(),
-                            extension: "pptx".into(),
-                        },
-                    ],
-                    true,
-                    cx,
+            let (props, theme) = self.panel.read_with(cx, |panel, cx| {
+                (
+                    super::PendingCardsSlotProps {
+                        routed_cards: Vec::new(),
+                        child_titles: std::collections::HashMap::new(),
+                        stale_notice: None,
+                        cardless_attentions: Vec::new(),
+                        selected_options: panel.pending_card_selected.clone(),
+                        resolving_sessions: panel
+                            .work_actions
+                            .read(cx)
+                            .resolving_sessions(),
+                        focused_card_id: panel.pending_card_focus.clone(),
+                        focus_handles: panel.pending_card_focus_handles.clone(),
+                        expanded_reason_keys: panel
+                            .expanded_reason_keys
+                            .clone(),
+                        dismissing_attentions: panel
+                            .dismissing_attentions
+                            .clone(),
+                        scroll_handle: panel.pending_cards_scroll.clone(),
+                        i18n: panel.i18n.clone(),
+                    },
+                    panel.theme,
                 )
             });
-            let empty_disambig = self.panel.update(cx, |panel, cx| {
-                panel.render_disambiguation_card(
-                    "s-test",
-                    "s-test",
-                    None,
-                    "card-disambig-empty",
-                    "empty options guard",
-                    "",
-                    &[],
-                    false,
-                    cx,
-                )
-            });
+            let noop: super::PendingCardActionHandler =
+                std::sync::Arc::new(|_, _, _| {});
+            let disambig =
+                super::disambiguation_card::render_disambiguation_card(
+                    super::disambiguation_card::DisambiguationCardInput {
+                        session_id: "s-test",
+                        root_session_id: "s-test",
+                        source_label: None,
+                        card_id: "card-disambig",
+                        prompt: "把刚才那份的报价改成 32 万元",
+                        impact_boundary: "我只改你选的那份，其余保持 30 万元",
+                        options: &[
+                            DisambiguationOption {
+                                object_id: "obj-1".into(),
+                                label: "青禾项目报价汇报.pptx".into(),
+                                anchor_summary: "首页日期 2026-11-30".into(),
+                                extension: "pptx".into(),
+                            },
+                            DisambiguationOption {
+                                object_id: "obj-2".into(),
+                                label: "青禾项目内部讨论稿.pptx".into(),
+                                anchor_summary: "首页日期 2026-12-02".into(),
+                                extension: "pptx".into(),
+                            },
+                        ],
+                        allow_multi: true,
+                    },
+                    &props,
+                    theme,
+                    &noop,
+                );
+            let empty_disambig =
+                super::disambiguation_card::render_disambiguation_card(
+                    super::disambiguation_card::DisambiguationCardInput {
+                        session_id: "s-test",
+                        root_session_id: "s-test",
+                        source_label: None,
+                        card_id: "card-disambig-empty",
+                        prompt: "empty options guard",
+                        impact_boundary: "",
+                        options: &[],
+                        allow_multi: false,
+                    },
+                    &props,
+                    theme,
+                    &noop,
+                );
             let multiline_preview = (0..18)
                 .map(|i| format!("echo step_{i} ./dist/asset_{i}.txt"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let approval = self.panel.update(cx, |panel, cx| {
-                panel.render_tool_approval_card(
-                    "s-test",
-                    "s-test",
-                    None,
-                    "card-tool",
-                    "powershell",
-                    "workspace/build",
-                    "abc123",
-                    "将修改工作区文件",
-                    &multiline_preview,
-                    cx,
-                )
-            });
+            let approval = super::approval_card::render_tool_approval_card(
+                super::approval_card::ToolApprovalCardInput {
+                    session_id: "s-test",
+                    root_session_id: "s-test",
+                    source_label: None,
+                    card_id: "card-tool",
+                    tool_name: "powershell",
+                    target_summary: "workspace/build",
+                    args_hash: "abc123",
+                    risk_reason: "将修改工作区文件",
+                    command_preview: &multiline_preview,
+                },
+                &props,
+                theme,
+                &noop,
+            );
             let routed: Vec<flowy_agent::RoutedPendingCard> = (0..4)
                 .map(|i| flowy_agent::RoutedPendingCard {
                     root_session_id: "s-test".into(),
@@ -231,9 +268,10 @@ fn stopping_and_waiting_statuses_localize_and_cards_render(
                     },
                 })
                 .collect();
-            let cards_stack = self.panel.update(cx, |panel, cx| {
-                panel.render_pending_cards_stack("s-test", routed, cx)
-            });
+            let mut stack_props = props;
+            stack_props.routed_cards = routed;
+            let cards_stack =
+                super::render_pending_cards_stack(&stack_props, theme, &noop);
             div()
                 .size_full()
                 .flex()
@@ -278,6 +316,77 @@ fn stopping_and_waiting_statuses_localize_and_cards_render(
             && stack_bounds.size.width > px(200.),
         "pending-cards-stack ScrollArea must cap at 320px; got {:?}",
         stack_bounds.size
+    );
+    drop(panel);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn stop_handoff_slot_gates_on_stopped_status(cx: &mut gpui::TestAppContext) {
+    let root = crate::test_support::temp_test_path("stop_handoff_status_gate");
+    std::fs::create_dir_all(&root).unwrap();
+    let (panel, view_cx) = cx.add_window_view(|window, cx| {
+        let ui =
+            theme::UiContext::new(theme::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(view_cx, |panel, _| {
+        panel.status = TurnStatus::Idle;
+    });
+    let manifest = StopHandoffManifest {
+        modified_files: vec!["src/lib.rs".into()],
+        verified_effects: vec!["unit tests".into()],
+        pending_checks: vec!["final build".into()],
+        rollback_hint: "card.stop_rollback_none".into(),
+        ..StopHandoffManifest::default()
+    };
+    struct DirectHandoff {
+        manifest: StopHandoffManifest,
+    }
+    impl gpui::Render for DirectHandoff {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            StopHandoffView::new(
+                self.manifest.clone(),
+                flowy_i18n::I18n::embedded("Flowy"),
+            )
+        }
+    }
+    let (_direct, direct_cx) =
+        cx.add_window_view(|_, _| DirectHandoff { manifest });
+    direct_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        direct_cx.debug_bounds("stop-handoff-card").is_some(),
+        "StopHandoffView must paint stop-handoff-card for non-empty manifest"
+    );
+
+    struct SlotProbe {
+        panel: gpui::Entity<StudioPanel>,
+    }
+    impl gpui::Render for SlotProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            self.panel.read(cx).stop_handoff_slot()
+        }
+    }
+    let panel_clone = panel.clone();
+    let (_probe, probe_cx) =
+        cx.add_window_view(|_, _| SlotProbe { panel: panel_clone });
+    probe_cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        probe_cx.debug_bounds("stop-handoff-card").is_none(),
+        "stop_handoff_slot must stay empty while TurnStatus != Stopped"
     );
     drop(panel);
     let _ = std::fs::remove_dir_all(&root);

@@ -1,0 +1,699 @@
+//! `StudioPanel` thin view/action coordination bridging pure `RenderOnce` views
+//! and `Entity<WorkActionRunner>` back onto `StudioPanel`.
+
+use super::{ActivePopover, StudioPanel, StudioSurface};
+use flowy_agent::{AttentionItem, AttentionKind, CardSelection, SessionRole};
+use flowy_automation::AutomationId;
+use gpui::{AnyElement, Context, IntoElement, Window, div};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+impl StudioPanel {
+    // ── WorkActionRunner & Pending Cards ────────────────────────────────────
+
+    pub(super) fn handle_work_action_outcome(
+        &mut self,
+        outcome: crate::work_action_runner::WorkActionOutcome,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match outcome {
+            crate::work_action_runner::WorkActionOutcome::PendingCardResolved {
+                session_id,
+                root_session_id,
+                card_id,
+                result,
+                updates,
+            } => {
+                self.process_agent_updates(updates, cx);
+                let guard_key = (session_id.clone(), card_id.clone());
+                match result {
+                    Ok(()) => {
+                        self.pending_card_selected.remove(&guard_key);
+                        if self.pending_card_focus.as_deref()
+                            == Some(card_id.as_str())
+                        {
+                            self.pending_card_focus = None;
+                        }
+                        self.refresh_chat(cx);
+                        self.refresh_board_snapshot(cx);
+                    }
+                    Err(notice) => {
+                        if notice == "notice.card_not_found" {
+                            self.pending_card_selected.remove(&guard_key);
+                        }
+                        if crate::pending_card::card_resolve_should_surface_notice(
+                            &self.agent,
+                            &session_id,
+                            &root_session_id,
+                        ) {
+                            self.emit_notice(Some(notice), cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn resolve_pending_card(
+        &self,
+        session_id: String,
+        root_session_id: String,
+        card_id: String,
+        selection: CardSelection,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions.update(cx, |runner, cx| {
+            runner.resolve_pending_card(
+                agent,
+                session_id,
+                root_session_id,
+                card_id,
+                selection,
+                cx,
+            );
+        });
+    }
+
+    fn handle_pending_card_action(
+        &mut self,
+        action: crate::pending_card::PendingCardAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::pending_card::PendingCardAction;
+        match action {
+            PendingCardAction::ToggleDisambigOption {
+                session_id,
+                card_id,
+                object_id,
+            } => {
+                if self.work_actions.read(cx).is_session_resolving(&session_id)
+                {
+                    return;
+                }
+                let entry = self
+                    .pending_card_selected
+                    .entry((session_id, card_id))
+                    .or_default();
+                if let Some(pos) = entry.iter().position(|id| id == &object_id)
+                {
+                    entry.remove(pos);
+                } else {
+                    entry.push(object_id);
+                }
+                cx.notify();
+            }
+            PendingCardAction::ResolveCard {
+                session_id,
+                root_session_id,
+                card_id,
+                selection,
+            } => {
+                if self.work_actions.read(cx).is_session_resolving(&session_id)
+                {
+                    return;
+                }
+                let selection = match selection {
+                    CardSelection::ApproveTool { args_hash } => {
+                        let live_hash =
+                            crate::pending_card::tool_approval_args_hash(
+                                &self.agent,
+                                &session_id,
+                                &card_id,
+                            )
+                            .unwrap_or(args_hash);
+                        if live_hash.is_empty() {
+                            tracing::warn!(
+                                target: "flowy.studio.pending_card",
+                                session_id = %session_id,
+                                root_session_id = %root_session_id,
+                                card_id = %card_id,
+                                "tool_approval_approve: no pending approval card"
+                            );
+                            self.emit_notice(Some("notice.card_not_found"), cx);
+                            return;
+                        }
+                        tracing::info!(
+                            target: "flowy.studio.pending_card",
+                            session_id = %session_id,
+                            root_session_id = %root_session_id,
+                            card_id = %card_id,
+                            "tool_approval_approve_click"
+                        );
+                        CardSelection::ApproveTool {
+                            args_hash: live_hash,
+                        }
+                    }
+                    other => other,
+                };
+                self.resolve_pending_card(
+                    session_id,
+                    root_session_id,
+                    card_id,
+                    selection,
+                    cx,
+                );
+            }
+            PendingCardAction::OpenWorkInspector { session_id, title } => {
+                self.open_work_inspector(
+                    crate::drawer::InspectedWork::Session {
+                        id: session_id,
+                        title,
+                    },
+                    cx,
+                );
+            }
+            PendingCardAction::ClearStaleAttentionNotice => {
+                self.stale_attention_notice = None;
+                cx.notify();
+            }
+            PendingCardAction::ToggleAttentionReason { event_key } => {
+                if !self.expanded_reason_keys.remove(&event_key) {
+                    self.expanded_reason_keys.insert(event_key);
+                }
+                cx.notify();
+            }
+            PendingCardAction::DismissAttention {
+                root_session_id,
+                event_key,
+            } => {
+                self.dismiss_attention(root_session_id, event_key, cx);
+            }
+            PendingCardAction::BeginWorkRevision {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                self.begin_work_revision(&root_session_id, &work_id, title, cx);
+            }
+            PendingCardAction::RetryDeadReceipt { receipt_id } => {
+                self.retry_dead_receipt(&receipt_id, cx);
+            }
+            PendingCardAction::RetryDelivery {
+                session_id,
+                submission_id,
+            } => {
+                self.retry_delivery_for_session(&session_id, submission_id, cx);
+            }
+        }
+    }
+
+    pub(crate) fn pending_cards_slot(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let Some(session_id) = self.agent.active_session_id() else {
+            return div().into_any_element();
+        };
+        let routed_cards = self.agent.root_pending_cards(&session_id);
+        let stale_notice = self
+            .stale_attention_notice
+            .as_ref()
+            .filter(|n| n.root_session_id == session_id)
+            .cloned();
+        let cardless_attentions: Vec<AttentionItem> = self
+            .active_attentions
+            .iter()
+            .filter(|item| item.kind != AttentionKind::PendingCard)
+            .cloned()
+            .collect();
+        if stale_notice.is_none()
+            && routed_cards.is_empty()
+            && cardless_attentions.is_empty()
+        {
+            return div().into_any_element();
+        }
+        let child_titles: HashMap<String, String> =
+            if self.agent.session_role(&session_id) == SessionRole::Router {
+                self.agent
+                    .child_works(&session_id)
+                    .into_iter()
+                    .map(|w| (w.work_id, w.title))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+        let props = crate::pending_card::PendingCardsSlotProps {
+            routed_cards,
+            child_titles,
+            stale_notice,
+            cardless_attentions,
+            selected_options: self.pending_card_selected.clone(),
+            resolving_sessions: self.work_actions.read(cx).resolving_sessions(),
+            focused_card_id: self.pending_card_focus.clone(),
+            focus_handles: self.pending_card_focus_handles.clone(),
+            expanded_reason_keys: self.expanded_reason_keys.clone(),
+            dismissing_attentions: self.dismissing_attentions.clone(),
+            scroll_handle: self.pending_cards_scroll.clone(),
+            i18n: self.i18n.clone(),
+        };
+        let weak = cx.entity().downgrade();
+        let on_action: crate::pending_card::PendingCardActionHandler =
+            Arc::new(move |action, _window, cx| {
+                let _ = weak.update(cx, |panel, cx| {
+                    panel.handle_pending_card_action(action, cx);
+                });
+            });
+        crate::pending_card::PendingCardsSlotView::new(props, on_action)
+            .into_any_element()
+    }
+
+    pub(crate) fn stop_handoff_slot(&self) -> AnyElement {
+        if !matches!(self.status, flowy_agent::TurnStatus::Stopped) {
+            return div().into_any_element();
+        }
+        let Some(session_id) = self.agent.active_session_id() else {
+            return div().into_any_element();
+        };
+        let Some(manifest) = self.agent.session_stop_handoff(&session_id)
+        else {
+            return div().into_any_element();
+        };
+        if !crate::pending_card::stop_handoff_has_details(&manifest) {
+            return div().into_any_element();
+        }
+        crate::pending_card::StopHandoffView::new(manifest, self.i18n.clone())
+            .into_any_element()
+    }
+
+    // ── Home / Chat / Starter / Workspace Picker ────────────────────────────
+
+    pub(crate) fn cycle_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
+        self.home_hero.cycle_sparkle();
+        cx.notify();
+    }
+
+    pub(crate) fn bump_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
+        self.home_hero.bump_sparkle();
+        cx.notify();
+    }
+
+    pub(crate) fn has_non_empty_composer_draft(&self, cx: &gpui::App) -> bool {
+        if let Some(pending) = self.pending_prompt_content()
+            && (!pending.text().trim().is_empty()
+                || !pending.tokens().is_empty())
+        {
+            return true;
+        }
+        let editor = self.prompt.read(cx);
+        !editor.value().trim().is_empty() || !editor.tokens().is_empty()
+    }
+
+    pub(crate) fn request_fill_starter(
+        &mut self,
+        index: usize,
+        prompt: String,
+        skill_hint: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.has_non_empty_composer_draft(cx)
+            && self.starter_confirm != Some(index)
+        {
+            self.starter_confirm = Some(index);
+            cx.notify();
+            return;
+        }
+        self.starter_confirm = None;
+        self.home_hero.bump_sparkle();
+        if let Some(hint) = skill_hint
+            && let Some(skill) = crate::starter::find_matching_installed_skill(
+                &self.installed_skills,
+                hint,
+            )
+            .cloned()
+        {
+            let content = self.composer.update(cx, |composer, _| {
+                composer.prepare_skill_prefill_content(&skill, &prompt)
+            });
+            self.set_prompt_content(content, cx);
+            return;
+        }
+        self.fill_prompt(&prompt, cx);
+    }
+
+    // ── Router Works Snapshot & Popovers ────────────────────────────────────
+
+    pub(crate) fn refresh_popover_works(&mut self) {
+        self.all_attentions_map = self.agent.session_attention_map();
+        self.refresh_popover_snapshot();
+    }
+
+    pub(crate) fn refresh_popover_snapshot(&mut self) {
+        let running_ids = self.background_running_session_ids();
+        let visible_receipts = self.popover_visible_receipts(&running_ids);
+        self.popover_works = crate::router_works::PopoverWorksSnapshot::build(
+            &self.agent,
+            &self.all_attentions_map,
+            &running_ids,
+            &visible_receipts,
+            &self.i18n,
+        );
+        self.last_popover_works_refresh = Some(std::time::Instant::now());
+    }
+
+    pub(crate) const fn show_anonymous_active_work(&self) -> bool {
+        self.popover_works.show_anonymous_active_work(
+            self.surface,
+            self.status.is_busy() || self.submission_pending,
+        )
+    }
+
+    pub(crate) const fn popover_total_count(&self) -> usize {
+        self.popover_works
+            .total_count_with_anonymous(self.show_anonymous_active_work())
+    }
+
+    pub(crate) fn router_bg_pill_summary(
+        &self,
+    ) -> Option<crate::router_works::BgPillSummary> {
+        self.popover_works
+            .pill_summary(self.show_anonymous_active_work(), &self.i18n)
+    }
+
+    pub(crate) fn clean_public_task_title(
+        &self,
+        raw: &str,
+        fallback_key: &'static str,
+    ) -> String {
+        crate::router_works::clean_public_task_title(
+            &self.i18n,
+            raw,
+            fallback_key,
+        )
+    }
+
+    fn router_work_action_handler(
+        cx: &Context<'_, Self>,
+    ) -> crate::router_works::RouterWorkActionHandler {
+        let weak = cx.entity().downgrade();
+        Arc::new(move |action, _window, cx| {
+            let _ = weak.update(cx, |panel, cx| {
+                panel.handle_router_work_action(action, cx);
+            });
+        })
+    }
+
+    fn handle_router_work_action(
+        &mut self,
+        action: crate::router_works::RouterWorkAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::router_works::RouterWorkAction;
+        match action {
+            RouterWorkAction::OpenReceiptInspector(receipt) => {
+                self.open_work_inspector(
+                    crate::drawer::InspectedWork::Receipt(receipt),
+                    cx,
+                );
+            }
+            RouterWorkAction::CancelReceipt { receipt_id } => {
+                self.cancel_receipt(&receipt_id, cx);
+            }
+            RouterWorkAction::OpenAttentionTarget(target) => {
+                self.open_attention_target(target, cx);
+            }
+            RouterWorkAction::OpenChildWorkInParent {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                self.open_child_work_in_parent(
+                    &root_session_id,
+                    &work_id,
+                    title,
+                    cx,
+                );
+            }
+            RouterWorkAction::BeginWorkRevision {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                self.begin_work_revision(&root_session_id, &work_id, title, cx);
+            }
+            RouterWorkAction::DismissAttention {
+                root_session_id,
+                event_key,
+            } => {
+                self.dismiss_attention(root_session_id, event_key, cx);
+            }
+            RouterWorkAction::StopSessionTurn { session_id } => {
+                self.stop_session_turn(&session_id, cx);
+            }
+            RouterWorkAction::CancelChildWork {
+                root_session_id,
+                work_id,
+            } => {
+                self.cancel_child_work(&root_session_id, &work_id, cx);
+            }
+            RouterWorkAction::RetryDeadReceipt { receipt_id } => {
+                self.retry_dead_receipt(&receipt_id, cx);
+            }
+            RouterWorkAction::StopAllConversationTasks => {
+                self.stop_all_conversation_tasks(cx);
+            }
+            RouterWorkAction::StopSingleTarget(target) => {
+                self.stop_single_target(&target, cx);
+            }
+        }
+    }
+
+    pub(crate) fn render_child_work_row(
+        &self,
+        id: (&'static str, u64),
+        work: &flowy_agent::ChildWorkSummary,
+        parent_label: Option<&str>,
+        a11y_action_label: Option<String>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let on_action = Self::router_work_action_handler(cx);
+        let ctx = crate::router_works::WorkRowContext {
+            all_attentions_map: &self.all_attentions_map,
+            i18n: &self.i18n,
+            theme: self.theme,
+            on_action: &on_action,
+        };
+        crate::router_works::render_child_work_row(
+            id,
+            work,
+            parent_label,
+            a11y_action_label,
+            &ctx,
+        )
+    }
+
+    pub(crate) fn router_bg_tasks_popover(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let receipt_owners = crate::router_works::resolve_receipt_owners(
+            &self.agent,
+            &self.popover_works,
+            &self.i18n,
+        );
+        crate::router_works::BgTasksPopoverView {
+            snapshot: self.popover_works.clone(),
+            all_attentions_map: self.all_attentions_map.clone(),
+            receipt_owners,
+            show_anonymous_active: self.show_anonymous_active_work(),
+            i18n: self.i18n.clone(),
+            on_action: Self::router_work_action_handler(cx),
+        }
+    }
+
+    pub(crate) fn composer_stop_tasks_popover(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let targets = self
+            .agent
+            .active_session_id()
+            .as_deref()
+            .map_or_default(|sid| self.agent.session_stop_targets(sid));
+        crate::router_works::StopTasksPopoverView {
+            targets,
+            i18n: self.i18n.clone(),
+            on_action: Self::router_work_action_handler(cx),
+        }
+    }
+
+    // ── Top Bar, Global Status & Conversation Automations ───────────────────
+
+    pub(crate) fn set_credit_hover(
+        &mut self,
+        hovered: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if hovered {
+            self.credits_close = None;
+            if self.popover == ActivePopover::None
+                && self.ui.overlays.read(cx).active_scope().is_none()
+            {
+                self.popover = ActivePopover::Credits;
+                cx.notify();
+            }
+            return;
+        }
+        if self.popover != ActivePopover::Credits {
+            return;
+        }
+        self.credits_close = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(crate::motion::FAST).await;
+            let _ = weak.update(cx, |app, cx| {
+                if app.popover == ActivePopover::Credits {
+                    app.popover = ActivePopover::None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn handle_global_status_action(
+        &mut self,
+        action: crate::studio_top_bar::GlobalStatusAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::studio_top_bar::GlobalStatusAction;
+        match action {
+            GlobalStatusAction::ToggleEnvStatus => {
+                let opening = self.popover != ActivePopover::EnvStatus;
+                self.toggle_popover(ActivePopover::EnvStatus);
+                if opening {
+                    self.refresh_local_env();
+                }
+                cx.notify();
+            }
+            GlobalStatusAction::ToggleCredits => {
+                self.toggle_popover(ActivePopover::Credits);
+                cx.notify();
+            }
+            GlobalStatusAction::SetCreditHover(hovered) => {
+                self.set_credit_hover(hovered, cx);
+            }
+            GlobalStatusAction::ToggleSemanticVerify => {
+                self.toggle_semantic_verify(cx);
+            }
+        }
+    }
+
+    pub(super) fn handle_studio_top_bar_action(
+        &mut self,
+        action: crate::studio_top_bar::StudioTopBarAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::studio_top_bar::StudioTopBarAction;
+        match action {
+            StudioTopBarAction::ShellNav(cmd) => {
+                cx.emit(super::StudioEvent::ShellNav(cmd));
+            }
+            StudioTopBarAction::OpenWorkspaceFolder(root) => {
+                self.open_workspace_folder(&root, cx);
+            }
+            StudioTopBarAction::ToggleDeliverables => {
+                self.toggle_deliverables(cx);
+            }
+            StudioTopBarAction::ReturnToChat => {
+                self.set_surface(StudioSurface::Chat, cx);
+            }
+            StudioTopBarAction::GlobalStatus(global) => {
+                self.handle_global_status_action(global, cx);
+            }
+        }
+    }
+
+    pub(super) const fn env_needs_attention(&self) -> bool {
+        !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready)
+    }
+
+    fn global_status_action_handler(
+        cx: &Context<'_, Self>,
+    ) -> crate::studio_top_bar::GlobalStatusActionHandler {
+        let weak = cx.entity().downgrade();
+        Arc::new(move |action, _window, cx| {
+            let _ = weak.update(cx, |panel, cx| {
+                panel.handle_global_status_action(action, cx);
+            });
+        })
+    }
+
+    pub fn render_global_status_triggers(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        crate::studio_top_bar::GlobalStatusTriggersView {
+            env_needs_attention: self.env_needs_attention(),
+            credits_label: self.credits_label(),
+            ui: self.ui.clone(),
+            i18n: self.i18n.clone(),
+            on_action: Self::global_status_action_handler(cx),
+        }
+        .into_any_element()
+    }
+
+    pub fn render_global_status_popover(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let kind =
+            crate::studio_top_bar::GlobalStatusPopoverKind::from_active_popover(
+                self.popover,
+            )?;
+        Some(
+            crate::studio_top_bar::GlobalStatusPopoverView {
+                kind,
+                local_env: self.local_env.clone(),
+                plan: self.plan,
+                credits: self.credits.clone(),
+                ui: self.ui.clone(),
+                i18n: self.i18n.clone(),
+                on_action: Self::global_status_action_handler(cx),
+            }
+            .into_any_element(),
+        )
+    }
+
+    /// The host pushes the open conversation's scheduled tasks here. The
+    /// list popover closes itself once the conversation has none left.
+    pub fn set_conversation_automations(
+        &mut self,
+        items: Vec<crate::ConversationAutomation>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if items == self.conversation_automations {
+            return;
+        }
+        self.conversation_automations = items;
+        if self.conversation_automations.is_empty()
+            && self.popover == ActivePopover::Automations
+        {
+            self.close_all_popovers();
+        }
+        cx.notify();
+    }
+
+    /// Opens the conversation's `⏰ N` scheduled tasks popover when the panel is
+    /// on the Chat surface and has matching tasks.
+    pub fn open_automations_popover(
+        &mut self,
+        target: Option<AutomationId>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Chat
+            || self.conversation_automations.is_empty()
+        {
+            return;
+        }
+        if let Some(id) = target
+            && !self
+                .conversation_automations
+                .iter()
+                .any(|item| item.automation.id == id)
+        {
+            return;
+        }
+        self.open_popover(ActivePopover::Automations);
+        cx.notify();
+    }
+}

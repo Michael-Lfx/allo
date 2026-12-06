@@ -1,192 +1,125 @@
 //! Co-planar 44px main workspace top bar and shared global status triggers/popovers.
 
-use flowy_ui as theme;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use flowy_i18n::I18n;
+use flowy_ui::{self as theme, ActiveTheme as _};
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, Window, div, prelude::*, px,
+    AnyElement, App, FontWeight, IntoElement, Window, div, prelude::*, px,
 };
 
-use crate::panel::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
+pub use crate::global_status::{
+    GlobalStatusAction, GlobalStatusActionHandler, GlobalStatusPopoverKind,
+    GlobalStatusPopoverView, GlobalStatusTriggersView,
+};
+use crate::panel::StudioSurface;
 use crate::studio::surface_supports_drawer;
 
-impl StudioPanel {
-    const fn plan_key(&self) -> &'static str {
-        self.plan.label_key()
-    }
+/// Action emitted by [`StudioTopBarView`] and [`AutomationTopBarView`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StudioTopBarAction {
+    ShellNav(theme::ShellNavCommand),
+    OpenWorkspaceFolder(PathBuf),
+    ToggleDeliverables,
+    ReturnToChat,
+    GlobalStatus(GlobalStatusAction),
+}
 
-    fn active_session_title(&self) -> Option<String> {
-        let title = self.agent.session_title();
-        let trimmed = title.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    }
+/// Callback invoked for top-bar navigation, workspace chip, drawer, and global
+/// status interactions.
+pub type StudioTopBarActionHandler = Arc<
+    dyn Fn(StudioTopBarAction, &mut Window, &mut App) + Send + Sync + 'static,
+>;
 
-    fn space_breadcrumb(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        if self.surface == StudioSurface::Board {
-            return div()
-                .id("studio-space-breadcrumb")
-                .flex()
-                .items_center()
-                .min_w_0()
-                .child(theme::top_bar_title(
-                    self.t("dock.board"),
-                    &self.theme,
-                ));
-        }
-        if self.surface == StudioSurface::Chat {
-            let title = self
-                .active_session_title()
-                .unwrap_or_else(|| self.t("dock.chief_assistant"));
-            let bound_root = self.agent.active_bound_workspace();
-            let rtl = self.i18n.locale().is_rtl();
-            return div()
-                .id("studio-space-breadcrumb")
-                .flex()
-                .items_center()
-                .gap(self.theme.space(8.))
-                .min_w_0()
-                .child(theme::top_bar_title(title, &self.theme))
-                .when_some(bound_root, |row, root| {
-                    let available = self.is_bound_workspace_available(&root);
-                    let full_path = crate::ports::display_path(&root);
-                    let display = if available {
-                        crate::workspaces::compact_workspace_path(&root)
-                    } else {
-                        self.t("composer.workspace_unavailable")
-                    };
-                    let tip = if available {
-                        self.tf(
-                            "chat.open_workspace_folder_tip",
-                            &[("path", full_path.as_str())],
-                        )
-                    } else {
-                        full_path.clone()
-                    };
-                    let a11y = if available {
-                        format!(
-                            "{}: {full_path}",
-                            self.t("chat.open_workspace_folder")
-                        )
-                    } else {
-                        format!(
-                            "{}: {full_path}",
-                            self.t("composer.workspace_unavailable")
-                        )
-                    };
-                    let open_root = root;
-                    let (bg, fg, icon) = if available {
-                        (
-                            self.theme.soft(),
-                            self.theme.muted(),
-                            theme::icons::folder().size(px(12.)),
-                        )
-                    } else {
-                        (
-                            self.theme.status_attention_bg(),
-                            self.theme.status_attention(),
-                            theme::icons::circle_alert().size(px(12.)),
-                        )
-                    };
-                    let chip = theme::interactive(
-                        "chat-workspace-path",
-                        a11y,
-                        &self.theme,
-                    )
-                    .occlude()
-                    .debug_selector(|| "chat-workspace-path".to_owned())
-                    .flex_shrink(1.0)
-                    .min_w_0()
-                    .max_w(px(280.))
-                    .h(px(24.))
-                    .px(self.theme.space(8.))
-                    .rounded(px(6.))
-                    .bg(bg)
-                    .font(theme::ui_font())
-                    .text_size(self.theme.caption_size())
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|style| {
-                        style
-                            .bg(self.theme.dock_hover())
-                            .text_color(self.theme.ink())
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(icon.flex_none().text_color(fg))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(display),
-                    )
-                    .on_click(cx.listener(
-                        move |panel, _, _, cx| {
-                            panel.open_workspace_folder(&open_root, cx);
-                        },
-                    ));
-                    row.child(
-                        theme::tooltip_trigger(
-                            "chat-workspace-path-tip",
-                            chip,
-                            tip,
-                            &self.ui,
-                            window,
-                            cx,
-                            rtl,
-                        )
-                        .min_w_0()
-                        .flex_shrink(1.0),
-                    )
-                });
-        }
-        div().id("studio-space-breadcrumb")
-    }
+/// Callback invoked when a collapsed-dock shell navigation button is clicked.
+pub type ShellNavCommandHandler = Arc<
+    dyn Fn(theme::ShellNavCommand, &mut Window, &mut App)
+        + Send
+        + Sync
+        + 'static,
+>;
 
-    fn render_collapsed_shell_nav(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> Option<gpui::Div> {
-        if self.shell_nav.dock_visible || self.shell_nav.hosted_in_caption_bar {
-            return None;
-        }
-        let labels = theme::ShellNavLabels {
-            toggle_dock: self.t("titlebar.toggle_dock").into(),
-            search: self.t("titlebar.search").into(),
-            back: self.t("titlebar.back").into(),
-            forward: self.t("titlebar.forward").into(),
+/// Renders compact collapsed-dock shell navigation controls when the dock is
+/// hidden and controls are not hosted in the outer window caption bar.
+#[must_use]
+pub fn collapsed_shell_nav(
+    shell_nav: theme::ShellNavState,
+    i18n: &I18n,
+    theme: theme::ResolvedTheme,
+    on_command: ShellNavCommandHandler,
+) -> Option<gpui::Div> {
+    if shell_nav.dock_visible || shell_nav.hosted_in_caption_bar {
+        return None;
+    }
+    let labels = theme::ShellNavLabels {
+        toggle_dock: i18n.t("titlebar.toggle_dock").into(),
+        search: i18n.t("titlebar.search").into(),
+        back: i18n.t("titlebar.back").into(),
+        forward: i18n.t("titlebar.forward").into(),
+    };
+    Some(theme::shell_nav_controls(
+        shell_nav,
+        labels,
+        &theme,
+        move |cmd, window, cx| {
+            on_command(cmd, window, cx);
+        },
+    ))
+}
+
+fn wrap_global_action(
+    on_action: &StudioTopBarActionHandler,
+) -> GlobalStatusActionHandler {
+    let on_global = Arc::clone(on_action);
+    Arc::new(move |action, window, cx| {
+        on_global(StudioTopBarAction::GlobalStatus(action), window, cx);
+    })
+}
+
+fn wrap_shell_nav_action(
+    on_action: StudioTopBarActionHandler,
+) -> ShellNavCommandHandler {
+    Arc::new(move |cmd, window, cx| {
+        on_action(StudioTopBarAction::ShellNav(cmd), window, cx);
+    })
+}
+
+/// Co-planar 44px top bar for Automation canvas and manager views.
+#[derive(IntoElement)]
+pub struct AutomationTopBarView {
+    pub shell_nav: theme::ShellNavState,
+    pub env_needs_attention: bool,
+    pub credits_label: String,
+    pub ui: flowy_ui::UiContext,
+    pub i18n: I18n,
+    pub on_action: StudioTopBarActionHandler,
+}
+
+impl RenderOnce for AutomationTopBarView {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let triggers = GlobalStatusTriggersView {
+            env_needs_attention: self.env_needs_attention,
+            credits_label: self.credits_label,
+            ui: self.ui,
+            i18n: self.i18n.clone(),
+            on_action: wrap_global_action(&self.on_action),
         };
-        let weak_panel = cx.entity().downgrade();
-        Some(theme::shell_nav_controls(
-            self.shell_nav,
-            labels,
-            &self.theme,
-            move |cmd, _window, cx| {
-                let _ = weak_panel.update(cx, |_, cx| {
-                    cx.emit(StudioEvent::ShellNav(cmd));
-                });
-            },
-        ))
-    }
-
-    /// Co-planar 44px top bar for Automation canvas and manager views.
-    pub(crate) fn automation_top_bar(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
         let mut bar = theme::TopBar::new("automation-top-bar")
             .surface(theme::TopBarSurface::Canvas)
             .center(theme::top_bar_title(
-                self.t("dock.automation"),
-                &self.theme,
+                self.i18n.t("dock.automation"),
+                &theme,
             ))
-            .trailing(self.render_global_status_triggers(cx))
+            .trailing(triggers)
             .debug_selector("automation-top-bar");
-        if let Some(nav) = self.render_collapsed_shell_nav(cx) {
+        if let Some(nav) = collapsed_shell_nav(
+            self.shell_nav,
+            &self.i18n,
+            theme,
+            wrap_shell_nav_action(self.on_action),
+        ) {
             bar = bar.leading(nav);
         }
         #[cfg(target_os = "macos")]
@@ -201,59 +134,221 @@ impl StudioPanel {
         }
         bar
     }
+}
 
-    /// Main workspace 44px top bar composed strictly from `flowy-ui::TopBar`.
-    pub(crate) fn studio_top_bar(
+/// Main workspace 44px top bar composed strictly from `flowy-ui::TopBar`.
+#[derive(IntoElement)]
+pub struct StudioTopBarView {
+    pub surface: StudioSurface,
+    pub active_session_title: Option<String>,
+    pub bound_workspace: Option<(PathBuf, bool)>,
+    pub can_return_to_chat: bool,
+    pub deliverable_count: usize,
+    pub drawer_open: bool,
+    pub shell_nav: theme::ShellNavState,
+    pub env_needs_attention: bool,
+    pub credits_label: String,
+    pub automations_trigger: Option<AnyElement>,
+    pub ui: flowy_ui::UiContext,
+    pub i18n: I18n,
+    pub on_action: StudioTopBarActionHandler,
+}
+
+impl StudioTopBarView {
+    fn space_breadcrumb(
         &self,
+        theme: theme::ResolvedTheme,
         window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
+        if self.surface == StudioSurface::Board {
+            return div()
+                .id("studio-space-breadcrumb")
+                .flex()
+                .items_center()
+                .min_w_0()
+                .child(theme::top_bar_title(
+                    self.i18n.t("dock.board"),
+                    &theme,
+                ));
+        }
+        if self.surface == StudioSurface::Chat {
+            let title = self
+                .active_session_title
+                .clone()
+                .unwrap_or_else(|| self.i18n.t("dock.chief_assistant"));
+            let rtl = self.i18n.locale().is_rtl();
+            return div()
+                .id("studio-space-breadcrumb")
+                .flex()
+                .items_center()
+                .gap(theme.space(8.))
+                .min_w_0()
+                .child(theme::top_bar_title(title, &theme))
+                .when_some(
+                    self.bound_workspace.clone(),
+                    |row, (root, available)| {
+                        let full_path = crate::ports::display_path(&root);
+                        let display = if available {
+                            crate::workspaces::compact_workspace_path(&root)
+                        } else {
+                            self.i18n.t("composer.workspace_unavailable")
+                        };
+                        let tip = if available {
+                            self.i18n.tf(
+                                "chat.open_workspace_folder_tip",
+                                &[("path", full_path.as_str())],
+                            )
+                        } else {
+                            full_path.clone()
+                        };
+                        let a11y = if available {
+                            format!(
+                                "{}: {full_path}",
+                                self.i18n.t("chat.open_workspace_folder")
+                            )
+                        } else {
+                            format!(
+                                "{}: {full_path}",
+                                self.i18n.t("composer.workspace_unavailable")
+                            )
+                        };
+                        let open_root = root;
+                        let (bg, fg, icon) = if available {
+                            (
+                                theme.soft(),
+                                theme.muted(),
+                                theme::icons::folder().size(px(12.)),
+                            )
+                        } else {
+                            (
+                                theme.status_attention_bg(),
+                                theme.status_attention(),
+                                theme::icons::circle_alert().size(px(12.)),
+                            )
+                        };
+                        let on_open = Arc::clone(&self.on_action);
+                        let chip = theme::interactive(
+                            "chat-workspace-path",
+                            a11y,
+                            &theme,
+                        )
+                        .occlude()
+                        .debug_selector(|| "chat-workspace-path".to_owned())
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .max_w(px(280.))
+                        .h(px(24.))
+                        .px(theme.space(8.))
+                        .rounded(px(6.))
+                        .bg(bg)
+                        .font(theme::ui_font())
+                        .text_size(theme.caption_size())
+                        .text_color(fg)
+                        .cursor_pointer()
+                        .hover(move |style| {
+                            style.bg(theme.dock_hover()).text_color(theme.ink())
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(icon.flex_none().text_color(fg))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(display),
+                        )
+                        .on_click(
+                            move |_, window, cx| {
+                                on_open(
+                                    StudioTopBarAction::OpenWorkspaceFolder(
+                                        open_root.clone(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        );
+                        row.child(
+                            theme::tooltip_trigger(
+                                "chat-workspace-path-tip",
+                                chip,
+                                tip,
+                                &self.ui,
+                                window,
+                                cx,
+                                rtl,
+                            )
+                            .min_w_0()
+                            .flex_shrink(1.0),
+                        )
+                    },
+                );
+        }
+        div().id("studio-space-breadcrumb")
+    }
+}
+
+impl RenderOnce for StudioTopBarView {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
         let in_chat = self.surface == StudioSurface::Chat;
         let is_blank_home = self.surface == StudioSurface::Home;
-        let can_return_to_chat = is_blank_home && self.agent.has_messages();
-        let deliverable_count = self.deliverable_count(cx);
+        let deliverable_count = self.deliverable_count;
         let deliverables_label = if deliverable_count > 0 {
             let count = deliverable_count.to_string();
-            self.tf("studio.deliverables_count", &[("count", count.as_str())])
+            self.i18n
+                .tf("studio.deliverables_count", &[("count", count.as_str())])
         } else {
-            self.t("chat.deliverables")
+            self.i18n.t("chat.deliverables")
         };
-        let control_h = theme::top_bar_control_height(&self.theme);
+        let control_h = theme::top_bar_control_height(&theme);
         let rtl = self.i18n.locale().is_rtl();
+
+        let breadcrumb =
+            (!is_blank_home).then(|| self.space_breadcrumb(theme, window, cx));
 
         let deliverables_trigger = (surface_supports_drawer(self.surface)
             && (in_chat || deliverable_count > 0)
             && !self.drawer_open)
             .then(|| {
+                let on_toggle = Arc::clone(&self.on_action);
                 let button = theme::interactive(
                     "deliverables",
                     deliverables_label.clone(),
-                    &self.theme,
+                    &theme,
                 )
                 .h(control_h)
-                .px(self.theme.space(8.))
-                .rounded(self.theme.radius_control())
+                .px(theme.space(8.))
+                .rounded(theme.radius_control())
                 .border_1()
-                .border_color(self.theme.canvas().opacity(0.))
-                .bg(self.theme.canvas().opacity(0.))
+                .border_color(theme.canvas().opacity(0.))
+                .bg(theme.canvas().opacity(0.))
                 .flex()
                 .items_center()
                 .gap(px(5.))
-                .text_color(self.theme.muted())
+                .text_color(theme.muted())
                 .cursor_pointer()
-                .hover(|style| {
-                    style.bg(self.theme.soft()).text_color(self.theme.ink())
+                .hover(move |style| {
+                    style.bg(theme.soft()).text_color(theme.ink())
                 })
                 .child(theme::icons::panel_right().size(px(15.)))
                 .when(deliverable_count > 0, |btn| {
                     btn.child(theme::top_bar_badge(
                         deliverable_count.to_string(),
-                        &self.theme,
+                        &theme,
                     ))
                 })
-                .on_click(cx.listener(|panel, _, _, cx| {
-                    panel.toggle_deliverables(cx);
-                }));
+                .on_click(move |_, window, cx| {
+                    on_toggle(
+                        StudioTopBarAction::ToggleDeliverables,
+                        window,
+                        cx,
+                    );
+                });
                 theme::tooltip_trigger(
                     "deliverables-tip",
                     button,
@@ -265,51 +360,60 @@ impl StudioPanel {
                 )
             });
 
+        let global_triggers = GlobalStatusTriggersView {
+            env_needs_attention: self.env_needs_attention,
+            credits_label: self.credits_label,
+            ui: self.ui,
+            i18n: self.i18n.clone(),
+            on_action: wrap_global_action(&self.on_action),
+        };
+
         let trailing = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(self.theme.space(8.))
+            .gap(theme.space(8.))
             .occlude()
-            .when(can_return_to_chat, |row| {
+            .when(self.can_return_to_chat, |row| {
                 let colors =
-                    self.theme.control_colors(theme::ControlVariant::Secondary);
-                let caption = self.theme.text_metrics(theme::TextRole::Caption);
-                let label = self.t("studio.return_to_chat");
+                    theme.control_colors(theme::ControlVariant::Secondary);
+                let caption = theme.text_metrics(theme::TextRole::Caption);
+                let label = self.i18n.t("studio.return_to_chat");
+                let on_return = Arc::clone(&self.on_action);
                 row.child(
-                    theme::interactive(
-                        "return-to-chat",
-                        label.clone(),
-                        &self.theme,
-                    )
-                    .h(control_h)
-                    .px(self.theme.control_padding(theme::ControlSize::Small))
-                    .rounded(self.theme.radius_control())
-                    .border_1()
-                    .border_color(colors.border)
-                    .bg(colors.background)
-                    .text_color(colors.foreground)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .whitespace_nowrap()
-                    .font(theme::ui_font())
-                    .text_size(caption.size)
-                    .line_height(caption.line_height)
-                    .font_weight(FontWeight::NORMAL)
-                    .hover(move |style| {
-                        style.bg(colors.hover).border_color(colors.hover_border)
-                    })
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.set_surface(StudioSurface::Chat, cx);
-                    }))
-                    .child(label),
+                    theme::interactive("return-to-chat", label.clone(), &theme)
+                        .h(control_h)
+                        .px(theme.control_padding(theme::ControlSize::Small))
+                        .rounded(theme.radius_control())
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .text_color(colors.foreground)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .whitespace_nowrap()
+                        .font(theme::ui_font())
+                        .text_size(caption.size)
+                        .line_height(caption.line_height)
+                        .font_weight(FontWeight::NORMAL)
+                        .hover(move |style| {
+                            style
+                                .bg(colors.hover)
+                                .border_color(colors.hover_border)
+                        })
+                        .on_click(move |_, window, cx| {
+                            on_return(
+                                StudioTopBarAction::ReturnToChat,
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(label),
                 )
             })
-            .when(in_chat, |row| {
-                row.children(self.conversation_automations_trigger(cx))
-            })
-            .child(self.render_global_status_triggers(cx))
+            .when(in_chat, |row| row.children(self.automations_trigger))
+            .child(global_triggers)
             .children(deliverables_trigger);
 
         let mut bar = theme::TopBar::new("studio-top-bar")
@@ -318,12 +422,17 @@ impl StudioPanel {
             .trailing(trailing)
             .debug_selector("studio-top-bar");
 
-        if let Some(nav) = self.render_collapsed_shell_nav(cx) {
+        if let Some(nav) = collapsed_shell_nav(
+            self.shell_nav,
+            &self.i18n,
+            theme,
+            wrap_shell_nav_action(self.on_action),
+        ) {
             bar = bar.leading(nav);
         }
 
-        if !is_blank_home {
-            bar = bar.center(self.space_breadcrumb(window, cx));
+        if let Some(center) = breadcrumb {
+            bar = bar.center(center);
         }
 
         #[cfg(target_os = "macos")]
@@ -339,274 +448,6 @@ impl StudioPanel {
 
         bar
     }
-
-    /// Single-source global status triggers (`env_status_pill` when attention is
-    /// required + `credit_pill`) shared by Studio and outer shell top bars.
-    pub fn render_global_status_triggers(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let env_needs_attention =
-            !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(self.theme.space(8.))
-            .when(env_needs_attention, |row| {
-                row.child(self.env_status_pill(cx))
-            })
-            .child(self.credit_pill(cx))
-            .into_any_element()
-    }
-
-    /// Single-source global status popover (`EnvStatus` / `Credits`) mounted
-    /// locally by `StudioPanel` by default or once at window root when the host
-    /// enables [`Self::set_host_owns_global_popovers`].
-    pub fn render_global_status_popover(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let rtl = self.i18n.locale().is_rtl();
-        match self.popover {
-            ActivePopover::EnvStatus => Some(theme::popover(
-                "env-status-popover",
-                "env-status-trigger",
-                self.env_status_popover(cx),
-                &self.ui,
-                window,
-                cx,
-                rtl,
-            )),
-            ActivePopover::Credits => Some(theme::popover(
-                "credit-card",
-                "credit-pill-trigger",
-                self.credit_card(cx),
-                &self.ui,
-                window,
-                cx,
-                rtl,
-            )),
-            _ => None,
-        }
-    }
-
-    fn env_status_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let dot_color = self.theme.status_attention();
-        let label = self.t("env.pill_attention");
-        let caption = self.theme.text_metrics(theme::TextRole::Caption);
-        theme::anchor_trigger(
-            theme::interactive("env-status-pill", label.clone(), &self.theme)
-                .h(theme::top_bar_control_height(&self.theme))
-                .px(self.theme.space(10.))
-                .rounded(self.theme.radius_control())
-                .bg(self.theme.status_attention_bg())
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .font(theme::ui_font())
-                .text_size(caption.size)
-                .line_height(caption.line_height)
-                .font_weight(FontWeight::NORMAL)
-                .text_color(self.theme.status_attention())
-                .cursor_pointer()
-                .hover(|style| style.bg(self.theme.dock_hover()))
-                // Omit `.aria_expanded(...)`: gpui-pre 0.3.14 drops AccessKit
-                // `Action::Expand`, so keeping the plain button role stays
-                // clickable via Windows UIA.
-                .on_click(cx.listener(|panel, _, _, cx| {
-                    let opening = panel.popover != ActivePopover::EnvStatus;
-                    panel.toggle_popover(ActivePopover::EnvStatus);
-                    if opening {
-                        panel.refresh_local_env();
-                    }
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .size(px(6.))
-                        .rounded(self.theme.radius_pill())
-                        .bg(dot_color),
-                )
-                .child(label),
-            "env-status-trigger",
-            &self.ui,
-        )
-    }
-
-    fn set_credit_hover(&mut self, hovered: bool, cx: &mut Context<'_, Self>) {
-        if hovered {
-            self.credits_close = None;
-            // Hovering the credits pill opens the summary only when no other
-            // popup or modal is active, so grazing the top bar never overlaps
-            // or dismisses an active menu, Library popup, or dialog.
-            if self.popover == ActivePopover::None
-                && self.ui.overlays.read(cx).active_scope().is_none()
-            {
-                self.popover = ActivePopover::Credits;
-                cx.notify();
-            }
-            return;
-        }
-        if self.popover != ActivePopover::Credits {
-            return;
-        }
-        self.credits_close = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(crate::motion::FAST).await;
-            let _ = weak.update(cx, |app, cx| {
-                if app.popover == ActivePopover::Credits {
-                    app.popover = ActivePopover::None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn credit_pill(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let caption = self.theme.text_metrics(theme::TextRole::Caption);
-        theme::anchor_trigger(
-            theme::interactive(
-                "credit-pill",
-                self.credits_label(),
-                &self.theme,
-            )
-            .h(theme::top_bar_control_height(&self.theme))
-            .px(self.theme.space(10.))
-            .rounded(self.theme.radius_control())
-            .bg(self.theme.soft())
-            .flex()
-            .items_center()
-            .gap(self.theme.space(4.))
-            .cursor_pointer()
-            .hover(|pill| pill.bg(self.theme.dock_hover()))
-            .on_click(cx.listener(|app, _, _, cx| {
-                app.toggle_popover(ActivePopover::Credits);
-                cx.notify();
-            }))
-            .on_hover(cx.listener(|app, hovered: &bool, _window, cx| {
-                app.set_credit_hover(*hovered, cx);
-            }))
-            .child(theme::icons::sparkles().size(px(14.)))
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(caption.size)
-                    .line_height(caption.line_height)
-                    .font_weight(FontWeight::NORMAL)
-                    .child(self.credits_label()),
-            ),
-            "credit-pill-trigger",
-            &self.ui,
-        )
-    }
-
-    fn credit_card(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let plan = self.plan_key();
-        let mut card = div()
-            .id("credit-card")
-            .debug_selector(|| "credit-card".to_owned())
-            .occlude()
-            .w(px(280.))
-            .p(self.theme.space(16.))
-            .rounded(self.theme.radius_card())
-            .bg(self.theme.card())
-            .border_1()
-            .border_color(self.theme.modal_border())
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(12.))
-            .on_hover(cx.listener(|app, hovered: &bool, _, cx| {
-                app.set_credit_hover(*hovered, cx);
-            }))
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.section_title_size())
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(crate::selectable::label(self.t(plan))),
-            )
-            .child(self.credit_row(
-                theme::icons::sparkles(),
-                self.t("credits.balance"),
-                self.credits_label(),
-            ));
-        if let crate::CreditsViewState::Ready { free, daily, .. } =
-            &self.credits
-        {
-            if let Some(free) = free {
-                card = card.child(self.credit_sub(
-                    self.t("credits.free"),
-                    Some(crate::credits::grouped(*free)),
-                ));
-            }
-            if let Some(daily) = daily {
-                card = card.child(self.credit_sub(
-                    self.t("credits.daily"),
-                    Some(crate::credits::grouped(*daily)),
-                ));
-            }
-        }
-        card
-    }
-
-    fn credit_row(
-        &self,
-        mark: theme::icons::Icon,
-        label: String,
-        value: String,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(self.theme.space(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(self.theme.space(8.))
-                    .child(mark)
-                    .child(
-                        div()
-                            .font(theme::ui_font())
-                            .text_size(self.theme.body_size())
-                            .child(crate::selectable::label(label)),
-                    ),
-            )
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .child(crate::selectable::label(value)),
-            )
-    }
-
-    fn credit_sub(
-        &self,
-        label: String,
-        value: Option<String>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pl(px(22.))
-            .child(
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
-                    .text_color(self.theme.muted())
-                    .child(crate::selectable::label(label)),
-            )
-            .children(value.map(|text| {
-                div()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
-                    .child(crate::selectable::label(text))
-            }))
-    }
 }
 
 #[cfg(test)]
@@ -615,6 +456,7 @@ mod tests {
     use flowy_i18n::{I18n, Locale};
     use flowy_ui::{ShellNavState, ThemeOptions, UiContext};
     use gpui::{TestAppContext, px, size};
+    use std::sync::Arc;
 
     #[gpui::test]
     fn shell_nav_sync_and_host_owned_global_popover_seam(
@@ -652,7 +494,15 @@ mod tests {
             assert!(!panel.shell_nav.dock_visible);
             assert!(panel.shell_nav.can_back);
             assert!(!panel.shell_nav.can_forward);
-            assert!(panel.render_collapsed_shell_nav(cx).is_some());
+            assert!(
+                super::collapsed_shell_nav(
+                    panel.shell_nav,
+                    &panel.i18n,
+                    panel.theme,
+                    Arc::new(|_, _, _| {}),
+                )
+                .is_some()
+            );
 
             // When hosted in WindowCaptionBar (Windows / Linux CSD), collapsed dock must NOT
             // duplicate shell nav controls inside StudioPanel top bars.
@@ -665,7 +515,15 @@ mod tests {
                 },
                 cx,
             );
-            assert!(panel.render_collapsed_shell_nav(cx).is_none());
+            assert!(
+                super::collapsed_shell_nav(
+                    panel.shell_nav,
+                    &panel.i18n,
+                    panel.theme,
+                    Arc::new(|_, _, _| {}),
+                )
+                .is_none()
+            );
 
             // Restore non-caption-hosted state for remaining checks.
             panel.sync_shell_nav(

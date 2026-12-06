@@ -4,59 +4,60 @@
 //! recent folders (MRU), or return to the default isolated workspace without
 //! clearing the in-progress prompt draft.
 
-use flowy_ui as theme;
-use gpui::{Context, FontWeight, IntoElement, div, prelude::*, px};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::panel::{StudioEvent, StudioPanel};
+use flowy_ui::{self as theme, ActiveTheme as _};
+use gpui::{App, FontWeight, IntoElement, Window, div, prelude::*, px};
 
-impl StudioPanel {
-    pub(crate) fn workspace_picker_menu(
-        &self,
-        max_height_px: f32,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
-        let pad = self.theme.space(8.0);
-        let has_recent = !self.recent_workspaces.is_empty();
-        let choose_row = self.workspace_picker_choose_row(cx);
-        let default_row = self.workspace_picker_default_row(cx);
-        let recent_section =
-            has_recent.then(|| self.workspace_picker_recent_section(cx));
-        self.popover_card("composer-workspace-picker-panel", 316.0, 8.0, 4.0)
-            .p_0()
-            .overflow_hidden()
-            .child(
-                theme::scroll_area(
-                    "composer-workspace-picker-scroll",
-                    &self.theme,
-                )
-                .a11y_label(self.t("a11y.scroll_workspace_picker"))
-                .debug_selector(|| {
-                    "composer-workspace-picker-scroll".to_owned()
-                })
-                .w_full()
-                .max_h_viewport(px(max_height_px))
-                .scrollbar_inset(px(6.))
-                .viewport_style(move |s| s.p(pad).flex().flex_col().gap(px(4.)))
-                .child(choose_row)
-                .child(default_row)
-                .children(recent_section),
-            )
+/// Action emitted when the user activates any control inside
+/// [`WorkspacePickerPopover`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspacePickerAction {
+    PickFolder,
+    SelectDefault,
+    SelectRecent(PathBuf),
+    TogglePinRecent(PathBuf),
+    RemoveRecent(PathBuf),
+}
+
+/// Callback invoked when the user selects, pins, or removes a workspace entry.
+pub type WorkspacePickerActionHandler =
+    Arc<dyn Fn(WorkspacePickerAction, &mut Window, &mut App) + 'static>;
+
+/// Pure declarative floating workspace picker menu.
+#[derive(IntoElement)]
+pub struct WorkspacePickerPopover {
+    pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
+    pub recent_workspace_unavailable: HashSet<String>,
+    pub draft_workspace: Option<PathBuf>,
+    pub max_height_px: f32,
+    pub i18n: flowy_i18n::I18n,
+    pub on_action: WorkspacePickerActionHandler,
+}
+
+impl WorkspacePickerPopover {
+    fn is_recent_unavailable(&self, root: &Path) -> bool {
+        let key = crate::workspaces::lexical_path_key(root);
+        self.recent_workspace_unavailable.contains(&key)
     }
 
-    fn workspace_picker_choose_row(
+    fn choose_row(
         &self,
-        cx: &Context<'_, Self>,
+        theme: theme::ResolvedTheme,
     ) -> impl IntoElement + use<> {
-        let label = self.t("composer.choose_folder");
-        theme::interactive("workspace-pick-folder", label.clone(), &self.theme)
+        let label = self.i18n.t("composer.choose_folder");
+        let on_action = Arc::clone(&self.on_action);
+        theme::interactive("workspace-pick-folder", label.clone(), &theme)
             .debug_selector(|| "workspace-pick-folder".to_owned())
             .w_full()
-            .px(self.theme.space(8.))
+            .px(theme.space(8.))
             .py(px(7.))
-            .rounded(self.theme.radius_control())
+            .rounded(theme.radius_control())
             .cursor_pointer()
-            .bg(self.theme.soft())
-            .hover(|style| style.bg(self.theme.dock_hover()))
+            .bg(theme.soft())
+            .hover(move |style| style.bg(theme.dock_hover()))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -64,43 +65,42 @@ impl StudioPanel {
                 theme::icons::folder_open()
                     .size(px(14.))
                     .flex_none()
-                    .text_color(self.theme.status_active()),
+                    .text_color(theme.status_active()),
             )
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
+                    .text_size(theme.helper_size())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(self.theme.ink())
+                    .text_color(theme.ink())
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
                     .child(label),
             )
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.close_all_popovers();
-                cx.emit(StudioEvent::PickDraftWorkspace);
-                cx.notify();
-            }))
+            .on_click(move |_, window, cx| {
+                on_action(WorkspacePickerAction::PickFolder, window, cx);
+            })
     }
 
-    fn workspace_picker_default_row(
+    fn default_row(
         &self,
-        cx: &Context<'_, Self>,
+        theme: theme::ResolvedTheme,
     ) -> impl IntoElement + use<> {
-        let title = self.t("composer.workspace_default");
-        let subtitle = self.t("composer.workspace_default_sub");
+        let title = self.i18n.t("composer.workspace_default");
+        let subtitle = self.i18n.t("composer.workspace_default_sub");
         let selected = self.draft_workspace.is_none();
         let a11y_label = format!("{title} \u{00b7} {subtitle}");
-        theme::interactive("workspace-opt-default", a11y_label, &self.theme)
+        let on_action = Arc::clone(&self.on_action);
+        theme::interactive("workspace-opt-default", a11y_label, &theme)
             .w_full()
-            .px(self.theme.space(8.))
+            .px(theme.space(8.))
             .py(px(6.))
-            .rounded(self.theme.radius_control())
+            .rounded(theme.radius_control())
             .cursor_pointer()
-            .hover(|style| style.bg(self.theme.soft()))
+            .hover(move |style| style.bg(theme.soft()))
             .flex()
             .items_center()
             .justify_between()
@@ -116,7 +116,7 @@ impl StudioPanel {
                         theme::icons::folder_open()
                             .size(px(13.))
                             .flex_none()
-                            .text_color(self.theme.muted()),
+                            .text_color(theme.muted()),
                     )
                     .child(
                         div()
@@ -127,9 +127,9 @@ impl StudioPanel {
                             .child(
                                 div()
                                     .font(theme::ui_font())
-                                    .text_size(self.theme.helper_size())
+                                    .text_size(theme.helper_size())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(self.theme.ink())
+                                    .text_color(theme.ink())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
@@ -138,8 +138,8 @@ impl StudioPanel {
                             .child(
                                 div()
                                     .font(theme::ui_font())
-                                    .text_size(self.theme.caption_size())
-                                    .text_color(self.theme.muted())
+                                    .text_size(theme.caption_size())
+                                    .text_color(theme.muted())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
@@ -152,18 +152,17 @@ impl StudioPanel {
                     theme::icons::check()
                         .size(px(13.))
                         .flex_none()
-                        .text_color(self.theme.status_active()),
+                        .text_color(theme.status_active()),
                 )
             })
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.close_all_popovers();
-                panel.bind_default_workspace(cx);
-            }))
+            .on_click(move |_, window, cx| {
+                on_action(WorkspacePickerAction::SelectDefault, window, cx);
+            })
     }
 
-    fn workspace_picker_recent_section(
+    fn recent_section(
         &self,
-        cx: &Context<'_, Self>,
+        theme: theme::ResolvedTheme,
     ) -> impl IntoElement + use<> {
         let mut section = div()
             .mt(px(4.))
@@ -173,15 +172,15 @@ impl StudioPanel {
             .child(theme::h_divider())
             .child(
                 div()
-                    .px(self.theme.space(8.))
+                    .px(theme.space(8.))
                     .pt(px(8.))
                     .pb(px(2.))
                     .font(theme::ui_font())
-                    .text_size(self.theme.caption_size())
+                    .text_size(theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(self.theme.muted())
+                    .text_color(theme.muted())
                     .child(crate::selectable::label(
-                        self.t("composer.recent_workspaces"),
+                        self.i18n.t("composer.recent_workspaces"),
                     )),
             );
 
@@ -190,7 +189,7 @@ impl StudioPanel {
             let pin_root = item.root.clone();
             let remove_root = item.root.clone();
             let pinned = item.pinned;
-            let unavailable = self.is_recent_workspace_unavailable(&root);
+            let unavailable = self.is_recent_unavailable(&root);
             let selected = self.draft_workspace.as_deref().is_some_and(|cur| {
                 crate::workspaces::paths_equal_lexical(cur, &root)
             });
@@ -199,7 +198,7 @@ impl StudioPanel {
             let subtitle = if unavailable {
                 format!(
                     "{} \u{00b7} {path_label}",
-                    self.t("composer.workspace_unavailable")
+                    self.i18n.t("composer.workspace_unavailable")
                 )
             } else {
                 path_label.clone()
@@ -207,7 +206,7 @@ impl StudioPanel {
             let a11y_label = format!("{name} \u{00b7} {subtitle}");
             let pin_label = format!(
                 "{} \u{00b7} {name} \u{00b7} {path_label}",
-                self.t(if pinned {
+                self.i18n.t(if pinned {
                     "composer.unpin_workspace"
                 } else {
                     "composer.pin_workspace"
@@ -215,23 +214,26 @@ impl StudioPanel {
             );
             let remove_label = format!(
                 "{} \u{00b7} {name} \u{00b7} {path_label}",
-                self.t("composer.remove_recent_workspace")
+                self.i18n.t("composer.remove_recent_workspace")
             );
             let leading_icon = if unavailable {
                 theme::icons::circle_alert()
                     .size(px(13.))
                     .flex_none()
-                    .text_color(self.theme.status_attention())
+                    .text_color(theme.status_attention())
             } else {
                 theme::icons::folder_open()
                     .size(px(13.))
                     .flex_none()
                     .text_color(if selected {
-                        self.theme.status_active()
+                        theme.status_active()
                     } else {
-                        self.theme.muted()
+                        theme.muted()
                     })
             };
+            let on_select = Arc::clone(&self.on_action);
+            let on_pin = Arc::clone(&self.on_action);
+            let on_remove = Arc::clone(&self.on_action);
             section = section.child(
                 div()
                     .w_full()
@@ -242,15 +244,15 @@ impl StudioPanel {
                         theme::interactive(
                             ("workspace-opt-recent", idx as u64),
                             a11y_label,
-                            &self.theme,
+                            &theme,
                         )
                         .min_w_0()
                         .flex_1()
-                        .px(self.theme.space(8.))
+                        .px(theme.space(8.))
                         .py(px(6.))
-                        .rounded(self.theme.radius_control())
+                        .rounded(theme.radius_control())
                         .cursor_pointer()
-                        .hover(|style| style.bg(self.theme.soft()))
+                        .hover(move |style| style.bg(theme.soft()))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -272,11 +274,9 @@ impl StudioPanel {
                                         .child(
                                             div()
                                                 .font(theme::ui_font())
-                                                .text_size(
-                                                    self.theme.helper_size(),
-                                                )
+                                                .text_size(theme.helper_size())
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(self.theme.ink())
+                                                .text_color(theme.ink())
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .truncate()
@@ -289,14 +289,11 @@ impl StudioPanel {
                                         .child(
                                             div()
                                                 .font(theme::ui_font())
-                                                .text_size(
-                                                    self.theme.caption_size(),
-                                                )
+                                                .text_size(theme.caption_size())
                                                 .text_color(if unavailable {
-                                                    self.theme
-                                                        .status_attention()
+                                                    theme.status_attention()
                                                 } else {
-                                                    self.theme.muted()
+                                                    theme.muted()
                                                 })
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
@@ -314,80 +311,127 @@ impl StudioPanel {
                                 theme::icons::check()
                                     .size(px(13.))
                                     .flex_none()
-                                    .text_color(self.theme.status_active()),
+                                    .text_color(theme.status_active()),
                             )
                         })
-                        .on_click(cx.listener(
-                            move |panel, _, _, cx| {
-                                panel.close_all_popovers();
-                                let _ = panel.bind_draft_workspace(&root, cx);
+                        .on_click(
+                            move |_, window, cx| {
+                                on_select(
+                                    WorkspacePickerAction::SelectRecent(
+                                        root.clone(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
                             },
-                        )),
+                        ),
                     )
                     .child(
                         theme::interactive(
                             ("workspace-pin-recent", idx as u64),
                             pin_label,
-                            &self.theme,
+                            &theme,
                         )
                         .size(px(22.))
                         .flex_none()
-                        .rounded(self.theme.radius_control())
+                        .rounded(theme.radius_control())
                         .cursor_pointer()
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_color(if pinned {
-                            self.theme.status_active()
+                            theme.status_active()
                         } else {
-                            self.theme.muted()
+                            theme.muted()
                         })
-                        .hover(|style| {
-                            style.bg(self.theme.soft()).text_color(if pinned {
-                                self.theme.status_active()
+                        .hover(move |style| {
+                            style.bg(theme.soft()).text_color(if pinned {
+                                theme.status_active()
                             } else {
-                                self.theme.ink()
+                                theme.ink()
                             })
                         })
                         .child(theme::icons::pin().size(px(11.)))
-                        .on_click(cx.listener(
-                            move |panel, _, _, cx| {
+                        .on_click(
+                            move |_, window, cx| {
                                 cx.stop_propagation();
-                                panel.toggle_recent_workspace_pinned(
-                                    &pin_root, cx,
+                                on_pin(
+                                    WorkspacePickerAction::TogglePinRecent(
+                                        pin_root.clone(),
+                                    ),
+                                    window,
+                                    cx,
                                 );
                             },
-                        )),
+                        ),
                     )
                     .child(
                         theme::interactive(
                             ("workspace-remove-recent", idx as u64),
                             remove_label,
-                            &self.theme,
+                            &theme,
                         )
                         .size(px(22.))
                         .flex_none()
-                        .rounded(self.theme.radius_control())
+                        .rounded(theme.radius_control())
                         .cursor_pointer()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(self.theme.muted())
-                        .hover(|style| {
-                            style
-                                .bg(self.theme.soft())
-                                .text_color(self.theme.ink())
+                        .text_color(theme.muted())
+                        .hover(move |style| {
+                            style.bg(theme.soft()).text_color(theme.ink())
                         })
                         .child(theme::icons::x().size(px(11.)))
-                        .on_click(cx.listener(
-                            move |panel, _, _, cx| {
+                        .on_click(
+                            move |_, window, cx| {
                                 cx.stop_propagation();
-                                panel.remove_recent_workspace(&remove_root, cx);
+                                on_remove(
+                                    WorkspacePickerAction::RemoveRecent(
+                                        remove_root.clone(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
                             },
-                        )),
+                        ),
                     ),
             );
         }
         section
+    }
+}
+
+impl RenderOnce for WorkspacePickerPopover {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let pad = theme.space(8.0);
+        let has_recent = !self.recent_workspaces.is_empty();
+        let choose_row = self.choose_row(theme);
+        let default_row = self.default_row(theme);
+        let recent_section = has_recent.then(|| self.recent_section(theme));
+        crate::menus::popover_card(
+            "composer-workspace-picker-panel",
+            316.0,
+            8.0,
+            4.0,
+            theme,
+        )
+        .p_0()
+        .overflow_hidden()
+        .child(
+            theme::scroll_area("composer-workspace-picker-scroll", &theme)
+                .a11y_label(self.i18n.t("a11y.scroll_workspace_picker"))
+                .debug_selector(|| {
+                    "composer-workspace-picker-scroll".to_owned()
+                })
+                .w_full()
+                .max_h_viewport(px(self.max_height_px))
+                .scrollbar_inset(px(6.))
+                .viewport_style(move |s| s.p(pad).flex().flex_col().gap(px(4.)))
+                .child(choose_row)
+                .child(default_row)
+                .children(recent_section),
+        )
     }
 }
