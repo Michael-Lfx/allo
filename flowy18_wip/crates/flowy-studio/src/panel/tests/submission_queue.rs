@@ -1,0 +1,1257 @@
+use super::super::*;
+use super::{open_panel, submission_panel};
+use flowy_agent::AgentWorkspace;
+use gpui::{AppContext, TestAppContext};
+use std::sync::atomic::Ordering;
+
+#[gpui::test]
+fn repeated_send_while_submitting_persists_one_user_message(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "duplicate");
+    panel.update(cx, |panel, cx| {
+        panel.fill_prompt("one request", cx);
+        panel.send_prompt(cx);
+        let id = panel.submission;
+        panel.send_prompt(cx);
+        assert_eq!(panel.submission, id);
+        assert!(panel.submission_pending);
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, cx| {
+        assert!(!panel.submission_pending);
+        assert_eq!(panel.prompt.read(cx).value(), "");
+        assert_eq!(
+            panel
+                .agent
+                .chat_history()
+                .rows
+                .iter()
+                .filter(|row| matches!(row, flowy_agent::ChatLine::User { .. }))
+                .count(),
+            1
+        );
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a_busy_submission_shows_up_in_the_pending_strip(cx: &mut TestAppContext) {
+    let (panel, root) = submission_panel(cx, "pending-strip");
+    panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_router_session().unwrap();
+        panel.open_session(&id, cx);
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+        assert_eq!(panel.pending_receipts.len(), 0);
+
+        panel.fill_prompt("queued while the turn runs", cx);
+        panel.send_prompt(cx);
+
+        // The strip is rendered from this field, so a non-empty field is
+        // what "the user can find it" means at the UI layer.
+        assert_eq!(panel.pending_receipts.len(), 1);
+        assert_eq!(
+            panel.pending_receipts[0].text,
+            "queued while the turn runs"
+        );
+        // The old lie is gone: no "added to this session's task list"
+        // notice is raised for a list that is now real.
+        assert_eq!(panel.notice, None);
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a_restarted_panel_rebuilds_the_pending_strip_from_the_journal(
+    cx: &mut TestAppContext,
+) {
+    // First run: accept while cold-start catalog loading.
+    let (panel, root) = submission_panel(cx, "pending-restart");
+    let first_id = panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_router_session().unwrap();
+        panel.open_session(&id, cx);
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+        panel.fill_prompt("survive the restart", cx);
+        panel.send_prompt(cx);
+        panel.pending_receipts[0].id.clone()
+    });
+    drop(panel);
+
+    // Second run over the same store root: the constructor reads the
+    // journal, so the strip is populated before anything is submitted.
+    let reopened = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    cx.read_entity(&reopened, |panel, _cx| {
+        assert_eq!(
+            panel.pending_receipts.len(),
+            1,
+            "a restart must still show what was accepted"
+        );
+        assert_eq!(panel.pending_receipts[0].id, first_id);
+    });
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
+    cx: &mut TestAppContext,
+) {
+    // First run: accept while deferred, then die with the receipt still queued.
+    let (panel, root) = submission_panel(cx, "restart-drain");
+    let receipt_id = panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_router_session().unwrap();
+        panel.open_session(&id, cx);
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+        panel.fill_prompt("drain me after restart", cx);
+        panel.send_prompt(cx);
+        panel.pending_receipts[0].id.clone()
+    });
+    drop(panel);
+
+    // Second run: nothing is submitted; startup alone must claim it.
+    let reopened = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    // Deliver the startup event the way the pump would after the agent
+    // reports readiness; the panel must claim the waiting receipt itself.
+    reopened.update(cx, |panel, cx| {
+        panel.process_agent_updates(
+            vec![flowy_agent::AgentUpdate::Initialized],
+            cx,
+        );
+    });
+    let queued = flowy_agent::AcceptanceQueue::new(root.clone())
+        .all()
+        .expect("acceptance journal readable");
+    let receipt = queued
+        .iter()
+        .find(|receipt| receipt.id == receipt_id)
+        .expect("the queued receipt is still on disk");
+    assert!(
+        receipt.taken_at_ms.is_some(),
+        "startup must claim the queued receipt without a second submit"
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a_manual_submit_keeps_the_queue_waiting(cx: &mut TestAppContext) {
+    let (panel, root) = submission_panel(cx, "drain-guard");
+    let receipt_id = panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_router_session().unwrap();
+        panel.open_session(&id, cx);
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+        panel.fill_prompt("wait for the submit", cx);
+        panel.send_prompt(cx);
+        let receipt_id = panel.pending_receipts[0].id.clone();
+        panel.catalog_loading = false;
+        panel.initialized = true;
+        panel.submission_pending = true;
+        panel.refresh_pending_receipts(cx);
+        receipt_id
+    });
+    let queued = flowy_agent::AcceptanceQueue::new(root.clone())
+        .all()
+        .expect("acceptance journal readable");
+    let receipt = queued
+        .iter()
+        .find(|receipt| receipt.id == receipt_id)
+        .expect("the queued receipt is still on disk");
+    assert!(
+        receipt.taken_at_ms.is_none(),
+        "a manual submit must not be interleaved with a queued receipt"
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.submission_pending = false;
+        panel.status = flowy_agent::TurnStatus::Idle;
+        panel.refresh_pending_receipts(cx);
+    });
+    let queued = flowy_agent::AcceptanceQueue::new(root.clone())
+        .all()
+        .expect("acceptance journal readable");
+    let receipt = queued
+        .iter()
+        .find(|receipt| receipt.id == receipt_id)
+        .expect("the queued receipt is still on disk");
+    assert!(
+        receipt.taken_at_ms.is_some(),
+        "once idle the queued receipt starts"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn a_queued_receipt_names_the_session_it_belongs_to(cx: &mut TestAppContext) {
+    let (panel, root) = submission_panel(cx, "pending-owner");
+    panel.update(cx, |panel, cx| {
+        let first = panel.agent.create_router_session().unwrap();
+        panel.open_session(&first, cx);
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+        panel.fill_prompt("stay in this session", cx);
+        panel.send_prompt(cx);
+        let receipt = panel.pending_receipts[0].clone();
+        assert_eq!(panel.receipt_owner(&receipt), panel.t("chat.pending_here"));
+
+        // A receipt from another session is labelled by that session, not
+        // by whichever one happens to be active now.
+        let mut foreign = receipt;
+        foreign.session_hint = Some("ss-other".to_owned());
+        let owner = panel.receipt_owner(&foreign);
+        assert_eq!(owner, panel.t("chat.bg_tasks_other_chats"));
+        assert!(!owner.contains("ss-other"));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn sending_while_running_is_accepted_into_the_durable_queue(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "busy-accept");
+    panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_router_session().unwrap();
+        panel.open_session(&id, cx);
+        // Deferred cold-start acceptance: must be accepted durably, not dropped.
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+
+        panel.fill_prompt("second prompt while the first turn runs", cx);
+        panel.send_prompt(cx);
+    });
+
+    // The submission must be durable, not just remembered.
+    let pending = flowy_agent::AcceptanceQueue::new(root.clone())
+        .pending()
+        .expect("acceptance queue readable");
+    assert_eq!(
+        pending.len(),
+        1,
+        "busy submit must be accepted, not dropped"
+    );
+    assert_eq!(pending[0].text, "second prompt while the first turn runs");
+    assert!(pending[0].taken_at_ms.is_none(), "nothing ran it yet");
+
+    // The draft is handed over to the queue, so the composer is clear and
+    // the user can keep typing.
+    cx.read_entity(&panel, |panel, cx| {
+        assert_eq!(panel.prompt.read(cx).value(), "");
+    });
+
+    // Reopening the client is a fresh queue handle over the same root:
+    // no in-memory state is shared, only the receipt file.
+    let reopened = flowy_agent::AcceptanceQueue::new(root.clone())
+        .pending()
+        .expect("reopened queue readable");
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].id, pending[0].id);
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn an_accepted_receipt_is_drained_when_the_turn_finishes(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "accepted-drain");
+    panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_router_session().unwrap();
+        panel.open_session(&id, cx);
+        panel.status = flowy_agent::TurnStatus::Running;
+        panel.catalog_loading = true;
+        panel.refresh_working(cx);
+        panel.fill_prompt("queued work", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.pending_receipts.len(), 1);
+        let receipt_id = panel.pending_receipts[0].id.clone();
+        panel.catalog_loading = false;
+
+        // The running turn ends: the refresh drains the receipt and starts
+        // it in its hinted session.
+        panel.refresh_chat(cx);
+        assert!(
+            panel.agent.has_active_claim()
+                || panel.agent.receipt_state(&receipt_id)
+                    == Some(flowy_agent::ReceiptState::Completed),
+            "receipt should be running or already completed"
+        );
+        assert_eq!(panel.pending_receipts.len(), 0);
+
+        let mut settled = !panel.agent.has_active_claim()
+            && panel.agent.receipt_state(&receipt_id)
+                == Some(flowy_agent::ReceiptState::Completed);
+        for _ in 0..1000 {
+            if !panel.agent.turn_status().is_busy() {
+                panel.refresh_chat(cx);
+                settled = !panel.agent.has_active_claim()
+                    && panel.agent.receipt_state(&receipt_id)
+                        == Some(flowy_agent::ReceiptState::Completed);
+                if settled {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panel.refresh_chat(cx);
+        assert!(
+            settled
+                && !panel.agent.turn_status().is_busy()
+                && !panel.agent.has_active_claim()
+                && panel.agent.receipt_state(&receipt_id)
+                    == Some(flowy_agent::ReceiptState::Completed),
+            "accepted receipt did not settle within 10s (busy={}, active_claim={}, status={:?}, pending={})",
+            panel.agent.turn_status().is_busy(),
+            panel.agent.has_active_claim(),
+            panel.status,
+            panel.pending_receipts.len(),
+        );
+        assert_eq!(panel.pending_receipts.len(), 0);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn retrying_delivery_shows_saving_state_and_blocks_reentry(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "retry-delivery");
+    panel.update(cx, |panel, cx| {
+        let id = panel.agent.create_home_session().unwrap();
+        panel.open_session(&id, cx);
+        panel.status = flowy_agent::TurnStatus::DeliveryFailed;
+        panel.retrying_delivery = Some(id.clone());
+        panel.refresh_working(cx);
+
+        let label = panel.working.read(cx).label_for_test().to_owned();
+        assert_eq!(label, panel.t("chat.status_saving_files"));
+        assert!(!panel.working.read(cx).retry_enabled());
+
+        // A second activation while the background retry is in flight is
+        // ignored instead of queueing another job behind the dispatcher.
+        panel.retry_delivery(cx);
+        assert_eq!(panel.retrying_delivery.as_deref(), Some(id.as_str()));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn failed_background_submission_keeps_draft_and_retry_identity(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "failure");
+    let id = panel.update(cx, |panel, cx| {
+        panel
+            .agent
+            .set_workspace_for_new_sessions(Some(AgentWorkspace {
+                project_id: "unavailable".into(),
+                root: root.join("missing-project"),
+            }));
+        panel.fill_prompt("keep for retry", cx);
+        panel.send_prompt(cx);
+        panel.submission.unwrap()
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.prompt.read(cx).value(), "keep for retry");
+        assert_eq!(panel.submission, Some(id));
+        assert!(!panel.agent.has_messages());
+        assert_eq!(panel.notice, Some("project.folder_unavailable"));
+        panel.send_prompt(cx);
+        assert_eq!(panel.submission, Some(id));
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, cx| {
+        assert_eq!(panel.prompt.read(cx).value(), "keep for retry");
+        assert_eq!(panel.submission, Some(id));
+        assert!(!panel.submission_pending);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn late_submission_does_not_clear_new_draft_or_change_selected_session(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "navigation");
+    let next = panel.update(cx, |panel, cx| {
+        let first = panel.agent.create_router_session().unwrap();
+        let next = panel.agent.create_router_session().unwrap();
+        panel.open_session(&first, cx);
+        panel.fill_prompt("request for first", cx);
+        panel.send_prompt(cx);
+        panel.open_session(&next, cx);
+        panel.fill_prompt("new session draft", cx);
+        next
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, cx| {
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some(next.as_str())
+        );
+        assert_eq!(panel.prompt.read(cx).value(), "new session draft");
+        assert!(!panel.agent.has_messages());
+        assert_eq!(panel.surface, StudioSurface::Home);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn failed_turn_keeps_the_working_line_visible() {
+    use flowy_agent::TurnStatus;
+
+    assert!(working_line_visible(&TurnStatus::Running));
+    assert!(working_line_visible(&TurnStatus::Stopping));
+    assert!(working_line_visible(&TurnStatus::WaitingForUser));
+    assert!(working_line_visible(&TurnStatus::Error {
+        message: "chat.status_error".into(),
+    }));
+    assert!(working_line_visible(&TurnStatus::DeliveryFailed));
+    assert!(!working_line_visible(&TurnStatus::Idle));
+    assert!(!working_line_visible(&TurnStatus::Completed));
+    assert!(!working_line_visible(&TurnStatus::Stopped));
+}
+
+#[gpui::test]
+fn catalog_loading_holds_queued_receipts_and_queues_new_prompts(
+    cx: &mut TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("flowy-studio-catalog-gate");
+    flowy_agent::AcceptanceQueue::new(root.clone())
+        .accept(None, "persisted before restart", 1)
+        .unwrap();
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                llm: LlmConfig {
+                    api_key: None,
+                    base_url: String::new(),
+                    model: String::new(),
+                    provider: "flowy".into(),
+                    ..LlmConfig::default()
+                },
+                ..crate::test_support::test_studio_config(root.clone())
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        panel.catalog_loading = true;
+        panel.cloud_ready = false;
+        panel.process_agent_updates(
+            vec![flowy_agent::AgentUpdate::Initialized],
+            cx,
+        );
+        assert_eq!(
+            panel.pending_receipts.len(),
+            1,
+            "startup before catalog arrives must not drain into echo"
+        );
+        assert!(!panel.agent.has_active_claim());
+
+        // Typing and sending while catalog is loading accepts into the
+        // durable queue instead of failing with notice.agent_failed.
+        panel.fill_prompt("typed while catalog loads", cx);
+        panel.send_prompt(cx);
+        assert_eq!(panel.notice, None);
+        assert_eq!(panel.pending_receipts.len(), 2);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn dead_receipt_lifecycle_surfaces_notice_and_syncs_visible_receipts(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "dead-receipt-state");
+    panel.update(cx, |panel, cx| {
+        panel.process_agent_updates(
+            vec![flowy_agent::AgentUpdate::Receipt {
+                id: "rcpt-dead-1".into(),
+                state: ReceiptState::Dead,
+            }],
+            cx,
+        );
+        assert_eq!(panel.notice, Some("notice.receipt_gave_up"));
+        assert_eq!(panel.visible_receipts, panel.agent.visible_acceptances());
+
+        panel.process_agent_updates(
+            vec![flowy_agent::AgentUpdate::Receipt {
+                id: "rcpt-q-1".into(),
+                state: ReceiptState::Quarantined,
+            }],
+            cx,
+        );
+        assert_eq!(panel.notice, Some("notice.receipt_quarantined"));
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn autonomous_drain_apply_config_and_notify_cloud_ready_syncs_queue(
+    cx: &mut TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("flowy-studio-auto-cloud");
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            StudioConfig {
+                llm: LlmConfig {
+                    api_key: None,
+                    base_url: String::new(),
+                    model: String::new(),
+                    provider: "flowy".into(),
+                    ..LlmConfig::default()
+                },
+                ..crate::test_support::test_studio_config(root.clone())
+            },
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        panel.agent.set_autonomous_drain(true);
+        let receipt = panel
+            .agent
+            .accept_deferred("wake after cloud ready")
+            .expect("accepted");
+        assert_eq!(panel.agent.pending_acceptances().len(), 1);
+        // Kernel 65772f857 wakes autonomous drain inside `apply_config`
+        // once the config becomes runnable; `notify_cloud_ready` only
+        // syncs visible receipts and rebuilds the board snapshot.
+        panel
+            .agent
+            .apply_config(LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: String::new(),
+                ..LlmConfig::default()
+            })
+            .expect("apply runnable config");
+        panel.notify_cloud_ready(cx);
+        assert!(panel.agent.autonomous_drain());
+        let _ = receipt;
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn prepare_for_sign_out_cancels_queued_receipts_and_invalidates_submission(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "signout-cancel");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_check = stop.clone();
+    panel.update(cx, |panel, cx| {
+        let receipt = panel
+            .agent
+            .accept_deferred("queued before sign-out")
+            .expect("accept deferred");
+        panel.sync_receipts();
+        assert_eq!(panel.visible_receipts.len(), 1);
+        panel.submission_pending = true;
+        panel.submission = Some(42);
+        panel.submission_stop = Some(stop);
+        panel.retrying_receipts.insert(receipt.id);
+        panel.cached_trace = Some(("s1".into(), Vec::new()));
+
+        panel.prepare_for_sign_out(
+            LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: "flowy".into(),
+                ..LlmConfig::default()
+            },
+            cx,
+        );
+
+        assert!(stop_check.load(Ordering::Acquire));
+        assert!(!panel.submission_pending);
+        assert!(panel.submission.is_none());
+        assert!(!panel.cloud_ready);
+        assert!(!panel.catalog_loading);
+        assert!(!panel.can_submit_prompt());
+        assert_eq!(panel.retrying_receipts.len(), 0);
+        assert!(panel.cached_trace.is_none());
+        assert_eq!(panel.visible_receipts.len(), 0);
+        assert_eq!(panel.agent.pending_acceptances().len(), 0);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn cloud_ready_gate_blocks_when_offline_and_allows_during_catalog_loading(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "cloud-gate");
+    panel.update(cx, |panel, _cx| {
+        panel
+            .agent
+            .apply_config(LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: "flowy".into(),
+                ..LlmConfig::default()
+            })
+            .unwrap();
+        panel.cloud_ready = false;
+        panel.catalog_loading = false;
+        assert!(!panel.can_submit_prompt());
+
+        panel.catalog_loading = true;
+        assert!(panel.can_submit_prompt());
+
+        panel.catalog_loading = false;
+        panel.cloud_ready = true;
+        assert!(panel.can_submit_prompt());
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
+    cx: &mut TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("batch1-queue");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sessions")).expect("sessions dir");
+    std::fs::write(
+        root.join("sessions").join("history.json"),
+        serde_json::json!({
+            "active": "r1",
+            "sessions": [
+                {
+                    "id": "r1",
+                    "title": "主对话",
+                    "titled": true,
+                    "updated_at": 100,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": []
+                },
+                {
+                    "id": "w1",
+                    "title": "抓天气",
+                    "titled": true,
+                    "updated_at": 200,
+                    "role": "worker",
+                    "root_session_id": "r1",
+                    "access_mode": "read_only",
+                    "status": {"kind": "running"},
+                    "messages": []
+                },
+                {
+                    "id": "r2",
+                    "title": "旁路会话",
+                    "titled": true,
+                    "updated_at": 150,
+                    "role": "router",
+                    "status": {"kind": "idle"},
+                    "messages": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .expect("write history");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let queue = flowy_agent::AcceptanceQueue::new(root.clone());
+    // 1. Retrying receipt explicitly bound to Worker `w1` (must dedup with `w1` -> count once).
+    let r_w1 = queue
+        .accept_strict_with_origin(
+            "w1",
+            "查深圳天气",
+            Some("req-w1"),
+            flowy_agent::DispatchOrigin {
+                router_session_id: Some("r1".into()),
+                ..flowy_agent::DispatchOrigin::default()
+            },
+            now,
+        )
+        .expect("accept w1");
+    let _claim = queue
+        .take(&r_w1.id, "att-w1", now, 5_000)
+        .expect("take w1")
+        .expect("claim present");
+    queue
+        .release(&r_w1.id, "att-w1", now, 60_000)
+        .expect("release w1 to retrying");
+
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panel.open_session("r1", cx);
+    });
+
+    // 2. Two independent queued messages with identical prompt text in active conversation `r1`.
+    let q_cur_1 = queue
+        .accept_with_target(
+            Some("r1"),
+            "查北京天气",
+            false,
+            None,
+            Some("req-dup-1"),
+            now + 1,
+        )
+        .expect("accept cur 1");
+    let q_cur_2 = queue
+        .accept_with_target(
+            Some("r1"),
+            "查北京天气",
+            false,
+            None,
+            Some("req-dup-2"),
+            now + 2,
+        )
+        .expect("accept cur 2");
+
+    // 3. Another conversation `r2` queued receipt + legacy unassigned receipt (must land in `other`, never `current`).
+    let q_other = queue
+        .accept(Some("r2"), "整理日报", now + 3)
+        .expect("accept other");
+    let q_legacy = queue
+        .accept(None, "遗留队列项", now + 4)
+        .expect("accept legacy");
+
+    panel.update(cx, |panel, cx| {
+        panel.sync_receipts();
+        panel.refresh_popover_works();
+
+        let snap = &panel.popover_works;
+        assert_eq!(snap.current_works.len(), 1, "active Worker w1 present once");
+        assert_eq!(
+            snap.current_receipts.len(),
+            2,
+            "two independent identical queued messages in r1 belong to current session without double-counting bound w1: {snap:?}"
+        );
+        assert_eq!(snap.current_count(), 3);
+        assert_eq!(
+            snap.other_count(),
+            2,
+            "r2 + unassigned legacy belong strictly to other section: {snap:?}"
+        );
+
+        let pill = panel
+            .router_bg_pill_summary()
+            .expect("current chat pill must show");
+        assert_eq!(pill.count, 3);
+        assert_eq!(
+            pill.label,
+            panel.tf("chat.bg_tasks_this_chat_pill", &[("count", "3")])
+        );
+
+        // Accessible button labels must disambiguate duplicate task titles.
+        let stop_word = panel.t("chat.bg_work_cancel_queue");
+        let a11y_labels = panel.disambiguated_action_labels(&[
+            (stop_word.as_str(), "查北京天气"),
+            (stop_word.as_str(), "查北京天气"),
+        ]);
+        assert_eq!(a11y_labels.len(), 2);
+        assert_ne!(a11y_labels[0], a11y_labels[1]);
+        assert!(a11y_labels[0].contains("查北京天气"));
+
+        // Cancel only the first identical queued receipt (`q_cur_1`).
+        panel.cancel_receipt(&q_cur_1.id, cx);
+    });
+    cx.run_until_parked();
+
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(
+            panel.agent.receipt_state(&q_cur_1.id),
+            Some(flowy_agent::ReceiptState::Cancelled)
+        );
+        let q1_record = queue
+            .get(&q_cur_1.id)
+            .expect("read queue")
+            .expect("q1 present");
+        assert_eq!(
+            q1_record.attempts, 0,
+            "cancelled queued receipt must never be claimed by scheduler"
+        );
+        assert!(q1_record.taken_at_ms.is_none());
+
+        assert_ne!(
+            panel.agent.receipt_state(&q_cur_2.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "second identical queued message must continue normally"
+        );
+        assert_ne!(
+            panel.agent.receipt_state(&q_other.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "other conversation task must continue normally"
+        );
+        assert_ne!(
+            panel.agent.receipt_state(&q_legacy.id),
+            Some(flowy_agent::ReceiptState::Cancelled),
+            "other legacy queued task must continue normally"
+        );
+
+        let user_msgs_in_r1 = panel
+            .agent
+            .session_lines("r1")
+            .into_iter()
+            .filter(|l| matches!(l, flowy_agent::ChatLine::User { text, .. } if text == "查北京天气"))
+            .count();
+        assert!(
+            user_msgs_in_r1 <= 1,
+            "cancelled duplicate receipt must never execute; saw {user_msgs_in_r1} user turns"
+        );
+
+        let pill_count = panel.router_bg_pill_summary().map_or(0, |p| p.count);
+        assert_eq!(
+            panel.popover_works.current_count(),
+            pill_count,
+            "capsule and popover current-session count must always derive from one host snapshot"
+        );
+    });
+
+    // Three-state separation: Delivered / Completed / Retrying != Verified Passed.
+    assert_eq!(
+        crate::router_works::work_state_badge_key(
+            flowy_agent::ChildWorkState::Delivered
+        ),
+        "chat.status_delivered"
+    );
+    assert_eq!(
+        crate::router_works::work_state_badge_key(
+            flowy_agent::ChildWorkState::Completed
+        ),
+        "chat.status_completed"
+    );
+    assert_eq!(
+        crate::router_works::work_state_badge_key(
+            flowy_agent::ChildWorkState::Retrying
+        ),
+        "board.receipt_retrying"
+    );
+    assert_eq!(
+        crate::router_works::work_row_badge_key(
+            &flowy_agent::ChildWorkSummary {
+                work_id: "w-verified".into(),
+                root_session_id: "r-verified".into(),
+                title: "Verified".into(),
+                access_mode: flowy_agent::WorkAccessMode::ReadWrite,
+                origin: flowy_agent::SessionOrigin::Home,
+                workspace_root: None,
+                state: flowy_agent::ChildWorkState::Delivered,
+                turn_status: flowy_agent::TurnStatus::Completed,
+                contract_revision: None,
+                heartbeat: None,
+                pending_cards: Vec::new(),
+                delivered_artifact_ids: Vec::new(),
+                verified_passed: true,
+                missing_items: Vec::new(),
+                objects: Vec::new(),
+                last_stop_handoff: None,
+                updated_at: 0,
+            }
+        ),
+        "verify.card.passed"
+    );
+    assert_eq!(
+        StudioPanel::session_inspector_badge_spec_key(
+            crate::drawer::InspectorBadgeInput {
+                is_running: false,
+                has_pending_cards: false,
+                needs_attention: false,
+                receipt_state: Some(flowy_agent::ReceiptState::Retrying),
+                turn_status: &flowy_agent::TurnStatus::Completed,
+                has_verified_pass: false,
+                has_deliverables: true,
+            }
+        ),
+        ("retrying", "board.receipt_retrying")
+    );
+    assert_eq!(
+        StudioPanel::session_inspector_badge_spec_key(
+            crate::drawer::InspectorBadgeInput {
+                is_running: false,
+                has_pending_cards: false,
+                needs_attention: false,
+                receipt_state: None,
+                turn_status: &flowy_agent::TurnStatus::Completed,
+                has_verified_pass: false,
+                has_deliverables: true,
+            }
+        ),
+        ("delivered", "chat.status_delivered")
+    );
+    assert_eq!(
+        StudioPanel::session_inspector_badge_spec_key(
+            crate::drawer::InspectorBadgeInput {
+                is_running: false,
+                has_pending_cards: false,
+                needs_attention: false,
+                receipt_state: None,
+                turn_status: &flowy_agent::TurnStatus::Completed,
+                has_verified_pass: true,
+                has_deliverables: true,
+            }
+        ),
+        ("passed", "verify.card.passed")
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn queued_followup_cancel_lossless_empty_box_pullback_and_immediate_working_refresh(
+    cx: &mut TestAppContext,
+) {
+    use flowy_agent::{
+        AttachmentReference, BranchHeartbeat, ContextReference,
+        PendingRouterFollowup, PromptQuote, PromptQuoteRole, PromptSubmission,
+        SkillInvocationRef,
+    };
+
+    let root =
+        crate::test_support::temp_test_path("pr4-panel-followup-pullback");
+    std::fs::create_dir_all(&root).expect("create test root");
+    let att_file = root.join("sample.txt");
+    std::fs::write(&att_file, "hello").expect("write attachment");
+    let (panel, vcx) = cx.add_window_view({
+        let root = root.clone();
+        move |window, cx| {
+            let ui =
+                UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+            let config = StudioConfig {
+                drawer_width: 340.0,
+                ..crate::test_support::test_studio_config(root)
+            };
+            StudioPanel::new(config, ui, window, cx)
+        }
+    });
+    vcx.run_until_parked();
+
+    let (router_id, sub1, sub2) = panel.update(vcx, |panel, cx| {
+        let rid = panel.agent.create_router_session().expect("router session");
+        panel.open_session(&rid, cx);
+        panel.set_surface(StudioSurface::Chat, cx);
+        panel.agent.set_session_running_heartbeat_for_test(
+            &rid,
+            BranchHeartbeat::default(),
+        );
+        let rich_sub = PromptSubmission {
+            text: "check attached summary".into(),
+            display_text: None,
+            skills: vec![SkillInvocationRef {
+                skill_id: "flowy/excel".into(),
+                display_label: "Excel".into(),
+            }],
+            references: vec![ContextReference::DeliverableArtifact {
+                artifact_id: "art-1".into(),
+                display_name: Some("Q3.xlsx".into()),
+            }],
+            attachments: vec![
+                AttachmentReference {
+                    path: att_file.clone(),
+                    display_name: "sample.txt".into(),
+                    mime: "text/plain".into(),
+                    byte_len: 999,
+                    staged: true,
+                },
+                AttachmentReference {
+                    path: root.join("deleted.txt"),
+                    display_name: "deleted.txt".into(),
+                    mime: "text/plain".into(),
+                    byte_len: 12,
+                    staged: true,
+                },
+            ],
+            quote: Some(PromptQuote {
+                role: PromptQuoteRole::Assistant,
+                excerpt: "prior conclusion".into(),
+                source_message_id: None,
+                attachment_summary: None,
+                preview_image: None,
+            }),
+        };
+        let sub1 = "submission-00000000000000000000000000000001".to_owned();
+        let sub2 = "submission-00000000000000000000000000000002".to_owned();
+        panel
+            .agent
+            .enqueue_router_followup_for_test(
+                &rid,
+                PendingRouterFollowup {
+                    submission_id: sub1.clone(),
+                    text: "check attached summary".into(),
+                    reply_to_object_id: None,
+                    created_at_ms: 100,
+                    submission: Some(rich_sub),
+                },
+            )
+            .expect("enqueue #1");
+        panel
+            .agent
+            .enqueue_router_followup_for_test(
+                &rid,
+                PendingRouterFollowup {
+                    submission_id: sub2.clone(),
+                    text: "second queued ask".into(),
+                    reply_to_object_id: None,
+                    created_at_ms: 101,
+                    submission: None,
+                },
+            )
+            .expect("enqueue #2");
+        panel.refresh_chat(cx);
+        assert_eq!(panel.cached_queued_followups.len(), 2);
+        (rid, sub1, sub2)
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 1. Non-empty draft blocks pull-back without cancelling #1!
+    panel.update(vcx, |panel, cx| {
+        panel.fill_prompt("in-progress draft", cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.update(vcx, |panel, cx| {
+        panel.pull_back_queued_followup(&sub1, cx);
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "non-empty draft must keep queued follow-up intact"
+        );
+    });
+
+    // 1b. Armed revision_target and submission_pending both block pull-back even on empty editor.
+    panel.update(vcx, |panel, cx| {
+        panel.set_prompt_text("", cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.update(vcx, |panel, cx| {
+        panel.revision_target = Some(crate::composer::ActiveRevisionTarget {
+            root_session_id: router_id.clone(),
+            work_id: "w-1".into(),
+            label: "Worker 1".into(),
+        });
+        panel.pull_back_queued_followup(&sub1, cx);
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "armed revision_target must block pull-back"
+        );
+        panel.revision_target = None;
+
+        panel.submission_pending = true;
+        panel.pull_back_queued_followup(&sub1, cx);
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "in-flight submission_pending must block pull-back"
+        );
+        panel.submission_pending = false;
+    });
+
+    // 2. Real UI click on `composer-queued-edit-0` right after clearing draft
+    // (with NO extra StudioPanel::notify after TextareaState clears) must work —
+    // verifying Edit button is never stuck disabled after post-send or Backspace clear!
+    vcx.update(|window, cx| {
+        let prompt = panel.read(cx).prompt.clone();
+        prompt.update(cx, |editor, cx| {
+            editor.set_value("typed then deleted", window, cx);
+        });
+    });
+    vcx.refresh().expect("draw non-empty draft");
+    let edit_disabled_bounds =
+        vcx.debug_bounds("composer-queued-edit-0").expect(
+            "composer-queued-edit-0 must render disabled while draft non-empty",
+        );
+    vcx.simulate_click(edit_disabled_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, _| {
+        assert_eq!(
+            panel.agent.pending_router_followups(&router_id).len(),
+            2,
+            "clicking disabled edit button while draft non-empty must not cancel"
+        );
+    });
+    vcx.update(|window, cx| {
+        let prompt = panel.read(cx).prompt.clone();
+        prompt.update(cx, |editor, cx| {
+            editor.set_value("", window, cx);
+        });
+    });
+    vcx.refresh()
+        .expect("draw cleared editor without StudioPanel notify");
+    let edit_bounds = vcx.debug_bounds("composer-queued-edit-0").expect(
+        "composer-queued-edit-0 must render enabled after editor clears",
+    );
+    vcx.simulate_click(edit_bounds.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    panel.read_with(vcx, |panel, _| {
+        assert_eq!(panel.agent.pending_router_followups(&router_id).len(), 1);
+        assert_eq!(
+            panel.active_quote.as_ref().map(|q| q.excerpt.as_str()),
+            Some("prior conclusion")
+        );
+        assert_eq!(
+            panel.notice,
+            Some("composer.attachment_invalid"),
+            "missing queued attachment must surface notice rather than silently vanishing"
+        );
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.read_with(vcx, |panel, cx| {
+        let compiled = panel.composer.read(cx).compile_submission(
+            None,
+            panel.active_quote.as_ref(),
+            cx,
+        );
+        assert!(compiled.text.contains("check attached summary"));
+        assert_eq!(compiled.skills.len(), 1);
+        assert_eq!(compiled.skills[0].skill_id, "flowy/excel");
+        assert_eq!(compiled.references.len(), 1);
+        assert_eq!(compiled.attachments.len(), 1);
+        assert_eq!(compiled.attachments[0].display_name, "sample.txt");
+        assert_eq!(
+            compiled.attachments[0].byte_len, 5,
+            "pulled-back attachment byte_len must refresh from disk metadata"
+        );
+    });
+
+    // 2b. Attachment-free pull-back of #2 durably flushes to composer_drafts.json!
+    panel.update(vcx, |panel, cx| {
+        panel.active_quote = None;
+        panel.composer.update(cx, |composer, _| {
+            composer.clear_transient_state();
+        });
+        panel.set_prompt_text("", cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    panel.update(vcx, |panel, cx| {
+        panel.pull_back_queued_followup(&sub2, cx);
+        assert_eq!(panel.agent.pending_router_followups(&router_id).len(), 0);
+        assert_eq!(panel.cached_queued_followups.len(), 0);
+        let persisted = panel
+            .composer
+            .update(cx, |composer, _| composer.restore_chat_draft(&router_id));
+        let (draft_content, _) =
+            persisted.expect("attachment-free pulled-back draft must persist");
+        assert_eq!(draft_content.text(), "second queued ask");
+    });
+
+    // 3. Re-enqueue #2 and cancel removes it and clears banner cache.
+    panel.update(vcx, |panel, cx| {
+        panel
+            .agent
+            .enqueue_router_followup_for_test(
+                &router_id,
+                PendingRouterFollowup {
+                    submission_id: sub2.clone(),
+                    text: "third queued ask".into(),
+                    reply_to_object_id: None,
+                    created_at_ms: 102,
+                    submission: None,
+                },
+            )
+            .expect("enqueue #3");
+        panel.refresh_chat(cx);
+        assert_eq!(panel.cached_queued_followups.len(), 1);
+        panel.cancel_queued_followup(&sub2, cx);
+        assert_eq!(panel.agent.pending_router_followups(&router_id).len(), 0);
+        assert_eq!(panel.cached_queued_followups.len(), 0);
+    });
+
+    // 4. Mid-turn WorkingIndicator refreshes immediately on heartbeat change
+    // while status remains TurnStatus::Running (no 1s lag).
+    panel.update(vcx, |panel, cx| {
+        panel.agent.set_session_running_heartbeat_for_test(
+            &router_id,
+            BranchHeartbeat {
+                current_action: "web_fetch: https://example.com".into(),
+                ..BranchHeartbeat::default()
+            },
+        );
+        panel.refresh_chat(cx);
+        let web_label = panel.working.read(cx).label_for_test().to_owned();
+        assert!(
+            web_label.contains(&panel.t("chat.progress_fetching_web")),
+            "expected web_fetch progress label, got {web_label:?}"
+        );
+
+        panel.agent.set_session_running_heartbeat_for_test(
+            &router_id,
+            BranchHeartbeat {
+                current_action: "writing".into(),
+                ..BranchHeartbeat::default()
+            },
+        );
+        panel.refresh_chat(cx);
+        let writing_label = panel.working.read(cx).label_for_test().to_owned();
+        assert!(
+            writing_label.contains(&panel.t("chat.status_running")),
+            "expected immediate writing->status_running refresh without waiting 1s, got {writing_label:?}"
+        );
+        assert_ne!(writing_label, web_label);
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
