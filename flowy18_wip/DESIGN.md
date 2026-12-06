@@ -128,7 +128,7 @@ components:
 
 # Design System: Flowy 1.8 (GPUI Desktop)
 
-> Self-contained single source of truth for `flowy18_wip/` (`gpui-pre =0.3.14` + `gpui-kit =0.11.0` across `flowy-ui`, `flowy-app`, and `flowy-studio`). This specification is completely detached from the repository root Tauri/React `DESIGN.md`. For `/impeccable`, run with `IMPECCABLE_CONTEXT_DIR=flowy18_wip` so [PRODUCT.md](PRODUCT.md) and this file load together.
+> Self-contained single source of truth for `flowy18_wip/` (`gpui-pre =0.3.14` + `gpui-kit =0.11.0` across all 6 UI crates: `flowy-ui`, `flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, and `flowy-app`). This specification is completely detached from the repository root Tauri/React `DESIGN.md`. For `/impeccable`, run with `IMPECCABLE_CONTEXT_DIR=flowy18_wip` so [PRODUCT.md](PRODUCT.md) and this file load together.
 
 ## Overview
 
@@ -145,7 +145,7 @@ Flowy 1.8 is a native local-first desktop workspace where users alternate betwee
 
 ## Colors
 
-All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs) and are read from the window-scoped theme snapshot passed into each render. Calling `rgb()` / `rgba()` directly in `flowy-app` or `flowy-studio` (outside the explicitly named `authoredColors` artwork allowlist in [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)) or calling legacy global `theme::*()` helpers is forbidden.
+All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), read via [`ActiveTheme`](crates/flowy-ui/src/traits/active_theme.rs) (`cx.theme()`, backed by live `GlobalTheme` registered in `UiContext::new` or `GlobalTheme::set_static` in isolated tests) or an explicit `ResolvedTheme` snapshot override. Calling `rgb()` / `rgba()` directly in any business UI crate (`flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`, outside the explicitly named `authoredColors` artwork allowlist in [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)) or calling legacy global `theme::*()` helpers is forbidden.
 
 ### Monochrome Restraint and Outline-First Discipline
 
@@ -259,7 +259,7 @@ Depth in Flowy 1.8 is communicated through warm-ink tonal separation, a strict 5
 
 ### 5-Tier Corner Radius Tokens
 
-Business code in `flowy-app` and `flowy-studio` must use named tokens on `ResolvedTheme` instead of arbitrary pixel radii:
+Business code in UI crates (`flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`) must use named tokens on `ResolvedTheme` instead of arbitrary pixel radii:
 
 | Token (`ResolvedTheme`) | Value | Sole Applicable Surfaces |
 | --- | --- | --- |
@@ -293,7 +293,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 
 [`crates/flowy-ui/src/tokens/motion.rs`](crates/flowy-ui/src/tokens/motion.rs) is the single code owner for all durations, easing curves, spring configs, and motion wrappers ([`crates/flowy-studio/src/motion.rs`](crates/flowy-studio/src/motion.rs) only re-exports `flowy_ui::motion::*`).
 
-- **Zero Inline `Duration::from_millis`**: Writing `Duration::from_millis(...)` inline inside UI crates (`flowy-ui`, `flowy-app`, `flowy-studio`) is forbidden and blocked by static contract checks. Move every UI timing constant (including popover fade and toast auto-dismiss timeouts) into `flowy-ui/src/tokens/motion.rs`.
+- **Zero Inline `Duration::from_millis`**: Writing `Duration::from_millis(...)` inline inside UI crates (`flowy-ui`, `flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`) is forbidden and blocked by static contract checks. Move every UI timing constant (including popover fade and toast auto-dismiss timeouts) into `flowy-ui/src/tokens/motion.rs`.
 - **Duration Ladder (Carbon-Aligned)**:
 
 | Token | Duration | Role |
@@ -324,7 +324,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
   - **Sliding-pill `SegmentedControl`**: Uses `PrepaintBounds` on both track and option buttons to store track-relative `(tab.origin.x - track.origin.x, tab.size.width)` inside `window.use_keyed_state` (immune to page scroll and window resize), snaps on frame 0 before initial bounds exist so the pill never flies in from `x = 0`, and animates `(rel_x, width)` via `spring_crit()` and GPU `paint_quad` underneath `interactive()` buttons.
   - **`rotating_icon` / `rotating_chevron`**: Persistent-ID `with_spring(spring_snappy())` + GPU `Transformation::rotate(radians(...))` (never `TimedTransformation`, which is reserved for continuous `spinning()` loaders); snaps directly under `MotionPolicy::Reduced`.
   - **Directional and counter reveals (`view_transition_reveal` / `counter_roll_reveal`)**: `MODERATE` (`240ms`) and `COUNTER_ROLL` (`180ms`) with `out_quint()`, pairing opacity with `ENTER_OFFSET` (`8px`) horizontal or `4px` vertical travel scaled by `travel_scale(policy)` (pure opacity fade with zero spatial travel under `Reduced`).
-  - **Zero-reflow GPU `Element::paint` chart morphing**: Interpolate bar heights and arc angles inside `Element::paint` (`paint_quad` / `paint_path`) with a timed `MODERATE` (`240ms`) + `out_quint()` ease (`charts.rs::morph_progress`) without triggering Taffy layout reflows; `spring_crit()` is reserved for `SegmentedControl`, `collapsible_reveal`, and category progress bars.
+  - **Zero-reflow GPU `Element::paint` chart morphing**: Interpolate bar heights and arc angles inside `Element::paint` (`paint_quad` / `paint_path`) with a timed `MODERATE` (`240ms`) + `out_quint()` ease (`morph_progress` in [`crates/flowy-board/src/charts/mod.rs`](crates/flowy-board/src/charts/mod.rs)) without triggering Taffy layout reflows; `spring_crit()` is reserved for `SegmentedControl`, `collapsible_reveal`, and category progress bars.
 - **Zero-Jitter Multi-Column Law**:
   - Side-by-side multi-column cards MUST never expand inline accordions (expanding one card stretches or desynchronizes sibling columns in the same row). Detailed breakdowns from multi-column cards belong in window-root `ModalShell` or drawers.
   - Inline bidirectional `collapsible_reveal` is reserved for full-width page-floor cards, standalone single-column sections, or drawer/feed interiors where vertical expansion pushes only uniform lower flow.
@@ -339,7 +339,12 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 
 ## Components
 
-Business code in `flowy-app` and `flowy-studio` must compose UI exclusively from `flowy-ui` primitives rather than assembling raw `div().on_click()`, raw `text_input` / `text_area`, or ad-hoc modal shells.
+Business code across `flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, and `flowy-app` must compose UI exclusively from `flowy-ui` primitives rather than assembling raw `div().on_click()`, raw `text_input` / `text_area`, or ad-hoc modal shells.
+
+### Component Authoring & Shared Molecules (`RenderOnce` + `GlobalTheme`)
+
+- **Declarative `RenderOnce` + `flowy_ui::prelude::*`**: Standard components in `flowy-ui` implement `#[derive(IntoElement)]` + `RenderOnce`, read `cx.theme()` via [`ActiveTheme`](crates/flowy-ui/src/traits/active_theme.rs), and share unified traits from [`prelude.rs`](crates/flowy-ui/src/prelude.rs) (`Clickable`, `Disableable`, `Toggleable`, `FixedWidth`, `StyledExt`, `h_flex`, `v_flex`). `inspectLegacyThemeRender` in [`scripts/lib/architecture-gates.mjs`](scripts/lib/architecture-gates.mjs) forbids adding new `pub fn render(...)` / `render_interactive(...)` methods in `flowy-ui` (`LEGACY_THEME_RENDER_ALLOWLIST` retains only `ModalShell` and `SplitModalShell`).
+- **Shared Molecules**: Prefer [`PanelCard`](crates/flowy-ui/src/components/panel_card.rs) for structured dashboard/panel containers, [`Notice` / `StatusPill` / `EmptyState`](crates/flowy-ui/src/components/feedback.rs) for inline banners, status badges, and empty views, [`ProgressRing`](crates/flowy-ui/src/components/progress_ring.rs) for compact radial usage/progress gauges, and [`RichTextarea`](crates/flowy-ui/src/components/form_controls/rich_textarea.rs) for tokenized multiline composers.
 
 ### Modal Shells (`ModalShell` and `SplitModalShell`)
 
@@ -410,7 +415,7 @@ Defined in [`crates/flowy-ui/src/components/form_controls/selection.rs`](crates/
 
 - Surface `card()` (hover `soft()`), height `32px` (`Medium`) or `36px` (`Large`), `radius_control()` (`8px`), `1px control_border()` (`_hover()` on hover/expanded, `focus_ring()` on keyboard focus), horizontal padding `px(12.)`, explicit `theme.body_size()` vertically centered + trailing `14px` chevron (`chevron_down`), wrapped in `A11yElement::disabled(...)`.
 - Inside right-aligned setting control slots, default width is **`px(220.)`** so vertical control edges stay aligned down the page.
-- Option list opens via `OverlayHost` `popover` + `menu` (`radius_card()` `12px`, `modal_border()`, warm `popover_shadow`) + `menu_item` (`radius_control()` `8px`, `h(px(32.))`) with keyboard Up/Down/Home/End/Escape support.
+- Option list opens via `OverlayHost` `popover` + `menu` (`radius_card()` `12px`, `modal_border()`, warm `popover_shadow`) + `menu_item` (`radius_control()` `8px`, `h(px(32.))`) with keyboard Up/Down/Home/End/Escape support. Chain `.anchor(anchor_id, ui)` directly on `SelectField` to bind `anchor_trigger` measurement in a single interactive node without an extra wrapper or double Tab stop.
 
 ### Settings Layout (`SettingSection` / `SettingRow`) and `ObjectCard`
 
@@ -419,7 +424,7 @@ Defined in [`crates/flowy-ui/src/components/form_controls/selection.rs`](crates/
 - **Object Cards (`ObjectCard`)**: Use only for independent multi-attribute items (skills, connectors, library entries, home starter cards).
   - Shell: `radius_card()` (`12px`), `1px hairline()`, `p(px(12.))`, optional left `36x36` `radius_tile()` (`10px`) icon box, body column with title (`body Medium`) + max 2-line clamped description (`helper`), and optional trailing status/action slot, keeping equal row height across peers.
   - Top-flush card artwork/covers must carry `.rounded_t(theme.radius_card())` and `.overflow_hidden()`.
-  - **Zero side-stripes**: Callouts, quote banners, and revision notices (`composer.rs`, feed, cards) use a full `1px hairline()` border plus leading icon, never `.border_l_2()` colored accent stripes.
+  - **Zero side-stripes**: Callouts, quote banners, and revision notices (`flowy-composer`, feed, cards) use a full `1px hairline()` border plus leading icon, never `.border_l_2()` colored accent stripes.
 
 ### Scroll Areas, Page Columns, and Icons
 
@@ -455,11 +460,11 @@ Every rule below was discovered and verified on running builds (`gpui-pre =0.3.1
 
 **Do**
 
-- Use `ResolvedTheme` tokens (`canvas`, `dock`, `card`, `soft`, `ink`, `muted`, `accent`, `focus_ring`, `hairline`, `control_border`, `modal_border`) and `flowy-ui` builders (`TopBar`, `TopBarTabStrip`, `top_bar_badge`, `shell_nav_controls`, `ModalShell`, `SplitModalShell`, `Button`, `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `SettingSection`, `SettingRow`, `ObjectCard`, `h_divider`, `v_divider`, `scroll_area`).
+- Use `ResolvedTheme` tokens via `cx.theme()` (`flowy_ui::prelude::*`), semantic surfaces (`canvas`, `dock`, `card`, `soft`, `ink`, `muted`, `accent`, `focus_ring`, `hairline`, `control_border`, `modal_border`), and `flowy-ui` `RenderOnce` components & shells (`TopBar`, `TopBarTabStrip`, `top_bar_badge`, `shell_nav_controls`, `ModalShell`, `SplitModalShell`, `Button`, `IconButton`, `SegmentedControl`, `PanelCard`, `Notice`, `StatusPill`, `EmptyState`, `ProgressRing`, `TextField`, `TextAreaField`, `RichTextarea`, `SearchField`, `SelectField`, `SettingSection`, `SettingRow`, `ObjectCard`, `h_divider`, `v_divider`, `scroll_area`).
 - Keep `ActiveDialog` in the app layer as business owner and `OverlayHost` as presentation/focus owner.
 - Use `scripts/dev-hotpatch.ps1` (Windows) or `scripts/dev-hotpatch.sh` (macOS) for live layout iteration, and verify tests with `window.draw(cx).clear(cx)` before reading `debug_bounds()` in `#[gpui::test]`.
 - Keep all user-visible labels and `a11y.*` keys localized symmetrically in `crates/flowy-i18n/locales/`.
-- Run `bun scripts/check-fast.mjs` (UI contracts, Docs/ScrollArea/living-doc path gates, and `rustfmt`), `cargo test -p flowy-ui` (without `--lib`, covering all integration tests under `tests/`), and dual-theme visual verification (`Light` and `Dark`, `900x640` and `1280x820`) before finalizing UI work.
+- Run `bun scripts/check-fast.mjs` (UI contracts, architecture gates, Docs/ScrollArea/living-doc path gates, and `rustfmt`), `cargo test -p flowy-ui` (without `--lib`, covering all integration tests under `tests/`) plus affected feature crates (`flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`), and dual-theme visual verification (`Light` and `Dark`, `900x640` and `1280x820`) before finalizing UI work.
 - Use `ResolvedTheme` botanical visualization tokens and `viz_neutral_ramp` for charts, heatmaps, and multi-Work views, obeying the No Glow rule and the `<= 2px` / `>= 1.5s` ambient loop ceiling.
 
 **Don't**

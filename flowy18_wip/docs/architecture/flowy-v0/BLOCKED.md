@@ -1,6 +1,6 @@
 # BLOCKED · 待裁决清单
 
-> 拿不准的事写这里，跳过继续做别的。执行者不停下来等。
+> 拿不准的事写这里，跳过继续做别的。执行者不停下来等。`gpui-pre` / `gpui-kit` 平台迁移期能力缺口与取舍另见根目录 [`BLOCKED.md`](../../../BLOCKED.md)。
 
 ## 现役待裁决总览（2026-11-27）
 
@@ -148,7 +148,7 @@ cd flowy18_wip
 
 - **状态**：S0–S1 宿主契约、4 入口定位与滚动聚焦、无卡待核实/失败分级、跨重启「不再提醒」、双主题与 `900x640` 窄窗 / Tab / `gpui-kit` AccessKit 标签已由 `flowy-agent` / `flowy-studio` / `flowy-app` 自动化回归（含无头 GPUI 渲染与交互）全数覆盖；**真实隔离 Windows 宿主桌面 GUI 与 OS 前台键盘补验列为待验**，并严格按要求停在独立分支本地提交待审点，不做 S2 文案/过程折叠，也不执行推送/PR/合并。
 - **环境边界（已核实）**：
-  1. `flowy-app.exe`（[`crates/flowy-desktop/src/main.rs`](../../../crates/flowy-desktop/src/main.rs) + [`crates/flowy-app/src/session.rs`](../../../crates/flowy-app/src/session.rs)）启动固定通过 Windows `FOLDERID_RoamingAppData` 解析日用 `%APPDATA%\Flowy\Flowy\data` 并持有 `instance.lock`，当前日用系统保留着活跃 Flowy 数据、鉴权与进程，严禁移动、替换、复制日用数据或在非隔离环境运行会全局停 Flowy 的 `ui-shot.ps1`。
+  1. `flowy-app.exe`（[`crates/flowy-desktop/src/main.rs`](../../../crates/flowy-desktop/src/main.rs) + [`crates/flowy-app/src/session.rs`](../../../crates/flowy-app/src/session.rs)）启动固定通过 Windows `FOLDERID_RoamingAppData` 解析日用数据目录并持有 `instance.lock`（2026-11-30 记录当时为 `%APPDATA%\Flowy\Flowy\data`；后续现役默认数据根已迁至 `%APPDATA%\FlowyStudio\data`，旧 `%APPDATA%\Flowy\Flowy\data` 经 [`crates/flowy-desktop/src/migration.rs`](../../../crates/flowy-desktop/src/migration.rs) 校验并只读封存），当前日用系统保留着活跃数据、鉴权与进程，严禁移动、替换、复制日用数据或在非隔离环境运行会全局停 Flowy 的 `ui-shot.ps1`（隔离验证一律使用 `-DataMode IsolatedDir`）。
   2. 当前自动化命令运行在非交互隐藏桌面（`fg=0`），无法向实机桌面窗口投递 OS 前台硬件 `Tab` / `Enter` 键击。
 - **待在隔离 Windows 测试环境用候选二进制补验的项**（目标构建 `C:\Users\38788\AppData\Local\Temp\flowy18-round2-target\debug\flowy-app.exe`，SHA-256 `DFB716814B6116981A86DB63AD712B3DC222C663BE573B63F1C6248B0A76E011`）：
   1. **实机桌面 UIA 与视觉复核（UX-08）**：在独立隔离 Windows 测试账号/虚拟机以隔离数据启动同一 EXE，截图并检查浅/深双主题、`900x640` 窄窗及原生 Windows UIA 树标签无截断/错位。

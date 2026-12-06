@@ -122,6 +122,8 @@ error occurred in cc-rs: command did not execute successfully ... "cl.exe" ... -
 
 ## 四、运行测试
 
+> **现行日常命令提示**：`Cargo.toml` 现已内置 `[profile.dev.package."*"] debug = false`，日常开发与提交前验证（`cargo-nextest` 分组串并行、`bun scripts/check-fast.mjs` 覆盖契约与 `cargo fmt --all -- --check`）优先遵循 [`../../AGENTS.md`](../../AGENTS.md)；下述四、五节保留为早期受限沙箱环境手工排坑记录。
+
 1. 直接跑测试会大面积 `PermissionDenied (os error 5)`：默认 `std::env::temp_dir()` 在当前进程下不可写。
    把 `TEMP/TMP` 指到**工作区内**目录再跑：
 
@@ -225,10 +227,10 @@ cargo build --offline --ignore-rust-version \
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-hotpatch.ps1
 ```
 
-- **自动覆盖的热补丁 UI crate**：`flowy-desktop`、`flowy-app`、`flowy-studio`、`flowy-ui`、`flowy-i18n`、`flowy-shell`、`flowy-obs`。
+- **自动覆盖的热补丁 UI crate**：`flowy-desktop`、`flowy-app`、`flowy-studio`、`flowy-board`、`flowy-composer`、`flowy-library`、`flowy-ui`、`flowy-i18n`、`flowy-shell`、`flowy-obs`。
 - **耗时预期**：
   - 首次冷启动或增删 `flowy-desktop` 依赖时：需要编译 `desktop-dev` 依赖并生成一次约 857 MB 的 fat archive（`target\...\libdeps-*.a`），耗时较长。
-  - 会话建立后改代码热补丁：实测修改 `crates/flowy-app/src/app/titlebar.rs`（~18s）与传递 UI crate `crates/flowy-studio/src/home.rs`（~15s）均可原位热补丁生效（日志出现 `GPUI hot reload applied`），**保持同一 PID、窗口几何与云端登录会话不重启**。
+  - 会话建立后改代码热补丁：实测修改宿主导航/顶栏视图（早期 `titlebar.rs`，现拆至 `crates/flowy-app/src/app/navigation.rs` 与 `crates/flowy-ui/src/window/top_bar.rs`，~18s）与传递 UI crate `crates/flowy-studio/src/home.rs`（~15s）均可原位热补丁生效（日志出现 `GPUI hot reload applied`），**保持同一 PID、窗口几何与云端登录会话不重启**。
 - **不适用热补丁的改动**：增删 struct 字段、修改静态初始化器或变更 `Cargo.toml` 依赖时，在 `dx serve` 终端按 `r` 重建或重启会话。
 
 ### 3. 已修复的 5 处 `dx 0.7.10` Windows 缺陷（切勿误删相关代码）
@@ -237,7 +239,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-hotpatch.p
 2. **`DX_LINK_CUSTOM_LINKER` 绕过 `NoLink` + 捕获环境回灌**：`src/main.rs` 过滤 `RUSTC_WRAPPER` / `RUSTC_WORKSPACE_WRAPPER` / `DX_RUSTC` / `DX_LINK*` / `CARGO_MAKEFLAGS`；`src/link_wrapper.rs` 在 `DX_WRAPPER_NO_LINK=1` + `DX_LINK=1` + `@<DX_LINK_ARGS_FILE>` 时写出 20 字节 COFF 占位桩。
 3. **MSVC `link.exe` 隐式 `/INCREMENTAL` `@ILT` 偏移崩溃（`0xc0000409`）与 `LNK4003`**：`dev-hotpatch.ps1` 优先选用 rustup 自带 `lld-link.exe` 作为 `DX_REAL_LINKER`，缺失时才回退 MSVC `link.exe` 并由 `dx-link-wrapper` 追加 `/INCREMENTAL:NO`。
 4. **x64 `stub.o` 踩毁 `__chkstk` 的 `RAX` 入参导致栈溢出（`0xc000041d`）**：`dx-link-wrapper` 在 `/DLL` 补丁链接时复制 `stub.o` 并将 `__chkstk` / `_chkstk` / `___chkstk_ms` / `__alloca_probe` 降为 `STATIC`，改由 `msvcrt.lib` 原生 `chkstk.obj` 解析。
-5. **1-hop 文件监听漏掉传递 UI crate**：`crates/flowy-desktop/Cargo.toml` 直接声明 `flowy-i18n` / `flowy-studio` / `flowy-ui`（均已是 `flowy-app` 传递依赖，不引入新外部包），使 `dx` 原生监听规范路径并走完整拓扑级联重放。
+5. **1-hop 文件监听漏掉传递 UI crate**：`crates/flowy-desktop/Cargo.toml` 直接声明全部 6 个 UI crate（`flowy-board` / `flowy-composer` / `flowy-i18n` / `flowy-library` / `flowy-studio` / `flowy-ui`，均已是 `flowy-app` 传递依赖，不引入新外部包），使 `dx` 原生监听规范路径并走完整拓扑级联重放。
 
 ### 4. Windows 热补丁常见排查速查
 
