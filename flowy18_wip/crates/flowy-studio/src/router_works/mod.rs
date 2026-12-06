@@ -6,11 +6,18 @@ mod pills;
 mod rows;
 mod snapshot;
 
+pub use pills::{BgTasksPopoverView, StopTasksPopoverView};
+pub use rows::{
+    RouterWorkAction, RouterWorkActionHandler, WorkRowContext,
+    render_child_work_row,
+};
+#[cfg(test)]
+pub use snapshot::disambiguated_action_labels;
+pub use snapshot::{clean_public_task_title, resolve_receipt_owners};
+
 use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
 };
-
-use crate::panel::StudioPanel;
 
 /// Visual tone for the compact `bg-tasks-slot` and Home resume pills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +26,7 @@ pub enum BgPillTone {
     Attention,
 }
 
-/// Compact summary rendered in `chat.rs::bg_tasks_dock_slot` and `home.rs`.
+/// Compact summary rendered in `chat.rs` and `home.rs`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BgPillSummary {
     pub label: String,
@@ -95,11 +102,8 @@ const fn is_work_cancellable(state: ChildWorkState) -> bool {
 /// `AwaitingApproval` have no running turn to stop and are resolved via their
 /// open/card action instead, while running root turns and child `Worker` rows
 /// remain cancellable.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "explicit crate-visible helper inside private router_works module"
-)]
-pub(crate) fn is_work_row_cancellable(work: &ChildWorkSummary) -> bool {
+#[must_use]
+pub fn is_work_row_cancellable(work: &ChildWorkSummary) -> bool {
     is_work_cancellable(work.state)
         && !(work.work_id == work.root_session_id
             && work.state == ChildWorkState::AwaitingApproval)
@@ -160,20 +164,5 @@ const fn receipt_priority_rank(state: ReceiptState) -> u8 {
         ReceiptState::Dead | ReceiptState::Quarantined => 2,
         ReceiptState::Queued => 3,
         ReceiptState::Completed | ReceiptState::Cancelled => 4,
-    }
-}
-
-impl StudioPanel {
-    /// Rebuilds the cached popover/pill snapshot from `AgentHandle`.
-    /// Called strictly on structural updates, surface changes, or throttled
-    /// background-worker updates — never inside `Render::render`.
-    pub(crate) fn refresh_popover_works(&mut self) {
-        self.all_attentions_map = self.agent.session_attention_map();
-        self.refresh_popover_snapshot();
-    }
-
-    pub(crate) fn refresh_popover_snapshot(&mut self) {
-        self.popover_works = self.collect_popover_works();
-        self.last_popover_works_refresh = Some(std::time::Instant::now());
     }
 }

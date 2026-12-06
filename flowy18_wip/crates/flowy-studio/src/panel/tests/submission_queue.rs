@@ -807,10 +807,13 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
 
         // Accessible button labels must disambiguate duplicate task titles.
         let stop_word = panel.t("chat.bg_work_cancel_queue");
-        let a11y_labels = panel.disambiguated_action_labels(&[
-            (stop_word.as_str(), "查北京天气"),
-            (stop_word.as_str(), "查北京天气"),
-        ]);
+        let a11y_labels = crate::router_works::disambiguated_action_labels(
+            &panel.i18n,
+            &[
+                (stop_word.as_str(), "查北京天气"),
+                (stop_word.as_str(), "查北京天气"),
+            ],
+        );
         assert_eq!(a11y_labels.len(), 2);
         assert_ne!(a11y_labels[0], a11y_labels[1]);
         assert!(a11y_labels[0].contains("查北京天气"));

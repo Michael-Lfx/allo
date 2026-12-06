@@ -1,3 +1,5 @@
+mod board_bridge;
+mod coordination;
 mod drawer;
 mod init;
 mod nav;
@@ -230,8 +232,9 @@ pub struct StudioPanel {
     /// Multi-select object ids ticked per `(session_id, card_id)`.
     pub(crate) pending_card_selected:
         std::collections::HashMap<(String, String), Vec<String>>,
-    /// `(session_id, card_id)` keys currently resolving via `CardAction::ResolveCard`.
-    pub(crate) resolving_cards: std::collections::HashSet<(String, String)>,
+    /// Dedicated async runner entity executing background pending-card / work actions.
+    pub(crate) work_actions:
+        Entity<crate::work_action_runner::WorkActionRunner>,
     /// Card ID focused from a status pill, board, or background-task click.
     pub(crate) pending_card_focus: Option<String>,
     /// Persisted scroll handle for `pending-cards-stack` so overflowing target cards scroll into view.
@@ -257,6 +260,8 @@ pub struct StudioPanel {
     pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
     _composer_sub: gpui::Subscription,
     _board_sub: gpui::Subscription,
+    _work_actions_sub: gpui::Subscription,
+    _work_actions_obs: gpui::Subscription,
     _feed_sub: gpui::Subscription,
     _open_attention_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
@@ -344,9 +349,7 @@ pub struct StudioPanel {
     /// Deferred clear flag applied on the next render pass when reset outside a `Window`.
     drawer_search_pending_clear: bool,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
-    pub(crate) home_sparkle_epoch: u64,
-    pub(crate) home_greeting_epoch: u64,
-    pub(crate) home_sparkle_clicks: u8,
+    pub(crate) home_hero: crate::home::HomeHeroState,
     pub(crate) starter_confirm: Option<usize>,
     pub(crate) home_recovery_available: bool,
     pending_composer_inputs: Vec<PendingComposerInput>,
@@ -451,6 +454,56 @@ impl std::fmt::Debug for StudioPanel {
 }
 
 impl EventEmitter<StudioEvent> for StudioPanel {}
+
+impl StudioPanel {
+    pub fn credits_label(&self) -> String {
+        self.credits.format_label(|key| self.i18n.t(key))
+    }
+
+    /// Label for the selected tier. Model ids stay inside the routing layer;
+    /// the menu and chip only ever show product tier names.
+    pub(crate) fn model_label(&self) -> String {
+        self.t(self.model.name_key())
+    }
+
+    pub(crate) fn t(&self, key: &str) -> String {
+        self.i18n.t(key)
+    }
+
+    pub(crate) fn tf(&self, key: &str, vars: &[(&str, &str)]) -> String {
+        self.i18n.tf(key, vars)
+    }
+
+    pub(crate) fn emit_notice(
+        &mut self,
+        notice: Option<&'static str>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let notice = notice.or_else(|| {
+            self.recent_workspace_store_failed
+                .then_some("project.storage_error")
+        });
+        self.notice = notice;
+        cx.emit(StudioEvent::Notice(notice));
+        cx.notify();
+    }
+
+    pub(crate) fn emit_model(&self, cx: &mut gpui::Context<'_, Self>) {
+        cx.emit(StudioEvent::ModelChanged {
+            model: self.model,
+            plan: self.plan,
+            model_info_version: self.model_info_version.clone(),
+        });
+    }
+
+    pub fn note(
+        &mut self,
+        key: &'static str,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.emit_notice(Some(key), cx);
+    }
+}
 
 fn prompt_accessibility(
     i18n: &I18n,

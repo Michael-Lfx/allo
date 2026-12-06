@@ -105,7 +105,8 @@ impl StudioPanel {
             .reset_for_mode(crate::BillingMode::SignedOut);
         self.retrying_receipts.clear();
         self.pending_card_selected.clear();
-        self.resolving_cards.clear();
+        self.work_actions
+            .update(cx, crate::work_action_runner::WorkActionRunner::reset);
         self.dismissing_attentions.clear();
         self.pending_card_focus = None;
         self.pending_card_scroll_target = None;
@@ -625,17 +626,6 @@ impl StudioPanel {
             .collect();
     }
 
-    /// Returns whether a recent workspace entry was last probed unavailable
-    /// (pure in-memory lookup).
-    #[must_use]
-    pub(crate) fn is_recent_workspace_unavailable(
-        &self,
-        root: &std::path::Path,
-    ) -> bool {
-        let key = crate::workspaces::lexical_path_key(root);
-        self.recent_workspace_unavailable.contains(&key)
-    }
-
     #[must_use]
     pub(crate) const fn is_model_menu_open(&self) -> bool {
         matches!(self.popover, ActivePopover::ModelMenu)
@@ -874,25 +864,6 @@ impl StudioPanel {
                 handle.focus(window, cx);
             });
         }
-    }
-
-    pub(crate) fn toggle_attention_reason(
-        &mut self,
-        event_key: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if !self.expanded_reason_keys.insert(event_key.clone()) {
-            self.expanded_reason_keys.remove(&event_key);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn clear_stale_attention_notice(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.stale_attention_notice = None;
-        cx.notify();
     }
 
     /// Shared navigator called identically by original chat questions, background

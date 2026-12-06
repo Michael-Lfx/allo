@@ -1,47 +1,61 @@
 //! Local environment status popover and shared floating card helper.
 
-use flowy_ui as theme;
-use gpui::{Context, FontWeight, IntoElement, Stateful, div, prelude::*, px};
+use std::sync::Arc;
 
-use crate::panel::StudioPanel;
+use flowy_ui::{self as theme, ActiveTheme as _};
+use gpui::{
+    App, FontWeight, IntoElement, Stateful, Window, div, prelude::*, px,
+};
 
-impl StudioPanel {
-    pub(crate) fn popover_card(
-        &self,
-        id: &'static str,
-        width: f32,
-        padding: f32,
-        gap: f32,
-    ) -> Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .occlude()
-            .w(px(width))
-            .p(self.theme.space(padding))
-            .rounded(self.theme.radius_card())
-            .bg(self.theme.card())
-            .border_1()
-            .border_color(self.theme.modal_border())
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(px(gap))
-    }
+/// Callback invoked when the user toggles L3 semantic verification from
+/// [`EnvStatusPopover`].
+pub type ToggleSemanticVerifyHandler =
+    Arc<dyn Fn(&mut Window, &mut App) + Send + Sync + 'static>;
 
-    pub(crate) fn env_status_popover(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+/// Shared floating card shell for compact Studio popovers.
+#[must_use]
+pub fn popover_card(
+    id: &'static str,
+    width: f32,
+    padding: f32,
+    gap: f32,
+    theme: theme::ResolvedTheme,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .occlude()
+        .w(px(width))
+        .p(theme.space(padding))
+        .rounded(theme.radius_card())
+        .bg(theme.card())
+        .border_1()
+        .border_color(theme.modal_border())
+        .shadow_md()
+        .flex()
+        .flex_col()
+        .gap(px(gap))
+}
+
+/// Pure declarative local environment status popover card.
+#[derive(IntoElement)]
+pub struct EnvStatusPopover {
+    pub local_env: crate::ports::LocalEnvSnapshot,
+    pub i18n: flowy_i18n::I18n,
+    pub on_toggle_semantic_verify: ToggleSemanticVerifyHandler,
+}
+
+impl RenderOnce for EnvStatusPopover {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
         let env = &self.local_env;
         let l3_enabled = env.semantic_verify_enabled;
         let ready = matches!(env.overall, crate::ports::EnvSeverity::Ready);
         let status_pill = if ready {
-            theme::StatusPill::new(self.t("env.pill_ready")).success()
+            theme::StatusPill::new(self.i18n.t("env.pill_ready")).success()
         } else {
-            theme::StatusPill::new(self.t("env.pill_attention")).warning()
+            theme::StatusPill::new(self.i18n.t("env.pill_attention")).warning()
         };
-        let mut card = self
-            .popover_card("env-status-card", 300.0, 14.0, 8.0)
+        let mut card = popover_card("env-status-card", 300.0, 14.0, 8.0, theme)
             .child(
                 div()
                     .flex()
@@ -50,11 +64,11 @@ impl StudioPanel {
                     .child(
                         div()
                             .font(theme::ui_font())
-                            .text_size(self.theme.helper_size())
+                            .text_size(theme.helper_size())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.ink())
+                            .text_color(theme.ink())
                             .child(crate::selectable::label(
-                                self.t("env.popover_title"),
+                                self.i18n.t("env.popover_title"),
                             )),
                     )
                     .child(status_pill),
@@ -63,12 +77,8 @@ impl StudioPanel {
 
         for check in &env.checks {
             let color = match check.severity {
-                crate::ports::EnvSeverity::Ready => {
-                    self.theme.status_verified()
-                }
-                crate::ports::EnvSeverity::Warning => {
-                    self.theme.status_attention()
-                }
+                crate::ports::EnvSeverity::Ready => theme.status_verified(),
+                crate::ports::EnvSeverity::Warning => theme.status_attention(),
             };
             card = card.child(
                 div()
@@ -76,32 +86,33 @@ impl StudioPanel {
                     .items_center()
                     .justify_between()
                     .font(theme::ui_font())
-                    .text_size(self.theme.helper_size())
-                    .child(div().text_color(self.theme.muted()).child(
-                        crate::selectable::label(self.t(check.label_key)),
+                    .text_size(theme.helper_size())
+                    .child(div().text_color(theme.muted()).child(
+                        crate::selectable::label(self.i18n.t(check.label_key)),
                     ))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(color)
-                            .child(check.detail.resolve(|k| self.t(k))),
+                            .child(check.detail.resolve(|k| self.i18n.t(k))),
                     ),
             );
         }
 
+        let on_toggle = self.on_toggle_semantic_verify;
         card.child(theme::h_divider()).child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(self.theme.space(8.))
+                .gap(theme.space(8.))
                 .child(
                     div()
                         .font(theme::ui_font())
-                        .text_size(self.theme.helper_size())
-                        .text_color(self.theme.ink())
+                        .text_size(theme.helper_size())
+                        .text_color(theme.ink())
                         .child(crate::selectable::label(
-                            self.t("env.toggle_l3_label"),
+                            self.i18n.t("env.toggle_l3_label"),
                         )),
                 )
                 .child(
@@ -109,55 +120,53 @@ impl StudioPanel {
                         "env-toggle-l3",
                         format!(
                             "{} \u{00b7} {}",
-                            self.t("env.toggle_l3_label"),
+                            self.i18n.t("env.toggle_l3_label"),
                             if l3_enabled {
-                                self.t("env.state_on")
+                                self.i18n.t("env.state_on")
                             } else {
-                                self.t("env.state_off")
+                                self.i18n.t("env.state_off")
                             }
                         ),
-                        &self.theme,
+                        &theme,
                     )
-                    .px(self.theme.space(10.))
+                    .px(theme.space(10.))
                     .py(px(4.))
-                    .rounded(self.theme.radius_pill())
+                    .rounded(theme.radius_pill())
                     .border_1()
                     .border_color(if l3_enabled {
-                        self.theme.status_verified().opacity(0.45)
+                        theme.status_verified().opacity(0.45)
                     } else {
-                        self.theme.control_border()
+                        theme.control_border()
                     })
                     .bg(if l3_enabled {
-                        self.theme.status_verified_bg()
+                        theme.status_verified_bg()
                     } else {
-                        self.theme.soft()
+                        theme.soft()
                     })
                     .flex()
                     .items_center()
                     .gap(px(4.))
                     .font(theme::ui_font())
-                    .text_size(self.theme.caption_size())
+                    .text_size(theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if l3_enabled {
-                        self.theme.status_verified()
+                        theme.status_verified()
                     } else {
-                        self.theme.muted()
+                        theme.muted()
                     })
                     .cursor_pointer()
-                    .hover(|style| style.bg(self.theme.dock_hover()))
+                    .hover(move |style| style.bg(theme.dock_hover()))
                     .when(l3_enabled, |pill| {
                         pill.child(theme::icons::check().size(px(11.)))
                     })
                     .child(if l3_enabled {
-                        self.t("env.state_on")
+                        self.i18n.t("env.state_on")
                     } else {
-                        self.t("env.state_off")
+                        self.i18n.t("env.state_off")
                     })
-                    .on_click(cx.listener(
-                        |panel, _, _, cx| {
-                            panel.toggle_semantic_verify(cx);
-                        },
-                    )),
+                    .on_click(move |_, window, cx| {
+                        on_toggle(window, cx);
+                    }),
                 ),
         )
     }

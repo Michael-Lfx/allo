@@ -3,102 +3,107 @@
 
 pub mod catalog;
 
-use crate::panel::StudioPanel;
+use std::sync::Arc;
+
 use catalog::{CURATED, Starter};
-use flowy_ui as theme;
+use flowy_ui::{self as theme, ActiveTheme as _};
 use gpui::{
-    Animation, AnimationExt, Context, FontWeight, IntoElement, SharedString,
+    Animation, AnimationExt, App, FontWeight, IntoElement, SharedString,
     Window, div, prelude::*, px,
 };
 
-impl StudioPanel {
-    /// Four calm one-click starter cards directly below the Home composer.
-    pub fn starter_section(
-        &self,
-        _window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        let mut row = div()
-            .id("home-starters")
-            // `w_full` collapses inside a centred flex row; `flex_1` takes the
-            // width from the parent, which is what makes the row responsive.
-            .flex_1()
-            .min_w_0()
-            .max_w(px(crate::STAGE_MAX_W))
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .gap(self.theme.space(8.));
-        for (index, starter) in CURATED.iter().enumerate() {
-            row = row.child(self.starter_pill(starter, index, cx));
-        }
-        row
-    }
+/// Callback invoked when the user clicks one of the Home starter pills.
+pub type StarterSelectHandler = Arc<
+    dyn Fn(usize, String, Option<&'static str>, &mut Window, &mut App)
+        + 'static,
+>;
 
+/// Matches a starter's optional skill hint (`"flowy/excel"`) against installed
+/// skills by exact id or versioned `"<hint>@..."` prefix.
+#[must_use]
+pub fn find_matching_installed_skill<'a>(
+    installed_skills: &'a [crate::ports::SkillChip],
+    skill_hint: &str,
+) -> Option<&'a crate::ports::SkillChip> {
+    let prefix = format!("{skill_hint}@");
+    installed_skills
+        .iter()
+        .find(|chip| chip.id == skill_hint || chip.id.starts_with(&prefix))
+}
+
+/// Four calm one-click starter cards directly below the Home composer.
+#[derive(IntoElement)]
+pub struct StarterSectionView {
+    pub confirming_index: Option<usize>,
+    pub i18n: flowy_i18n::I18n,
+    pub on_select: StarterSelectHandler,
+}
+
+impl StarterSectionView {
     fn starter_pill(
         &self,
         starter: &Starter,
         index: usize,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+        theme: theme::ResolvedTheme,
+    ) -> impl IntoElement + use<> {
         let index_u64 = index as u64;
-        let confirming = self.starter_confirm == Some(index);
+        let confirming = self.confirming_index == Some(index);
         let title = if confirming {
-            self.t("home.starter_confirm_replace")
+            self.i18n.t("home.starter_confirm_replace")
         } else {
-            self.t(starter.title_key)
+            self.i18n.t(starter.title_key)
         };
-        let prompt = self.t(starter.prompt_key);
+        let prompt = self.i18n.t(starter.prompt_key);
         let skill_hint = starter.skill_hint;
-        let scale = crate::motion::travel_scale(self.theme.motion_policy());
+        let scale = crate::motion::travel_scale(theme.motion_policy());
         let delay =
             crate::motion::stagger(index_u64, 24, crate::motion::MODERATE);
-        let soft = self.theme.soft();
-        let hover_border = self.theme.control_border_hover();
-        let starter_ink = self.theme.starter_ink();
+        let soft = theme.soft();
+        let hover_border = theme.control_border_hover();
+        let starter_ink = theme.starter_ink();
         let icon_muted = if confirming {
-            self.theme.status_attention()
+            theme.status_attention()
         } else {
-            self.theme.muted()
+            theme.muted()
         };
         let hover_group =
             SharedString::from(format!("home-starter-pill-{index}"));
-        let helper_size = self.theme.helper_size();
+        let helper_size = theme.helper_size();
+        let on_select = Arc::clone(&self.on_select);
         // Constant `FontWeight::MEDIUM` at rest and on hover avoids horizontal
         // text-width reflow jitter when the pointer crosses chips.
         let pill = theme::interactive(
             ("home-starter-pill", index_u64),
             SharedString::from(title.clone()),
-            &self.theme,
+            &theme,
         )
         .debug_selector(move || format!("home-starter-pill-{index}"))
         .group(hover_group.clone())
-        .px(self.theme.space(12.))
-        .py(self.theme.space(8.))
-        .rounded(self.theme.radius_card())
+        .px(theme.space(12.))
+        .py(theme.space(8.))
+        .rounded(theme.radius_card())
         .border_1()
         .border_color(if confirming {
-            self.theme.status_attention().opacity(0.65)
+            theme.status_attention().opacity(0.65)
         } else {
-            self.theme.hairline()
+            theme.hairline()
         })
         .bg(if confirming {
-            self.theme.status_attention_bg()
+            theme.status_attention_bg()
         } else {
-            self.theme.card()
+            theme.card()
         })
         .flex()
         .items_center()
-        .gap(self.theme.space(8.))
+        .gap(theme.space(8.))
         .font(theme::ui_font())
         .text_size(helper_size)
         .line_height(helper_size * 1.5)
         .font_weight(FontWeight::MEDIUM)
         .text_color(if confirming {
-            self.theme.status_attention()
+            theme.status_attention()
         } else {
-            self.theme.ink()
+            theme.ink()
         })
         .cursor_pointer()
         .hover(move |style| {
@@ -117,11 +122,11 @@ impl StudioPanel {
                 }),
         )
         .child(title)
-        .on_click(cx.listener(move |panel, _, _, cx| {
+        .on_click(move |_, window, cx| {
             // Picking fills the prompt for review (never sends), guarding any
             // non-empty draft behind an explicit second confirmation click.
-            panel.request_fill_starter(index, prompt.clone(), skill_hint, cx);
-        }));
+            on_select(index, prompt.clone(), skill_hint, window, cx);
+        });
         if scale <= 0.0 {
             return pill.into_any_element();
         }
@@ -138,59 +143,27 @@ impl StudioPanel {
         )
         .into_any_element()
     }
+}
 
-    pub(crate) fn has_non_empty_composer_draft(&self, cx: &gpui::App) -> bool {
-        if let Some(pending) = self.pending_prompt_content()
-            && (!pending.text().trim().is_empty()
-                || !pending.tokens().is_empty())
-        {
-            return true;
+impl RenderOnce for StarterSectionView {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut row = div()
+            .id("home-starters")
+            // `w_full` collapses inside a centred flex row; `flex_1` takes the
+            // width from the parent, which is what makes the row responsive.
+            .flex_1()
+            .min_w_0()
+            .max_w(px(crate::STAGE_MAX_W))
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .gap(theme.space(8.));
+        for (index, starter) in CURATED.iter().enumerate() {
+            row = row.child(self.starter_pill(starter, index, theme));
         }
-        let editor = self.prompt.read(cx);
-        !editor.value().trim().is_empty() || !editor.tokens().is_empty()
-    }
-
-    pub(crate) fn find_matching_installed_skill(
-        &self,
-        hint: &str,
-    ) -> Option<crate::ports::SkillChip> {
-        let prefix = format!("{hint}@");
-        self.installed_skills
-            .iter()
-            .find(|chip| chip.id == hint || chip.id.starts_with(&prefix))
-            .cloned()
-    }
-
-    /// Fills the composer from a Home Starter pill. If the composer already
-    /// holds a non-empty draft, the first click arms confirmation without
-    /// modifying the draft; a second click on the same Starter replaces it and
-    /// optionally mounts the Starter's installed Skill inline token.
-    pub(crate) fn request_fill_starter(
-        &mut self,
-        index: usize,
-        prompt: String,
-        skill_hint: Option<&'static str>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.has_non_empty_composer_draft(cx)
-            && self.starter_confirm != Some(index)
-        {
-            self.starter_confirm = Some(index);
-            cx.notify();
-            return;
-        }
-        self.starter_confirm = None;
-        self.home_sparkle_epoch = self.home_sparkle_epoch.wrapping_add(1);
-        if let Some(hint) = skill_hint
-            && let Some(skill) = self.find_matching_installed_skill(hint)
-        {
-            let content = self.composer.update(cx, |composer, _| {
-                composer.prepare_skill_prefill_content(&skill, &prompt)
-            });
-            self.set_prompt_content(content, cx);
-            return;
-        }
-        self.fill_prompt(&prompt, cx);
+        row
     }
 }
 

@@ -970,7 +970,7 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
         vcx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let p = panel.read(cx);
-            assert_eq!(p.home_sparkle_clicks, expected_clicks);
+            assert_eq!(p.home_hero.sparkle_clicks, expected_clicks);
             if expected_clicks == 1 {
                 let default_title = p.t("home.title");
                 let badge_labels: Vec<_> = window
@@ -993,7 +993,7 @@ fn slice3_add_menu_four_groups_model_quiet_and_home_sparkle_easter_egg(
     vcx.update(|window, cx| {
         window.draw(cx).clear(cx);
         let p = panel.read(cx);
-        assert_eq!(p.home_sparkle_clicks, 3);
+        assert_eq!(p.home_hero.sparkle_clicks, 3);
         let egg = p.t("home.sparkle_easter_egg");
         assert!(
             window
