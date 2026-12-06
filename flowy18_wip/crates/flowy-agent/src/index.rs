@@ -174,7 +174,7 @@ pub fn save_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
             format!("create {}: {error}", dir.display()),
         )
     })?;
-    let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     let (tmp, mut file) = loop {
         let number = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let tmp =
@@ -347,5 +347,87 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), future);
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn save_writes_compact_index_and_loads_pretty_identically() {
+        struct ScratchDir(PathBuf);
+        impl Drop for ScratchDir {
+            fn drop(&mut self) {
+                if self.0.exists() {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = ScratchDir(std::env::temp_dir().join(format!(
+            "flowy-index-compact-{}-{}-{seq}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        let mut card_receipts = BTreeMap::new();
+        card_receipts.insert("artifact:a-1".into(), "rcpt-1".into());
+        let index = SessionIndex {
+            active: Some("s-compact".into()),
+            sessions: vec![SessionRecord {
+                id: "s-compact".into(),
+                title: "Compact UI Index".into(),
+                updated_at: 42,
+                lines: vec![
+                    ChatLine::User {
+                        text: "hello\nworld".into(),
+                        message_id: Some("m-1".into()),
+                        submission: None,
+                    },
+                    ChatLine::Assistant {
+                        text: "done".into(),
+                        message_id: Some("m-2".into()),
+                    },
+                ],
+                status: TurnStatus::Completed,
+                titled: true,
+                workspace: Some(AgentWorkspace {
+                    project_id: "proj-1".into(),
+                    root: root.0.join("ws"),
+                }),
+                origin: SessionOrigin::Home,
+                session_workspace: None,
+                pinned: true,
+                archived: false,
+                card_receipts,
+                ..SessionRecord::default()
+            }],
+            ..SessionIndex::default()
+        };
+
+        index.save(&root.0).unwrap();
+        let path = SessionIndex::path(&root.0);
+        let on_disk = fs::read(&path).unwrap();
+        let expected_compact = serde_json::to_vec(&index).unwrap();
+        let pretty_bytes = serde_json::to_vec_pretty(&index).unwrap();
+        assert!(
+            !on_disk.contains(&b'\n'),
+            "compact index.json must not contain formatting newlines"
+        );
+        assert_eq!(on_disk, expected_compact);
+        assert!(on_disk.len() < pretty_bytes.len());
+
+        let loaded_compact = SessionIndex::load(&root.0).unwrap();
+        fs::write(&path, &pretty_bytes).unwrap();
+        let loaded_pretty = SessionIndex::load(&root.0).unwrap();
+
+        assert_eq!(loaded_compact.schema_version, CURRENT_INDEX_SCHEMA_VERSION);
+        assert_eq!(
+            serde_json::to_value(&loaded_compact).unwrap(),
+            serde_json::to_value(&loaded_pretty).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&loaded_compact).unwrap(),
+            serde_json::to_value(&index).unwrap()
+        );
     }
 }

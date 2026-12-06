@@ -1211,8 +1211,7 @@ impl SessionIndex {
             .parent()
             .ok_or_else(|| io::Error::other("missing sessions directory"))?;
         fs::create_dir_all(dir)?;
-        let bytes =
-            serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
         let (tmp, mut file) = loop {
             let number = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let tmp = dir.join(format!(
@@ -1275,5 +1274,198 @@ impl SessionIndex {
             self.active = None;
         }
         Some(record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryStatus,
+    };
+    use crate::types::{ContentBlock, MessageSource, Role};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct ScratchRoot(PathBuf);
+
+    impl ScratchRoot {
+        fn new(tag: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Self(std::env::temp_dir().join(format!(
+                "flowy-core-session-{tag}-{}-{stamp}-{seq}",
+                std::process::id()
+            )))
+        }
+    }
+
+    impl Drop for ScratchRoot {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn save_writes_compact_json_and_roundtrips_legacy_pretty_identically() {
+        let root = ScratchRoot::new("compact-roundtrip");
+        let mut pinned_facts = BTreeMap::new();
+        pinned_facts.insert("quarter".into(), "Q4 2026".into());
+        let index = SessionIndex {
+            active: Some("s-1".into()),
+            sessions: vec![SessionRecord {
+                id: "s-1".into(),
+                title: "Compact History".into(),
+                titled: true,
+                updated_at: 1_765_000_000_000,
+                origin: SessionOrigin::Home,
+                pinned: true,
+                archived: false,
+                work_contract: Some(WorkContract {
+                    revision: 2,
+                    min_slides: Some(6),
+                    pinned_facts,
+                    ..WorkContract::default()
+                }),
+                telemetry: vec![
+                    InvocationTelemetryRecord {
+                        kind: InvocationTelemetryKind::LlmCall,
+                        status: InvocationTelemetryStatus::Ok,
+                        turn_index: 0,
+                        turn_id: Some("t-1".into()),
+                        tool_call_id: None,
+                        tool_name: None,
+                        started_at_ms: 1_765_000_000_000,
+                        duration_ms: Some(920),
+                        ttft_ms: Some(210),
+                        model_id: Some("gpt-test".into()),
+                        provider: Some("openai".into()),
+                        request_id: Some("req-1".into()),
+                        http_status: Some(200),
+                        error_code: None,
+                        stop_reason: Some("tool_use".into()),
+                        input_tokens: Some(1_200),
+                        output_tokens: Some(140),
+                        cache_read_tokens: Some(400),
+                        cache_write_tokens: None,
+                    },
+                    InvocationTelemetryRecord {
+                        kind: InvocationTelemetryKind::ToolCall,
+                        status: InvocationTelemetryStatus::Ok,
+                        turn_index: 0,
+                        turn_id: Some("t-1".into()),
+                        tool_call_id: Some("call-1".into()),
+                        tool_name: Some("read_file".into()),
+                        started_at_ms: 1_765_000_001_000,
+                        duration_ms: Some(18),
+                        ttft_ms: None,
+                        model_id: None,
+                        provider: None,
+                        request_id: None,
+                        http_status: None,
+                        error_code: None,
+                        stop_reason: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cache_read_tokens: None,
+                        cache_write_tokens: None,
+                    },
+                ],
+                messages: vec![
+                    Message {
+                        id: "m-1".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::text("line 1\nline 2")],
+                        source: MessageSource::User,
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: Some("t-1".into()),
+                        submission: None,
+                    },
+                    Message {
+                        id: "m-2".into(),
+                        role: Role::Assistant,
+                        content: vec![
+                            ContentBlock::text("Inspecting report"),
+                            ContentBlock::ToolCall {
+                                id: "call-1".into(),
+                                name: "read_file".into(),
+                                arguments:
+                                    r#"{"path":"reports/q4.md","strict":true}"#
+                                        .into(),
+                            },
+                        ],
+                        source: MessageSource::Model {
+                            provider: "openai".into(),
+                            model: "gpt-test".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                        submission: None,
+                    },
+                    Message {
+                        id: "m-3".into(),
+                        role: Role::User,
+                        content: vec![ContentBlock::ToolResult {
+                            tool_call_id: "call-1".into(),
+                            content: vec![ContentBlock::text(
+                                "status=ok\nrevenue=1428500",
+                            )],
+                            is_error: Some(false),
+                            artifact: None,
+                        }],
+                        source: MessageSource::Tool {
+                            tool: "read_file".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                        submission: None,
+                    },
+                    Message {
+                        id: "m-4".into(),
+                        role: Role::Assistant,
+                        content: vec![ContentBlock::text("reply body")],
+                        source: MessageSource::Model {
+                            provider: "openai".into(),
+                            model: "gpt-test".into(),
+                        },
+                        display_text: None,
+                        dispatch_receipt_id: None,
+                        turn_id: None,
+                        submission: None,
+                    },
+                ],
+                ..SessionRecord::default()
+            }],
+            ..SessionIndex::default()
+        };
+
+        let path = SessionIndex::path(&root.0);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pretty_bytes = serde_json::to_vec_pretty(&index).unwrap();
+        assert!(pretty_bytes.contains(&b'\n'));
+        fs::write(&path, &pretty_bytes).unwrap();
+        let loaded_pretty = SessionIndex::load(&root.0).unwrap();
+
+        index.save(&root.0).unwrap();
+        let on_disk = fs::read(&path).unwrap();
+        let expected_compact = serde_json::to_vec(&index).unwrap();
+        assert!(
+            !on_disk.contains(&b'\n'),
+            "compact history.json must not contain formatting newlines"
+        );
+        assert_eq!(on_disk, expected_compact);
+        assert!(on_disk.len() < pretty_bytes.len());
+
+        let loaded_compact = SessionIndex::load(&root.0).unwrap();
+        assert_eq!(loaded_compact, index);
+        assert_eq!(loaded_compact, loaded_pretty);
     }
 }
