@@ -444,3 +444,50 @@ pub(crate) fn prepare_card_selection(
         args_hash: live_hash,
     })
 }
+
+/// Collects `(routed_cards, child_titles, stale_notice, cardless_attentions)`
+/// for the active conversation, returning `None` when nothing should render.
+#[allow(clippy::type_complexity)]
+pub(crate) fn collect_pending_slot_items(
+    agent: &AgentHandle,
+    session_id: &str,
+    stale_attention_notice: Option<&crate::StaleAttentionNotice>,
+    active_attentions: &[AttentionItem],
+) -> Option<(
+    Vec<RoutedPendingCard>,
+    HashMap<String, String>,
+    Option<crate::StaleAttentionNotice>,
+    Vec<AttentionItem>,
+)> {
+    let routed_cards = agent.root_pending_cards(session_id);
+    let stale_notice = stale_attention_notice
+        .filter(|n| n.root_session_id == session_id)
+        .cloned();
+    let cardless_attentions: Vec<AttentionItem> = active_attentions
+        .iter()
+        .filter(|item| item.kind != AttentionKind::PendingCard)
+        .cloned()
+        .collect();
+    if stale_notice.is_none()
+        && routed_cards.is_empty()
+        && cardless_attentions.is_empty()
+    {
+        return None;
+    }
+    let child_titles = if agent.session_role(session_id) == SessionRole::Router
+    {
+        agent
+            .child_works(session_id)
+            .into_iter()
+            .map(|w| (w.work_id, w.title))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Some((
+        routed_cards,
+        child_titles,
+        stale_notice,
+        cardless_attentions,
+    ))
+}

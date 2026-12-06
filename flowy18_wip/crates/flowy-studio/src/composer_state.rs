@@ -126,3 +126,157 @@ pub fn build_composer_view_state(
         add_menu_open: inputs.add_menu_open,
     }
 }
+
+/// Computes `(user_message_count, content_fingerprint)` for empty-composer
+/// `Up`/`Down` sent prompt recall cache invalidation.
+#[must_use]
+pub fn sent_prompt_history_fingerprint(
+    lines: &[flowy_agent::ChatLine],
+) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut user_count = 0usize;
+    for line in lines {
+        let flowy_agent::ChatLine::User {
+            message_id,
+            text,
+            submission,
+        } = line
+        else {
+            continue;
+        };
+        user_count += 1;
+        message_id.hash(&mut hasher);
+        text.hash(&mut hasher);
+        if let Some(sub) = submission {
+            true.hash(&mut hasher);
+            sub.text.hash(&mut hasher);
+            let has_non_text = !sub.skills.is_empty()
+                || !sub.references.is_empty()
+                || !sub.attachments.is_empty()
+                || sub.quote.is_some();
+            has_non_text.hash(&mut hasher);
+        } else {
+            false.hash(&mut hasher);
+        }
+    }
+    (user_count, hasher.finish())
+}
+
+/// Projects pending Router follow-ups for `session` into banner preview items.
+#[must_use]
+pub fn build_queued_followups_items(
+    agent: &AgentHandle,
+    session: Option<&str>,
+    i18n: &I18n,
+) -> Vec<crate::composer::QueuedFollowupBannerItem> {
+    let Some(sid) = session else {
+        return Vec::new();
+    };
+    if agent.session_role(sid) != SessionRole::Router {
+        return Vec::new();
+    }
+    let items = agent.pending_router_followups(sid);
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let fallback = i18n.t("chat.queued_message_fallback");
+    items
+        .into_iter()
+        .map(|item| {
+            let body = crate::quote::strip_leading_skill_commands(
+                &crate::quote::clean_user_message_body(
+                    &item.text,
+                    item.submission.as_ref(),
+                ),
+            );
+            let raw = if body.trim().is_empty() {
+                item.text.trim()
+            } else {
+                body.trim()
+            };
+            let safe = crate::ports::redact_trace_text(raw);
+            let trimmed = safe.trim();
+            let preview = if trimmed.is_empty() {
+                fallback.clone()
+            } else {
+                crate::ports::clip_label(trimmed, 80)
+            };
+            crate::composer::QueuedFollowupBannerItem {
+                submission_id: item.submission_id,
+                preview,
+            }
+        })
+        .collect()
+}
+
+/// Error status stores an i18n key; older indices may still hold a raw message.
+///
+/// Never render either one verbatim: translate keys and mask raw text behind a
+/// generic, localized error line.
+#[must_use]
+pub fn status_error_label(message: &str, t: &dyn Fn(&str) -> String) -> String {
+    if message.starts_with("notice.") || message.starts_with("chat.") {
+        t(message)
+    } else {
+        t("chat.status_error")
+    }
+}
+
+/// Formats localized working-indicator text for `status` (including elapsed
+/// duration and live heartbeat action on `TurnStatus::Running`).
+#[must_use]
+pub fn format_working_label(
+    agent: &AgentHandle,
+    status: &TurnStatus,
+    i18n: &I18n,
+) -> String {
+    match status {
+        TurnStatus::Error { message } => {
+            status_error_label(message, &|key: &str| i18n.t(key))
+        }
+        TurnStatus::Running => {
+            let secs = agent.working_elapsed_secs().unwrap_or(1).max(1);
+            let duration =
+                i18n.tf("chat.duration_secs", &[("n", &secs.to_string())]);
+            if let Some(session_id) = agent.active_session_id()
+                && let Some(heartbeat) = agent.session_heartbeat(&session_id)
+                && let Some(label) =
+                    crate::pending_card::localize_heartbeat_action(
+                        &heartbeat,
+                        &|key: &str| i18n.t(key),
+                    )
+            {
+                return format!("{label} \u{00b7} {duration}");
+            }
+            i18n.tf("chat.working_for", &[("duration", &duration)])
+        }
+        other => i18n.t(other.key()),
+    }
+}
+
+/// Formats the localized composer quote or fix-prompt text for a drawer item.
+#[must_use]
+pub fn format_drawer_quote_text(path: &str, i18n: &I18n) -> String {
+    let name = crate::ports::basename(path);
+    let display = crate::ports::display_path_str(path);
+    i18n.tf(
+        "drawer.quote_file_text",
+        &[("name", &name), ("path", &display)],
+    )
+}
+
+#[must_use]
+pub fn format_drawer_fix_prompt(
+    summary: &str,
+    path: Option<&str>,
+    i18n: &I18n,
+) -> String {
+    if let Some(path) = path {
+        let name = crate::ports::basename(path);
+        i18n.tf("drawer.fix_prompt", &[("name", &name), ("issue", summary)])
+    } else {
+        i18n.tf("drawer.fix_prompt_generic", &[("issue", summary)])
+    }
+}

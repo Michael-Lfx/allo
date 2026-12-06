@@ -255,41 +255,14 @@ impl WorkActionRunner {
             // Fence stale completions after sign-out / reset and clear the
             // in-flight guard before emitting so a later subscriber failure
             // cannot leave the session permanently resolving.
-            let active = runner.update(cx, |runner, cx| {
-                if runner.generation != generation {
-                    return false;
-                }
-                runner.resolving_cards.remove(&guard_key);
-                cx.notify();
-                true
-            });
-            let active = if let Ok(v) = active {
-                v
-            } else {
-                tracing::warn!(
-                    target: "flowy.studio.pending_card",
-                    session_id = %guard_key.0,
-                    card_id = %guard_key.1,
-                    "resolve_pending_card: primary clear failed; retrying"
-                );
-                let Ok(retried) = runner.update(cx, |runner, cx| {
-                    if runner.generation != generation {
-                        return false;
-                    }
-                    runner.resolving_cards.remove(&guard_key);
-                    cx.notify();
-                    true
-                }) else {
-                    tracing::warn!(
-                        target: "flowy.studio.pending_card",
-                        session_id = %guard_key.0,
-                        card_id = %guard_key.1,
-                        "resolve_pending_card: resolving_cards left uncleared (runner gone)"
-                    );
-                    return;
-                };
-                retried
-            };
+            let active = Self::clear_guard_if_current(
+                &runner,
+                generation,
+                |r| {
+                    r.resolving_cards.remove(&guard_key);
+                },
+                cx,
+            );
             if !active {
                 tracing::debug!(
                     target: "flowy.studio.pending_card",

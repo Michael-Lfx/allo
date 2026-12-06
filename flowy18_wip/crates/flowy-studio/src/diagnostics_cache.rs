@@ -2,6 +2,8 @@
 //! per-agent context reports so `Render::render` never touches kernel journal
 //! files or recomputes context estimates per frame.
 
+use std::sync::Arc;
+
 use flowy_agent::{AcceptedMessage, AgentHandle, ReceiptState, TurnStatus};
 use flowy_i18n::I18n;
 
@@ -63,11 +65,11 @@ pub struct DiagnosticsTraceCache {
     pub cached_trace: Option<(String, Vec<RedactedTraceEntry>)>,
     /// Dirty-cached structured Diagnostics spans (`None` whenever neither
     /// `DrawerTabId::Diagnostics` nor `BoardModal::AgentTrace` is open).
-    pub cached_diagnostics: Option<(String, Vec<InvocationSpan>)>,
+    pub cached_diagnostics: Option<(String, Arc<Vec<InvocationSpan>>)>,
     /// Dirty-cached per-agent context reports for the active conversation
     /// (refreshed only on snapshot/session updates, zero render allocations).
     pub cached_active_context_reports:
-        Option<(String, Vec<AgentContextReport>)>,
+        Option<(String, Arc<Vec<AgentContextReport>>)>,
     /// Last lock-free `AgentHandle::telemetry_revision()` observed when
     /// refreshing `cached_active_context_reports` so the composer context ring
     /// stays fresh mid-turn even while the right drawer is closed.
@@ -115,7 +117,8 @@ impl DiagnosticsTraceCache {
             visible_receipts,
             active_status,
         );
-        self.cached_diagnostics = Some((session_id.to_owned(), spans));
+        self.cached_diagnostics =
+            Some((session_id.to_owned(), Arc::new(spans)));
     }
 
     /// Recomputes the dirty-cached context reports directly for the active
@@ -153,7 +156,7 @@ impl DiagnosticsTraceCache {
                 )
             });
         self.cached_active_context_reports =
-            reports.map(|list| (active_sid, list));
+            reports.map(|list| (active_sid, Arc::new(list)));
     }
 
     /// Updates `cached_active_context_reports` from a freshly rebuilt
@@ -184,7 +187,7 @@ impl DiagnosticsTraceCache {
                 )
             });
         self.cached_active_context_reports =
-            reports.map(|list| (active_sid, list));
+            reports.map(|list| (active_sid, Arc::new(list)));
     }
 
     /// Returns the cached Router (or primary) context report for `active_sid`
@@ -260,8 +263,11 @@ mod tests {
     fn clear_trace_preserves_diagnostics_while_clear_all_resets_everything() {
         let mut cache = DiagnosticsTraceCache {
             cached_trace: Some(("s-1".to_owned(), Vec::new())),
-            cached_diagnostics: Some(("s-1".to_owned(), Vec::new())),
-            cached_active_context_reports: Some(("s-1".to_owned(), Vec::new())),
+            cached_diagnostics: Some(("s-1".to_owned(), Arc::new(Vec::new()))),
+            cached_active_context_reports: Some((
+                "s-1".to_owned(),
+                Arc::new(Vec::new()),
+            )),
             last_context_telemetry_revision: 7,
         };
         cache.clear_trace();

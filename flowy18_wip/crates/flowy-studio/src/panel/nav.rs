@@ -501,7 +501,7 @@ impl StudioPanel {
                 self.invalidate_submission(cx);
                 if self.surface == StudioSurface::Board {
                     self.close_board_drawer_state(cx);
-                    self.preview_state.clear();
+                    self.clear_preview_state(cx);
                 } else if !same {
                     self.close_board_modal_state(cx);
                 }
@@ -605,8 +605,9 @@ impl StudioPanel {
         self.feed
             .update(cx, |feed, cx| feed.set_artifacts(artifacts, cx));
         self.refresh_mention_deliverables(cx);
-        if self.drawer_open {
-            self.refresh_drawer_metadata(cx);
+        if self.drawer.read(cx).is_open() {
+            self.drawer
+                .update(cx, |d, cx| d.refresh_drawer_metadata(cx));
             cx.notify();
         }
     }
@@ -724,29 +725,21 @@ impl StudioPanel {
                                 .any(|work| work.work_id == id))
                 })
             };
-            let dead_ids: Vec<String> =
-                self.inspected_work_cache
-                    .iter()
-                    .filter_map(|(key, work)| match work {
-                        crate::drawer::InspectedWork::Session {
-                            id, ..
-                        } if !still_exists(id) => Some(key.clone()),
-                        _ => None,
-                    })
-                    .collect();
-            let active_inspected_dead = matches!(
-                &self.inspected_work,
-                Some(crate::drawer::InspectedWork::Session { id, .. })
-                    if !still_exists(id)
-            );
-            for dead_id in dead_ids {
-                self.close_drawer_tab(
-                    &crate::drawer::DrawerTabId::WorkInspector(dead_id),
-                    cx,
-                );
+            self.sync_drawer_host_quiet(cx);
+            let (changed, close_popovers, needs_ctx) =
+                self.drawer.update(cx, |d, cx| {
+                    d.evict_missing_session_inspectors_local(still_exists, cx)
+                });
+            if close_popovers {
+                self.close_all_popovers();
             }
-            if active_inspected_dead {
-                self.reset_drawer(cx);
+            if needs_ctx {
+                self.refresh_active_context_reports();
+            }
+            if changed {
+                self.refresh_trace_cache(cx);
+            } else if needs_ctx {
+                self.sync_drawer_host_quiet(cx);
             }
         }
         self.refresh_chat(cx);

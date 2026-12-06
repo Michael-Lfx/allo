@@ -14,7 +14,7 @@
 
 1. **交互主对话统一走 `SessionRole::Router`（遗留 `Standard` 双发送路径已退役）**：
    - 在 [panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs) 中，所有交互新请求一律经 `submit_router_chat_if_active`（或冷启动 `accept_deferred_router` / `accept_deferred_draft(..., SessionRole::Router)`）执行；遗留 `SessionRole::Standard` 会话不再走实时双发送通道。
-   - 存量 `Standard` 会话保留完整的历史记录查看、待确认/审批卡处理与在途任务停止（`work_actions.rs::stop_session_turn`），并在输入区提供明确的**「在新对话继续」（Continue in new chat）**交接入口：复用原会话已绑定的工作区目录（目录缺失/不可用时 fail-closed 返回 `project.folder_unavailable` 且不破坏已持久状态）并保留用户已输入的草稿文本切换至全新 `Router` 会话。
+   - 存量 `Standard` 会话保留完整的历史记录查看、待确认/审批卡处理与在途任务停止（`work_action_runner.rs::WorkActionRunner::stop_session_turn`），并在输入区提供明确的**「在新对话继续」（Continue in new chat）**交接入口：复用原会话已绑定的工作区目录（目录缺失/不可用时 fail-closed 返回 `project.folder_unavailable` 且不破坏已持久状态）并保留用户已输入的草稿文本切换至全新 `Router` 会话。
    - 在新增延迟队列受理端（[queue.rs::accept_deferred](../../crates/flowy-agent/src/handle/queue.rs)）显式写入 `draft_target`（含 `SessionRole::Router` 与绑定工作目录）并校验目录可用性；**同时严格保留回放兜底分支中 `draft_target == None` 落回 `Standard` 的历史安全语义**，不将迁移前已落盘的历史回执静默改写为 `Router`，且完整保留 `SessionRole::Standard` 反序列化与持久化兼容。
    - 后台任务弹窗（[router_works/mod.rs](../../crates/flowy-studio/src/router_works/mod.rs)）已撤销独立的 `legacy_running_sessions` / `bg-legacy-*` 并行分支，所有仍在途或待确认的遗留会话统一折叠进共享任务列表接受查看与停止控制，待最后一个遗留任务结案后自然退出活动视图。
 2. **`Router` 只有亚秒级控制工具**：`router_tool_registry` 仅注册 4 个控制工具（在后台 `WorkEventBatch` 进度播报轮甚至物理剥离到只剩 `query_work_status` 1 个），不注入 Skills 清单、**零同步调用 `ToolProvider`**（`router_capability_hint()` 在 [`register_tool_provider`](../../crates/flowy-agent/src/handle/mod.rs#L2739-L2776) 时预清洗缓存为 `cached_router_hint`）、不申请目录锁、不占并发池名额、非认领回合结束直跳过 `accept_drain`；Router System Prompt 自动读取缓存拼入 `[WorkerCapabilities]` 只读摘要，引导其将扩展任务派发给 `ReadWrite` Worker。
@@ -59,7 +59,7 @@
 flowchart TD
     subgraph UI["UI 展示层 · flowy-studio / flowy-app · 主干维护区（同事勿碰核心逻辑）"]
         Panel["StudioPanel<br/>对话入口默认走 submit_router_chat_if_active"]
-        AutoUI["automation_page.rs + automation.rs<br/>StudioSurface::Automation 管理页与空态引导"]
+        AutoUI["automation_manager/mod.rs + automation.rs<br/>StudioSurface::Automation 管理页与空态引导"]
         Cards["ChatFeed / PendingCard / Board<br/>自动投影 ToolCall / ToolApproval / ChildWorks"]
     end
 

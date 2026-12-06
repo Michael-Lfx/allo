@@ -679,7 +679,7 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
         panel.agent.set_external_effect_verifier(None);
         panel.open_task_target("w-done-m", cx);
         assert!(matches!(
-            panel.inspected_work.as_ref(),
+            panel.drawer.read(cx).inspected_work.as_ref(),
             Some(crate::drawer::InspectedWork::Session { id, .. })
                 if id == "w-done-m"
         ));

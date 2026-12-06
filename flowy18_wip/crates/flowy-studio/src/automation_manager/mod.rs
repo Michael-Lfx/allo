@@ -141,11 +141,6 @@ impl AutomationManagerView {
         cx.notify();
     }
 
-    #[must_use]
-    pub const fn has_page(&self) -> bool {
-        self.page.is_some()
-    }
-
     pub fn render_surface(
         &self,
         top_bar: AnyElement,

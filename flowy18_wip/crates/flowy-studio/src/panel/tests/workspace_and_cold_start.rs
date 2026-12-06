@@ -1,6 +1,6 @@
 use super::super::*;
 use super::{open_cold_panel, open_panel, submission_panel, visible_prompt};
-use flowy_agent::AgentWorkspace;
+use flowy_agent::{AgentWorkspace, LlmConfig};
 use gpui::{AppContext, TestAppContext};
 use std::cell::RefCell;
 use std::rc::Rc;

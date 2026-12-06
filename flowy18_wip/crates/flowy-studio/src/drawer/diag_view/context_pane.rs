@@ -9,11 +9,13 @@ use crate::board::context_report::{
     AgentContextReport, cache_hit_pct, context_category_color,
     context_pressure_color, format_tokens_with_accuracy, format_window_k,
 };
-use crate::drawer::shell::{DrawerCollapsibleReveal, effective_motion_policy};
-use crate::panel::StudioPanel;
+use crate::drawer::shell_view::{
+    DrawerCollapsibleReveal, effective_motion_policy,
+};
+use crate::drawer::workbench::WorkbenchDrawer;
 use crate::ports::ContextAccuracy;
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     /// Context breakdown sub-view sharing `flowy_board::context_report` categories,
     /// agent switcher tabs, honest `估算` accuracy tag, and borderless groups.
     pub(super) fn render_diagnostics_context_pane(
@@ -22,7 +24,7 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let reports: &[AgentContextReport] = self
-            .diagnostics_cache
+            .host
             .cached_active_context_reports
             .as_ref()
             .filter(|(sid, _)| sid == session_id || session_id.is_empty())
@@ -106,8 +108,8 @@ impl StudioPanel {
                 })
                 .child(label)
                 .on_click(cx.listener(
-                    move |panel, _, _, cx| {
-                        panel
+                    move |drawer, _, _, cx| {
+                        drawer
                             .diagnostics_drawer
                             .context_agent
                             .clone_from(&target_id);
@@ -313,13 +315,13 @@ impl StudioPanel {
                         ContextAccuracy::Estimated,
                     )),
             )
-            .on_click(cx.listener(move |panel, _, _, cx| {
-                if !panel
+            .on_click(cx.listener(move |drawer, _, _, cx| {
+                if !drawer
                     .diagnostics_drawer
                     .expanded_ctx_cats
                     .remove(&toggle_key)
                 {
-                    panel
+                    drawer
                         .diagnostics_drawer
                         .expanded_ctx_cats
                         .insert(toggle_key.clone());

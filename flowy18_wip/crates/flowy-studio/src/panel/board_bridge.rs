@@ -69,6 +69,7 @@ impl StudioPanel {
         cx: &gpui::App,
     ) -> flowy_board::BoardDataSnapshot {
         let runner = self.work_actions.read(cx);
+        let diag = &self.drawer.read(cx).diagnostics_drawer;
         flowy_board::BoardDataSnapshot {
             snapshot: self.board_snapshot.clone(),
             credits: self.board_credits.clone(),
@@ -83,17 +84,14 @@ impl StudioPanel {
             cached_diagnostics: self
                 .diagnostics_cache
                 .cached_diagnostics
-                .clone(),
-            diag_expanded_turns: self.diagnostics_drawer.expanded_turns.clone(),
-            diag_closing_turn: self.diagnostics_drawer.closing_turn,
-            diag_expanded_spans: self.diagnostics_drawer.expanded_spans.clone(),
-            diag_closing_span: self.diagnostics_drawer.closing_span.clone(),
-            diag_focused_span_id: self
-                .diagnostics_drawer
-                .focused_span_id
-                .clone(),
-            diag_copied_span_id: self
-                .diagnostics_drawer
+                .as_ref()
+                .map(|(sid, rows)| (sid.clone(), (**rows).clone())),
+            diag_expanded_turns: diag.expanded_turns.clone(),
+            diag_closing_turn: diag.closing_turn,
+            diag_expanded_spans: diag.expanded_spans.clone(),
+            diag_closing_span: diag.closing_span.clone(),
+            diag_focused_span_id: diag.focused_span_id.clone(),
+            diag_copied_span_id: diag
                 .copied_key
                 .as_ref()
                 .map(|(k, _)| k.clone()),
@@ -125,7 +123,7 @@ impl StudioPanel {
                 state.view_transition_epoch = 0;
             }
         });
-        self.preview_state.clear();
+        self.clear_preview_state(cx);
         self.reset_drawer(cx);
         self.close_all_popovers();
         self.surface = StudioSurface::Board;
@@ -181,7 +179,7 @@ impl StudioPanel {
             state.enter_global();
             (state.granularity.to_consumption_dim(), state.calendar_ym())
         });
-        self.preview_state.clear();
+        self.clear_preview_state(cx);
         if self.board_credits.billing_mode.supports_full_billing() {
             cx.emit(StudioEvent::RefreshBoardCredits { dim, month });
         }
@@ -245,7 +243,7 @@ impl StudioPanel {
         }
 
         self.update_board_state(cx, |state| state.enter_session(session_id));
-        self.preview_state.clear();
+        self.clear_preview_state(cx);
         if self.board_credits.billing_mode.supports_full_billing() {
             for turn_id in tracked_to_fetch {
                 cx.emit(StudioEvent::FetchTurnUsage { turn_id });
@@ -387,13 +385,23 @@ impl StudioPanel {
                 turn_ix,
                 currently_expanded,
             } => {
-                self.toggle_diagnostics_turn(turn_ix, currently_expanded, cx);
+                self.drawer.update(cx, |d, cx| {
+                    d.toggle_diagnostics_turn(turn_ix, currently_expanded, cx);
+                });
+                self.sync_board_view(cx);
             }
             BoardEvent::ToggleDiagnosticsSpan(span_id) => {
-                self.toggle_diagnostics_span(span_id, cx);
+                self.drawer.update(cx, |d, cx| {
+                    d.toggle_diagnostics_span(span_id, cx);
+                });
+                self.sync_board_view(cx);
             }
             BoardEvent::CopyDiagnosticsSpan(span_id) => {
-                self.copy_diagnostics_span(span_id, cx);
+                self.sync_drawer_host_quiet(cx);
+                self.drawer.update(cx, |d, cx| {
+                    d.copy_diagnostics_span(span_id, cx);
+                });
+                self.sync_board_view(cx);
             }
             BoardEvent::EmitNotice(key) => self.emit_notice(key, cx),
         }
@@ -559,6 +567,7 @@ impl StudioPanel {
             );
         self.board_snapshot = projection.snapshot;
         self.all_attentions_map = projection.all_attentions_map;
+        self.board_work_progress = projection.work_progress;
         let surface = self.surface;
         let agent = &self.agent;
         let snapshot = &self.board_snapshot;
@@ -612,12 +621,13 @@ impl StudioPanel {
         &self,
         cx: &gpui::App,
     ) -> Option<String> {
+        let drawer = self.drawer.read(cx);
         crate::diagnostics_cache::resolve_active_diagnostics_session_id(
             self.surface,
             self.board_state(cx).active_modal.as_ref(),
-            self.drawer_open,
-            self.drawer_deck.active(),
-            self.diagnostics_drawer.session_id.as_deref(),
+            drawer.drawer_open,
+            drawer.drawer_deck.active(),
+            drawer.diagnostics_drawer.session_id.as_deref(),
             &self.agent,
         )
     }
@@ -646,11 +656,15 @@ impl StudioPanel {
     ) {
         let Some(session_id) = self.active_diagnostics_session_id(cx) else {
             self.diagnostics_cache.cached_diagnostics = None;
-            self.diagnostics_drawer.sync_stamp = None;
+            self.drawer.update(cx, |d, _| {
+                d.diagnostics_drawer.sync_stamp = None;
+            });
+            self.sync_drawer_host_quiet(cx);
             self.sync_board_view(cx);
             return;
         };
         self.refresh_diagnostics_cache_for(&session_id);
+        self.sync_drawer_host_quiet(cx);
         self.sync_board_view(cx);
     }
 
@@ -677,6 +691,7 @@ impl StudioPanel {
     pub(crate) fn refresh_trace_cache(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(session_id) = self.active_trace_session_id(cx) {
             self.refresh_trace_cache_for(&session_id);
+            self.sync_drawer_host_quiet(cx);
             self.sync_board_view(cx);
         } else {
             self.diagnostics_cache.clear_trace();

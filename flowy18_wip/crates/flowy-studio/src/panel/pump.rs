@@ -328,35 +328,8 @@ impl StudioPanel {
         session: Option<&str>,
         lines: &[flowy_agent::ChatLine],
     ) {
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        let mut user_count = 0usize;
-        for line in lines {
-            let flowy_agent::ChatLine::User {
-                message_id,
-                text,
-                submission,
-            } = line
-            else {
-                continue;
-            };
-            user_count += 1;
-            message_id.hash(&mut hasher);
-            text.hash(&mut hasher);
-            if let Some(sub) = submission {
-                true.hash(&mut hasher);
-                sub.text.hash(&mut hasher);
-                let has_non_text = !sub.skills.is_empty()
-                    || !sub.references.is_empty()
-                    || !sub.attachments.is_empty()
-                    || sub.quote.is_some();
-                has_non_text.hash(&mut hasher);
-            } else {
-                false.hash(&mut hasher);
-            }
-        }
-        let fingerprint = hasher.finish();
+        let (user_count, fingerprint) =
+            crate::composer_state::sent_prompt_history_fingerprint(lines);
         let same_key = self.cached_sent_prompts_key.as_ref().is_some_and(
             |(cached_sid, cached_count, cached_fp)| {
                 cached_sid.as_deref() == session
@@ -383,48 +356,11 @@ impl StudioPanel {
         &mut self,
         session: Option<&str>,
     ) -> bool {
-        let next_vec: Vec<crate::composer::QueuedFollowupBannerItem> =
-            if let Some(sid) = session
-                && self.agent.session_role(sid)
-                    == flowy_agent::SessionRole::Router
-            {
-                let items = self.agent.pending_router_followups(sid);
-                if items.is_empty() {
-                    Vec::new()
-                } else {
-                    let fallback = self.t("chat.queued_message_fallback");
-                    items
-                        .into_iter()
-                        .map(|item| {
-                            let body =
-                                crate::quote::strip_leading_skill_commands(
-                                    &crate::quote::clean_user_message_body(
-                                        &item.text,
-                                        item.submission.as_ref(),
-                                    ),
-                                );
-                            let raw = if body.trim().is_empty() {
-                                item.text.trim()
-                            } else {
-                                body.trim()
-                            };
-                            let safe = crate::ports::redact_trace_text(raw);
-                            let trimmed = safe.trim();
-                            let preview = if trimmed.is_empty() {
-                                fallback.clone()
-                            } else {
-                                crate::ports::clip_label(trimmed, 80)
-                            };
-                            crate::composer::QueuedFollowupBannerItem {
-                                submission_id: item.submission_id,
-                                preview,
-                            }
-                        })
-                        .collect()
-                }
-            } else {
-                Vec::new()
-            };
+        let next_vec = crate::composer_state::build_queued_followups_items(
+            &self.agent,
+            session,
+            &self.i18n,
+        );
         if self.cached_queued_followups.as_ref() == next_vec.as_slice() {
             false
         } else {
@@ -594,38 +530,15 @@ impl StudioPanel {
         });
     }
 
-    pub(crate) fn format_duration_secs(&self, secs: u64) -> String {
-        self.tf("chat.duration_secs", &[("n", &secs.max(1).to_string())])
-    }
-
     pub(crate) fn working_label(
         &self,
         status: &flowy_agent::TurnStatus,
     ) -> String {
-        match status {
-            flowy_agent::TurnStatus::Error { message } => {
-                status_error_label(message, &|key: &str| self.t(key))
-            }
-            flowy_agent::TurnStatus::Running => {
-                let duration = self.agent.working_elapsed_secs().map_or_else(
-                    || self.format_duration_secs(1),
-                    |secs| self.format_duration_secs(secs),
-                );
-                if let Some(session_id) = self.agent.active_session_id()
-                    && let Some(heartbeat) =
-                        self.agent.session_heartbeat(&session_id)
-                    && let Some(label) =
-                        crate::pending_card::localize_heartbeat_action(
-                            &heartbeat,
-                            &|key: &str| self.t(key),
-                        )
-                {
-                    return format!("{label} \u{00b7} {duration}");
-                }
-                self.tf("chat.working_for", &[("duration", &duration)])
-            }
-            other => self.t(other.key()),
-        }
+        crate::composer_state::format_working_label(
+            &self.agent,
+            status,
+            &self.i18n,
+        )
     }
 
     pub(crate) fn refresh_mention_deliverables(
@@ -675,7 +588,8 @@ impl StudioPanel {
     /// `Quarantined`/`Dead`) from the kernel's durable journal.
     pub(crate) fn sync_receipts(&mut self) {
         self.pending_receipts = self.agent.pending_acceptances();
-        self.visible_receipts = self.agent.visible_acceptances();
+        self.visible_receipts =
+            std::sync::Arc::new(self.agent.visible_acceptances());
         self.dismissed_receipt_ids = self.agent.dismissed_receipt_ids();
         self.refresh_popover_works();
         if let Some(sid) = self.agent.active_session_id() {
@@ -766,19 +680,97 @@ impl StudioPanel {
         self.refresh_board_snapshot(cx);
         cx.notify();
     }
-}
 
-/// Error status stores an i18n key; older indices may still hold a raw message.
-///
-/// Never render either one verbatim: translate keys and mask raw text behind a
-/// generic, localized error line.
-pub(super) fn status_error_label(
-    message: &str,
-    t: &dyn Fn(&str) -> String,
-) -> String {
-    if message.starts_with("notice.") || message.starts_with("chat.") {
-        t(message)
-    } else {
-        t("chat.status_error")
+    pub(crate) fn copy_active_turn_error(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let raw = match &self.status {
+            flowy_agent::TurnStatus::Error { message }
+                if !message.trim().is_empty() =>
+            {
+                crate::ports::redact_diagnostic_payload(message)
+            }
+            flowy_agent::TurnStatus::DeliveryFailed => {
+                self.t("chat.status_delivery_failed")
+            }
+            _ => crate::ports::redact_diagnostic_payload(
+                &self.working_label(&self.status),
+            ),
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw));
+        self.working.update(cx, |working, cx| {
+            working.mark_error_copied(cx);
+        });
+        self.emit_notice(Some("chat.copied"), cx);
+    }
+
+    pub(crate) fn handle_inspect(
+        &mut self,
+        req: crate::ports::InspectRequest,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::ports::{DiagnosticsSubView, InspectRequest};
+        match req {
+            InspectRequest::FilePreview { path } => {
+                self.open_drawer_file_preview(
+                    path.to_string_lossy().into_owned(),
+                    cx,
+                );
+            }
+            InspectRequest::Work { work_id } => {
+                let title = self
+                    .drawer
+                    .read(cx)
+                    .active_session_child_works()
+                    .into_iter()
+                    .find(|w| w.work_id == work_id)
+                    .map_or_else(
+                        || self.t("chat.bg_task_fallback"),
+                        |w| w.title,
+                    );
+                self.open_work_inspector(
+                    crate::drawer::InspectedWork::Session {
+                        id: work_id,
+                        title,
+                    },
+                    cx,
+                );
+            }
+            InspectRequest::Diagnostics {
+                session_id,
+                sub_view,
+                filter,
+                focus,
+            } => {
+                self.close_all_popovers();
+                if let Some(next_filter) = filter {
+                    self.trace_filter = next_filter;
+                }
+                if sub_view == DiagnosticsSubView::Context {
+                    self.diagnostics_cache.cached_active_context_reports = None;
+                }
+                self.sync_drawer_host_quiet(cx);
+                let needs_ctx = self.drawer.update(cx, |d, cx| {
+                    d.diagnostics_drawer.session_id = session_id;
+                    d.diagnostics_drawer.sub_view = sub_view;
+                    d.open_drawer_tab_local(
+                        crate::drawer::DrawerTabId::Diagnostics,
+                        cx,
+                    )
+                });
+                if needs_ctx {
+                    self.refresh_active_context_reports();
+                }
+                self.refresh_trace_cache(cx);
+                self.drawer
+                    .update(cx, |d, _| d.apply_diagnostics_focus(focus));
+                self.sync_board_view(cx);
+                cx.notify();
+            }
+        }
     }
 }
+
+#[cfg(test)]
+pub(super) use crate::composer_state::status_error_label;

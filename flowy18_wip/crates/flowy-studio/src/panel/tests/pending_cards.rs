@@ -186,11 +186,15 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
         );
         // Verify failed session/work badges use localized error labels rather than "待确认".
         assert_eq!(
-            StudioPanel::session_badge_spec_key(false, false, true),
+            crate::drawer::WorkbenchDrawer::session_badge_spec_key(
+                false, false, true
+            ),
             ("error", "chat.status_error")
         );
         assert_eq!(
-            StudioPanel::session_badge_spec_key(false, true, true),
+            crate::drawer::WorkbenchDrawer::session_badge_spec_key(
+                false, true, true
+            ),
             ("awaiting_approval", "board.state_needs_approval")
         );
         assert_eq!(
@@ -208,9 +212,10 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
         let err_label = panel.t("chat.status_error");
         let wait_label = panel.t("chat.status_waiting_for_user");
         assert_eq!(
-            StudioPanel::localize_step_text_with("chat.status_error", &|k| {
-                panel.t(k)
-            }),
+            crate::drawer::WorkbenchDrawer::localize_step_text_with(
+                "chat.status_error",
+                &|k| panel.t(k)
+            ),
             err_label
         );
         assert_eq!(
@@ -230,7 +235,7 @@ fn stage2_router_cross_chat_cards_and_waiting_drawer(cx: &mut TestAppContext) {
         assert_eq!(panel.agent.active_session_id().as_deref(), Some("r2"));
         assert_eq!(panel.surface, StudioSurface::Chat);
         assert!(
-            !panel.drawer_open,
+            !panel.drawer.read(cx).drawer_open,
             "focusing a waiting confirmation card must not open/leave right drawer blocking the chat card"
         );
         assert_eq!(

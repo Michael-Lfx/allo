@@ -1,6 +1,6 @@
 use super::super::*;
 use super::{open_panel, submission_panel};
-use flowy_agent::AgentWorkspace;
+use flowy_agent::{AgentWorkspace, LlmConfig};
 use gpui::{AppContext, TestAppContext};
 use std::sync::atomic::Ordering;
 
@@ -521,7 +521,7 @@ fn dead_receipt_lifecycle_surfaces_notice_and_syncs_visible_receipts(
             cx,
         );
         assert_eq!(panel.notice, Some("notice.receipt_gave_up"));
-        assert_eq!(panel.visible_receipts, panel.agent.visible_acceptances());
+        assert_eq!(*panel.visible_receipts, panel.agent.visible_acceptances());
 
         panel.process_agent_updates(
             vec![flowy_agent::AgentUpdate::Receipt {
@@ -924,7 +924,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
         "verify.card.passed"
     );
     assert_eq!(
-        StudioPanel::session_inspector_badge_spec_key(
+        crate::drawer::WorkbenchDrawer::session_inspector_badge_spec_key(
             crate::drawer::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
@@ -938,7 +938,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
         ("retrying", "board.receipt_retrying")
     );
     assert_eq!(
-        StudioPanel::session_inspector_badge_spec_key(
+        crate::drawer::WorkbenchDrawer::session_inspector_badge_spec_key(
             crate::drawer::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,
@@ -952,7 +952,7 @@ fn batch1_queue_ownership_dedup_cancel_and_three_state_consistency(
         ("delivered", "chat.status_delivered")
     );
     assert_eq!(
-        StudioPanel::session_inspector_badge_spec_key(
+        crate::drawer::WorkbenchDrawer::session_inspector_badge_spec_key(
             crate::drawer::InspectorBadgeInput {
                 is_running: false,
                 has_pending_cards: false,

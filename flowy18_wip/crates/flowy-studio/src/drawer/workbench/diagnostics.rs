@@ -1,20 +1,15 @@
-//! Diagnostics drawer tab state machine, focus resolution, and copy actions.
-//!
-//! Owns `DiagnosticsDrawerState` (sub-view selection, turn/span/context-category
-//! expansion, collapse animation guards, focus highlight, epoch-guarded copy
-//! feedback, and structural sync stamp) plus `StudioPanel` handlers for
-//! `InspectRequest`, popout modals, and redacted clipboard exports. Does not
-//! render GPUI diagnostics panes or manage tab deck navigation.
+//! Diagnostics drawer tab state machine, focus resolution, and copy actions
+//! hosted on [`WorkbenchDrawer`].
 
 use std::collections::HashSet;
 
 use gpui::{Context, Task};
 
-use super::super::StudioPanel;
+use super::{DrawerEvent, WorkbenchDrawer};
 use crate::drawer::DrawerTabId;
 use crate::ports::{
-    DiagnosticsSubView, InspectFocus, InspectRequest, InvocationKind,
-    InvocationSpan, InvocationStatus,
+    DiagnosticsSubView, InspectFocus, InvocationKind, InvocationSpan,
+    InvocationStatus,
 };
 
 /// Structural fingerprint used by `sync_drawer_files` to skip diagnostics
@@ -31,23 +26,23 @@ pub type DiagnosticsSyncStamp = (
 
 /// Encapsulated state for the right-hand Diagnostics drawer tab.
 pub struct DiagnosticsDrawerState {
-    pub(crate) sub_view: DiagnosticsSubView,
-    pub(crate) session_id: Option<String>,
-    pub(crate) context_agent: String,
-    pub(crate) expanded_turns: HashSet<usize>,
-    pub(crate) closing_turn: Option<usize>,
+    pub sub_view: DiagnosticsSubView,
+    pub session_id: Option<String>,
+    pub context_agent: String,
+    pub expanded_turns: HashSet<usize>,
+    pub closing_turn: Option<usize>,
     closing_turn_task: Option<Task<()>>,
-    pub(crate) expanded_spans: HashSet<String>,
-    pub(crate) closing_span: Option<String>,
+    pub expanded_spans: HashSet<String>,
+    pub closing_span: Option<String>,
     closing_span_task: Option<Task<()>>,
-    pub(crate) expanded_ctx_cats: HashSet<String>,
-    pub(crate) focused_span_id: Option<String>,
-    pub(crate) copied_key: Option<(String, u64)>,
+    pub expanded_ctx_cats: HashSet<String>,
+    pub focused_span_id: Option<String>,
+    pub copied_key: Option<(String, u64)>,
     copy_epoch: u64,
     copy_task: Option<Task<()>>,
     /// Structural fingerprint of the last `sync_drawer_files` diagnostics
     /// refresh so streaming text deltas stay 0-mutex / 120fps.
-    pub(crate) sync_stamp: Option<DiagnosticsSyncStamp>,
+    pub sync_stamp: Option<DiagnosticsSyncStamp>,
 }
 
 impl Default for DiagnosticsDrawerState {
@@ -75,17 +70,17 @@ impl Default for DiagnosticsDrawerState {
 impl DiagnosticsDrawerState {
     /// Resets all 15 diagnostics drawer state fields back to defaults on
     /// drawer close or session switch.
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self::default();
     }
 
     /// Clears session-pinned focus when the Diagnostics tab is closed.
-    pub(super) fn on_tab_closed(&mut self) {
+    pub fn on_tab_closed(&mut self) {
         self.session_id = None;
         self.focused_span_id = None;
     }
 
-    fn apply_focus(
+    pub fn apply_focus(
         &mut self,
         spans: Option<&[InvocationSpan]>,
         focus: Option<InspectFocus>,
@@ -149,8 +144,6 @@ impl DiagnosticsDrawerState {
         was_expanded: bool,
     ) -> bool {
         if was_expanded {
-            // If turns set was empty (relying on default-latest), ensure it no
-            // longer expands via empty-default when collapsing the latest turn.
             if self.expanded_turns.is_empty() {
                 self.expanded_turns.insert(usize::MAX);
             }
@@ -226,110 +219,87 @@ impl DiagnosticsDrawerState {
     }
 }
 
-impl StudioPanel {
-    /// Unified handler for decoupled [`crate::ports::InspectRequest`] events
-    /// emitted by Chat history blocks, `WorkingIndicator`, and Hub rows.
-    pub(crate) fn handle_inspect(
-        &mut self,
-        req: InspectRequest,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match req {
-            InspectRequest::FilePreview { path } => {
-                self.open_drawer_file_preview(
-                    path.to_string_lossy().into_owned(),
-                    cx,
-                );
-            }
-            InspectRequest::Work { work_id } => {
-                let title = self
-                    .active_session_child_works()
-                    .into_iter()
-                    .find(|w| w.work_id == work_id)
-                    .map_or_else(
-                        || self.t("chat.bg_task_fallback"),
-                        |w| w.title,
-                    );
-                self.open_work_inspector(
-                    crate::drawer::InspectedWork::Session {
-                        id: work_id,
-                        title,
-                    },
-                    cx,
-                );
-            }
-            InspectRequest::Diagnostics {
-                session_id,
-                sub_view,
-                filter,
-                focus,
-            } => {
-                self.close_all_popovers();
-                self.diagnostics_drawer.session_id = session_id;
-                self.diagnostics_drawer.sub_view = sub_view;
-                if let Some(next_filter) = filter {
-                    self.trace_filter = next_filter;
-                }
-                if sub_view == DiagnosticsSubView::Context {
-                    self.diagnostics_cache.cached_active_context_reports = None;
-                }
-                self.open_drawer_tab(DrawerTabId::Diagnostics, cx);
-                self.apply_diagnostics_focus(focus);
-                self.sync_board_view(cx);
-                cx.notify();
-            }
-        }
-    }
-
-    fn apply_diagnostics_focus(&mut self, focus: Option<InspectFocus>) {
+impl WorkbenchDrawer {
+    pub fn apply_diagnostics_focus(&mut self, focus: Option<InspectFocus>) {
         let spans = self
-            .diagnostics_cache
+            .host
             .cached_diagnostics
             .as_ref()
             .map(|(_, rows)| rows.as_slice());
         self.diagnostics_drawer.apply_focus(spans, focus);
     }
 
-    pub(crate) fn set_diagnostics_sub_view(
+    fn set_diagnostics_sub_view_local(
+        &mut self,
+        sub_view: DiagnosticsSubView,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if self.diagnostics_drawer.sub_view == sub_view {
+            return false;
+        }
+        self.diagnostics_drawer.sub_view = sub_view;
+        cx.notify();
+        true
+    }
+
+    pub fn set_diagnostics_sub_view(
         &mut self,
         sub_view: DiagnosticsSubView,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.diagnostics_drawer.sub_view == sub_view {
+        if !self.set_diagnostics_sub_view_local(sub_view, cx) {
             return;
         }
-        self.diagnostics_drawer.sub_view = sub_view;
         if sub_view == DiagnosticsSubView::Context {
-            self.refresh_active_context_reports();
+            cx.emit(DrawerEvent::RefreshActiveContextReports);
         } else {
-            self.refresh_diagnostics_cache(cx);
+            cx.emit(DrawerEvent::RefreshDiagnosticsCache);
         }
-        cx.notify();
+        cx.emit(DrawerEvent::DiagnosticsStateChanged);
     }
 
-    pub(crate) fn popout_diagnostics_modal(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub fn popout_diagnostics_modal(&self, cx: &mut Context<'_, Self>) {
         let Some(sid) = self
-            .active_diagnostics_session_id(cx)
+            .drawer_diagnostics_session_id()
             .or_else(|| self.agent.active_session_id())
         else {
             return;
         };
         match self.diagnostics_drawer.sub_view {
             DiagnosticsSubView::Calls => {
-                self.open_session_trace_modal(sid, cx);
+                cx.emit(DrawerEvent::PopoutTraceModal(sid));
             }
             DiagnosticsSubView::Context => {
                 let agent_id = self.diagnostics_drawer.context_agent.clone();
-                let cat = self.primary_context_focus_category();
-                self.open_session_context_modal(sid, agent_id, cat, cx);
+                let focus_category = self.primary_context_focus_category();
+                cx.emit(DrawerEvent::PopoutContextModal {
+                    session_id: sid,
+                    agent_id,
+                    focus_category,
+                });
             }
         }
     }
 
-    pub(crate) fn toggle_diagnostics_turn(
+    #[must_use]
+    pub fn drawer_diagnostics_session_id(&self) -> Option<String> {
+        if matches!(
+            self.host.surface,
+            crate::panel::StudioSurface::Home
+                | crate::panel::StudioSurface::Chat
+        ) && self.drawer_open
+            && self.drawer_deck.active() == &DrawerTabId::Diagnostics
+        {
+            return self
+                .diagnostics_drawer
+                .session_id
+                .clone()
+                .or_else(|| self.agent.active_session_id());
+        }
+        None
+    }
+
+    pub fn toggle_diagnostics_turn(
         &mut self,
         turn_ix: usize,
         was_expanded: bool,
@@ -339,27 +309,29 @@ impl StudioPanel {
             .diagnostics_drawer
             .toggle_turn_state(turn_ix, was_expanded)
         {
+            let generation = self.generation;
             self.diagnostics_drawer.closing_turn_task =
                 Some(cx.spawn(async move |weak, cx| {
                     cx.background_executor()
                         .timer(crate::motion::SLOW * 2)
                         .await;
-                    let _ = weak.update(cx, |panel, cx| {
-                        if panel
-                            .diagnostics_drawer
-                            .clear_closing_turn_if(turn_ix)
+                    let _ = weak.update(cx, |drawer, cx| {
+                        if drawer.generation == generation
+                            && drawer
+                                .diagnostics_drawer
+                                .clear_closing_turn_if(turn_ix)
                         {
-                            panel.sync_board_view(cx);
+                            cx.emit(DrawerEvent::DiagnosticsStateChanged);
                             cx.notify();
                         }
                     });
                 }));
         }
-        self.sync_board_view(cx);
+        cx.emit(DrawerEvent::DiagnosticsStateChanged);
         cx.notify();
     }
 
-    pub(crate) fn toggle_diagnostics_span(
+    pub fn toggle_diagnostics_span(
         &mut self,
         span_id: String,
         cx: &mut Context<'_, Self>,
@@ -367,49 +339,52 @@ impl StudioPanel {
         if let Some(closing_id) =
             self.diagnostics_drawer.toggle_span_state(span_id)
         {
+            let generation = self.generation;
             self.diagnostics_drawer.closing_span_task =
                 Some(cx.spawn(async move |weak, cx| {
                     cx.background_executor()
                         .timer(crate::motion::SLOW * 2)
                         .await;
-                    let _ = weak.update(cx, |panel, cx| {
-                        if panel
-                            .diagnostics_drawer
-                            .clear_closing_span_if(&closing_id)
+                    let _ = weak.update(cx, |drawer, cx| {
+                        if drawer.generation == generation
+                            && drawer
+                                .diagnostics_drawer
+                                .clear_closing_span_if(&closing_id)
                         {
-                            panel.sync_board_view(cx);
+                            cx.emit(DrawerEvent::DiagnosticsStateChanged);
                             cx.notify();
                         }
                     });
                 }));
         }
-        self.sync_board_view(cx);
+        cx.emit(DrawerEvent::DiagnosticsStateChanged);
         cx.notify();
     }
 
     /// Formats and copies a single diagnostic span lazily on click so
     /// `Render::render` never allocates per-row copy payloads.
-    pub(crate) fn copy_diagnostics_span(
+    pub fn copy_diagnostics_span(
         &mut self,
         span_id: String,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(payload) =
-            self.diagnostics_cache.cached_diagnostics.as_ref().and_then(
-                |(_, spans)| {
+            self.host
+                .cached_diagnostics
+                .as_ref()
+                .and_then(|(_, spans)| {
                     spans
                         .iter()
                         .find(|span| span.span_id == span_id)
                         .map(crate::ports::format_span_copy_text)
-                },
-            )
+                })
         else {
             return;
         };
         self.copy_diagnostics_text(span_id, payload, cx);
     }
 
-    pub(crate) fn copy_diagnostics_text(
+    pub fn copy_diagnostics_text(
         &mut self,
         key: String,
         payload: String,
@@ -417,48 +392,51 @@ impl StudioPanel {
     ) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload));
         let epoch = self.diagnostics_drawer.begin_copy(key.clone());
+        let generation = self.generation;
         self.diagnostics_drawer.copy_task =
             Some(cx.spawn(async move |weak, cx| {
                 cx.background_executor()
                     .timer(crate::motion::DRAWER_COPY_FEEDBACK)
                     .await;
-                let _ = weak.update(cx, |panel, cx| {
-                    if panel.diagnostics_drawer.clear_copy_if(&key, epoch) {
-                        panel.sync_board_view(cx);
+                let _ = weak.update(cx, |drawer, cx| {
+                    if drawer.generation == generation
+                        && drawer.diagnostics_drawer.clear_copy_if(&key, epoch)
+                    {
+                        cx.emit(DrawerEvent::DiagnosticsStateChanged);
                         cx.notify();
                     }
                 });
             }));
-        self.sync_board_view(cx);
+        cx.emit(DrawerEvent::DiagnosticsStateChanged);
         cx.notify();
     }
 
-    pub(crate) fn copy_diagnostics_filtered_jsonl(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let jsonl = self
-            .diagnostics_cache
-            .cached_diagnostics
-            .as_ref()
-            .map_or_else(String::new, |(_, spans)| {
-                crate::ports::format_diagnostics_jsonl(spans, self.trace_filter)
-            });
+    fn copy_diagnostics_filtered_jsonl_local(&self, cx: &Context<'_, Self>) {
+        let jsonl = self.host.cached_diagnostics.as_ref().map_or_else(
+            String::new,
+            |(_, spans)| {
+                crate::ports::format_diagnostics_jsonl(
+                    spans,
+                    self.host.trace_filter,
+                )
+            },
+        );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(jsonl));
-        self.emit_notice(Some("trace.copied"), cx);
     }
 
-    pub(crate) fn copy_diagnostics_summary_bundle(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
+    pub fn copy_diagnostics_filtered_jsonl(&self, cx: &mut Context<'_, Self>) {
+        self.copy_diagnostics_filtered_jsonl_local(cx);
+        cx.emit(DrawerEvent::Notice(Some("trace.copied")));
+    }
+
+    fn copy_diagnostics_summary_bundle_local(&self, cx: &Context<'_, Self>) {
         let sid = self
-            .active_diagnostics_session_id(cx)
+            .drawer_diagnostics_session_id()
             .or_else(|| self.agent.active_session_id())
             .unwrap_or_default();
         let ctx_line = self.active_context_clipboard_summary(&sid);
         let spans = self
-            .diagnostics_cache
+            .host
             .cached_diagnostics
             .as_ref()
             .map_or(&[][..], |(_, rows)| rows.as_slice());
@@ -466,34 +444,14 @@ impl StudioPanel {
             &sid,
             ctx_line.as_deref(),
             spans,
-            self.trace_filter,
+            self.host.trace_filter,
         );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(summary));
-        self.emit_notice(Some("trace.copied"), cx);
     }
 
-    pub(crate) fn copy_active_turn_error(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let raw = match &self.status {
-            flowy_agent::TurnStatus::Error { message }
-                if !message.trim().is_empty() =>
-            {
-                crate::ports::redact_diagnostic_payload(message)
-            }
-            flowy_agent::TurnStatus::DeliveryFailed => {
-                self.t("chat.status_delivery_failed")
-            }
-            _ => crate::ports::redact_diagnostic_payload(
-                &self.working_label(&self.status),
-            ),
-        };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw));
-        self.working.update(cx, |working, cx| {
-            working.mark_error_copied(cx);
-        });
-        self.emit_notice(Some("chat.copied"), cx);
+    pub fn copy_diagnostics_summary_bundle(&self, cx: &mut Context<'_, Self>) {
+        self.copy_diagnostics_summary_bundle_local(cx);
+        cx.emit(DrawerEvent::Notice(Some("trace.copied")));
     }
 }
 
@@ -632,8 +590,6 @@ mod tests {
             ),
         ];
 
-        // When cached spans are unavailable, focus clears stale highlight and
-        // does not mutate expanded_turns.
         let mut state = DiagnosticsDrawerState {
             focused_span_id: Some("stale".to_owned()),
             ..DiagnosticsDrawerState::default()
@@ -642,20 +598,17 @@ mod tests {
         assert!(state.focused_span_id.is_none());
         assert!(state.expanded_turns.is_empty());
 
-        // `None` focus expands latest turn only when expanded_turns is empty.
         state.apply_focus(Some(&spans), None);
         assert!(state.focused_span_id.is_none());
         assert!(state.expanded_turns.contains(&2));
         assert_eq!(state.expanded_turns.len(), 1);
 
-        // With `usize::MAX` sentinel present, `None` focus must not re-expand latest.
         let mut collapsed_latest = DiagnosticsDrawerState::default();
         assert!(collapsed_latest.toggle_turn_state(2, true));
         collapsed_latest.apply_focus(Some(&spans), None);
         assert!(!collapsed_latest.expanded_turns.contains(&2));
         assert!(collapsed_latest.expanded_turns.contains(&usize::MAX));
 
-        // Variant 1: SpanId
         state.apply_focus(
             Some(&spans),
             Some(InspectFocus::SpanId("sp-t0".to_owned())),
@@ -664,7 +617,6 @@ mod tests {
         assert!(state.expanded_turns.contains(&0));
         assert!(state.expanded_spans.contains("sp-t0"));
 
-        // Variant 2: ToolCallId (exact match)
         state.apply_focus(
             Some(&spans),
             Some(InspectFocus::ToolCallId("call-7".to_owned())),
@@ -673,7 +625,6 @@ mod tests {
         assert!(state.expanded_turns.contains(&1));
         assert!(state.expanded_spans.contains("sp-tool"));
 
-        // Variant 3: VerificationReport (exact match + missing clears focus)
         state.apply_focus(
             Some(&spans),
             Some(InspectFocus::VerificationReport("rep-9".to_owned())),
@@ -687,12 +638,10 @@ mod tests {
         );
         assert!(state.focused_span_id.is_none());
 
-        // Variant 4: TurnError (prefers latest InvocationKind::Error)
         state.apply_focus(Some(&spans), Some(InspectFocus::TurnError));
         assert_eq!(state.focused_span_id.as_deref(), Some("sp-err-kind"));
         assert!(state.expanded_spans.contains("sp-err-kind"));
 
-        // Variant 5: Turn (expands turn even when no spans exist for it)
         state.apply_focus(Some(&spans), Some(InspectFocus::Turn(1)));
         assert_eq!(state.focused_span_id.as_deref(), Some("sp-tool"));
         state.apply_focus(Some(&spans), Some(InspectFocus::Turn(99)));
@@ -722,7 +671,6 @@ mod tests {
         ];
 
         let mut state = DiagnosticsDrawerState::default();
-        // Missing ToolCallId falls back to latest Error-status span.
         state.apply_focus(
             Some(&spans_with_failed_tools),
             Some(InspectFocus::ToolCallId("unknown-call".to_owned())),
@@ -731,7 +679,6 @@ mod tests {
         assert!(state.expanded_turns.contains(&1));
         assert!(state.expanded_spans.contains("sp-err-2"));
 
-        // TurnError with no InvocationKind::Error falls back to latest Error-status span.
         state.focused_span_id = None;
         state.apply_focus(
             Some(&spans_with_failed_tools),
@@ -739,7 +686,6 @@ mod tests {
         );
         assert_eq!(state.focused_span_id.as_deref(), Some("sp-err-2"));
 
-        // When no Error spans exist, TurnError clears stale focus.
         let ok_spans = vec![sample_span(
             "sp-ok",
             0,
@@ -756,29 +702,23 @@ mod tests {
     fn toggle_turn_state_preserves_usize_max_sentinel_and_closing_guard() {
         let mut state = DiagnosticsDrawerState::default();
 
-        // Collapsing latest turn from empty set inserts usize::MAX sentinel so
-        // empty-default expansion stays suppressed.
         assert!(state.toggle_turn_state(3, true));
         assert!(state.expanded_turns.contains(&usize::MAX));
         assert!(!state.expanded_turns.contains(&3));
         assert_eq!(state.closing_turn, Some(3));
 
-        // Stale close timer does not clear active closing turn.
         assert!(!state.clear_closing_turn_if(2));
         assert_eq!(state.closing_turn, Some(3));
 
-        // Expanding another turn clears usize::MAX sentinel while preserving turn 3 guard.
         assert!(!state.toggle_turn_state(1, false));
         assert!(!state.expanded_turns.contains(&usize::MAX));
         assert!(state.expanded_turns.contains(&1));
         assert_eq!(state.closing_turn, Some(3));
 
-        // Immediately re-expanding the closing turn cancels its closing guard.
         assert!(!state.toggle_turn_state(3, false));
         assert!(state.expanded_turns.contains(&3));
         assert!(state.closing_turn.is_none());
 
-        // Collapsing again and firing matching timer clears the guard.
         assert!(state.toggle_turn_state(3, true));
         assert!(state.clear_closing_turn_if(3));
         assert!(state.closing_turn.is_none());

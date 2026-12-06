@@ -12,13 +12,13 @@ use gpui::{
     SpringAnimation, Window, div, prelude::*, px,
 };
 
+use crate::drawer::workbench::WorkbenchDrawer;
 use crate::drawer::{DRAWER_EXPANDED_MAX_W, DrawerTabId, PreviewBody};
-use crate::panel::StudioPanel;
 
 pub const DRAWER_DEFAULT_W: f32 = 360.0;
 pub const DRAWER_MIN_W: f32 = 280.0;
 pub const DRAWER_MAX_W: f32 = 620.0;
-pub(in crate::drawer) const MIN_CHAT_W: f32 = 420.0;
+pub const MIN_CHAT_W: f32 = 420.0;
 
 /// Active view scope inside the Workspace Files section of the Workbench Hub.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,7 +103,7 @@ pub fn short_parent_path(path: &str) -> String {
 
 /// Effective motion policy honoring both theme config and OS/test reduced motion.
 #[must_use]
-pub(in crate::drawer) fn effective_motion_policy(
+pub fn effective_motion_policy(
     policy: theme::MotionPolicy,
     cx: &App,
 ) -> theme::MotionPolicy {
@@ -117,13 +117,13 @@ pub(in crate::drawer) fn effective_motion_policy(
 /// Keyed bidirectional collapsible container shared across Hub overflow lists
 /// and nested Execution Steps cards.
 #[derive(gpui::IntoElement)]
-pub(in crate::drawer) struct DrawerCollapsibleReveal {
-    pub(in crate::drawer) state_key: ElementId,
-    pub(in crate::drawer) reveal_id: ElementId,
-    pub(in crate::drawer) expanded: bool,
-    pub(in crate::drawer) estimated_height: f32,
-    pub(in crate::drawer) policy: theme::MotionPolicy,
-    pub(in crate::drawer) content: AnyElement,
+pub struct DrawerCollapsibleReveal {
+    pub state_key: ElementId,
+    pub reveal_id: ElementId,
+    pub expanded: bool,
+    pub estimated_height: f32,
+    pub policy: theme::MotionPolicy,
+    pub content: AnyElement,
 }
 
 impl gpui::RenderOnce for DrawerCollapsibleReveal {
@@ -142,12 +142,12 @@ impl gpui::RenderOnce for DrawerCollapsibleReveal {
     }
 }
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     #[expect(
         clippy::too_many_arguments,
         reason = "shared tooltip-wrapped icon button used across drawer and modal toolbars"
     )]
-    pub(crate) fn icon_tooltip_button(
+    pub fn icon_tooltip_button(
         &self,
         id: impl Into<ElementId>,
         tip_id: impl Into<gpui::SharedString>,
@@ -159,8 +159,8 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let rtl = self.i18n.locale().is_rtl();
-        let handler = cx.listener(move |panel, _event, window, cx| {
-            on_click(panel, window, cx);
+        let handler = cx.listener(move |drawer, _event, window, cx| {
+            on_click(drawer, window, cx);
         });
         theme::IconButton::new(id, label.clone(), icon)
             .variant(variant)
@@ -171,7 +171,7 @@ impl StudioPanel {
     }
 
     /// Delegated child works belonging to the active Router conversation, if any.
-    pub(crate) fn active_session_child_works(
+    pub fn active_session_child_works(
         &self,
     ) -> Vec<flowy_agent::ChildWorkSummary> {
         let Some(sid) = self.agent.active_session_id() else {
@@ -184,14 +184,14 @@ impl StudioPanel {
         }
     }
 
-    pub(in crate::drawer) fn active_drawer_width(&self) -> f32 {
+    pub fn active_drawer_width(&self) -> f32 {
         match self.drawer_resize {
             Some(drag) => compute_drawer_width(
-                self.workspace_width_px,
+                self.host.workspace_width_px,
                 drag.current_width,
             ),
             None => compute_drawer_width_expanded(
-                self.workspace_width_px,
+                self.host.workspace_width_px,
                 self.drawer_width,
                 self.drawer_expanded,
             ),
@@ -200,14 +200,14 @@ impl StudioPanel {
 
     /// Unified right-hand workbench drawer: pinned Hub (`Deliverables`) plus
     /// dynamic `Steps`, `FilePreview`, and single-slot `WorkInspector` tabs.
-    pub(crate) fn render_drawer(
+    pub fn render_drawer(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        // Workspace width is sampled continuously on the persistent `workspace`
-        // container (`StudioPanel::workspace`), so opening the drawer already
-        // knows the real container width on frame 1 with zero wide-toggle flash.
+    ) -> impl IntoElement {
+        // Workspace width is sampled continuously on the persistent workspace
+        // container, so opening the drawer already knows the real container
+        // width on frame 1 with zero wide-toggle flash.
         let drawer_w = self.active_drawer_width();
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let scale = crate::motion::travel_scale(policy);
@@ -279,13 +279,13 @@ impl StudioPanel {
                 "drawer-resize",
                 resize_a11y,
                 &self.theme,
-                cx.listener(|panel, event: &gpui::MouseDownEvent, _, cx| {
-                    panel.begin_drawer_resize(event.position, cx);
+                cx.listener(|drawer, event: &gpui::MouseDownEvent, _, cx| {
+                    drawer.begin_drawer_resize(event.position, cx);
                 }),
-                cx.listener(|panel, event: &gpui::ClickEvent, _, cx| {
+                cx.listener(|drawer, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() >= 2 {
                         cx.stop_propagation();
-                        panel.reset_drawer_width(cx);
+                        drawer.reset_drawer_width(cx);
                     }
                 }),
             ))
@@ -360,6 +360,5 @@ impl StudioPanel {
             .h_full()
             .flex_none()
             .child(animated)
-            .into_any_element()
     }
 }

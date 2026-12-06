@@ -185,7 +185,7 @@ impl StudioPanel {
             bound_workspace,
             can_return_to_chat,
             deliverable_count,
-            drawer_open: self.drawer_open,
+            drawer_open: self.drawer.read(cx).is_open(),
             shell_nav: self.shell_nav,
             env_needs_attention: self.env_needs_attention(),
             credits_label: self.credits_label(),
@@ -500,8 +500,8 @@ impl StudioPanel {
             }
         };
         let drawer = (surface_supports_drawer(self.surface)
-            && self.drawer_open)
-            .then(|| self.render_drawer(window, cx).into_any_element());
+            && self.drawer.read(cx).is_open())
+        .then(|| self.drawer.clone().into_any_element());
         let popover = if chrome && !self.has_board_drawer() {
             self.render_active_popover(window, self.i18n.locale().is_rtl(), cx)
         } else if !chrome
@@ -513,13 +513,18 @@ impl StudioPanel {
         } else {
             None
         };
-        let resize_capture = self.drawer_resize.is_some().then(|| {
+        let resize_capture = self.drawer.read(cx).is_resizing().then(|| {
             flowy_ui::panel_resize_capture(
                 cx.listener(|panel, event, _, cx| {
-                    panel.update_drawer_resize(event, cx);
+                    panel
+                        .drawer
+                        .update(cx, |d, cx| d.update_drawer_resize(event, cx));
                 }),
                 cx.listener(|panel, _event, _, cx| {
-                    panel.finish_drawer_resize(cx);
+                    panel.drawer.update(
+                        cx,
+                        crate::drawer::WorkbenchDrawer::finish_drawer_resize,
+                    );
                 }),
             )
             .into_any_element()
@@ -544,8 +549,9 @@ impl StudioPanel {
                             && (panel.workspace_width_px - next_w).abs() > 2.0;
                         if w_changed {
                             panel.workspace_width_px = next_w;
-                            panel.drawer_width_spring_epoch =
-                                panel.drawer_width_spring_epoch.wrapping_add(1);
+                            panel
+                                .drawer
+                                .update(cx, |d, _| d.bump_width_spring_epoch());
                         }
                         let h_changed = next_h >= 120.0
                             && (panel.workspace_height_px - next_h).abs() > 2.0;
@@ -594,8 +600,8 @@ impl StudioPanel {
         rtl: bool,
         cx: &mut Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let drawer_active =
-            surface_supports_drawer(self.surface) && self.drawer_open;
+        let drawer_active = surface_supports_drawer(self.surface)
+            && self.drawer.read(cx).is_open();
         let (id, anchor, above, body) = match self.popover {
             ActivePopover::None => return None,
             ActivePopover::ModelMenu => {
@@ -669,13 +675,17 @@ impl StudioPanel {
                 "drawer-add-tab-menu",
                 "drawer-add-tab-trigger",
                 false,
-                self.drawer_add_tab_menu(cx).into_any_element(),
+                self.drawer.update(cx, |d, cx| {
+                    d.drawer_add_tab_menu(cx).into_any_element()
+                }),
             ),
             ActivePopover::DrawerDiagCopy if drawer_active => (
                 "drawer-diag-copy-menu",
                 "drawer-diag-copy-trigger",
                 false,
-                self.drawer_diag_copy_menu(cx).into_any_element(),
+                self.drawer.update(cx, |d, cx| {
+                    d.drawer_diag_copy_menu(cx).into_any_element()
+                }),
             ),
             ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy => {
                 return None;
@@ -775,7 +785,11 @@ impl Render for StudioPanel {
             self.sync_board_view(cx);
         }
         self.apply_prompt_pending(window, cx);
-        self.apply_drawer_search_pending(window, cx);
+        if self.drawer.read(cx).is_open() {
+            self.sync_drawer_host_quiet(cx);
+        }
+        self.drawer
+            .update(cx, |d, cx| d.apply_drawer_search_pending(window, cx));
         self.apply_pending_composer_inputs(window, cx);
         self.apply_pending_card_scroll_and_focus(window, cx);
         self.studio_shell(window, cx)

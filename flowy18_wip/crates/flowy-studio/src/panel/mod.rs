@@ -1,6 +1,5 @@
 mod board_bridge;
 mod coordination;
-mod drawer;
 mod init;
 mod nav;
 mod pump;
@@ -10,11 +9,9 @@ mod render;
 mod submit;
 
 use crate::composer::ComposerView;
-use crate::drawer::PreviewState;
+use crate::drawer::WorkbenchDrawer;
 use crate::feed::{ChatFeed, WorkingIndicator};
-use flowy_agent::{
-    AgentHandle, LlmConfig, Model, Plan, ProviderCatalog, ReceiptState,
-};
+use flowy_agent::{AgentHandle, Model, Plan, ProviderCatalog, ReceiptState};
 use flowy_board::BoardView;
 use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
@@ -22,115 +19,11 @@ use gpui::{Entity, EventEmitter, Task};
 use std::path::PathBuf;
 use std::sync::{Arc, atomic::AtomicBool};
 
-/// Which workspace surface the panel should show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StudioSurface {
-    Home,
-    Chat,
-    Board,
-    Automation,
-}
-
-/// One rendered tier row.
-///
-/// Built by `flowy-app` from the local tier directory plus the current
-/// catalog/entitlement, so the menu never inspects raw model ids or account
-/// data itself. Labels are resolved from the row's tier at render time so a
-/// locale switch is reflected immediately.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TierView {
-    pub tier: Model,
-    pub pro_badge: bool,
-    pub locked: bool,
-    pub unavailable: bool,
-    pub selected: bool,
-}
-
-pub use flowy_studio_ports::LocalFilePreviewRequest;
-
-#[derive(Clone, Debug)]
-pub enum StudioEvent {
-    Notice(Option<&'static str>),
-    Automation(Box<crate::AutomationUiAction>),
-    ModelChanged {
-        model: Model,
-        plan: Plan,
-        model_info_version: String,
-    },
-    TierSelected(Model),
-    RefreshModels,
-    /// Background agent engine finished initial load; host may now reconcile
-    /// persisted state (such as post-baseline notifications).
-    Initialized,
-    SessionsChanged,
-    SkillsChanged,
-    /// A turn reached a terminal state; credit balance may have changed.
-    TurnFinished,
-    /// A root conversation (foreground or background) settled with a completed result.
-    SessionResultSettled(flowy_agent::SettledSessionResult),
-    /// The user explicitly opened a root conversation in Studio.
-    SessionOpened(String),
-    ArtifactsChanged,
-    PreviewArtifact(String),
-    PreviewLocalFile(LocalFilePreviewRequest),
-    SaveArtifact(String),
-    LocateArtifactSource {
-        session_id: String,
-        artifact_id: String,
-    },
-    /// Requests the host to open the OS folder picker and bind the selected
-    /// local directory to the current Home draft task.
-    PickDraftWorkspace,
-    DrawerWidthChanged(f32),
-    /// Requests the host's unified session context menu at an explicit pointer
-    /// position (right-click on Progress Board session rows).
-    OpenSessionMenu {
-        session_id: String,
-        position: gpui::Point<gpui::Pixels>,
-    },
-    /// Requests the host to toggle the unified session context menu anchored
-    /// to a measured `anchor_trigger` button on a Progress Board session row.
-    ToggleSessionMenu {
-        session_id: String,
-        anchor_id: String,
-    },
-    /// Requests a refresh of Progress Board cloud billing snapshots.
-    RefreshBoardCredits {
-        dim: crate::ConsumptionDim,
-        month: String,
-    },
-    /// Explicitly retries the automatic daily check-in for a Flowy JWT user.
-    RetryDailyCheckin,
-    /// Fetches per-turn cloud credit usage (`GET /credits/usageByTurn`) for one turn.
-    FetchTurnUsage {
-        turn_id: String,
-    },
-    /// Forwards shell navigation button clicks from the embedded top bar to the host shell.
-    ShellNav(flowy_ui::ShellNavCommand),
-}
-
-/// Domain inputs used when constructing a workspace. Window UI services are supplied separately.
-pub struct StudioConfig {
-    pub product: &'static str,
-    pub i18n: I18n,
-    pub model: Model,
-    pub plan: Plan,
-    pub model_info_version: String,
-    pub model_info_open: bool,
-    pub store_root: PathBuf,
-    pub llm: LlmConfig,
-    pub drawer_width: f32,
-}
-
-impl std::fmt::Debug for StudioConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StudioConfig")
-            .field("product", &self.product)
-            .field("model", &self.model)
-            .field("plan", &self.plan)
-            .finish_non_exhaustive()
-    }
-}
+pub use crate::types::{
+    ActivePopover, LocalFilePreviewRequest, StudioConfig, StudioEvent,
+    StudioSurface, TierView,
+};
+pub use flowy_composer::AddMenuPage;
 
 /// A failed or waiting turn keeps its localized status line visible until resolved.
 const fn working_line_visible(status: &flowy_agent::TurnStatus) -> bool {
@@ -152,56 +45,6 @@ enum PendingComposerInput {
     },
 }
 
-pub use flowy_composer::AddMenuPage;
-
-/// Mutually exclusive transient popover open on [`StudioPanel`].
-///
-/// Encoding popovers as a single enum guarantees two cockpit menus can never
-/// overlap visually or drift out of sync with `OverlayHost`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ActivePopover {
-    #[default]
-    None,
-    ModelInfo,
-    ModelMenu,
-    BgTasks,
-    EnvStatus,
-    AddMenu,
-    WorkspacePicker,
-    Credits,
-    StopTasks,
-    /// The scheduled-task list of the open conversation.
-    Automations,
-    /// Progress Board scope selector dropdown (`全部总览` / per-session).
-    BoardScope,
-    /// Drawer `+` menu for opening dynamic views (`Steps` / `Trace`).
-    DrawerAddTab,
-    /// Diagnostics tab top-bar copy popover (`复制当前筛选 JSONL` / `复制诊断摘要`).
-    DrawerDiagCopy,
-}
-
-impl ActivePopover {
-    #[must_use]
-    pub const fn scope(self) -> Option<&'static str> {
-        match self {
-            // Closed state and information-only Credits hover card must not
-            // claim popup focus scope (prevents hover focus theft).
-            Self::None | Self::Credits => None,
-            Self::ModelMenu => Some("model-list"),
-            Self::ModelInfo => Some("model-info"),
-            Self::AddMenu => Some("composer-add-menu"),
-            Self::WorkspacePicker => Some("composer-workspace-picker"),
-            Self::EnvStatus => Some("env-status-popover"),
-            Self::BgTasks => Some("bg-tasks-popover"),
-            Self::StopTasks => Some("stop-tasks-popover"),
-            Self::Automations => Some("conversation-automations-popover"),
-            Self::BoardScope => Some("board-scope-menu"),
-            Self::DrawerAddTab => Some("drawer-add-tab-menu"),
-            Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
-        }
-    }
-}
-
 pub struct StudioPanel {
     pub ui: UiContext,
     pub theme: ResolvedTheme,
@@ -219,10 +62,8 @@ pub struct StudioPanel {
     /// `Quarantined`, `Dead`) projected directly from
     /// `AgentHandle::visible_acceptances()`, surviving restarts cleanly.
     pub(crate) visible_receipts:
-        Vec<(flowy_agent::AcceptedMessage, ReceiptState)>,
-    /// Receipt IDs whose current alert was explicitly dismissed (`不再提醒`),
-    /// cached from `AgentHandle::dismissed_receipt_ids()` for consistent queue
-    /// and board surfacing without mutating durable journal history.
+        Arc<Vec<(flowy_agent::AcceptedMessage, ReceiptState)>>,
+    /// Dismissed alert receipt IDs cached from `AgentHandle::dismissed_receipt_ids()`.
     pub(crate) dismissed_receipt_ids: std::collections::HashSet<String>,
     /// Verification report IDs currently executing `CardAction::OverrideDeliver`
     /// on a background worker (prevents double-click re-entry).
@@ -236,6 +77,8 @@ pub struct StudioPanel {
     /// Standalone Automation Manager surface entity (list / detail / editor / run).
     pub(crate) automation:
         Entity<crate::automation_manager::AutomationManagerView>,
+    /// Standalone right-hand workbench drawer entity (Hub / Preview / Steps / Diagnostics / Inspector).
+    pub(crate) drawer: Entity<WorkbenchDrawer>,
     /// Card ID focused from a status pill, board, or background-task click.
     pub(crate) pending_card_focus: Option<String>,
     /// Persisted scroll handle for `pending-cards-stack` so overflowing target cards scroll into view.
@@ -249,30 +92,16 @@ pub struct StudioPanel {
     pub(crate) pending_card_focus_target: Option<String>,
     /// Active (undismissed) unified attention items for the active conversation.
     pub(crate) active_attentions: Vec<flowy_agent::AttentionItem>,
-    /// Snapshot of active unified attention items across all conversations (`root_session_id` -> items).
+    /// Snapshot of active unified attention items (`root_session_id` -> items).
     pub(crate) all_attentions_map:
-        std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>,
+        Arc<std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>>,
+    pub(crate) board_work_progress:
+        Arc<crate::board_projection::BoardWorkProgressIndex>,
     /// Cardless/stale target explanation banner when a clicked card/task is no longer actionable.
     pub(crate) stale_attention_notice: Option<crate::StaleAttentionNotice>,
     /// Event keys whose cardless `查看原因` details are expanded inline.
     pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
-    _composer_sub: gpui::Subscription,
-    _board_sub: gpui::Subscription,
-    _work_actions_sub: gpui::Subscription,
-    _work_actions_obs: gpui::Subscription,
-    _automation_sub: gpui::Subscription,
-    _automation_obs: gpui::Subscription,
-    _feed_sub: gpui::Subscription,
-    _open_attention_sub: gpui::Subscription,
-    _reveal_sub: gpui::Subscription,
-    _deliverables_sub: gpui::Subscription,
-    _artifact_sub: gpui::Subscription,
-    _inspect_sub: gpui::Subscription,
-    _bubble_chip_sub: gpui::Subscription,
-    _preview_local_sub: gpui::Subscription,
-    _feed_notice_sub: gpui::Subscription,
-    _retry_auto_sub: gpui::Subscription,
-    _working_sub: gpui::Subscription,
+    _subscriptions: Vec<gpui::Subscription>,
     submission: Option<u128>,
     pub(crate) submission_pending: bool,
     submission_generation: u64,
@@ -284,8 +113,6 @@ pub struct StudioPanel {
     initialized: bool,
     /// Throttles the level-triggered drain check in the pump.
     last_drain_check: Option<std::time::Instant>,
-    _theme_sub: gpui::Subscription,
-    _overlay_sub: gpui::Subscription,
     pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
     pub draft_workspace: Option<PathBuf>,
     recent_workspace_store_failed: bool,
@@ -308,29 +135,6 @@ pub struct StudioPanel {
     /// Dirty-cached trace, diagnostics spans, and active context reports.
     pub(crate) diagnostics_cache:
         crate::diagnostics_cache::DiagnosticsTraceCache,
-    /// Encapsulated Diagnostics drawer sub-view, expansion, focus, and copy state.
-    pub(crate) diagnostics_drawer: drawer::DiagnosticsDrawerState,
-    pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
-    pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
-    pub(crate) drawer_open: bool,
-    pub(crate) drawer_expanded: bool,
-    /// Monotonic transition epoch incremented ONLY on genuine drawer tab changes
-    /// so background syncs never replay tab slide animations.
-    pub(crate) drawer_tab_epoch: u64,
-    /// Horizontal slide direction (`+1.0` rightward / new tab, `-1.0` leftward / close).
-    pub(crate) drawer_tab_dir: f32,
-    /// Monotonic spring key bumped when manual resize ends so width does not
-    /// spring back to a pre-drag value after releasing the handle.
-    pub(crate) drawer_width_spring_epoch: u64,
-    /// Whether the Hub Deliverables overflow section (`> 4` items) is expanded.
-    pub(crate) drawer_files_expanded: bool,
-    /// Whether the Hub Collaborative Works overflow section (`> 3` items) is expanded.
-    pub(crate) drawer_works_expanded: bool,
-    /// Live search filter input for the pinned Hub tab.
-    pub(crate) drawer_search: Entity<gpui_kit::base::input::InputState>,
-    _drawer_search_sub: gpui::Subscription,
-    /// Deferred clear flag applied on the next render pass when reset outside a `Window`.
-    drawer_search_pending_clear: bool,
     pub(crate) installed_skills: Vec<crate::ports::SkillChip>,
     pub(crate) home_hero: crate::home::HomeHeroState,
     pub(crate) starter_confirm: Option<usize>,
@@ -374,27 +178,6 @@ pub struct StudioPanel {
     /// must not pull the app back into the last thread, but a session restored
     /// because the user asked for it should land on Chat.
     pub(crate) session_opened_by_user: bool,
-    /// Files the deliverables drawer lists; `None` keeps it empty or closed.
-    pub(crate) deliverables: Option<crate::drawer::DeliverablesSource>,
-    /// Single background work or queued receipt inspected in the right sheet.
-    pub(crate) inspected_work: Option<crate::drawer::InspectedWork>,
-    /// Open `WorkInspector` tab payloads keyed by tab id so switching between
-    /// tabs preserves inspected works until closed or session switches.
-    pub(crate) inspected_work_cache:
-        std::collections::HashMap<String, crate::drawer::InspectedWork>,
-    /// Asynchronous rich preview state for the right-hand deliverables drawer.
-    pub(crate) preview_state: PreviewState,
-    /// Scope filter for Workspace Files inside the Deliverables tab (`Latest` vs `All`).
-    pub(crate) deliverables_view_scope: crate::drawer::DeliverablesFilterMode,
-    pub(crate) drawer_width: f32,
-    pub(crate) drawer_resize: Option<flowy_ui::PanelResizeDrag>,
-    /// Background-probed local file health (`Available` / `MissingOrMoved`) keyed by canonical path.
-    pub(crate) deliverable_statuses:
-        std::collections::HashMap<String, crate::drawer::FileIndexStatus>,
-    drawer_meta_generation: u64,
-    drawer_meta_task: Option<Task<()>>,
-    /// Encapsulated Execution Steps tab expansion, collapse guard, and copy state.
-    pub(crate) steps_drawer: drawer::ExecutionStepsDrawerState,
     /// Mirrors shell navigation state (dock visibility + back/forward).
     pub(crate) shell_nav: flowy_ui::ShellNavState,
     /// When true, the outer host renders `Credits` and `EnvStatus` popovers at
@@ -410,13 +193,11 @@ pub struct StudioPanel {
     quote_session: Option<String>,
     /// Per-session quoted reply drafts so switching tasks keeps quotes isolated.
     draft_quotes: std::collections::HashMap<String, crate::quote::ActiveQuote>,
-    _quote_sub: gpui::Subscription,
     /// Prompt text waiting for the next render, which is the first point after
     /// most callers where a `Window` is available to install it.
     prompt_pending: Option<String>,
     /// Rich prompt content (including inline tokens) waiting for the next render.
     prompt_pending_content: Option<flowy_ui::InputContent>,
-    _prompt_sub: gpui::Subscription,
     pump: Option<Task<()>>,
 }
 
@@ -449,6 +230,7 @@ impl StudioPanel {
         self.i18n.t(key)
     }
 
+    #[cfg(test)]
     pub(crate) fn tf(&self, key: &str, vars: &[(&str, &str)]) -> String {
         self.i18n.tf(key, vars)
     }
@@ -557,6 +339,7 @@ impl StudioPanel {
     }
 
     /// Where a queued receipt belongs, in the user's words.
+    #[cfg(test)]
     pub(crate) fn receipt_owner(
         &self,
         receipt: &flowy_agent::AcceptedMessage,
@@ -774,18 +557,242 @@ impl StudioPanel {
     pub(crate) const fn is_workspace_menu_open(&self) -> bool {
         matches!(self.popover, ActivePopover::WorkspacePicker)
     }
-}
 
-fn prompt_accessibility(
-    i18n: &I18n,
-) -> gpui_kit::base::input::InputAccessibility {
-    let label = gpui::SharedString::from(i18n.t("chat.do_anything"));
-    gpui_kit::base::input::InputAccessibility::new(Some(
-        gpui::Role::MultilineTextInput,
-    ))
-    .with_label(Some(label.clone()))
-    .with_placeholder(Some(label))
-    .with_accessibility_id(Some("chat-prompt".into()))
+    pub(crate) fn build_drawer_host_snapshot(
+        &self,
+        cx: &gpui::App,
+    ) -> crate::drawer::DrawerHostSnapshot {
+        let runner = self.work_actions.read(cx);
+        let board_failed_paths = if self.surface == StudioSurface::Board {
+            crate::board_projection::collect_board_failed_paths(
+                &self.board_snapshot,
+                self.board_state(cx).selected_session_id(),
+            )
+        } else {
+            std::collections::HashSet::new()
+        };
+        crate::drawer::DrawerHostSnapshot {
+            surface: self.surface,
+            status: self.status.clone(),
+            trace_filter: self.trace_filter,
+            popover: self.popover,
+            workspace_width_px: self.workspace_width_px,
+            visible_receipts: Arc::clone(&self.visible_receipts),
+            all_attentions_map: Arc::clone(&self.all_attentions_map),
+            board_work_progress: Arc::clone(&self.board_work_progress),
+            retrying_receipts: runner.retrying_receipts().clone(),
+            dismissing_attentions: runner.dismissing_attentions().clone(),
+            cached_diagnostics: self
+                .diagnostics_cache
+                .cached_diagnostics
+                .clone(),
+            cached_active_context_reports: self
+                .diagnostics_cache
+                .cached_active_context_reports
+                .clone(),
+            board_failed_paths,
+        }
+    }
+
+    pub(crate) fn sync_drawer_host_quiet(
+        &self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let snapshot = self.build_drawer_host_snapshot(cx);
+        self.drawer.update(cx, |drawer, _| {
+            drawer.sync_host_quiet(snapshot);
+        });
+    }
+
+    pub(crate) fn clear_preview_state(&self, cx: &mut gpui::Context<'_, Self>) {
+        self.drawer.update(cx, |drawer, _| {
+            drawer.preview_state.clear();
+        });
+    }
+
+    pub(crate) fn reset_drawer(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        self.sync_drawer_host_quiet(cx);
+        if self.drawer.update(cx, |drawer, _| drawer.reset_local()) {
+            self.close_all_popovers();
+        }
+        self.refresh_trace_cache(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_drawer(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        self.reset_drawer(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn deliverable_count(
+        &self,
+        cx: &gpui::Context<'_, Self>,
+    ) -> usize {
+        self.feed.read(cx).latest_deliverable_count()
+    }
+
+    pub(crate) fn sync_drawer_files(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if !self.drawer.read(cx).is_open() {
+            return;
+        }
+        self.sync_drawer_host_quiet(cx);
+        let outcome = self
+            .drawer
+            .update(cx, WorkbenchDrawer::sync_drawer_files_local);
+        if outcome.needs_ctx {
+            self.refresh_active_context_reports();
+        }
+        if outcome.refresh_trace {
+            self.refresh_trace_cache(cx);
+        } else if outcome.refresh_diag {
+            self.refresh_diagnostics_cache(cx);
+        } else if outcome.needs_ctx {
+            self.sync_drawer_host_quiet(cx);
+        }
+        if outcome.evicted_failed {
+            self.emit_notice(Some("verify.card.failed"), cx);
+        }
+    }
+
+    pub(crate) fn open_deliverables(
+        &mut self,
+        files: Vec<flowy_agent::FileEntry>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.sync_drawer_host_quiet(cx);
+        let (notice, opened) = self
+            .drawer
+            .update(cx, |d, cx| d.open_deliverables_local(files, cx));
+        if opened {
+            self.close_all_popovers();
+            self.refresh_trace_cache(cx);
+        }
+        if let Some(notice) = notice {
+            self.emit_notice(Some(notice), cx);
+        }
+    }
+
+    pub(crate) fn toggle_deliverables(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.sync_drawer_host_quiet(cx);
+        let (opened, close_popovers) = self
+            .drawer
+            .update(cx, WorkbenchDrawer::toggle_deliverables_local);
+        if opened || close_popovers {
+            self.close_all_popovers();
+        }
+        self.refresh_trace_cache(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_work_inspector(
+        &mut self,
+        work: crate::drawer::InspectedWork,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.sync_drawer_host_quiet(cx);
+        self.drawer
+            .update(cx, |d, cx| d.open_work_inspector_local(work, cx));
+        self.close_all_popovers();
+        self.refresh_trace_cache(cx);
+        cx.notify();
+    }
+
+    fn handle_drawer_event(
+        &mut self,
+        event: crate::drawer::DrawerEvent,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        use crate::drawer::DrawerEvent as E;
+        match event {
+            E::Notice(key) => self.emit_notice(key, cx),
+            E::CloseAllPopovers => {
+                self.close_all_popovers();
+                cx.notify();
+            }
+            E::TogglePopover(p) => {
+                self.toggle_popover(p);
+                cx.notify();
+            }
+            E::DrawerWidthChanged(w) => {
+                cx.emit(StudioEvent::DrawerWidthChanged(w));
+            }
+            E::OpenBoardForCurrentSession => {
+                self.open_board_for_current_session(cx);
+            }
+            E::OpenSession(sid) => self.open_session(&sid, cx),
+            E::OpenAttentionTarget(t) => self.open_attention_target(t, cx),
+            E::BeginWorkRevision {
+                root_session_id,
+                work_id,
+                title,
+            } => {
+                self.begin_work_revision(&root_session_id, &work_id, title, cx);
+            }
+            E::DismissAttention {
+                root_session_id,
+                event_key,
+            } => self.dismiss_attention(root_session_id, event_key, cx),
+            E::StopSessionTurn { session_id } => {
+                self.stop_session_turn(&session_id, cx);
+            }
+            E::RetryDeadReceipt { receipt_id } => {
+                self.retry_dead_receipt(&receipt_id, cx);
+            }
+            E::RetryDelivery {
+                session_id,
+                submission_id,
+            } => {
+                self.retry_delivery_for_session(&session_id, submission_id, cx);
+            }
+            E::RouterWorkAction(action) => {
+                self.handle_router_work_action(action, cx);
+            }
+            E::QuoteFileToComposer { path } => {
+                self.quote_file_to_composer(&path, None, cx);
+            }
+            E::RequestFixInChat { summary, path } => {
+                self.request_fix_in_chat(summary, path, None, cx);
+            }
+            E::PreviewArtifact(id) => cx.emit(StudioEvent::PreviewArtifact(id)),
+            E::PreviewLocalFile(req) => {
+                cx.emit(StudioEvent::PreviewLocalFile(req));
+            }
+            E::SaveArtifact(id) => cx.emit(StudioEvent::SaveArtifact(id)),
+            E::RevealFile(path) => self.reveal_file(&path, cx),
+            E::OpenFileExternally(path) => self.open_file_externally(&path, cx),
+            E::SetTraceFilter(filter) => {
+                self.trace_filter = filter;
+                self.sync_board_view(cx);
+                cx.notify();
+            }
+            E::Inspect(req) => self.handle_inspect(req, cx),
+            E::RefreshDiagnosticsCache => self.refresh_diagnostics_cache(cx),
+            E::RefreshTraceCache => self.refresh_trace_cache(cx),
+            E::RefreshActiveContextReports => {
+                self.refresh_active_context_reports();
+                self.sync_drawer_host_quiet(cx);
+                cx.notify();
+            }
+            E::DiagnosticsStateChanged => self.sync_board_view(cx),
+            E::PopoutTraceModal(sid) => self.open_session_trace_modal(sid, cx),
+            E::PopoutContextModal {
+                session_id,
+                agent_id,
+                focus_category,
+            } => self.open_session_context_modal(
+                session_id,
+                agent_id,
+                focus_category,
+                cx,
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

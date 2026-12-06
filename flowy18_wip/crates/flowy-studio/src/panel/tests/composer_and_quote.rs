@@ -684,7 +684,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
         panel.refresh_board_snapshot(cx);
         assert_eq!(panel.surface, StudioSurface::Chat);
         assert!(panel.agent.has_messages());
-        assert!(!panel.drawer_open);
+        assert!(!panel.drawer.read(cx).drawer_open);
         assert!(
             panel
                 .diagnostics_cache
@@ -702,17 +702,18 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     vcx.simulate_click(ring_bounds.center(), gpui::Modifiers::none());
     vcx.run_until_parked();
 
-    panel.update(&mut vcx, |panel, _| {
+    panel.update(&mut vcx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(
-            panel.drawer_open,
+            drawer.drawer_open,
             "clicking composer context ring must open right drawer"
         );
         assert_eq!(
-            *panel.drawer_deck.active(),
+            *drawer.drawer_deck.active(),
             crate::drawer::DrawerTabId::Diagnostics
         );
         assert_eq!(
-            panel.diagnostics_drawer.sub_view,
+            drawer.diagnostics_drawer.sub_view,
             crate::ports::DiagnosticsSubView::Context
         );
         assert!(
@@ -727,7 +728,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     // and re-sync the composer context ring even while the drawer stays closed.
     panel.update(&mut vcx, |panel, cx| {
         panel.close_drawer(cx);
-        assert!(!panel.drawer_open);
+        assert!(!panel.drawer.read(cx).drawer_open);
         let active_sid = panel
             .agent
             .active_session_id()

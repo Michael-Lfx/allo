@@ -3,8 +3,7 @@
 
 use super::{StudioPanel, StudioSurface};
 use flowy_agent::{
-    AttentionItem, AttentionKind, CancelOutcome, CardActionOutcome,
-    CardSelection, SessionRole,
+    AttentionItem, CancelOutcome, CardActionOutcome, CardSelection,
 };
 use gpui::{AnyElement, Context, IntoElement, Window, div};
 use std::collections::HashMap;
@@ -271,34 +270,20 @@ impl StudioPanel {
         let Some(session_id) = self.agent.active_session_id() else {
             return div().into_any_element();
         };
-        let routed_cards = self.agent.root_pending_cards(&session_id);
-        let stale_notice = self
-            .stale_attention_notice
-            .as_ref()
-            .filter(|n| n.root_session_id == session_id)
-            .cloned();
-        let cardless_attentions: Vec<AttentionItem> = self
-            .active_attentions
-            .iter()
-            .filter(|item| item.kind != AttentionKind::PendingCard)
-            .cloned()
-            .collect();
-        if stale_notice.is_none()
-            && routed_cards.is_empty()
-            && cardless_attentions.is_empty()
-        {
+        let Some((
+            routed_cards,
+            child_titles,
+            stale_notice,
+            cardless_attentions,
+        )) = crate::pending_card::collect_pending_slot_items(
+            &self.agent,
+            &session_id,
+            self.stale_attention_notice.as_ref(),
+            &self.active_attentions,
+        )
+        else {
             return div().into_any_element();
-        }
-        let child_titles: HashMap<String, String> =
-            if self.agent.session_role(&session_id) == SessionRole::Router {
-                self.agent
-                    .child_works(&session_id)
-                    .into_iter()
-                    .map(|w| (w.work_id, w.title))
-                    .collect()
-            } else {
-                HashMap::new()
-            };
+        };
         let runner = self.work_actions.read(cx);
         let props = crate::pending_card::PendingCardsSlotProps {
             routed_cards,
@@ -346,7 +331,7 @@ impl StudioPanel {
     // ── Router Works Snapshot & Popovers ────────────────────────────────────
 
     pub(crate) fn refresh_popover_works(&mut self) {
-        self.all_attentions_map = self.agent.session_attention_map();
+        self.all_attentions_map = Arc::new(self.agent.session_attention_map());
         self.refresh_popover_snapshot();
     }
 
@@ -382,18 +367,6 @@ impl StudioPanel {
             .pill_summary(self.show_anonymous_active_work(), &self.i18n)
     }
 
-    pub(crate) fn clean_public_task_title(
-        &self,
-        raw: &str,
-        fallback_key: &'static str,
-    ) -> String {
-        crate::router_works::clean_public_task_title(
-            &self.i18n,
-            raw,
-            fallback_key,
-        )
-    }
-
     fn router_work_action_handler(
         cx: &Context<'_, Self>,
     ) -> crate::router_works::RouterWorkActionHandler {
@@ -405,7 +378,7 @@ impl StudioPanel {
         })
     }
 
-    fn handle_router_work_action(
+    pub(super) fn handle_router_work_action(
         &mut self,
         action: crate::router_works::RouterWorkAction,
         cx: &mut Context<'_, Self>,
@@ -470,30 +443,6 @@ impl StudioPanel {
         }
     }
 
-    pub(crate) fn render_child_work_row(
-        &self,
-        id: (&'static str, u64),
-        work: &flowy_agent::ChildWorkSummary,
-        parent_label: Option<&str>,
-        a11y_action_label: Option<String>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let on_action = Self::router_work_action_handler(cx);
-        let ctx = crate::router_works::WorkRowContext {
-            all_attentions_map: &self.all_attentions_map,
-            i18n: &self.i18n,
-            theme: self.theme,
-            on_action: &on_action,
-        };
-        crate::router_works::render_child_work_row(
-            id,
-            work,
-            parent_label,
-            a11y_action_label,
-            &ctx,
-        )
-    }
-
     pub(crate) fn router_bg_tasks_popover(
         &self,
         cx: &Context<'_, Self>,
@@ -505,7 +454,7 @@ impl StudioPanel {
         );
         crate::router_works::BgTasksPopoverView {
             snapshot: self.popover_works.clone(),
-            all_attentions_map: self.all_attentions_map.clone(),
+            all_attentions_map: (*self.all_attentions_map).clone(),
             receipt_owners,
             show_anonymous_active: self.show_anonymous_active_work(),
             i18n: self.i18n.clone(),
@@ -629,7 +578,7 @@ impl StudioPanel {
     }
 
     #[must_use]
-    pub const fn session_attention_map(
+    pub fn session_attention_map(
         &self,
     ) -> &HashMap<String, Vec<AttentionItem>> {
         &self.all_attentions_map
@@ -765,5 +714,81 @@ impl StudioPanel {
             }
         }
         cx.notify();
+    }
+
+    fn ensure_composer_surface_from_board(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Board {
+            return;
+        }
+        self.close_board_drawer_state(cx);
+        self.clear_preview_state(cx);
+        let board_sid = self
+            .board_state(cx)
+            .selected_session_id()
+            .filter(|id| *id != crate::ports::UNASSIGNED_QUEUE_SESSION_ID)
+            .map(str::to_owned);
+        if let Some(sid) = board_sid {
+            self.open_session(&sid, cx);
+        } else {
+            self.surface = StudioSurface::Home;
+            self.emit_notice(None, cx);
+            cx.emit(super::StudioEvent::SessionsChanged);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn quote_file_to_composer(
+        &mut self,
+        path: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use gpui::Focusable as _;
+        self.ensure_composer_surface_from_board(cx);
+        let quote_text =
+            crate::composer_state::format_drawer_quote_text(path, &self.i18n);
+        self.set_active_quote(
+            crate::quote::QuoteRole::Assistant,
+            &quote_text,
+            cx,
+        );
+        if let Some(window) = window {
+            self.prompt.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.pending_composer_focus = true;
+        }
+    }
+
+    pub(crate) fn request_fix_in_chat(
+        &mut self,
+        summary: String,
+        path: Option<String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use gpui::Focusable as _;
+        self.ensure_composer_surface_from_board(cx);
+        let fix_text = crate::composer_state::format_drawer_fix_prompt(
+            &summary,
+            path.as_deref(),
+            &self.i18n,
+        );
+        if self.prompt_text(cx).trim().is_empty() {
+            self.fill_prompt(&fix_text, cx);
+        } else {
+            self.set_active_quote(
+                crate::quote::QuoteRole::Assistant,
+                &fix_text,
+                cx,
+            );
+        }
+        if let Some(window) = window {
+            self.prompt.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            self.pending_composer_focus = true;
+        }
     }
 }

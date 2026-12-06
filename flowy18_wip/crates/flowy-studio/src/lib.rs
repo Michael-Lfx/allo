@@ -3,8 +3,7 @@
 mod automation;
 mod automation_manager;
 pub use automation_manager::{
-    AutomationManagerView, AutomationPage, AutomationUiAction, AutomationView,
-    ConversationAutomation,
+    AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
 mod board_projection;
 mod chat;
@@ -28,6 +27,7 @@ mod starter;
 mod studio_top_bar;
 #[cfg(test)]
 mod test_support;
+mod types;
 mod work_action_runner;
 mod workspace_availability;
 mod workspace_picker;

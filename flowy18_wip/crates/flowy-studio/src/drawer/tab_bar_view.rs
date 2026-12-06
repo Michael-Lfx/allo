@@ -11,7 +11,8 @@ use gpui::{
 };
 
 use crate::drawer::InspectedWork;
-use crate::panel::{ActivePopover, StudioPanel};
+use crate::drawer::workbench::WorkbenchDrawer;
+use crate::panel::ActivePopover;
 
 /// Drawer width threshold below which an inactive pinned tab compacts to
 /// icon + badge to preserve space for the active dynamic tab.
@@ -61,14 +62,14 @@ impl Default for DrawerTabDeck {
 
 impl DrawerTabDeck {
     #[must_use]
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             tabs: vec![DrawerTabId::Deliverables],
             active_ix: 0,
         }
     }
 
-    pub(crate) fn open_or_focus(&mut self, id: DrawerTabId) {
+    pub fn open_or_focus(&mut self, id: DrawerTabId) {
         if let Some(pos) = self.tabs.iter().position(|tab| tab == &id) {
             self.active_ix = pos;
             return;
@@ -89,7 +90,7 @@ impl DrawerTabDeck {
 
     /// Closes a dynamic tab and falls back deterministically to the nearest
     /// left tab. Closing the pinned `Deliverables` tab is always a no-op.
-    pub(crate) fn close(&mut self, id: &DrawerTabId) -> bool {
+    pub fn close(&mut self, id: &DrawerTabId) -> bool {
         if self.is_pinned(id) {
             return false;
         }
@@ -108,7 +109,7 @@ impl DrawerTabDeck {
         true
     }
 
-    pub(crate) fn set_active(&mut self, id: &DrawerTabId) -> bool {
+    pub fn set_active(&mut self, id: &DrawerTabId) -> bool {
         let Some(pos) = self.tabs.iter().position(|tab| tab == id) else {
             return false;
         };
@@ -117,30 +118,30 @@ impl DrawerTabDeck {
     }
 
     #[must_use]
-    pub(crate) fn active(&self) -> &DrawerTabId {
+    pub fn active(&self) -> &DrawerTabId {
         self.tabs
             .get(self.active_ix)
             .unwrap_or(&DrawerTabId::Deliverables)
     }
 
     #[must_use]
-    pub(crate) const fn active_index(&self) -> usize {
+    pub const fn active_index(&self) -> usize {
         self.active_ix
     }
 
     #[must_use]
-    pub(crate) fn tabs(&self) -> &[DrawerTabId] {
+    pub fn tabs(&self) -> &[DrawerTabId] {
         &self.tabs
     }
 
     #[must_use]
-    pub(crate) fn contains(&self, id: &DrawerTabId) -> bool {
+    pub fn contains(&self, id: &DrawerTabId) -> bool {
         self.tabs.iter().any(|tab| tab == id)
     }
 
     /// Prunes all session-scoped dynamic tabs and resets focus to pinned
     /// `Deliverables` (Workbench Hub).
-    pub(crate) fn on_session_changed(&mut self) {
+    pub fn on_session_changed(&mut self) {
         self.tabs.retain(DrawerTabId::is_pinned);
         if self.tabs.first() != Some(&DrawerTabId::Deliverables) {
             self.tabs.clear();
@@ -150,7 +151,7 @@ impl DrawerTabDeck {
     }
 
     #[must_use]
-    pub(in crate::drawer) fn is_pinned(&self, id: &DrawerTabId) -> bool {
+    pub fn is_pinned(&self, id: &DrawerTabId) -> bool {
         self.tabs
             .first()
             .is_some_and(|first| first == id && first.is_pinned())
@@ -160,10 +161,7 @@ impl DrawerTabDeck {
     /// tab should compact down to icon + optional badge while dynamic tabs are
     /// present.
     #[must_use]
-    pub(in crate::drawer) fn should_compact_pinned(
-        &self,
-        drawer_w: f32,
-    ) -> bool {
+    pub fn should_compact_pinned(&self, drawer_w: f32) -> bool {
         self.tabs.len() > 1
             && drawer_w.is_finite()
             && drawer_w > 0.0
@@ -190,8 +188,8 @@ fn truncate_tab_label(raw: &str, max_chars: usize) -> String {
     format!("{head}\u{2026}")
 }
 
-impl StudioPanel {
-    fn drawer_tab_label(&self, tab: &DrawerTabId) -> String {
+impl WorkbenchDrawer {
+    pub fn drawer_tab_label(&self, tab: &DrawerTabId) -> String {
         match tab {
             DrawerTabId::Deliverables => self.t("drawer.tab_hub"),
             DrawerTabId::Steps => self.t("drawer.tab_steps"),
@@ -223,7 +221,7 @@ impl StudioPanel {
         }
     }
 
-    fn drawer_tab_element_id(tab: &DrawerTabId) -> ElementId {
+    pub fn drawer_tab_element_id(tab: &DrawerTabId) -> ElementId {
         match tab {
             DrawerTabId::Deliverables => "drawer-tab-deliverables".into(),
             DrawerTabId::Steps => "drawer-tab-steps".into(),
@@ -244,7 +242,7 @@ impl StudioPanel {
     /// Co-planar 44px drawer top bar composed strictly from `flowy-ui::TopBar`,
     /// `TopBarTabStrip`, and `TopBarTab`. Keeps trailing actions minimal
     /// (expand/restore + collapse) with zero duplicate Progress Board jump buttons.
-    pub(crate) fn drawer_top_bar(
+    pub fn drawer_top_bar(
         &self,
         drawer_w: f32,
         deliverable_badge_count: usize,
@@ -283,9 +281,9 @@ impl StudioPanel {
                 .active(active)
                 .compact(pinned && compact_pinned)
                 .on_select(cx.listener(
-                    move |panel, _, _, cx| {
-                        panel.close_all_popovers();
-                        panel.select_drawer_tab(&select_id, cx);
+                    move |drawer, _, _, cx| {
+                        cx.emit(crate::drawer::DrawerEvent::CloseAllPopovers);
+                        drawer.select_drawer_tab(&select_id, cx);
                     },
                 ));
                 if matches!(tab_id, DrawerTabId::Deliverables)
@@ -297,9 +295,11 @@ impl StudioPanel {
                     let close_id = tab_id.clone();
                     tab = tab.on_close(
                         close_label.clone(),
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.close_all_popovers();
-                            panel.close_drawer_tab(&close_id, cx);
+                        cx.listener(move |drawer, _, _, cx| {
+                            cx.emit(
+                                crate::drawer::DrawerEvent::CloseAllPopovers,
+                            );
+                            drawer.close_drawer_tab(&close_id, cx);
                         }),
                     );
                 }
@@ -317,8 +317,10 @@ impl StudioPanel {
         .on_add(
             "drawer-add-tab",
             self.t("composer.add_label"),
-            cx.listener(|panel, _, _, cx| {
-                panel.toggle_popover(ActivePopover::DrawerAddTab);
+            cx.listener(|_drawer, _, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::TogglePopover(
+                    ActivePopover::DrawerAddTab,
+                ));
                 cx.notify();
             }),
         )
@@ -346,8 +348,8 @@ impl StudioPanel {
             theme::ControlVariant::Ghost
         })
         .extent(extent)
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.toggle_drawer_expanded(cx);
+        .on_click(cx.listener(|drawer, _, _, cx| {
+            drawer.toggle_drawer_expanded(cx);
         }))
         .tooltip(
             "drawer-expand-toggle-tip",
@@ -375,8 +377,8 @@ impl StudioPanel {
         .cursor_pointer()
         .hover(|style| style.bg(self.theme.dock_hover()))
         .child(theme::icons::panel_right().size(px(15.)))
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.close_drawer(cx);
+        .on_click(cx.listener(|drawer, _, _, cx| {
+            drawer.close_drawer(cx);
         }));
         let collapse_trigger = theme::tooltip_trigger(
             "deliverables-collapse-tip",
@@ -409,7 +411,7 @@ impl StudioPanel {
 
     /// Popover menu opened by the drawer's `+` button: opens the `Steps` tab
     /// or launches the window-root frosted `BoardModal::AgentTrace` modal.
-    pub(crate) fn drawer_add_tab_menu(
+    pub fn drawer_add_tab_menu(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -471,9 +473,9 @@ impl StudioPanel {
                     .text_color(self.theme.muted()),
             )
         })
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.open_drawer_tab(DrawerTabId::Steps, cx);
-            panel.close_all_popovers();
+        .on_click(cx.listener(|drawer, _, _, cx| {
+            drawer.open_drawer_tab(DrawerTabId::Steps, cx);
+            cx.emit(crate::drawer::DrawerEvent::CloseAllPopovers);
         }));
 
         let trace_sid = active_session.clone();
@@ -532,10 +534,10 @@ impl StudioPanel {
                 .flex_none()
                 .text_color(self.theme.muted()),
         )
-        .on_click(cx.listener(move |panel, _, _, cx| {
-            panel.close_all_popovers();
+        .on_click(cx.listener(move |_drawer, _, _, cx| {
+            cx.emit(crate::drawer::DrawerEvent::CloseAllPopovers);
             if let Some(sid) = trace_sid.clone() {
-                panel.open_session_trace_modal(sid, cx);
+                cx.emit(crate::drawer::DrawerEvent::PopoutTraceModal(sid));
             }
         }));
 

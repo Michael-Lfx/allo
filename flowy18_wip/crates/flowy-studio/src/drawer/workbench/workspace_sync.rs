@@ -1,234 +1,86 @@
-//! Deliverables probing, live drawer reconciliation, and composer/board bridges.
-//!
-//! Owns Hub deliverables opening/scoping, background `symlink_metadata` file
-//! indexing, streaming-safe drawer file synchronization, and actions that jump
-//! from drawer items back to Chat composer or verification cards. Does not own
-//! tab deck chrome, preview loading, execution steps, or diagnostics state.
+//! Deliverables probing, live drawer reconciliation, and host event emitter
+//! helpers on [`WorkbenchDrawer`].
 
-use flowy_agent::FileEntry;
-use gpui::{Context, Focusable, Window};
+use flowy_agent::{AcceptedMessage, FileEntry};
+use gpui::{Context, Window};
 
-use super::super::{StudioEvent, StudioPanel, StudioSurface};
-use crate::drawer::{DrawerTabId, probe_file_index_status};
+use super::{DrawerEvent, WorkbenchDrawer};
+use crate::board::context_report::AgentContextReport;
+use crate::drawer::{
+    DeliverablesFilterMode, DeliverablesSource, DrawerTabId,
+    probe_file_index_status,
+};
+use crate::ports::TraceFilter;
 
-impl StudioPanel {
-    pub(crate) fn open_deliverables(
-        &mut self,
-        files: Vec<FileEntry>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let had_input = !files.is_empty();
-        let filtered = self.feed.read(cx).filter_settled_deliverables(files);
-        if had_input && filtered.is_empty() {
-            if self
-                .preview_state
-                .file
-                .as_deref()
-                .is_some_and(|path| self.feed.read(cx).is_path_failed(path))
-            {
-                self.preview_state.clear();
-            }
-            self.emit_notice(Some("verify.card.failed"), cx);
-            return;
-        }
-        let quick_single = (filtered.len() == 1
-            && self.feed.read(cx).failed_verifications().is_empty()
-            && self.feed.read(cx).session_artifacts().is_empty())
-        .then(|| filtered[0].path.clone());
-        self.reset_drawer(cx);
-        self.drawer_open = true;
-        self.deliverables =
-            Some(crate::drawer::DeliverablesSource::TurnSnapshot(filtered));
-        self.deliverables_view_scope =
-            crate::drawer::DeliverablesFilterMode::Latest;
-        self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
-        self.close_all_popovers();
-        self.refresh_drawer_metadata(cx);
-        if let Some(single_path) = quick_single {
-            self.set_preview_file(Some(single_path), cx);
-            // Opening straight into a single-file preview from closed state
-            // uses only the sheet entrance spring without stacking tab slide.
-            self.drawer_tab_epoch = 0;
-        } else {
-            cx.notify();
-        }
+/// Host-side refresh flags returned by [`WorkbenchDrawer::sync_drawer_files_local`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawerFilesSyncOutcome {
+    pub refresh_diag: bool,
+    pub refresh_trace: bool,
+    pub needs_ctx: bool,
+    pub evicted_failed: bool,
+}
+
+impl WorkbenchDrawer {
+    pub fn t(&self, key: &str) -> String {
+        self.i18n.t(key)
     }
 
-    /// Toggles the unified right-hand workbench drawer on pinned Tab 0 (Hub).
-    pub(crate) fn toggle_deliverables(&mut self, cx: &mut Context<'_, Self>) {
-        if self.drawer_open {
-            self.close_drawer(cx);
-            return;
-        }
-        let (latest_files, has_all) = {
-            let feed = self.feed.read(cx);
-            (
-                feed.latest_deliverables(),
-                feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
-            )
-        };
-        self.reset_drawer(cx);
-        self.drawer_open = true;
-        if let Some(files) = latest_files {
-            self.deliverables =
-                Some(crate::drawer::DeliverablesSource::Latest(files));
-            self.deliverables_view_scope =
-                crate::drawer::DeliverablesFilterMode::Latest;
-        } else if has_all {
-            self.deliverables_view_scope =
-                crate::drawer::DeliverablesFilterMode::All;
-        } else {
-            self.deliverables_view_scope =
-                crate::drawer::DeliverablesFilterMode::Latest;
-        }
-        self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
-        self.refresh_drawer_metadata(cx);
-        self.close_all_popovers();
-        cx.notify();
+    pub fn tf(&self, key: &str, vars: &[(&str, &str)]) -> String {
+        self.i18n.tf(key, vars)
     }
 
-    pub(crate) fn set_deliverables_view_scope(
-        &mut self,
-        scope: crate::drawer::DeliverablesFilterMode,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.deliverables_view_scope = scope;
-        if matches!(
-            self.deliverables,
-            Some(crate::drawer::DeliverablesSource::TurnSnapshot(_))
-        ) {
-            self.deliverables = self
-                .feed
-                .read(cx)
-                .latest_deliverables()
-                .map(crate::drawer::DeliverablesSource::Latest);
-        }
-        self.refresh_drawer_metadata(cx);
-        cx.notify();
+    pub fn clean_public_task_title(
+        &self,
+        raw: &str,
+        fallback_key: &'static str,
+    ) -> String {
+        crate::router_works::clean_public_task_title(
+            &self.i18n,
+            raw,
+            fallback_key,
+        )
     }
 
-    pub(crate) fn open_step_file_in_deliverables(
-        &mut self,
-        path: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let was_open = self.drawer_open;
-        let prev_ix = self.drawer_deck.active_index();
-        let prev_tab = self.drawer_deck.active().clone();
-        self.drawer_open = true;
-        self.inspected_work = None;
-        if self.deliverables.is_none() {
-            self.deliverables = self
-                .feed
-                .read(cx)
-                .latest_deliverables()
-                .map(crate::drawer::DeliverablesSource::Latest);
-        }
-        if self.feed.read(cx).is_path_failed(path) {
-            self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
-            self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
-            self.preview_state.clear();
-            self.emit_notice(Some("verify.card.failed"), cx);
-            return;
-        }
-        let target_key = crate::ports::canonical_path_key(path);
-        let in_latest =
-            self.feed.read(cx).latest_deliverable_items().is_some_and(
-                |items| {
-                    items.iter().any(|item| {
-                        crate::ports::canonical_path_key(&item.entry.path)
-                            == target_key
+    pub fn receipt_owner(&self, receipt: &AcceptedMessage) -> String {
+        crate::popover_layout::resolve_receipt_owner(
+            &self.agent,
+            receipt,
+            &self.i18n,
+        )
+    }
+
+    #[must_use]
+    pub fn active_router_context_report(
+        &self,
+        active_sid: Option<&str>,
+    ) -> Option<&AgentContextReport> {
+        let sid = active_sid?;
+        self.host
+            .cached_active_context_reports
+            .as_ref()
+            .filter(|(cached_sid, _)| cached_sid == sid)
+            .and_then(|(_, reports)| {
+                reports
+                    .iter()
+                    .find(|report| {
+                        report.agent_id == crate::board::state::ROUTER_AGENT_ID
                     })
-                },
-            );
-        if !in_latest {
-            self.deliverables_view_scope =
-                crate::drawer::DeliverablesFilterMode::All;
-        }
-        self.refresh_drawer_metadata(cx);
-        self.set_preview_file(Some(path.to_owned()), cx);
+                    .or_else(|| reports.first())
+            })
     }
 
-    fn ensure_composer_surface_from_board(
+    pub fn set_trace_filter(
         &mut self,
+        filter: TraceFilter,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.surface != StudioSurface::Board {
-            return;
-        }
-        self.close_board_drawer_state(cx);
-        self.preview_state.clear();
-        let board_sid = self
-            .board_state(cx)
-            .selected_session_id()
-            .filter(|id| *id != crate::ports::UNASSIGNED_QUEUE_SESSION_ID)
-            .map(str::to_owned);
-        if let Some(sid) = board_sid {
-            self.open_session(&sid, cx);
-        } else {
-            self.surface = StudioSurface::Home;
-            self.emit_notice(None, cx);
-            cx.emit(StudioEvent::SessionsChanged);
-            cx.notify();
-        }
+        self.host.trace_filter = filter;
+        cx.emit(DrawerEvent::SetTraceFilter(filter));
+        cx.notify();
     }
 
-    pub(crate) fn quote_file_to_composer(
-        &mut self,
-        path: &str,
-        window: Option<&mut Window>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.ensure_composer_surface_from_board(cx);
-        let name = crate::ports::basename(path);
-        let display = crate::ports::display_path_str(path);
-        let quote_text = self.tf(
-            "drawer.quote_file_text",
-            &[("name", &name), ("path", &display)],
-        );
-        self.set_active_quote(
-            crate::quote::QuoteRole::Assistant,
-            &quote_text,
-            cx,
-        );
-        if let Some(window) = window {
-            self.prompt.read(cx).focus_handle(cx).focus(window, cx);
-        }
-    }
-
-    pub(crate) fn request_fix_in_chat(
-        &mut self,
-        summary: String,
-        path: Option<String>,
-        window: Option<&mut Window>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.ensure_composer_surface_from_board(cx);
-        let fix_text = if let Some(path) = path.as_deref() {
-            let name = crate::ports::basename(path);
-            self.tf(
-                "drawer.fix_prompt",
-                &[("name", &name), ("issue", &summary)],
-            )
-        } else {
-            self.tf("drawer.fix_prompt_generic", &[("issue", &summary)])
-        };
-        if self.prompt_text(cx).trim().is_empty() {
-            self.fill_prompt(&fix_text, cx);
-        } else {
-            // Preserve the user's in-progress draft and attach fix context as a quote.
-            self.set_active_quote(
-                crate::quote::QuoteRole::Assistant,
-                &fix_text,
-                cx,
-            );
-        }
-        if let Some(window) = window {
-            self.prompt.read(cx).focus_handle(cx).focus(window, cx);
-        }
-    }
-
-    pub(crate) fn locate_verification_card(
+    pub fn locate_verification_card(
         &self,
         report_id: &str,
         artifact_path: &str,
@@ -244,21 +96,157 @@ impl StudioPanel {
         cx.notify();
     }
 
-    pub(crate) fn visible_workspace_deliverables(
+    /// Opens turn deliverables locally; returns `(notice, opened_drawer)`.
+    pub fn open_deliverables_local(
+        &mut self,
+        files: Vec<FileEntry>,
+        cx: &mut Context<'_, Self>,
+    ) -> (Option<&'static str>, bool) {
+        let had_input = !files.is_empty();
+        let filtered = self.feed.read(cx).filter_settled_deliverables(files);
+        if had_input && filtered.is_empty() {
+            if self
+                .preview_state
+                .file
+                .as_deref()
+                .is_some_and(|path| self.feed.read(cx).is_path_failed(path))
+            {
+                self.preview_state.clear();
+            }
+            return (Some("verify.card.failed"), false);
+        }
+        let quick_single = (filtered.len() == 1
+            && self.feed.read(cx).failed_verifications().is_empty()
+            && self.feed.read(cx).session_artifacts().is_empty())
+        .then(|| filtered[0].path.clone());
+        let _ = self.reset_local();
+        self.drawer_open = true;
+        self.deliverables = Some(DeliverablesSource::TurnSnapshot(filtered));
+        self.deliverables_view_scope = DeliverablesFilterMode::Latest;
+        self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
+        self.refresh_drawer_metadata(cx);
+        let notice = if let Some(single_path) = quick_single {
+            let (n, _, _) = self.set_preview_file_local(Some(single_path), cx);
+            self.drawer_tab_epoch = 0;
+            n
+        } else {
+            cx.notify();
+            None
+        };
+        (notice, true)
+    }
+
+    /// Toggles the unified right-hand workbench drawer on pinned Tab 0 (Hub)
+    /// synchronously without emitting upward events; returns
+    /// `(opened, close_popovers)`.
+    pub fn toggle_deliverables_local(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> (bool, bool) {
+        if self.drawer_open {
+            let close_popovers = self.reset_local();
+            cx.notify();
+            return (false, close_popovers);
+        }
+        let (latest_files, has_all) = {
+            let feed = self.feed.read(cx);
+            (
+                feed.latest_deliverables(),
+                feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
+            )
+        };
+        let _ = self.reset_local();
+        self.drawer_open = true;
+        if let Some(files) = latest_files {
+            self.deliverables = Some(DeliverablesSource::Latest(files));
+            self.deliverables_view_scope = DeliverablesFilterMode::Latest;
+        } else if has_all {
+            self.deliverables_view_scope = DeliverablesFilterMode::All;
+        } else {
+            self.deliverables_view_scope = DeliverablesFilterMode::Latest;
+        }
+        self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
+        self.refresh_drawer_metadata(cx);
+        cx.notify();
+        (true, true)
+    }
+
+    pub fn set_deliverables_view_scope(
+        &mut self,
+        scope: DeliverablesFilterMode,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.deliverables_view_scope = scope;
+        if matches!(
+            self.deliverables,
+            Some(DeliverablesSource::TurnSnapshot(_))
+        ) {
+            self.deliverables = self
+                .feed
+                .read(cx)
+                .latest_deliverables()
+                .map(DeliverablesSource::Latest);
+        }
+        self.refresh_drawer_metadata(cx);
+        cx.notify();
+    }
+
+    pub fn open_step_file_in_deliverables(
+        &mut self,
+        path: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let was_open = self.drawer_open;
+        let prev_ix = self.drawer_deck.active_index();
+        let prev_tab = self.drawer_deck.active().clone();
+        self.drawer_open = true;
+        self.inspected_work = None;
+        if self.deliverables.is_none() {
+            self.deliverables = self
+                .feed
+                .read(cx)
+                .latest_deliverables()
+                .map(DeliverablesSource::Latest);
+        }
+        if self.feed.read(cx).is_path_failed(path) {
+            self.drawer_deck.open_or_focus(DrawerTabId::Deliverables);
+            self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
+            self.preview_state.clear();
+            cx.emit(DrawerEvent::Notice(Some("verify.card.failed")));
+            return;
+        }
+        let target_key = crate::ports::canonical_path_key(path);
+        let in_latest =
+            self.feed.read(cx).latest_deliverable_items().is_some_and(
+                |items| {
+                    items.iter().any(|item| {
+                        crate::ports::canonical_path_key(&item.entry.path)
+                            == target_key
+                    })
+                },
+            );
+        if !in_latest {
+            self.deliverables_view_scope = DeliverablesFilterMode::All;
+        }
+        self.refresh_drawer_metadata(cx);
+        self.set_preview_file(Some(path.to_owned()), cx);
+    }
+
+    pub fn visible_workspace_deliverables(
         &self,
-        cx: &Context<'_, Self>,
+        cx: &gpui::App,
     ) -> Vec<crate::feed::DeliverableItem> {
         let feed = self.feed.read(cx);
         match &self.deliverables {
-            Some(crate::drawer::DeliverablesSource::TurnSnapshot(files)) => {
+            Some(DeliverablesSource::TurnSnapshot(files)) => {
                 feed.filter_settled_deliverable_items(files.clone())
             }
             _ => match self.deliverables_view_scope {
-                crate::drawer::DeliverablesFilterMode::Latest => feed
+                DeliverablesFilterMode::Latest => feed
                     .latest_deliverable_items()
                     .or_else(|| feed.all_deliverable_items())
                     .unwrap_or_default(),
-                crate::drawer::DeliverablesFilterMode::All => {
+                DeliverablesFilterMode::All => {
                     feed.all_deliverable_items().unwrap_or_default()
                 }
             },
@@ -267,10 +255,11 @@ impl StudioPanel {
 
     /// Probes safe local file status (`Available { len, modified }` or
     /// `MissingOrMoved`) in one single `symlink_metadata` pass per path.
-    pub(crate) fn refresh_drawer_metadata(&mut self, cx: &Context<'_, Self>) {
+    pub fn refresh_drawer_metadata(&mut self, cx: &Context<'_, Self>) {
         self.drawer_meta_generation =
             self.drawer_meta_generation.wrapping_add(1);
-        let generation = self.drawer_meta_generation;
+        let meta_gen = self.drawer_meta_generation;
+        let drawer_gen = self.generation;
         let items = self.visible_workspace_deliverables(cx);
         let paths: Vec<String> =
             items.into_iter().map(|item| item.entry.path).collect();
@@ -290,37 +279,43 @@ impl StudioPanel {
         });
         self.drawer_meta_task = Some(cx.spawn(async move |weak, cx| {
             let statuses = job.await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.drawer_meta_generation != generation {
+            let _ = weak.update(cx, |drawer, cx| {
+                if drawer.generation != drawer_gen
+                    || drawer.drawer_meta_generation != meta_gen
+                {
                     return;
                 }
-                panel.deliverable_statuses = statuses;
-                panel.drawer_meta_task = None;
+                drawer.deliverable_statuses = statuses;
+                drawer.drawer_meta_task = None;
                 cx.notify();
             });
         }));
     }
 
-    pub(crate) fn sync_drawer_files(&mut self, cx: &mut Context<'_, Self>) {
+    /// Reconciles live deliverables/previews/diagnostics stamp synchronously;
+    /// returns a [`DrawerFilesSyncOutcome`] describing follow-up host sync work.
+    pub fn sync_drawer_files_local(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) -> DrawerFilesSyncOutcome {
         if !self.drawer_open {
-            return;
+            return DrawerFilesSyncOutcome::default();
         }
         let mut changed = false;
         let next = match &self.deliverables {
-            Some(crate::drawer::DeliverablesSource::TurnSnapshot(existing)) => {
+            Some(DeliverablesSource::TurnSnapshot(existing)) => {
                 let filtered = self
                     .feed
                     .read(cx)
                     .filter_settled_deliverables(existing.clone());
-                (!filtered.is_empty()).then_some(
-                    crate::drawer::DeliverablesSource::TurnSnapshot(filtered),
-                )
+                (!filtered.is_empty())
+                    .then_some(DeliverablesSource::TurnSnapshot(filtered))
             }
-            Some(crate::drawer::DeliverablesSource::Latest(_)) | None => self
+            Some(DeliverablesSource::Latest(_)) | None => self
                 .feed
                 .read(cx)
                 .latest_deliverables()
-                .map(crate::drawer::DeliverablesSource::Latest),
+                .map(DeliverablesSource::Latest),
         };
         if next != self.deliverables {
             self.deliverables = next;
@@ -356,10 +351,12 @@ impl StudioPanel {
             self.preview_state.clear();
             evicted_failed_preview = true;
         }
+        let mut refresh_diagnostics = false;
+        let mut refresh_trace = false;
+        let mut needs_ctx = false;
         if deck_changed {
-            // Background eviction of a failed preview falls back silently
-            // without bumping `drawer_tab_epoch` / playing a tab slide.
-            self.sync_active_drawer_tab_inner(false, cx);
+            needs_ctx = self.sync_active_drawer_tab_local(false, cx);
+            refresh_trace = true;
             changed = false;
         } else if matches!(
             self.drawer_deck.active(),
@@ -368,10 +365,8 @@ impl StudioPanel {
             self.check_active_preview_freshness(cx);
         } else if self.drawer_open
             && self.drawer_deck.active() == &DrawerTabId::Diagnostics
-            && let Some(diag_sid) = self.active_diagnostics_session_id(cx)
+            && let Some(diag_sid) = self.drawer_diagnostics_session_id()
         {
-            // Gate diagnostics refresh on structural changes so streaming text
-            // deltas never acquire the agent engine mutex per token.
             let (line_count, running_tools, verifications) =
                 self.feed.read(cx).diagnostics_structural_stamp();
             let stamp = (
@@ -379,23 +374,28 @@ impl StudioPanel {
                 line_count,
                 running_tools,
                 verifications,
-                self.visible_receipts.len(),
-                std::mem::discriminant(&self.status),
+                self.host.visible_receipts.len(),
+                std::mem::discriminant(&self.host.status),
                 self.agent.telemetry_revision(),
             );
-            if self.diagnostics_cache.cached_diagnostics.is_none()
+            if self.host.cached_diagnostics.is_none()
                 || self.diagnostics_drawer.sync_stamp.as_ref() != Some(&stamp)
             {
                 self.diagnostics_drawer.sync_stamp = Some(stamp);
-                self.refresh_diagnostics_cache(cx);
+                refresh_diagnostics = true;
             }
         }
         if evicted_failed_preview {
-            self.emit_notice(Some("verify.card.failed"), cx);
             changed = false;
         }
         if changed {
             cx.notify();
+        }
+        DrawerFilesSyncOutcome {
+            refresh_diag: refresh_diagnostics,
+            refresh_trace,
+            needs_ctx,
+            evicted_failed: evicted_failed_preview,
         }
     }
 }

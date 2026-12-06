@@ -1,3 +1,8 @@
+//! Inline rich file preview view hosted on [`WorkbenchDrawer`].
+
+mod cards;
+mod office;
+
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{
@@ -5,22 +10,22 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{
+use crate::drawer::file_preview::{
     PreviewBody, PreviewMode, copyable_text, extension_supports_fullscreen,
     format_file_size, supports_mode_toggle,
 };
-use crate::drawer::shell::effective_motion_policy;
+use crate::drawer::shell_view::effective_motion_policy;
 use crate::drawer::short_parent_path;
+use crate::drawer::workbench::WorkbenchDrawer;
 use crate::library::bound_display_text;
-use crate::panel::{StudioEvent, StudioPanel};
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     pub fn preview_view(
         &self,
         path: &str,
         body: &PreviewBody,
         window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> AnyElement {
         let name = crate::ports::basename(path);
         let parent = short_parent_path(path);
@@ -34,8 +39,8 @@ impl StudioPanel {
             self.t("chat.back"),
             theme::icons::arrow_left().size(px(14.)),
             theme::ControlVariant::Ghost,
-            |panel, _, cx| {
-                panel.set_preview_file(None, cx);
+            |drawer, _, cx| {
+                drawer.set_preview_file(None, cx);
             },
             window,
             cx,
@@ -50,8 +55,8 @@ impl StudioPanel {
                     )
                     .selected(mode == PreviewMode::Rendered)
                     .on_click(cx.listener(
-                        |panel, _, _, cx| {
-                            panel.set_preview_state_mode(
+                        |drawer, _, _, cx| {
+                            drawer.set_preview_state_mode(
                                 PreviewMode::Rendered,
                                 cx,
                             );
@@ -65,8 +70,8 @@ impl StudioPanel {
                     )
                     .selected(mode == PreviewMode::Source)
                     .on_click(cx.listener(
-                        |panel, _, _, cx| {
-                            panel.set_preview_state_mode(
+                        |drawer, _, _, cx| {
+                            drawer.set_preview_state_mode(
                                 PreviewMode::Source,
                                 cx,
                             );
@@ -93,8 +98,8 @@ impl StudioPanel {
                 label,
                 icon,
                 theme::ControlVariant::Ghost,
-                move |panel, _, cx| {
-                    panel.copy_preview_state(generation, text.clone(), cx);
+                move |drawer, _, cx| {
+                    drawer.copy_preview_state(generation, text.clone(), cx);
                 },
                 window,
                 cx,
@@ -108,8 +113,10 @@ impl StudioPanel {
             self.t("drawer.quote_file"),
             theme::icons::quote().size(px(14.)),
             theme::ControlVariant::Ghost,
-            move |panel, window, cx| {
-                panel.quote_file_to_composer(&quote_path, Some(window), cx);
+            move |_drawer, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::QuoteFileToComposer {
+                    path: quote_path.clone(),
+                });
             },
             window,
             cx,
@@ -122,8 +129,10 @@ impl StudioPanel {
             self.t("board.reveal_folder"),
             theme::icons::folder_open().size(px(14.)),
             theme::ControlVariant::Ghost,
-            move |panel, _, cx| {
-                panel.reveal_file(&reveal_path, cx);
+            move |_drawer, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::RevealFile(
+                    reveal_path.clone(),
+                ));
             },
             window,
             cx,
@@ -141,8 +150,10 @@ impl StudioPanel {
                 self.t("deliverables.open_external"),
                 theme::icons::external_link().size(px(14.)),
                 theme::ControlVariant::Ghost,
-                move |panel, _, cx| {
-                    panel.open_file_externally(&open_path, cx);
+                move |_drawer, _, cx| {
+                    cx.emit(crate::drawer::DrawerEvent::OpenFileExternally(
+                        open_path.clone(),
+                    ));
                 },
                 window,
                 cx,
@@ -160,9 +171,9 @@ impl StudioPanel {
                     self.t("drawer.open_fullscreen"),
                     theme::icons::maximize().size(px(14.)),
                     theme::ControlVariant::Ghost,
-                    move |_, _, cx| {
-                        cx.emit(StudioEvent::PreviewLocalFile(
-                            crate::panel::LocalFilePreviewRequest::new(
+                    move |_drawer, _, cx| {
+                        cx.emit(crate::drawer::DrawerEvent::PreviewLocalFile(
+                            crate::LocalFilePreviewRequest::new(
                                 fullscreen_path.clone(),
                             ),
                         ));
@@ -420,13 +431,17 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Secondary)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::maximize())
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(StudioEvent::PreviewLocalFile(
-                                        crate::panel::LocalFilePreviewRequest::new(
-                                            full_path.clone(),
-                                        ),
-                                    ));
-                                })),
+                                .on_click(
+                                    cx.listener(move |_drawer, _, _, cx| {
+                                        cx.emit(
+                                            crate::drawer::DrawerEvent::PreviewLocalFile(
+                                                crate::LocalFilePreviewRequest::new(
+                                                    full_path.clone(),
+                                                ),
+                                            ),
+                                        );
+                                    }),
+                                ),
                             ),
                     )
                     .into_any_element()
@@ -459,7 +474,7 @@ impl StudioPanel {
                 bytes,
             } => self.render_presentation_outline_body(
                 path,
-                super::office::PresentationOutlineView {
+                office::PresentationOutlineView {
                     slide_count: *slide_count,
                     outline_markdown,
                     truncated: *truncated,
@@ -469,317 +484,5 @@ impl StudioPanel {
                 cx,
             ),
         }
-    }
-
-    fn render_notice_body(
-        &self,
-        path: &str,
-        key: &'static str,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let reveal_path = path.to_owned();
-        let open_path = path.to_owned();
-        let can_open = key != "chat.preview_missing"
-            && flowy_agent::can_open_with_default_app(&open_path);
-        div()
-            .w_full()
-            .p(self.theme.space(12.))
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(8.))
-            .child(
-                div()
-                    .w_full()
-                    .p(self.theme.space(12.))
-                    .rounded(self.theme.radius_card())
-                    .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.canvas())
-                    .flex()
-                    .flex_col()
-                    .gap(self.theme.space(8.))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .whitespace_normal()
-                            .child(crate::selectable::label(self.t(key))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(self.theme.space(6.))
-                            .when(can_open, |row| {
-                                row.child(
-                                    theme::Button::new(
-                                        "drawer-notice-open-external",
-                                        self.t("deliverables.open_external"),
-                                    )
-                                    .variant(theme::ControlVariant::Secondary)
-                                    .size(theme::ControlSize::Small)
-                                    .icon(theme::icons::external_link())
-                                    .on_click(cx.listener(
-                                        move |panel, _, _, cx| {
-                                            panel.open_file_externally(
-                                                &open_path, cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                            })
-                            .child(
-                                theme::Button::new(
-                                    "drawer-notice-reveal",
-                                    self.t("board.reveal_folder"),
-                                )
-                                .variant(theme::ControlVariant::Secondary)
-                                .size(theme::ControlSize::Small)
-                                .on_click(
-                                    cx.listener(move |panel, _, _, cx| {
-                                        panel.reveal_file(&reveal_path, cx);
-                                    }),
-                                ),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn render_document_card_body(
-        &self,
-        path: &str,
-        kind: super::PaginatedDocumentKind,
-        bytes: u64,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let full_path = path.to_owned();
-        let ext_path = path.to_owned();
-        let name = crate::ports::basename(path);
-        let icon = crate::file_kind::from_path(path).map_or_else(
-            || {
-                theme::icons::file_text()
-                    .size(px(28.))
-                    .text_color(self.theme.muted())
-                    .into_any_element()
-            },
-            |fk| {
-                flowy_library::file_kind_icon(fk)
-                    .size(px(32.))
-                    .into_any_element()
-            },
-        );
-        div()
-            .w_full()
-            .p(self.theme.space(12.))
-            .child(
-                div()
-                    .w_full()
-                    .p(self.theme.space(16.))
-                    .rounded(self.theme.radius_card())
-                    .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.canvas())
-                    .flex()
-                    .flex_col()
-                    .gap(self.theme.space(10.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(self.theme.space(10.))
-                            .child(div().flex_none().child(icon))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(self.theme.ink())
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .truncate()
-                                            .child(crate::selectable::label(
-                                                name,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(self.theme.muted())
-                                            .child(crate::selectable::text(
-                                                ("drawer-entry-meta", bytes),
-                                                format!(
-                                                    "{} | {}",
-                                                    kind.badge_label(),
-                                                    format_file_size(bytes)
-                                                ),
-                                            )),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .whitespace_normal()
-                            .child(crate::selectable::label(
-                                self.t("drawer.document_preview_hint"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(self.theme.space(8.))
-                            .when(
-                                flowy_agent::can_open_with_default_app(
-                                    &ext_path,
-                                ),
-                                |row| {
-                                    row.child(
-                                        theme::Button::new(
-                                            "drawer-document-external",
-                                            self.t(
-                                                "deliverables.open_external",
-                                            ),
-                                        )
-                                        .variant(
-                                            theme::ControlVariant::Secondary,
-                                        )
-                                        .size(theme::ControlSize::Small)
-                                        .icon(theme::icons::external_link())
-                                        .on_click(cx.listener(
-                                            move |panel, _, _, cx| {
-                                                panel.open_file_externally(
-                                                    &ext_path, cx,
-                                                );
-                                            },
-                                        )),
-                                    )
-                                },
-                            )
-                            .child(
-                                theme::Button::new(
-                                    "drawer-document-fullscreen",
-                                    self.t("drawer.open_fullscreen"),
-                                )
-                                .variant(theme::ControlVariant::Primary)
-                                .size(theme::ControlSize::Small)
-                                .icon(theme::icons::maximize())
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(StudioEvent::PreviewLocalFile(
-                                        crate::panel::LocalFilePreviewRequest::new(
-                                            full_path.clone(),
-                                        ),
-                                    ));
-                                })),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn render_source_card(
-        &self,
-        language: Option<&str>,
-        line_count: Option<usize>,
-        text: &str,
-    ) -> (AnyElement, bool) {
-        let (bounded, truncated) = bound_display_text(text);
-        let meta = match (language, line_count) {
-            (Some(lang), Some(lines)) => {
-                let line_label = self
-                    .tf("drawer.code_lines", &[("count", &lines.to_string())]);
-                Some(format!("{} | {line_label}", lang.to_ascii_uppercase()))
-            }
-            (Some(lang), None) => Some(lang.to_ascii_uppercase()),
-            _ => None,
-        };
-        let card = div()
-            .w_full()
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.soft().opacity(0.6))
-            .p(self.theme.space(10.))
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(6.))
-            .when_some(meta, |card, meta_text| {
-                card.child(
-                    div()
-                        .text_xs()
-                        .text_color(self.theme.muted())
-                        .child(crate::selectable::label(meta_text)),
-                )
-            })
-            .child(
-                theme::scroll_area("drawer-source-scroll", &self.theme)
-                    .horizontal()
-                    .a11y_label(self.t("a11y.scroll_source_code"))
-                    .debug_selector(|| "drawer-source-scroll".to_owned())
-                    .w_full()
-                    .viewport_style({
-                        let ink = self.theme.ink();
-                        let font_family = theme::mono_font().family;
-                        move |s| {
-                            s.pb(px(14.))
-                                .text_xs()
-                                .text_color(ink)
-                                .font_family(font_family)
-                        }
-                    })
-                    .child(bounded.to_owned()),
-            )
-            .into_any_element();
-        (card, truncated)
-    }
-
-    fn render_source_code_block(
-        &self,
-        language: Option<&str>,
-        line_count: Option<usize>,
-        text: &str,
-    ) -> AnyElement {
-        let (card, truncated) =
-            self.render_source_card(language, line_count, text);
-        div()
-            .w_full()
-            .p(self.theme.space(12.))
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(8.))
-            .child(card)
-            .when(truncated, |col| col.child(self.preview_truncated_banner()))
-            .into_any_element()
-    }
-
-    fn preview_truncated_banner(&self) -> AnyElement {
-        self.preview_notice_banner("drawer.preview_truncated")
-    }
-
-    pub(super) fn preview_notice_banner(
-        &self,
-        key: &'static str,
-    ) -> AnyElement {
-        theme::Notice::new(
-            gpui::SharedString::from(format!("drawer-preview-notice-{key}")),
-            self.t(key),
-        )
-        .w_full()
-        .px(self.theme.space(8.))
-        .py(px(4.))
-        .rounded(self.theme.radius_control())
-        .text_xs()
-        .into_any_element()
     }
 }

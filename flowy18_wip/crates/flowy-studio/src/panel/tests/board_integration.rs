@@ -3047,7 +3047,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
                 msg.target_session_id = Some(sid1.clone());
                 receipts.push((msg, ReceiptState::Running));
             }
-            panel.visible_receipts = receipts;
+            panel.visible_receipts = std::sync::Arc::new(receipts);
             panel.agent.select_session(&sid1).expect("select sid1");
             // Keep an old Board session scope around to ensure Chat live-refresh
             // does not falsely evict a Chat-opened AgentTrace modal.

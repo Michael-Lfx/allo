@@ -1,4 +1,5 @@
 use super::*;
+use flowy_agent::LlmConfig;
 use gpui::{AppContext, Context, TestAppContext, Window};
 
 mod board_integration;

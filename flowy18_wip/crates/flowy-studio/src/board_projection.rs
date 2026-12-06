@@ -1,8 +1,9 @@
 //! Pure Visual Board snapshot projection, `BoardState` staleness
 //! reconciliation, and TOCTOU-safe local file opening guard.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use flowy_agent::{
     AcceptedMessage, AgentHandle, AttentionItem, AttentionKind,
@@ -13,8 +14,8 @@ use flowy_i18n::I18n;
 
 use crate::panel::StudioSurface;
 use crate::ports::{
-    AgentPersonaRole, AttentionNavTarget, StaleAttentionNotice,
-    WorkBoardSnapshot,
+    AgentPersonaRole, AttentionNavTarget, BranchPhase, StaleAttentionNotice,
+    WorkBoardSnapshot, WorkContractProgress,
 };
 
 /// Resolves a local file path only when it satisfies the safe-extension
@@ -49,11 +50,48 @@ pub fn can_open_file_externally(path: &str) -> bool {
     resolve_openable_local_file(path).is_some()
 }
 
+/// Pre-indexed [`WorkContractProgress`] lookup built once per board snapshot
+/// rebuild so `WorkbenchDrawer` inspector renders avoid per-frame disk I/O.
+#[derive(Clone, Debug, Default)]
+pub struct BoardWorkProgressIndex {
+    pub by_session: HashMap<String, WorkContractProgress>,
+    pub by_receipt: HashMap<String, WorkContractProgress>,
+}
+
+impl BoardWorkProgressIndex {
+    #[must_use]
+    pub fn from_snapshot(snapshot: &WorkBoardSnapshot) -> Self {
+        let mut by_session = HashMap::new();
+        let mut by_receipt = HashMap::new();
+        for group in &snapshot.sessions {
+            if let Some(contract) = &group.session_contract {
+                by_session.insert(group.session_id.clone(), contract.clone());
+            }
+            for branch in &group.branches {
+                if let (
+                    BranchPhase::Queued { receipt_id, .. },
+                    Some(progress),
+                ) = (&branch.phase, &branch.work_progress)
+                {
+                    by_receipt
+                        .entry(receipt_id.clone())
+                        .or_insert_with(|| progress.clone());
+                }
+            }
+        }
+        Self {
+            by_session,
+            by_receipt,
+        }
+    }
+}
+
 /// Output of one pure Progress Board snapshot rebuild from [`AgentHandle`].
 #[derive(Clone, Debug)]
 pub struct BoardSnapshotProjection {
     pub snapshot: WorkBoardSnapshot,
-    pub all_attentions_map: HashMap<String, Vec<AttentionItem>>,
+    pub all_attentions_map: Arc<HashMap<String, Vec<AttentionItem>>>,
+    pub work_progress: Arc<BoardWorkProgressIndex>,
     pub observed_telemetry_revision: u64,
 }
 
@@ -77,10 +115,13 @@ pub fn build_board_snapshot_projection(
         generation,
         &|key| i18n.t(key),
     );
-    let all_attentions_map = snapshot.session_attentions.clone();
+    let all_attentions_map = Arc::new(snapshot.session_attentions.clone());
+    let work_progress =
+        Arc::new(BoardWorkProgressIndex::from_snapshot(&snapshot));
     BoardSnapshotProjection {
         snapshot,
         all_attentions_map,
+        work_progress,
         observed_telemetry_revision,
     }
 }
@@ -337,6 +378,36 @@ pub fn plan_attention_open(
             }
         }
     }
+}
+
+/// Collects canonical path keys of failed/needs-approval deliverables in the
+/// active Progress Board session group for `WorkbenchDrawer`'s preview guard.
+#[must_use]
+pub fn collect_board_failed_paths(
+    board_snapshot: &WorkBoardSnapshot,
+    selected_session_id: Option<&str>,
+) -> HashSet<String> {
+    let Some(sid) = selected_session_id else {
+        return HashSet::new();
+    };
+    let Some(group) =
+        board_snapshot.sessions.iter().find(|g| g.session_id == sid)
+    else {
+        return HashSet::new();
+    };
+    let mut paths = HashSet::new();
+    for branch in &group.branches {
+        if let crate::ports::BranchPhase::NeedsApproval {
+            artifact_path, ..
+        } = &branch.phase
+        {
+            paths.insert(crate::ports::canonical_path_key(artifact_path));
+            if let Some(p) = branch.deliverable_path.as_deref() {
+                paths.insert(crate::ports::canonical_path_key(p));
+            }
+        }
+    }
+    paths
 }
 
 #[cfg(test)]

@@ -1,10 +1,13 @@
+//! Office document (`DOCX`, `XLSX`, `PPTX`) inline preview views hosted on
+//! [`WorkbenchDrawer`].
+
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
 
-use super::{PreviewMode, format_file_size};
+use crate::drawer::file_preview::{PreviewMode, format_file_size};
+use crate::drawer::workbench::WorkbenchDrawer;
 use crate::library::bound_display_text;
-use crate::panel::{StudioEvent, StudioPanel};
 
 pub(super) struct PresentationOutlineView<'a> {
     pub(super) slide_count: usize,
@@ -13,7 +16,7 @@ pub(super) struct PresentationOutlineView<'a> {
     pub(super) bytes: u64,
 }
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     pub(super) fn render_office_document_body(
         &self,
         markdown: &str,
@@ -99,8 +102,8 @@ impl StudioPanel {
                     })
                     .child(label)
                     .on_click(cx.listener(
-                        move |panel, _, _, cx| {
-                            panel.set_preview_active_sheet(idx, cx);
+                        move |drawer, _, _, cx| {
+                            drawer.set_preview_active_sheet(idx, cx);
                         },
                     ))
                 }))
@@ -253,13 +256,17 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Primary)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::maximize())
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(StudioEvent::PreviewLocalFile(
-                                        crate::panel::LocalFilePreviewRequest::new(
-                                            full_path.clone(),
-                                        ),
-                                    ));
-                                })),
+                                .on_click(
+                                    cx.listener(move |_drawer, _, _, cx| {
+                                        cx.emit(
+                                            crate::drawer::DrawerEvent::PreviewLocalFile(
+                                                crate::LocalFilePreviewRequest::new(
+                                                    full_path.clone(),
+                                                ),
+                                            ),
+                                        );
+                                    }),
+                                ),
                             ))
                             .when(
                                 flowy_agent::can_open_with_default_app(
@@ -279,9 +286,11 @@ impl StudioPanel {
                                         .size(theme::ControlSize::Small)
                                         .icon(theme::icons::external_link())
                                         .on_click(cx.listener(
-                                            move |panel, _, _, cx| {
-                                                panel.open_file_externally(
-                                                    &ext_path, cx,
+                                            move |_drawer, _, _, cx| {
+                                                cx.emit(
+                                                    crate::drawer::DrawerEvent::OpenFileExternally(
+                                                        ext_path.clone(),
+                                                    ),
                                                 );
                                             },
                                         )),
