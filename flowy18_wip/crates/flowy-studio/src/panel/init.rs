@@ -404,6 +404,21 @@ impl StudioPanel {
                 panel.handle_board_event(event.clone(), cx);
             },
         );
+        let work_actions =
+            cx.new(|_| crate::work_action_runner::WorkActionRunner::new());
+        let work_actions_sub = cx.subscribe(
+            &work_actions,
+            |panel,
+             _,
+             outcome: &crate::work_action_runner::WorkActionOutcome,
+             cx| {
+                panel.handle_work_action_outcome(outcome.clone(), cx);
+            },
+        );
+        let work_actions_obs =
+            cx.observe(&work_actions, |_panel, _runner, cx| {
+                cx.notify();
+            });
         let home_recovery_available =
             composer.read(cx).recoverable_home_draft_excerpt().is_some();
         let status = agent.turn_status();
@@ -432,7 +447,7 @@ impl StudioPanel {
             retrying_receipts: std::collections::HashSet::new(),
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),
-            resolving_cards: std::collections::HashSet::new(),
+            work_actions,
             pending_card_focus: None,
             pending_cards_scroll: gpui::ScrollHandle::new(),
             pending_card_focus_handles: std::collections::HashMap::new(),
@@ -445,6 +460,8 @@ impl StudioPanel {
             expanded_reason_keys: std::collections::HashSet::new(),
             _composer_sub: composer_sub,
             _board_sub: board_sub,
+            _work_actions_sub: work_actions_sub,
+            _work_actions_obs: work_actions_obs,
             _feed_sub: feed_sub,
             _open_attention_sub: open_attention_sub,
             _reveal_sub: reveal_sub,
@@ -515,9 +532,7 @@ impl StudioPanel {
             _drawer_search_sub: drawer_search_sub,
             drawer_search_pending_clear: false,
             installed_skills: Vec::new(),
-            home_sparkle_epoch: 0,
-            home_greeting_epoch: 0,
-            home_sparkle_clicks: 0,
+            home_hero: crate::home::HomeHeroState::default(),
             starter_confirm: None,
             home_recovery_available,
             pending_composer_inputs: Vec::new(),

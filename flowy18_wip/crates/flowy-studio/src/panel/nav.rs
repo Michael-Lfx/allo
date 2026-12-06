@@ -105,7 +105,7 @@ impl StudioPanel {
                 self.refresh_mention_threads();
                 self.emit_notice(None, cx);
                 self.starter_confirm = None;
-                self.home_sparkle_clicks = 0;
+                self.home_hero.reset_clicks();
                 self.home_recovery_available = false;
                 self.clear_pending_composer_inputs();
                 if let Some(skill) = skill {
@@ -318,7 +318,7 @@ impl StudioPanel {
     /// Total active/attention/queued works shown in the background-tasks pill
     /// and Home resume pill (backed by the cached `popover_works` snapshot).
     #[must_use]
-    pub fn background_work_count(&self) -> usize {
+    pub const fn background_work_count(&self) -> usize {
         self.popover_total_count()
     }
 
@@ -510,7 +510,7 @@ impl StudioPanel {
                     self.clear_pending_composer_inputs();
                     self.sync_quote_session();
                     self.starter_confirm = None;
-                    self.home_sparkle_clicks = 0;
+                    self.home_hero.reset_clicks();
                     if !preserve_card_focus {
                         self.pending_card_focus = None;
                         self.pending_card_scroll_target = None;

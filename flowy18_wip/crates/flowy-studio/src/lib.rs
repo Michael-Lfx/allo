@@ -6,8 +6,11 @@ pub use automation_page::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
 mod chat;
+mod composer_state;
+mod conversation_automations_popover;
 mod drawer;
 mod feed;
+mod global_status;
 mod history;
 mod home;
 mod menus;
@@ -21,6 +24,7 @@ mod studio;
 mod studio_top_bar;
 #[cfg(test)]
 mod test_support;
+mod work_action_runner;
 mod work_actions;
 mod workspace_picker;
 
