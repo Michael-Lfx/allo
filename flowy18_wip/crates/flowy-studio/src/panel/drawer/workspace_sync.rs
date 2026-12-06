@@ -384,9 +384,9 @@ impl StudioPanel {
                 self.agent.telemetry_revision(),
             );
             if self.cached_diagnostics.is_none()
-                || self.diagnostics_sync_stamp.as_ref() != Some(&stamp)
+                || self.diagnostics_drawer.sync_stamp.as_ref() != Some(&stamp)
             {
-                self.diagnostics_sync_stamp = Some(stamp);
+                self.diagnostics_drawer.sync_stamp = Some(stamp);
                 self.refresh_diagnostics_cache();
             }
         }

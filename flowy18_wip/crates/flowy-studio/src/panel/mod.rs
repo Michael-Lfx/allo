@@ -343,23 +343,8 @@ pub struct StudioPanel {
     /// refreshing `cached_active_context_reports` so the composer context ring
     /// stays fresh mid-turn even while the right drawer is closed.
     pub(crate) last_context_telemetry_revision: u64,
-    pub(crate) diagnostics_sub_view: crate::ports::DiagnosticsSubView,
-    pub(crate) diagnostics_session_id: Option<String>,
-    pub(crate) diagnostics_context_agent: String,
-    pub(crate) diagnostics_expanded_turns: std::collections::HashSet<usize>,
-    pub(crate) diagnostics_closing_turn: Option<usize>,
-    diagnostics_closing_turn_task: Option<Task<()>>,
-    pub(crate) diagnostics_expanded_spans: std::collections::HashSet<String>,
-    pub(crate) diagnostics_closing_span: Option<String>,
-    diagnostics_closing_span_task: Option<Task<()>>,
-    pub(crate) diagnostics_expanded_ctx_cats: std::collections::HashSet<String>,
-    pub(crate) diagnostics_focused_span_id: Option<String>,
-    pub(crate) diagnostics_copied_key: Option<(String, u64)>,
-    diagnostics_copy_epoch: u64,
-    diagnostics_copy_task: Option<Task<()>>,
-    /// Structural fingerprint of the last `sync_drawer_files` diagnostics
-    /// refresh so streaming text deltas stay 0-mutex / 120fps.
-    pub(crate) diagnostics_sync_stamp: Option<DiagnosticsSyncStamp>,
+    /// Encapsulated Diagnostics drawer sub-view, expansion, focus, and copy state.
+    pub(crate) diagnostics_drawer: drawer::DiagnosticsDrawerState,
     pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
     pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
@@ -475,16 +460,6 @@ pub struct StudioPanel {
     _prompt_sub: gpui::Subscription,
     pump: Option<Task<()>>,
 }
-
-pub type DiagnosticsSyncStamp = (
-    String,
-    usize,
-    usize,
-    usize,
-    usize,
-    std::mem::Discriminant<flowy_agent::TurnStatus>,
-    u64,
-);
 
 impl std::fmt::Debug for StudioPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

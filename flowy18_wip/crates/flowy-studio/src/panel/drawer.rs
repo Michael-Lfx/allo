@@ -3,12 +3,14 @@
 //!
 //! Delegates file preview loading (`preview`), workspace deliverables sync and
 //! composer bridges (`workspace_sync`), execution steps state (`steps`), and
-//! diagnostics state.
+//! diagnostics state (`diagnostics`).
 
+mod diagnostics;
 mod preview;
 mod steps;
 mod workspace_sync;
 
+pub(super) use diagnostics::DiagnosticsDrawerState;
 pub(super) use steps::ExecutionStepsDrawerState;
 
 use super::{ActivePopover, StudioEvent, StudioPanel};
@@ -27,21 +29,7 @@ impl StudioPanel {
         self.drawer_files_expanded = false;
         self.drawer_works_expanded = false;
         self.steps_drawer.reset_transient();
-        self.diagnostics_sub_view = crate::ports::DiagnosticsSubView::Calls;
-        self.diagnostics_session_id = None;
-        crate::board::state::ROUTER_AGENT_ID
-            .clone_into(&mut self.diagnostics_context_agent);
-        self.diagnostics_expanded_turns.clear();
-        self.diagnostics_closing_turn = None;
-        self.diagnostics_closing_turn_task = None;
-        self.diagnostics_expanded_spans.clear();
-        self.diagnostics_closing_span = None;
-        self.diagnostics_closing_span_task = None;
-        self.diagnostics_expanded_ctx_cats.clear();
-        self.diagnostics_focused_span_id = None;
-        self.diagnostics_copied_key = None;
-        self.diagnostics_copy_task = None;
-        self.diagnostics_sync_stamp = None;
+        self.diagnostics_drawer.reset();
         self.drawer_search_pending_clear = true;
         self.drawer_deck.on_session_changed();
         self.deliverables = None;
@@ -136,8 +124,7 @@ impl StudioPanel {
                 }
             }
             DrawerTabId::Diagnostics => {
-                self.diagnostics_session_id = None;
-                self.diagnostics_focused_span_id = None;
+                self.diagnostics_drawer.on_tab_closed();
                 if self.popover == ActivePopover::DrawerDiagCopy {
                     self.close_all_popovers();
                 }
@@ -186,7 +173,7 @@ impl StudioPanel {
             }
             DrawerTabId::Diagnostics => {
                 self.inspected_work = None;
-                if self.diagnostics_sub_view
+                if self.diagnostics_drawer.sub_view
                     == crate::ports::DiagnosticsSubView::Context
                     && self.cached_active_context_reports.is_none()
                 {
@@ -367,339 +354,5 @@ impl StudioPanel {
         self.drawer_width = crate::drawer::DRAWER_DEFAULT_W;
         cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
         cx.notify();
-    }
-
-    /// Unified handler for decoupled [`crate::ports::InspectRequest`] events
-    /// emitted by Chat history blocks, `WorkingIndicator`, and Hub rows.
-    pub(crate) fn handle_inspect(
-        &mut self,
-        req: crate::ports::InspectRequest,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match req {
-            crate::ports::InspectRequest::FilePreview { path } => {
-                self.open_drawer_file_preview(
-                    path.to_string_lossy().into_owned(),
-                    cx,
-                );
-            }
-            crate::ports::InspectRequest::Work { work_id } => {
-                let title = self
-                    .active_session_child_works()
-                    .into_iter()
-                    .find(|w| w.work_id == work_id)
-                    .map_or_else(
-                        || self.t("chat.bg_task_fallback"),
-                        |w| w.title,
-                    );
-                self.open_work_inspector(
-                    crate::drawer::InspectedWork::Session {
-                        id: work_id,
-                        title,
-                    },
-                    cx,
-                );
-            }
-            crate::ports::InspectRequest::Diagnostics {
-                session_id,
-                sub_view,
-                filter,
-                focus,
-            } => {
-                self.close_all_popovers();
-                self.diagnostics_session_id = session_id;
-                self.diagnostics_sub_view = sub_view;
-                if let Some(next_filter) = filter {
-                    self.trace_filter = next_filter;
-                }
-                if sub_view == crate::ports::DiagnosticsSubView::Context {
-                    self.cached_active_context_reports = None;
-                }
-                self.open_drawer_tab(DrawerTabId::Diagnostics, cx);
-                self.apply_diagnostics_focus(focus);
-                cx.notify();
-            }
-        }
-    }
-
-    fn apply_diagnostics_focus(
-        &mut self,
-        focus: Option<crate::ports::InspectFocus>,
-    ) {
-        let Some((_, spans)) = self.cached_diagnostics.as_ref() else {
-            self.diagnostics_focused_span_id = None;
-            return;
-        };
-        let Some(focus) = focus else {
-            self.diagnostics_focused_span_id = None;
-            if self.diagnostics_expanded_turns.is_empty()
-                && let Some(last) = spans.iter().map(|s| s.turn_index).max()
-            {
-                self.diagnostics_expanded_turns.insert(last);
-            }
-            return;
-        };
-
-        let matched = match focus {
-            crate::ports::InspectFocus::SpanId(id) => {
-                spans.iter().find(|s| s.span_id == id)
-            }
-            crate::ports::InspectFocus::ToolCallId(cid) => spans
-                .iter()
-                .find(|s| s.tool_call_id.as_deref() == Some(cid.as_str()))
-                .or_else(|| {
-                    spans.iter().rev().find(|s| {
-                        matches!(
-                            s.status,
-                            crate::ports::InvocationStatus::Error
-                        )
-                    })
-                }),
-            crate::ports::InspectFocus::VerificationReport(rid) => spans
-                .iter()
-                .find(|s| s.report_id.as_deref() == Some(rid.as_str())),
-            crate::ports::InspectFocus::TurnError => spans
-                .iter()
-                .rev()
-                .find(|s| matches!(s.kind, crate::ports::InvocationKind::Error))
-                .or_else(|| {
-                    spans.iter().rev().find(|s| {
-                        matches!(
-                            s.status,
-                            crate::ports::InvocationStatus::Error
-                        )
-                    })
-                }),
-            crate::ports::InspectFocus::Turn(turn_ix) => {
-                self.diagnostics_expanded_turns.insert(turn_ix);
-                spans.iter().find(|s| s.turn_index == turn_ix)
-            }
-        };
-
-        if let Some(span) = matched {
-            self.diagnostics_expanded_turns.insert(span.turn_index);
-            self.diagnostics_expanded_spans.insert(span.span_id.clone());
-            self.diagnostics_focused_span_id = Some(span.span_id.clone());
-        } else {
-            self.diagnostics_focused_span_id = None;
-        }
-    }
-
-    pub(crate) fn set_diagnostics_sub_view(
-        &mut self,
-        sub_view: crate::ports::DiagnosticsSubView,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.diagnostics_sub_view == sub_view {
-            return;
-        }
-        self.diagnostics_sub_view = sub_view;
-        if sub_view == crate::ports::DiagnosticsSubView::Context {
-            self.refresh_active_context_reports();
-        } else {
-            self.refresh_diagnostics_cache();
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn popout_diagnostics_modal(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(sid) = self
-            .active_diagnostics_session_id()
-            .or_else(|| self.agent.active_session_id())
-        else {
-            return;
-        };
-        match self.diagnostics_sub_view {
-            crate::ports::DiagnosticsSubView::Calls => {
-                self.open_session_trace_modal(sid, cx);
-            }
-            crate::ports::DiagnosticsSubView::Context => {
-                let agent_id = self.diagnostics_context_agent.clone();
-                let cat = self.primary_context_focus_category();
-                self.open_session_context_modal(sid, agent_id, cat, cx);
-            }
-        }
-    }
-
-    pub(crate) fn toggle_diagnostics_turn(
-        &mut self,
-        turn_ix: usize,
-        was_expanded: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if was_expanded {
-            // If turns set was empty (relying on default-latest), ensure it no
-            // longer expands via empty-default when collapsing the latest turn.
-            if self.diagnostics_expanded_turns.is_empty() {
-                self.diagnostics_expanded_turns.insert(usize::MAX);
-            }
-            self.diagnostics_expanded_turns.remove(&turn_ix);
-            self.diagnostics_closing_turn = Some(turn_ix);
-            self.diagnostics_closing_turn_task =
-                Some(cx.spawn(async move |weak, cx| {
-                    cx.background_executor()
-                        .timer(crate::motion::SLOW * 2)
-                        .await;
-                    let _ = weak.update(cx, |panel, cx| {
-                        if panel.diagnostics_closing_turn == Some(turn_ix) {
-                            panel.diagnostics_closing_turn = None;
-                            panel.diagnostics_closing_turn_task = None;
-                            cx.notify();
-                        }
-                    });
-                }));
-        } else {
-            self.diagnostics_expanded_turns.remove(&usize::MAX);
-            self.diagnostics_expanded_turns.insert(turn_ix);
-            if self.diagnostics_closing_turn == Some(turn_ix) {
-                self.diagnostics_closing_turn = None;
-                self.diagnostics_closing_turn_task = None;
-            }
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_diagnostics_span(
-        &mut self,
-        span_id: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.diagnostics_expanded_spans.remove(&span_id) {
-            self.diagnostics_closing_span = Some(span_id.clone());
-            self.diagnostics_closing_span_task =
-                Some(cx.spawn(async move |weak, cx| {
-                    cx.background_executor()
-                        .timer(crate::motion::SLOW * 2)
-                        .await;
-                    let _ = weak.update(cx, |panel, cx| {
-                        if panel.diagnostics_closing_span.as_deref()
-                            == Some(span_id.as_str())
-                        {
-                            panel.diagnostics_closing_span = None;
-                            panel.diagnostics_closing_span_task = None;
-                            cx.notify();
-                        }
-                    });
-                }));
-        } else {
-            if self.diagnostics_closing_span.as_deref()
-                == Some(span_id.as_str())
-            {
-                self.diagnostics_closing_span = None;
-                self.diagnostics_closing_span_task = None;
-            }
-            self.diagnostics_expanded_spans.insert(span_id);
-        }
-        cx.notify();
-    }
-
-    /// Formats and copies a single diagnostic span lazily on click so
-    /// `Render::render` never allocates per-row copy payloads.
-    pub(crate) fn copy_diagnostics_span(
-        &mut self,
-        span_id: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(payload) =
-            self.cached_diagnostics.as_ref().and_then(|(_, spans)| {
-                spans
-                    .iter()
-                    .find(|span| span.span_id == span_id)
-                    .map(crate::ports::format_span_copy_text)
-            })
-        else {
-            return;
-        };
-        self.copy_diagnostics_text(span_id, payload, cx);
-    }
-
-    pub(crate) fn copy_diagnostics_text(
-        &mut self,
-        key: String,
-        payload: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(payload));
-        self.diagnostics_copy_epoch =
-            self.diagnostics_copy_epoch.wrapping_add(1);
-        let epoch = self.diagnostics_copy_epoch;
-        self.diagnostics_copied_key = Some((key.clone(), epoch));
-        self.diagnostics_copy_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(crate::motion::DRAWER_COPY_FEEDBACK)
-                .await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.diagnostics_copied_key == Some((key, epoch)) {
-                    panel.diagnostics_copied_key = None;
-                    panel.diagnostics_copy_task = None;
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    pub(crate) fn copy_diagnostics_filtered_jsonl(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let jsonl = self.cached_diagnostics.as_ref().map_or_else(
-            String::new,
-            |(_, spans)| {
-                crate::ports::format_diagnostics_jsonl(spans, self.trace_filter)
-            },
-        );
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(jsonl));
-        self.emit_notice(Some("trace.copied"), cx);
-    }
-
-    pub(crate) fn copy_diagnostics_summary_bundle(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let sid = self
-            .active_diagnostics_session_id()
-            .or_else(|| self.agent.active_session_id())
-            .unwrap_or_default();
-        let ctx_line = self.active_context_clipboard_summary(&sid);
-        let spans = self
-            .cached_diagnostics
-            .as_ref()
-            .map_or(&[][..], |(_, rows)| rows.as_slice());
-        let summary = crate::ports::format_diagnostic_summary(
-            &sid,
-            ctx_line.as_deref(),
-            spans,
-            self.trace_filter,
-        );
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(summary));
-        self.emit_notice(Some("trace.copied"), cx);
-    }
-
-    pub(crate) fn copy_active_turn_error(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let raw = match &self.status {
-            flowy_agent::TurnStatus::Error { message }
-                if !message.trim().is_empty() =>
-            {
-                crate::ports::redact_diagnostic_payload(message)
-            }
-            flowy_agent::TurnStatus::DeliveryFailed => {
-                self.t("chat.status_delivery_failed")
-            }
-            _ => crate::ports::redact_diagnostic_payload(
-                &self.working_label(&self.status),
-            ),
-        };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw));
-        self.working.update(cx, |working, cx| {
-            working.mark_error_copied(cx);
-        });
-        self.emit_notice(Some("chat.copied"), cx);
     }
 }

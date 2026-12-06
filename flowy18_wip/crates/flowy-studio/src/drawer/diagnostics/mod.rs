@@ -32,7 +32,7 @@ impl StudioPanel {
     ) -> bool {
         expanded
             || (crate::motion::travel_scale(policy) > 0.0
-                && self.diagnostics_closing_turn == Some(turn_ix))
+                && self.diagnostics_drawer.closing_turn == Some(turn_ix))
     }
 
     /// Whether span `span_id` inside the Diagnostics timeline should build its
@@ -46,7 +46,8 @@ impl StudioPanel {
     ) -> bool {
         expanded
             || (crate::motion::travel_scale(policy) > 0.0
-                && self.diagnostics_closing_span.as_deref() == Some(span_id))
+                && self.diagnostics_drawer.closing_span.as_deref()
+                    == Some(span_id))
     }
 
     /// Single-slot Diagnostics tab view inside the right-hand drawer.
@@ -59,7 +60,7 @@ impl StudioPanel {
             .active_diagnostics_session_id()
             .or_else(|| self.agent.active_session_id())
             .unwrap_or_default();
-        let sub_view = self.diagnostics_sub_view;
+        let sub_view = self.diagnostics_drawer.sub_view;
         let rtl = self.i18n.locale().is_rtl();
 
         let mut seg = theme::SegmentedControl::new(

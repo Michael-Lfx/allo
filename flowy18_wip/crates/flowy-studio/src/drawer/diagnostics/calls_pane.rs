@@ -160,9 +160,10 @@ impl StudioPanel {
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
 
         for (turn_ix, (turn_title, turn_spans)) in by_turn {
-            let expanded = self.diagnostics_expanded_turns.contains(&turn_ix)
-                || (self.diagnostics_expanded_turns.is_empty()
-                    && turn_ix == latest_turn);
+            let expanded =
+                self.diagnostics_drawer.expanded_turns.contains(&turn_ix)
+                    || (self.diagnostics_drawer.expanded_turns.is_empty()
+                        && turn_ix == latest_turn);
             root = root.child(self.render_diag_turn_section(
                 session_id,
                 turn_ix,
@@ -347,11 +348,13 @@ impl StudioPanel {
         studio: &Entity<Self>,
     ) -> AnyElement {
         let span_id = span.span_id.clone();
-        let expanded = self.diagnostics_expanded_spans.contains(&span_id);
-        let focused =
-            self.diagnostics_focused_span_id.as_deref() == Some(&span_id);
+        let expanded =
+            self.diagnostics_drawer.expanded_spans.contains(&span_id);
+        let focused = self.diagnostics_drawer.focused_span_id.as_deref()
+            == Some(&span_id);
         let copied = self
-            .diagnostics_copied_key
+            .diagnostics_drawer
+            .copied_key
             .as_ref()
             .is_some_and(|(id, _)| id == &span_id);
         let has_detail = span.error_message.is_some()
