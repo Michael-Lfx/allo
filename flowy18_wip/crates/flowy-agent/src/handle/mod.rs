@@ -72,7 +72,7 @@ mod provider_tests;
 mod queue;
 mod router;
 #[cfg(test)]
-mod router_tests;
+pub mod router_tests;
 mod session_queries;
 mod sessions;
 mod settled_results;
@@ -337,6 +337,8 @@ struct HostState {
         Mutex<VecDeque<(String, String, RouterTurnSubmissionContext)>>,
     max_concurrent_works: AtomicUsize,
     accepted_lease_ms: AtomicU64,
+    #[cfg(test)]
+    accepted_release_base_ms: AtomicU64,
     autonomous_drain: AtomicBool,
     shutdown_requested: AtomicBool,
     drain_wakeup_scheduled: AtomicBool,
@@ -496,6 +498,8 @@ impl HostState {
                 DEFAULT_MAX_CONCURRENT_WORKS,
             ),
             accepted_lease_ms: AtomicU64::new(ACCEPTED_LEASE_MS),
+            #[cfg(test)]
+            accepted_release_base_ms: AtomicU64::new(ACCEPTED_RELEASE_BASE_MS),
             autonomous_drain: AtomicBool::new(false),
             shutdown_requested: AtomicBool::new(false),
             drain_wakeup_scheduled: AtomicBool::new(false),

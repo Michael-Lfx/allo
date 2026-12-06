@@ -1242,10 +1242,7 @@ impl Render for BoardModalHost {
 }
 
 fn create_board_modal_root(tag: &str) -> std::path::PathBuf {
-    let root = crate::test_support::temp_test_path(&format!("board-{tag}"));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).expect("create test root");
-    root
+    crate::test_support::temp_test_dir(&format!("board-{tag}"))
 }
 
 fn build_board_modal_host(
@@ -1307,38 +1304,13 @@ fn open_sized_board_modal_host_with_overlays(
 ) {
     let root = create_board_modal_root(tag);
     let root_build = root.clone();
-    let mut window_slot = None;
-    let mut host_slot = None;
-    cx.update(|cx| {
-        let slot = &mut host_slot;
-        let bounds =
-            gpui::Bounds::centered(None, gpui::size(width, height), cx);
-        let handle = cx
-            .open_window(
-                gpui::WindowOptions {
-                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                    ..gpui::WindowOptions::default()
-                },
-                move |window, cx| {
-                    let view = cx.new(|cx| {
-                        build_board_modal_host(
-                            &root_build,
-                            sync_overlays,
-                            window,
-                            cx,
-                        )
-                    });
-                    *slot = Some(view.clone());
-                    view
-                },
-            )
-            .expect("open sized board modal host");
-        window_slot = Some(handle);
-    });
-    let host = host_slot.expect("sized board modal host");
-    let vcx = VisualTestContext::from_window(
-        window_slot.expect("sized window handle").into(),
+    let (host, vcx) = crate::test_support::open_sized_window(
         cx,
+        f32::from(width),
+        f32::from(height),
+        move |window, cx| {
+            build_board_modal_host(&root_build, sync_overlays, window, cx)
+        },
     );
     let panel = host.read_with(&vcx, |h, _| h.panel.clone());
     (host, panel, root, vcx)
@@ -3789,23 +3761,7 @@ fn open_board_reentry_from_chat_resets_transition_epoch_and_schedules_zero_frame
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn advance_chat_modal_frames(vcx: &mut VisualTestContext) {
-    for step in 0..24 {
-        vcx.executor()
-            .advance_clock(std::time::Duration::from_millis(48));
-        vcx.run_until_parked();
-        let pending = vcx.update(|window, cx| {
-            let pending = window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
-            pending
-        });
-        if step >= 4 && pending == 0 {
-            break;
-        }
-    }
-    vcx.run_until_parked();
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
-}
+use crate::test_support::draw_settled as advance_chat_modal_frames;
 
 #[gpui::test]
 fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cleanly(

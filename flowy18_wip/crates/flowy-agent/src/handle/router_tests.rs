@@ -5,7 +5,7 @@
 //! Pure public-API black-box integration tests live in `crates/flowy-agent/tests/router_*.rs`.
 
 #[path = "../../tests/common/mod.rs"]
-mod common;
+pub mod common;
 
 // Re-bind sibling `handle::*` items accessed via `super::...` in the split
 // submodules so the test bodies stay verbatim with zero visibility widening.

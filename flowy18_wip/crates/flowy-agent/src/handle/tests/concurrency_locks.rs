@@ -1,261 +1,55 @@
+use super::router_tests::common::{MockReply, PromptGate, RouterMockServer};
 use super::*;
 use std::collections::HashSet;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-struct PromptGate {
-    inner: Mutex<GateState>,
-    cv: Condvar,
-}
+struct InFlightGuard(Arc<AtomicUsize>);
 
-#[derive(Default)]
-struct GateState {
-    arrived: Vec<String>,
-    released: HashSet<String>,
-    release_all: bool,
-}
-
-impl PromptGate {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(GateState::default()),
-            cv: Condvar::new(),
-        })
-    }
-
-    fn enter_and_wait(&self, key: &str) {
-        let mut guard = self.inner.lock().unwrap();
-        guard.arrived.push(key.to_owned());
-        self.cv.notify_all();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !guard.release_all && !guard.released.contains(key) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let (next, _) = self.cv.wait_timeout(guard, remaining).unwrap();
-            guard = next;
-        }
-        drop(guard);
-    }
-
-    fn wait_for_arrivals(&self, expected: usize, timeout: Duration) {
-        let mut guard = self.inner.lock().unwrap();
-        let deadline = Instant::now() + timeout;
-        while guard.arrived.len() < expected {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "timed out waiting for {expected} prompt arrivals; saw {:?}",
-                guard.arrived
-            );
-            let (next, _) = self.cv.wait_timeout(guard, remaining).unwrap();
-            guard = next;
-        }
-        drop(guard);
-    }
-
-    fn release(&self, key: &str) {
-        self.inner.lock().unwrap().released.insert(key.to_owned());
-        self.cv.notify_all();
-    }
-
-    fn release_all(&self) {
-        self.inner.lock().unwrap().release_all = true;
-        self.cv.notify_all();
-    }
-
-    fn arrived_count(&self) -> usize {
-        self.inner.lock().unwrap().arrived.len()
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 struct ConcurrentSseServer {
-    address: SocketAddr,
-    stopped: Arc<AtomicBool>,
-    gate: Arc<PromptGate>,
+    server: RouterMockServer,
     in_flight: Arc<AtomicUsize>,
     max_in_flight: Arc<AtomicUsize>,
-    accept_thread: Option<thread::JoinHandle<()>>,
 }
 
 impl ConcurrentSseServer {
     fn start(gate: Arc<PromptGate>, held_prompts: Vec<&'static str>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let stopped = Arc::new(AtomicBool::new(false));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let max_in_flight = Arc::new(AtomicUsize::new(0));
         let held: Arc<HashSet<String>> =
             Arc::new(held_prompts.into_iter().map(str::to_owned).collect());
-
-        let stopped_c = Arc::clone(&stopped);
-        let gate_c = Arc::clone(&gate);
         let in_flight_c = Arc::clone(&in_flight);
-        let max_in_flight_c = Arc::clone(&max_in_flight);
-        let accept_thread = thread::spawn(move || {
-            while !stopped_c.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((mut socket, _)) => {
-                        if stopped_c.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let _ = socket.set_nonblocking(false);
-                        let gate_w = Arc::clone(&gate_c);
-                        let in_flight_w = Arc::clone(&in_flight_c);
-                        let max_w = Arc::clone(&max_in_flight_c);
-                        let held_w = Arc::clone(&held);
-                        thread::spawn(move || {
-                            let Some(req) = read_http_json(&mut socket) else {
-                                return;
-                            };
-                            let has_tools = req["tools"]
-                                .as_array()
-                                .is_some_and(|t| !t.is_empty());
-                            if !has_tools {
-                                let _ = write_sse_text(
-                                    &mut socket,
-                                    "Sidecar title",
-                                );
-                                return;
-                            }
-                            let prompt = extract_last_user_text(&req);
-                            let current =
-                                in_flight_w.fetch_add(1, Ordering::SeqCst) + 1;
-                            max_w.fetch_max(current, Ordering::SeqCst);
-                            if held_w.contains(&prompt) {
-                                gate_w.enter_and_wait(&prompt);
-                            }
-                            let _ = write_sse_text(
-                                &mut socket,
-                                &format!("done:{prompt}"),
-                            );
-                            in_flight_w.fetch_sub(1, Ordering::SeqCst);
-                        });
-                    }
-                    Err(err)
-                        if err.kind() == std::io::ErrorKind::WouldBlock =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        Self {
-            address,
-            stopped,
+        let max_c = Arc::clone(&max_in_flight);
+        let server = RouterMockServer::start(
             gate,
+            Arc::new(move |req, gate| {
+                let current = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+                max_c.fetch_max(current, Ordering::SeqCst);
+                let _guard = InFlightGuard(Arc::clone(&in_flight_c));
+                if held.contains(&req.last_user) {
+                    gate.enter_and_wait(&req.last_user);
+                }
+                MockReply::Text(format!("done:{}", req.last_user))
+            }),
+        );
+        Self {
+            server,
             in_flight,
             max_in_flight,
-            accept_thread: Some(accept_thread),
         }
     }
 
     fn config(&self) -> LlmConfig {
-        LlmConfig {
-            api_key: Some("s4-concurrency-test-token".into()),
-            provider: "openai".into(),
-            model: "s4-test-model".into(),
-            base_url: format!("http://{}/v1", self.address),
-            ..LlmConfig::default()
-        }
+        self.server.config()
     }
-}
-
-impl Drop for ConcurrentSseServer {
-    fn drop(&mut self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.gate.release_all();
-        let _ = TcpStream::connect(self.address);
-        if let Some(handle) = self.accept_thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn read_http_json(socket: &mut TcpStream) -> Option<serde_json::Value> {
-    socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        if let Some(idx) =
-            bytes.windows(4).position(|window| window == b"\r\n\r\n")
-        {
-            break idx + 4;
-        }
-        let mut buf = [0_u8; 4096];
-        let n = socket.read(&mut buf).ok()?;
-        if n == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    };
-    let headers = std::str::from_utf8(&bytes[..header_end]).ok()?;
-    let content_len = headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.eq_ignore_ascii_case("content-length")
-            .then(|| value.trim().parse::<usize>().ok())
-            .flatten()
-    })?;
-    while bytes.len() < header_end + content_len {
-        let mut buf = [0_u8; 4096];
-        let n = socket.read(&mut buf).ok()?;
-        if n == 0 {
-            return None;
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    }
-    serde_json::from_slice(&bytes[header_end..header_end + content_len]).ok()
-}
-
-fn extract_last_user_text(req: &serde_json::Value) -> String {
-    req["messages"]
-        .as_array()
-        .and_then(|msgs| {
-            msgs.iter().rev().find_map(|msg| {
-                (msg["role"].as_str() == Some("user"))
-                    .then(|| msg["content"].as_str())
-                    .flatten()
-                    .map(str::to_owned)
-            })
-        })
-        .unwrap_or_default()
-}
-
-fn write_sse_text(socket: &mut TcpStream, text: &str) -> std::io::Result<()> {
-    let chunk = serde_json::json!({
-        "id": "s4-chunk",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "s4-test-model",
-        "choices": [{
-            "index": 0,
-            "delta": { "role": "assistant", "content": text },
-            "finish_reason": null
-        }]
-    });
-    let finish = serde_json::json!({
-        "id": "s4-chunk",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "s4-test-model",
-        "choices": [{
-            "index": 0,
-            "delta": {},
-            "finish_reason": "stop"
-        }]
-    });
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
-    )?;
-    socket.flush()
 }
 
 fn create_project_session(
