@@ -60,6 +60,31 @@ fn report(label: &str, samples: &mut [Duration]) {
     );
 }
 
+fn save_pretty_control(
+    path: &std::path::Path,
+    value: &impl serde::Serialize,
+) -> usize {
+    use std::io::Write as _;
+    static NEXT: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    let dir = path.parent().expect("control parent");
+    std::fs::create_dir_all(dir).expect("create control dir");
+    let bytes = serde_json::to_vec_pretty(value).expect("serialize pretty");
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp =
+        dir.join(format!(".bench-pretty.{}.{seq}.tmp", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .expect("create pretty control tmp");
+    file.write_all(&bytes).expect("write pretty control");
+    file.sync_all().expect("sync pretty control");
+    drop(file);
+    std::fs::rename(&tmp, path).expect("rename pretty control");
+    bytes.len()
+}
+
 #[test]
 #[ignore = "manual offline performance baseline"]
 fn offline_agent_baseline() {
@@ -179,6 +204,7 @@ fn build_realistic_session_payload(
     session_id: &str,
     base_ts_ms: u64,
     session_ordinal: usize,
+    heavy_body: bool,
 ) -> (
     Vec<flowy_agent_core::Message>,
     Vec<flowy_agent_core::InvocationTelemetryRecord>,
@@ -211,8 +237,9 @@ fn build_realistic_session_payload(
         let tool_args = format!(
             "{{\"path\":\"{target_path}\",\"mode\":\"verify\",\"session\":\"{session_id}\",\"section\":{turn_idx},\"include_deltas\":true,\"strict_schema\":true}}"
         );
-        // ~560 bytes realistic tool output (within 400-800 B target).
-        let tool_output = format!(
+        // ~560 bytes standard tool output; ~11 KiB realistic read_file / log
+        // dump in heavy-body mode (well within engine.rs's 64 KiB cap).
+        let mut tool_output = format!(
             "status=ok tool={tool_name} path={target_path} rows_scanned=148 warnings=0\n\
              summary: verified revenue_q4=1428500.00 variance_pct=+6.42 headcount=38 burn_rate=184200.00\n\
              checks: [checksum:sha256:9f84c210e3b7a9184450d12a7c0e31bf, formula_audit:pass, currency_norm:USD]\n\
@@ -220,9 +247,29 @@ fn build_realistic_session_payload(
              line 44: cloud infrastructure spend decreased by 8.3% after batching snapshots and compacting cache writes; \
              line 61: all quarterly sign-off milestones confirmed for {session_id} turn {turn_idx}."
         );
-        let reply_text = format!(
+        let mut reply_text = format!(
             "Section {turn_idx} verified cleanly via {tool_name}. Revenue variance is +6.42% QoQ with zero formula warnings, and the updated executive summary for {target_path} is ready for final consolidation."
         );
+        if heavy_body {
+            use std::fmt::Write as _;
+            for row in 0..80_usize {
+                let _ = writeln!(
+                    tool_output,
+                    "row={row:03} region=region-{} sku=SKU-{:04} gross={}.40 net={}.15 delta=+{}.2% note=\"audited line item for {session_id} turn {turn_idx}\"",
+                    row % 6,
+                    session_ordinal * 100 + row,
+                    12_000 + row * 37,
+                    9_800 + row * 29,
+                    (row % 9) + 1
+                );
+            }
+            for para in 0..16_usize {
+                let _ = writeln!(
+                    reply_text,
+                    "\n- Finding #{para:02}: Cross-checked `{target_path}` against quarterly ledger slice {para} for `{session_id}`; reconciliation matched checksum `9f84c210e3b7a918` with zero schema drift or unattributed variance."
+                );
+            }
+        }
 
         messages.push(Message {
             id: format!("msg-{session_id}-u{turn_idx}"),
@@ -457,7 +504,10 @@ fn build_realistic_session_payload(
     (messages, telemetry, lines)
 }
 
-fn build_multi_session_fixture(scale: usize) -> MultiSessionFixture {
+fn build_multi_session_fixture(
+    scale: usize,
+    heavy_body: bool,
+) -> MultiSessionFixture {
     use flowy_agent_core::{
         SessionOrigin, SessionRole, TurnState, WorkAccessMode,
     };
@@ -513,7 +563,7 @@ fn build_multi_session_fixture(scale: usize) -> MultiSessionFixture {
             format!("Direct Analysis Session #{idx:03}")
         };
         let (messages, telemetry, lines) =
-            build_realistic_session_payload(&id, updated_at, idx);
+            build_realistic_session_payload(&id, updated_at, idx, heavy_body);
 
         core_sessions.push(flowy_agent_core::SessionRecord {
             id: id.clone(),
@@ -595,7 +645,7 @@ fn offline_100_session_persistence_and_boot_baseline() {
     );
 
     for scale in [10_usize, 50, 100] {
-        let fixture = build_multi_session_fixture(scale);
+        let fixture = build_multi_session_fixture(scale, false);
         assert_eq!(fixture.core_index.sessions.len(), scale);
         assert_eq!(fixture.ui_index.sessions.len(), scale);
         assert!(
@@ -634,18 +684,30 @@ fn offline_100_session_persistence_and_boot_baseline() {
             std::hint::black_box(encoded);
         }
 
-        // 2. Full history.json save (pretty + write_all + sync_all + atomic rename).
+        // 2. Full history.json save (interleaved compact production path vs pretty control).
+        let pretty_history_control =
+            root.0.join("sessions/.bench-pretty-history.json");
         let mut history_saves = Vec::with_capacity(SAVES);
+        let mut history_pretty_saves = Vec::with_capacity(SAVES);
         for _ in 0..SAVES {
             let start = Instant::now();
             fixture.core_index.save(&root.0).expect("save history.json");
             history_saves.push(start.elapsed());
+
+            let start = Instant::now();
+            let written = save_pretty_control(
+                &pretty_history_control,
+                &fixture.core_index,
+            );
+            history_pretty_saves.push(start.elapsed());
+            assert_eq!(written, pretty_bytes);
         }
-        let history_disk_bytes =
-            std::fs::metadata(flowy_agent_core::SessionIndex::path(&root.0))
-                .expect("history.json metadata")
-                .len();
-        assert_eq!(history_disk_bytes as usize, pretty_bytes);
+        let _ = std::fs::remove_file(&pretty_history_control);
+        let history_path = flowy_agent_core::SessionIndex::path(&root.0);
+        let history_disk_bytes = std::fs::metadata(&history_path)
+            .expect("history.json metadata")
+            .len();
+        assert_eq!(history_disk_bytes as usize, compact_bytes);
 
         // 3. history.json load.
         let mut history_loads = Vec::with_capacity(LOADS);
@@ -659,16 +721,42 @@ fn offline_100_session_persistence_and_boot_baseline() {
             std::hint::black_box(loaded);
         }
 
-        // 4. Full index.json save.
+        // 4. Full index.json save (interleaved compact production path vs pretty control) & load.
+        let index_pretty_bytes = serde_json::to_vec_pretty(&fixture.ui_index)
+            .expect("serialize index pretty")
+            .len();
+        let index_compact_bytes = serde_json::to_vec(&fixture.ui_index)
+            .expect("serialize index compact")
+            .len();
+        let pretty_index_control =
+            root.0.join("sessions/.bench-pretty-index.json");
         let mut index_saves = Vec::with_capacity(SAVES);
+        let mut index_pretty_saves = Vec::with_capacity(SAVES);
         for _ in 0..SAVES {
             let start = Instant::now();
             fixture.ui_index.save(&root.0).expect("save index.json");
             index_saves.push(start.elapsed());
+
+            let start = Instant::now();
+            let written =
+                save_pretty_control(&pretty_index_control, &fixture.ui_index);
+            index_pretty_saves.push(start.elapsed());
+            assert_eq!(written, index_pretty_bytes);
         }
+        let _ = std::fs::remove_file(&pretty_index_control);
         let index_disk_bytes = std::fs::metadata(SessionIndex::path(&root.0))
             .expect("index.json metadata")
             .len();
+        assert_eq!(index_disk_bytes as usize, index_compact_bytes);
+
+        let mut index_loads = Vec::with_capacity(LOADS);
+        for _ in 0..LOADS {
+            let start = Instant::now();
+            let loaded = SessionIndex::load(&root.0).expect("load index.json");
+            index_loads.push(start.elapsed());
+            assert_eq!(loaded.sessions.len(), scale);
+            std::hint::black_box(loaded);
+        }
 
         // 5. Warm boot (history.json + index.json present).
         let mut warm_boots = Vec::with_capacity(BOOTS);
@@ -758,6 +846,42 @@ fn offline_100_session_persistence_and_boot_baseline() {
             );
             std::hint::black_box(single);
         }
+        let second_root_id = &fixture.ui_index.sessions[1].id;
+        let mut select_persists = Vec::with_capacity(10);
+        for step in 0..10_usize {
+            let target_id = if step % 2 == 0 {
+                second_root_id.as_str()
+            } else {
+                fixture.sample_root_id.as_str()
+            };
+            let start = Instant::now();
+            handle
+                .select_session(target_id)
+                .expect("select session (persist_index only)");
+            select_persists.push(start.elapsed());
+            assert_eq!(handle.active_session_id().as_deref(), Some(target_id));
+        }
+
+        let mut pin_persists = Vec::with_capacity(10);
+        for step in 0..10_usize {
+            // `sample_root_id` (idx == 0) starts pinned == true; toggle
+            // false -> true -> ... -> true so every step mutates state.
+            let target_pinned = step % 2 == 1;
+            let start = Instant::now();
+            handle
+                .set_session_pinned(&fixture.sample_root_id, target_pinned)
+                .expect("persist pinned metadata");
+            pin_persists.push(start.elapsed());
+            assert_eq!(
+                handle
+                    .list_sessions()
+                    .iter()
+                    .find(|s| s.id == fixture.sample_root_id)
+                    .expect("sample root listed")
+                    .pinned,
+                target_pinned
+            );
+        }
         drop(handle);
 
         let pretty_kb = (pretty_bytes as f64) / 1024.0;
@@ -766,8 +890,13 @@ fn offline_100_session_persistence_and_boot_baseline() {
         let compact_mb = compact_kb / 1024.0;
         let savings_pct =
             (1.0 - (compact_bytes as f64) / (pretty_bytes as f64)) * 100.0;
+        let index_pretty_kb = (index_pretty_bytes as f64) / 1024.0;
+        let index_pretty_mb = index_pretty_kb / 1024.0;
         let index_kb = (index_disk_bytes as f64) / 1024.0;
         let index_mb = index_kb / 1024.0;
+        let index_savings_pct = (1.0
+            - (index_compact_bytes as f64) / (index_pretty_bytes as f64))
+            * 100.0;
 
         println!(
             "\n=== scale={scale} (roots={}, workers={}) profile={profile} ===",
@@ -777,14 +906,34 @@ fn offline_100_session_persistence_and_boot_baseline() {
             "scale={scale} history.json size: pretty={pretty_bytes} B ({pretty_kb:.1} KB / {pretty_mb:.2} MB), compact={compact_bytes} B ({compact_kb:.1} KB / {compact_mb:.2} MB, -{savings_pct:.1}%)"
         );
         println!(
-            "scale={scale} index.json size: {index_disk_bytes} B ({index_kb:.1} KB / {index_mb:.2} MB)"
+            "scale={scale} index.json size: pretty={index_pretty_bytes} B ({index_pretty_kb:.1} KB / {index_pretty_mb:.2} MB), compact={index_disk_bytes} B ({index_kb:.1} KB / {index_mb:.2} MB, -{index_savings_pct:.1}%)"
         );
         for (metric, samples) in [
             ("history to_vec_pretty (cpu)", &mut pretty_ser[..]),
             ("history to_vec compact (cpu)", &mut compact_ser[..]),
-            ("history.json save (full disk)", &mut history_saves[..]),
+            (
+                "history.json save pretty (control disk)",
+                &mut history_pretty_saves[..],
+            ),
+            (
+                "history.json save compact (full disk)",
+                &mut history_saves[..],
+            ),
             ("history.json load", &mut history_loads[..]),
-            ("index.json save (full disk)", &mut index_saves[..]),
+            (
+                "index.json save pretty (control disk)",
+                &mut index_pretty_saves[..],
+            ),
+            ("index.json save compact (full disk)", &mut index_saves[..]),
+            ("index.json load", &mut index_loads[..]),
+            (
+                "live select_session (persist_index only)",
+                &mut select_persists[..],
+            ),
+            (
+                "live set_session_pinned (history+index+clone)",
+                &mut pin_persists[..],
+            ),
             ("warm boot (with index.json)", &mut warm_boots[..]),
             ("cold rebuild boot (no index.json)", &mut cold_boots[..]),
             ("board_snapshot_inputs (all)", &mut full_snapshots[..]),
@@ -795,5 +944,251 @@ fn offline_100_session_persistence_and_boot_baseline() {
         ] {
             report(&format!("scale={scale} {metric}"), samples);
         }
+    }
+}
+
+#[test]
+#[ignore = "manual offline 100-session heavy-body persistence baseline"]
+fn offline_100_session_heavy_body_persistence_baseline() {
+    const SCALE: usize = 100;
+    const SAVES: usize = 15;
+    const BURSTS: usize = 5;
+    const BURST_WRITES: usize = 5;
+    const LOADS: usize = 5;
+    const BOOTS: usize = 3;
+    const PIN_TOGGLES: usize = 10;
+
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let fixture = build_multi_session_fixture(SCALE, true);
+    let root = ScratchRoot::new(SCALE, 999);
+    flowy_skills::seed_official(&root.0).expect("seed official skills");
+
+    let history_pretty_bytes = serde_json::to_vec_pretty(&fixture.core_index)
+        .expect("serialize heavy history pretty")
+        .len();
+    let history_compact_bytes = serde_json::to_vec(&fixture.core_index)
+        .expect("serialize heavy history compact")
+        .len();
+    assert!(
+        history_compact_bytes >= 11 * 1024 * 1024,
+        "heavy-body fixture must exercise >=11 MiB compact history.json, got {history_compact_bytes} B"
+    );
+
+    let index_pretty_bytes = serde_json::to_vec_pretty(&fixture.ui_index)
+        .expect("serialize heavy index pretty")
+        .len();
+    let index_compact_bytes = serde_json::to_vec(&fixture.ui_index)
+        .expect("serialize heavy index compact")
+        .len();
+
+    let pretty_history_control =
+        root.0.join("sessions/.bench-pretty-heavy-history.json");
+    let mut history_saves = Vec::with_capacity(SAVES);
+    let mut history_pretty_saves = Vec::with_capacity(SAVES);
+    for _ in 0..SAVES {
+        let start = Instant::now();
+        fixture
+            .core_index
+            .save(&root.0)
+            .expect("save heavy history.json");
+        history_saves.push(start.elapsed());
+
+        let start = Instant::now();
+        let written =
+            save_pretty_control(&pretty_history_control, &fixture.core_index);
+        history_pretty_saves.push(start.elapsed());
+        assert_eq!(written, history_pretty_bytes);
+    }
+    let _ = std::fs::remove_file(&pretty_history_control);
+    let history_disk_bytes =
+        std::fs::metadata(flowy_agent_core::SessionIndex::path(&root.0))
+            .expect("heavy history.json metadata")
+            .len();
+    assert_eq!(history_disk_bytes as usize, history_compact_bytes);
+
+    let mut history_bursts = Vec::with_capacity(BURSTS);
+    for _ in 0..BURSTS {
+        let start = Instant::now();
+        for _ in 0..BURST_WRITES {
+            fixture
+                .core_index
+                .save(&root.0)
+                .expect("save heavy history burst");
+        }
+        history_bursts.push(start.elapsed());
+    }
+
+    let mut history_loads = Vec::with_capacity(LOADS);
+    for _ in 0..LOADS {
+        let start = Instant::now();
+        let loaded = flowy_agent_core::SessionIndex::load(&root.0)
+            .expect("load heavy history.json");
+        history_loads.push(start.elapsed());
+        assert_eq!(loaded.sessions.len(), SCALE);
+        std::hint::black_box(loaded);
+    }
+
+    let pretty_index_control =
+        root.0.join("sessions/.bench-pretty-heavy-index.json");
+    let mut index_saves = Vec::with_capacity(SAVES);
+    let mut index_pretty_saves = Vec::with_capacity(SAVES);
+    for _ in 0..SAVES {
+        let start = Instant::now();
+        fixture
+            .ui_index
+            .save(&root.0)
+            .expect("save heavy index.json");
+        index_saves.push(start.elapsed());
+
+        let start = Instant::now();
+        let written =
+            save_pretty_control(&pretty_index_control, &fixture.ui_index);
+        index_pretty_saves.push(start.elapsed());
+        assert_eq!(written, index_pretty_bytes);
+    }
+    let _ = std::fs::remove_file(&pretty_index_control);
+    let index_disk_bytes = std::fs::metadata(SessionIndex::path(&root.0))
+        .expect("heavy index.json metadata")
+        .len();
+    assert_eq!(index_disk_bytes as usize, index_compact_bytes);
+
+    let mut index_loads = Vec::with_capacity(LOADS);
+    for _ in 0..LOADS {
+        let start = Instant::now();
+        let loaded =
+            SessionIndex::load(&root.0).expect("load heavy index.json");
+        index_loads.push(start.elapsed());
+        assert_eq!(loaded.sessions.len(), SCALE);
+        std::hint::black_box(loaded);
+    }
+
+    let mut warm_boots = Vec::with_capacity(BOOTS);
+    for _ in 0..BOOTS {
+        fixture
+            .ui_index
+            .save(&root.0)
+            .expect("reset heavy index.json");
+        let start = Instant::now();
+        let handle = AgentHandle::with_config(root.0.clone(), mock_config());
+        let listed = handle.list_sessions();
+        warm_boots.push(start.elapsed());
+        assert_eq!(listed.len(), fixture.root_count);
+        drop(handle);
+    }
+
+    let mut cold_boots = Vec::with_capacity(BOOTS);
+    for _ in 0..BOOTS {
+        let index_path = SessionIndex::path(&root.0);
+        if index_path.exists() {
+            std::fs::remove_file(&index_path).expect("remove heavy index.json");
+        }
+        let start = Instant::now();
+        let handle = AgentHandle::with_config(root.0.clone(), mock_config());
+        let listed = handle.list_sessions();
+        cold_boots.push(start.elapsed());
+        assert_eq!(listed.len(), fixture.root_count);
+        assert!(index_path.exists());
+        drop(handle);
+    }
+
+    fixture
+        .ui_index
+        .save(&root.0)
+        .expect("restore heavy index.json");
+    let handle = AgentHandle::with_config(root.0.clone(), mock_config());
+    let second_root_id = &fixture.ui_index.sessions[1].id;
+    let mut select_persists = Vec::with_capacity(PIN_TOGGLES);
+    for step in 0..PIN_TOGGLES {
+        let target_id = if step % 2 == 0 {
+            second_root_id.as_str()
+        } else {
+            fixture.sample_root_id.as_str()
+        };
+        let start = Instant::now();
+        handle
+            .select_session(target_id)
+            .expect("select heavy session (persist_index only)");
+        select_persists.push(start.elapsed());
+        assert_eq!(handle.active_session_id().as_deref(), Some(target_id));
+    }
+
+    let mut pin_persists = Vec::with_capacity(PIN_TOGGLES);
+    for step in 0..PIN_TOGGLES {
+        // `sample_root_id` (idx == 0) starts pinned == true; toggle
+        // false -> true -> ... -> true so every step mutates state.
+        let target_pinned = step % 2 == 1;
+        let start = Instant::now();
+        handle
+            .set_session_pinned(&fixture.sample_root_id, target_pinned)
+            .expect("persist heavy pinned metadata");
+        pin_persists.push(start.elapsed());
+        assert_eq!(
+            handle
+                .list_sessions()
+                .iter()
+                .find(|s| s.id == fixture.sample_root_id)
+                .expect("sample root listed")
+                .pinned,
+            target_pinned
+        );
+    }
+    drop(handle);
+
+    let history_savings_pct = (1.0
+        - (history_compact_bytes as f64) / (history_pretty_bytes as f64))
+        * 100.0;
+    let index_savings_pct = (1.0
+        - (index_compact_bytes as f64) / (index_pretty_bytes as f64))
+        * 100.0;
+    println!(
+        "\n=== heavy-body scale={SCALE} (roots={}, workers={}) profile={profile} ===",
+        fixture.root_count, fixture.worker_count
+    );
+    println!(
+        "heavy history.json size: pretty={history_pretty_bytes} B ({:.2} MB), compact={history_compact_bytes} B ({:.2} MB, -{history_savings_pct:.1}%)",
+        (history_pretty_bytes as f64) / (1024.0 * 1024.0),
+        (history_compact_bytes as f64) / (1024.0 * 1024.0),
+    );
+    println!(
+        "heavy index.json size: pretty={index_pretty_bytes} B ({:.2} MB), compact={index_compact_bytes} B ({:.2} MB, -{index_savings_pct:.1}%)",
+        (index_pretty_bytes as f64) / (1024.0 * 1024.0),
+        (index_compact_bytes as f64) / (1024.0 * 1024.0),
+    );
+    for (metric, samples) in [
+        (
+            "history.json save pretty (control disk)",
+            &mut history_pretty_saves[..],
+        ),
+        (
+            "history.json save compact (full disk)",
+            &mut history_saves[..],
+        ),
+        (
+            "history.json 5-save burst (compact)",
+            &mut history_bursts[..],
+        ),
+        ("history.json load", &mut history_loads[..]),
+        (
+            "index.json save pretty (control disk)",
+            &mut index_pretty_saves[..],
+        ),
+        ("index.json save compact (full disk)", &mut index_saves[..]),
+        ("index.json load", &mut index_loads[..]),
+        (
+            "live select_session (persist_index only)",
+            &mut select_persists[..],
+        ),
+        (
+            "live set_session_pinned (history+index+clone)",
+            &mut pin_persists[..],
+        ),
+        ("warm boot (with index.json)", &mut warm_boots[..]),
+        ("cold rebuild boot (no index.json)", &mut cold_boots[..]),
+    ] {
+        report(&format!("heavy {metric}"), samples);
     }
 }
