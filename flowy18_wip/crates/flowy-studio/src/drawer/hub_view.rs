@@ -485,7 +485,8 @@ impl StudioPanel {
                 &format!("{name}: {}", item.summary),
             );
             let is_copied = self
-                .diagnostics_copied_key
+                .diagnostics_drawer
+                .copied_key
                 .as_ref()
                 .is_some_and(|(k, _)| k == &copy_key);
 

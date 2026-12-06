@@ -343,23 +343,8 @@ pub struct StudioPanel {
     /// refreshing `cached_active_context_reports` so the composer context ring
     /// stays fresh mid-turn even while the right drawer is closed.
     pub(crate) last_context_telemetry_revision: u64,
-    pub(crate) diagnostics_sub_view: crate::ports::DiagnosticsSubView,
-    pub(crate) diagnostics_session_id: Option<String>,
-    pub(crate) diagnostics_context_agent: String,
-    pub(crate) diagnostics_expanded_turns: std::collections::HashSet<usize>,
-    pub(crate) diagnostics_closing_turn: Option<usize>,
-    diagnostics_closing_turn_task: Option<Task<()>>,
-    pub(crate) diagnostics_expanded_spans: std::collections::HashSet<String>,
-    pub(crate) diagnostics_closing_span: Option<String>,
-    diagnostics_closing_span_task: Option<Task<()>>,
-    pub(crate) diagnostics_expanded_ctx_cats: std::collections::HashSet<String>,
-    pub(crate) diagnostics_focused_span_id: Option<String>,
-    pub(crate) diagnostics_copied_key: Option<(String, u64)>,
-    diagnostics_copy_epoch: u64,
-    diagnostics_copy_task: Option<Task<()>>,
-    /// Structural fingerprint of the last `sync_drawer_files` diagnostics
-    /// refresh so streaming text deltas stay 0-mutex / 120fps.
-    pub(crate) diagnostics_sync_stamp: Option<DiagnosticsSyncStamp>,
+    /// Encapsulated Diagnostics drawer sub-view, expansion, focus, and copy state.
+    pub(crate) diagnostics_drawer: drawer::DiagnosticsDrawerState,
     pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
     pub(crate) drawer_tab_scroll: gpui::ScrollHandle,
     pub(crate) drawer_open: bool,
@@ -449,22 +434,8 @@ pub struct StudioPanel {
         std::collections::HashMap<String, crate::drawer::FileIndexStatus>,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
-    /// Per-session overrides flipping default expand state for step turn groups.
-    pub(crate) step_turn_toggled:
-        std::collections::HashMap<String, std::collections::HashSet<usize>>,
-    /// Most recently collapsed `(session_id, turn_ix)` kept mounted solely while
-    /// its collapse animation runs so collapsed historical turns stay O(1).
-    pub(crate) closing_step_turn: Option<(String, usize)>,
-    closing_step_turn_task: Option<Task<()>>,
-    /// Expanded individual step detail cards inside the Steps tab.
-    pub(crate) expanded_step_items: std::collections::HashSet<String>,
-    /// Most recently collapsed step `item_id` kept mounted solely while its
-    /// collapse animation runs so collapsed steps skip detail construction.
-    pub(crate) closing_step_item: Option<String>,
-    closing_step_item_task: Option<Task<()>>,
-    pub(crate) drawer_step_copied: Option<(String, u64)>,
-    drawer_step_copy_epoch: u64,
-    drawer_step_copy_task: Option<Task<()>>,
+    /// Encapsulated Execution Steps tab expansion, collapse guard, and copy state.
+    pub(crate) steps_drawer: drawer::ExecutionStepsDrawerState,
     /// Mirrors shell navigation state (dock visibility + back/forward).
     pub(crate) shell_nav: flowy_ui::ShellNavState,
     /// When true, the outer host renders `Credits` and `EnvStatus` popovers at
@@ -489,16 +460,6 @@ pub struct StudioPanel {
     _prompt_sub: gpui::Subscription,
     pump: Option<Task<()>>,
 }
-
-pub type DiagnosticsSyncStamp = (
-    String,
-    usize,
-    usize,
-    usize,
-    usize,
-    std::mem::Discriminant<flowy_agent::TurnStatus>,
-    u64,
-);
 
 impl std::fmt::Debug for StudioPanel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

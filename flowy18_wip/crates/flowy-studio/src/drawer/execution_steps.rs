@@ -186,7 +186,7 @@ impl StudioPanel {
             ));
 
         let latest_turn_ix = turns.last().map(|t| t.turn_ix);
-        let toggled = self.step_turn_toggled.get(session_id);
+        let toggled = self.steps_drawer.turn_toggled.get(session_id);
         let mut root = div()
             .w_full()
             .flex()
@@ -216,9 +216,9 @@ impl StudioPanel {
     ) -> bool {
         expanded
             || (crate::motion::travel_scale(policy) > 0.0
-                && self.closing_step_turn.as_ref().is_some_and(|(sid, ix)| {
-                    sid == session_id && *ix == turn_ix
-                }))
+                && self.steps_drawer.closing_turn.as_ref().is_some_and(
+                    |(sid, ix)| sid == session_id && *ix == turn_ix,
+                ))
     }
 
     pub(in crate::drawer) fn should_mount_step_item_detail(
@@ -229,7 +229,7 @@ impl StudioPanel {
     ) -> bool {
         expanded
             || (crate::motion::travel_scale(policy) > 0.0
-                && self.closing_step_item.as_deref() == Some(item_id))
+                && self.steps_drawer.closing_item.as_deref() == Some(item_id))
     }
 
     fn render_step_turn_card(
@@ -444,11 +444,12 @@ impl StudioPanel {
     ) -> AnyElement {
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let item_id = step.id;
-        let expanded = self.expanded_step_items.contains(&item_id);
+        let expanded = self.steps_drawer.expanded_items.contains(&item_id);
         let mount_detail =
             self.should_mount_step_item_detail(&item_id, expanded, policy);
         let copied = self
-            .drawer_step_copied
+            .steps_drawer
+            .copied
             .as_ref()
             .is_some_and(|(id, _)| id == &item_id);
 

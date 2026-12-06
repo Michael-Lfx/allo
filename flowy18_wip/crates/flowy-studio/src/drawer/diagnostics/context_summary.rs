@@ -197,7 +197,9 @@ impl StudioPanel {
             .filter(|(sid, _)| sid == session_id)
             .and_then(|(_, list)| {
                 list.iter()
-                    .find(|r| r.agent_id == self.diagnostics_context_agent)
+                    .find(|r| {
+                        r.agent_id == self.diagnostics_drawer.context_agent
+                    })
                     .or_else(|| list.first())
             })?;
         let accuracy_tag = match report.accuracy {
@@ -234,7 +236,11 @@ impl StudioPanel {
             ContextCategoryKind::ToolDefinitions,
             ContextCategoryKind::SystemPrompt,
         ] {
-            if self.diagnostics_expanded_ctx_cats.contains(kind.key()) {
+            if self
+                .diagnostics_drawer
+                .expanded_ctx_cats
+                .contains(kind.key())
+            {
                 return kind;
             }
         }

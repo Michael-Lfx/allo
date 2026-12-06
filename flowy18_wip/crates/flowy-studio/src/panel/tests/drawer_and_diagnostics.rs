@@ -537,7 +537,7 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
             crate::drawer::DrawerTabId::Diagnostics
         );
         assert_eq!(
-            panel.diagnostics_sub_view,
+            panel.diagnostics_drawer.sub_view,
             crate::ports::DiagnosticsSubView::Calls
         );
         assert_eq!(panel.trace_filter, crate::ports::TraceFilter::WarnAndError);

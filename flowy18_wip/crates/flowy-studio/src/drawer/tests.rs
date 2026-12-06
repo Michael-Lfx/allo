@@ -1411,7 +1411,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     // when settled, and clears closing guard after settle so subsequent frames stay O(1).
     panel.update(cx, |panel, cx| {
         panel.toggle_step_item("t1-s0".into(), cx);
-        assert_eq!(panel.closing_step_item.as_deref(), Some("t1-s0"));
+        assert_eq!(panel.steps_drawer.closing_item.as_deref(), Some("t1-s0"));
         assert!(panel.should_mount_step_item_detail(
             "t1-s0",
             false,
@@ -1432,7 +1432,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     cx.run_until_parked();
     panel.read_with(cx, |panel, _| {
         assert!(
-            panel.closing_step_item.is_none(),
+            panel.steps_drawer.closing_item.is_none(),
             "closing_step_item guard must auto-clear after collapse settles"
         );
         assert!(!panel.should_mount_step_item_detail(
@@ -1451,7 +1451,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
 
     panel.update(cx, |panel, cx| {
         panel.toggle_step_turn(&sid, 1, true, cx);
-        assert_eq!(panel.closing_step_turn, Some((sid.clone(), 1)));
+        assert_eq!(panel.steps_drawer.closing_turn, Some((sid.clone(), 1)));
         assert!(panel.should_mount_step_turn_body(
             &sid,
             1,
@@ -1468,7 +1468,7 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     cx.run_until_parked();
     panel.read_with(cx, |panel, _| {
         assert!(
-            panel.closing_step_turn.is_none(),
+            panel.steps_drawer.closing_turn.is_none(),
             "closing_step_turn guard must auto-clear after collapse settles"
         );
         assert!(!panel.should_mount_step_turn_body(
@@ -1539,8 +1539,8 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
             mounted, 1,
             "19 collapsed historical turns must skip body mounting (O(1))"
         );
-        assert!(panel.closing_step_turn.is_none());
-        assert!(panel.closing_step_item.is_none());
+        assert!(panel.steps_drawer.closing_turn.is_none());
+        assert!(panel.steps_drawer.closing_item.is_none());
     });
 
     // Session reset cancels any armed closing guards immediately.
@@ -1548,11 +1548,11 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
         panel.toggle_step_item("t19-s0".into(), cx);
         panel.toggle_step_item("t19-s0".into(), cx);
         panel.toggle_step_turn(&sid, 19, true, cx);
-        assert!(panel.closing_step_item.is_some());
-        assert!(panel.closing_step_turn.is_some());
+        assert!(panel.steps_drawer.closing_item.is_some());
+        assert!(panel.steps_drawer.closing_turn.is_some());
         panel.reset_drawer();
-        assert!(panel.closing_step_item.is_none());
-        assert!(panel.closing_step_turn.is_none());
+        assert!(panel.steps_drawer.closing_item.is_none());
+        assert!(panel.steps_drawer.closing_turn.is_none());
     });
 
     drop(panel);
@@ -1724,7 +1724,7 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     panel.read_with(cx, |panel, _| {
-        assert!(panel.closing_step_turn.is_none());
+        assert!(panel.steps_drawer.closing_turn.is_none());
         assert!(!panel.should_mount_step_turn_body(
             &sid,
             0,

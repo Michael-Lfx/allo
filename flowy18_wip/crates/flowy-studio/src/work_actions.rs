@@ -245,7 +245,8 @@ impl StudioPanel {
                 == &crate::drawer::DrawerTabId::Diagnostics
         {
             return self
-                .diagnostics_session_id
+                .diagnostics_drawer
+                .session_id
                 .clone()
                 .or_else(|| self.agent.active_session_id());
         }
@@ -284,7 +285,7 @@ impl StudioPanel {
     pub(crate) fn refresh_diagnostics_cache(&mut self) {
         let Some(session_id) = self.active_diagnostics_session_id() else {
             self.cached_diagnostics = None;
-            self.diagnostics_sync_stamp = None;
+            self.diagnostics_drawer.sync_stamp = None;
             return;
         };
         self.refresh_diagnostics_cache_for(&session_id);

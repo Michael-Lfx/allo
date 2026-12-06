@@ -29,7 +29,7 @@ impl StudioPanel {
 
         let Some(report) = reports
             .iter()
-            .find(|r| r.agent_id == self.diagnostics_context_agent)
+            .find(|r| r.agent_id == self.diagnostics_drawer.context_agent)
             .or_else(|| reports.first())
         else {
             return div()
@@ -106,7 +106,10 @@ impl StudioPanel {
                 .child(label)
                 .on_click(cx.listener(
                     move |panel, _, _, cx| {
-                        panel.diagnostics_context_agent.clone_from(&target_id);
+                        panel
+                            .diagnostics_drawer
+                            .context_agent
+                            .clone_from(&target_id);
                         cx.notify();
                     },
                 )),
@@ -251,7 +254,7 @@ impl StudioPanel {
         for cat in &report.categories {
             let cat_key = cat.kind.key().to_owned();
             let expanded =
-                self.diagnostics_expanded_ctx_cats.contains(&cat_key);
+                self.diagnostics_drawer.expanded_ctx_cats.contains(&cat_key);
             let cat_label = self.t(cat.kind.label_key());
             let cat_color = cat.kind.color(self.theme);
             let toggle_key = cat_key.clone();
@@ -310,9 +313,14 @@ impl StudioPanel {
                     )),
             )
             .on_click(cx.listener(move |panel, _, _, cx| {
-                if !panel.diagnostics_expanded_ctx_cats.remove(&toggle_key) {
+                if !panel
+                    .diagnostics_drawer
+                    .expanded_ctx_cats
+                    .remove(&toggle_key)
+                {
                     panel
-                        .diagnostics_expanded_ctx_cats
+                        .diagnostics_drawer
+                        .expanded_ctx_cats
                         .insert(toggle_key.clone());
                 }
                 cx.notify();

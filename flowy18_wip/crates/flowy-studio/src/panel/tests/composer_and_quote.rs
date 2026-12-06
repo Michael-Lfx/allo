@@ -707,7 +707,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             crate::drawer::DrawerTabId::Diagnostics
         );
         assert_eq!(
-            panel.diagnostics_sub_view,
+            panel.diagnostics_drawer.sub_view,
             crate::ports::DiagnosticsSubView::Context
         );
         assert!(
