@@ -4,7 +4,8 @@ use super::rich_textarea::{
     validate_token_element_a11y,
 };
 use super::*;
-use crate::{ResolvedTheme, interactive};
+use crate::prelude::*;
+use crate::{ResolvedTheme, ThemeOptions, UiContext, interactive};
 use gpui::{
     Context, Entity, Focusable, IntoElement, Modifiers, ParentElement, Render,
     Role, SharedString, Styled, TestAppContext, Window, accesskit, div,
@@ -50,7 +51,7 @@ struct Selection {
 impl Render for Selection {
     fn render(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let radio = cx.listener(|this, value: &SharedString, _, cx| {
@@ -90,20 +91,13 @@ impl Render for Selection {
                     self.radio.clone(),
                     choices(),
                 )
-                .render(
-                    &ResolvedTheme::default(),
-                    window,
-                    cx,
-                    radio,
-                ),
+                .theme(ResolvedTheme::default())
+                .on_change(radio),
             )
             .child(
-                Tabs::new("tabs", "Tabs", self.tab.clone(), choices()).render(
-                    &ResolvedTheme::default(),
-                    window,
-                    cx,
-                    tab,
-                ),
+                Tabs::new("tabs", "Tabs", self.tab.clone(), choices())
+                    .theme(ResolvedTheme::default())
+                    .on_change(tab),
             )
     }
 }
@@ -172,12 +166,12 @@ impl Render for Fields {
             .child(
                 TextField::new("readonly", "Read only", self.text.clone())
                     .mode(InputMode::ReadOnly)
-                    .render(&theme, cx),
+                    .theme(theme),
             )
             .child(
                 TextField::new("disabled", "Disabled field", self.text.clone())
                     .mode(InputMode::Disabled)
-                    .render(&theme, cx),
+                    .theme(theme),
             )
             .child(
                 TextField::new(
@@ -186,15 +180,16 @@ impl Render for Fields {
                     self.invalid_text.clone(),
                 )
                 .invalid("Enter a valid value")
-                .render(&theme, cx),
+                .theme(theme),
             )
-            .child(Switch::new("switch", "Notifications", self.checked).render(
-                &theme,
-                cx.listener(|this, value, _, cx| {
-                    this.checked = *value;
-                    cx.notify();
-                }),
-            ))
+            .child(
+                Switch::new("switch", "Notifications", self.checked)
+                    .theme(theme)
+                    .on_change(cx.listener(|this, value, _, cx| {
+                        this.checked = *value;
+                        cx.notify();
+                    })),
+            )
     }
 }
 #[gpui::test]
@@ -322,4 +317,84 @@ fn token_a11y_validator_accepts_visual_div_and_rejects_nested_button_or_expanded
         validate_any_token_element_a11y(&mut any_expanded),
         Err(TokenA11yViolation::AriaExpanded)
     );
+}
+
+#[gpui::test]
+fn select_field_anchor_registers_bounds_and_disabled_blocks_clicks(
+    cx: &mut TestAppContext,
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct SelectHarness {
+        ui: UiContext,
+        enabled_clicks: Rc<Cell<usize>>,
+        disabled_clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for SelectHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            let on_ok = Rc::clone(&self.enabled_clicks);
+            let on_no = Rc::clone(&self.disabled_clicks);
+            v_flex()
+                .w(px(320.))
+                .gap_2()
+                .child(
+                    SelectField::new("sel-enabled", "Language", "English")
+                        .width(px(200.))
+                        .anchor("sel-enabled-anchor", &self.ui)
+                        .on_click(move |_, _, _| on_ok.set(on_ok.get() + 1)),
+                )
+                .child(
+                    SelectField::new("sel-disabled", "Locked", "Auto")
+                        .width(px(200.))
+                        .disabled(true)
+                        .anchor("sel-disabled-anchor", &self.ui)
+                        .on_click(move |_, _, _| on_no.set(on_no.get() + 1)),
+                )
+        }
+    }
+
+    let enabled_clicks = Rc::new(Cell::new(0));
+    let disabled_clicks = Rc::new(Cell::new(0));
+    let (view, vcx) = cx.add_window_view(|_, cx| SelectHarness {
+        ui: UiContext::new(ThemeOptions::default(), false, cx),
+        enabled_clicks: Rc::clone(&enabled_clicks),
+        disabled_clicks: Rc::clone(&disabled_clicks),
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let (enabled_bounds, disabled_bounds) = vcx.update(|window, _| {
+        let find = |label: &str| {
+            window
+                .find_all_by_label(label)
+                .into_iter()
+                .find(gpui_kit::test::ElementSnapshot::visible)
+                .unwrap_or_else(|| panic!("missing SelectField {label:?}"))
+        };
+        let en = find("Language");
+        let dis = find("Locked");
+        assert_eq!(en.role(), Some(accesskit::Role::Button));
+        assert_eq!(dis.role(), Some(accesskit::Role::Button));
+        (en.bounds(), dis.bounds())
+    });
+
+    let anchored = view
+        .read_with(vcx, |this, cx| {
+            this.ui
+                .overlays
+                .read(cx)
+                .anchor_bounds("sel-enabled-anchor")
+        })
+        .expect("SelectField::anchor must register bounds");
+    assert_eq!(anchored, enabled_bounds);
+
+    vcx.simulate_click(enabled_bounds.center(), Modifiers::none());
+    vcx.simulate_click(disabled_bounds.center(), Modifiers::none());
+    assert_eq!(enabled_clicks.get(), 1);
+    assert_eq!(disabled_clicks.get(), 0);
 }

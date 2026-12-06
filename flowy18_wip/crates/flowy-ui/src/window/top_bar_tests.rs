@@ -140,10 +140,10 @@ fn top_bar_height_is_44px_and_tabs_and_nav_behave_as_specified(
             let bar = TopBar::new("main-top-bar")
                 .surface(TopBarSurface::Canvas)
                 .leading(nav)
-                .center(strip.render(&self.theme))
+                .center(strip.theme(self.theme))
                 .trailing(top_bar_badge("42", &self.theme))
-                .render(&self.theme)
-                .debug_selector(|| "top-bar-root".to_owned());
+                .theme(self.theme)
+                .debug_selector("top-bar-root");
 
             let _ = cx;
             div().id("harness-root").w(px(640.)).h(px(200.)).child(bar)
@@ -356,6 +356,7 @@ fn tab_strip_scrolls_horizontally_on_overflow_while_keeping_44px_single_row(
     struct OverflowHarness {
         theme: ResolvedTheme,
         scroll_handle: ScrollHandle,
+        ui: UiContext,
     }
 
     impl Render for OverflowHarness {
@@ -373,19 +374,20 @@ fn tab_strip_scrolls_horizontally_on_overflow_while_keeping_44px_single_row(
                     )
                     .active(i == 0)
                 }))
-                .on_add("overflow-add", "New tab", |_, _, _| {});
+                .on_add("overflow-add", "New tab", |_, _, _| {})
+                .on_add_anchor("overflow-add-anchor", &self.ui);
             let bar = TopBar::new("overflow-top-bar")
                 .surface(TopBarSurface::Card)
-                .center(strip.render(&self.theme))
-                .render(&self.theme)
-                .debug_selector(|| "overflow-bar".to_owned());
+                .center(strip.theme(self.theme))
+                .theme(self.theme)
+                .debug_selector("overflow-bar");
             let dock_bar = TopBar::new("dock-top-bar")
                 .surface(TopBarSurface::Dock)
                 .bottom_divider(false)
                 .leading(div().child("Workspace"))
                 .trailing(top_bar_badge("2", &self.theme))
-                .render(&self.theme)
-                .debug_selector(|| "dock-bar".to_owned());
+                .theme(self.theme)
+                .debug_selector("dock-bar");
             div()
                 .id("overflow-root")
                 .w(px(320.))
@@ -397,9 +399,10 @@ fn tab_strip_scrolls_horizontally_on_overflow_while_keeping_44px_single_row(
         }
     }
 
-    let (view, vcx) = cx.add_window_view(|_, _| OverflowHarness {
+    let (view, vcx) = cx.add_window_view(|_, cx| OverflowHarness {
         theme: ResolvedTheme::default(),
         scroll_handle: ScrollHandle::new(),
+        ui: UiContext::new(ThemeOptions::default(), false, cx),
     });
     draw_once(vcx);
 
@@ -443,6 +446,15 @@ fn tab_strip_scrolls_horizontally_on_overflow_while_keeping_44px_single_row(
             && add_bounds.size == size(px(28.), px(28.)),
         "trailing + button must stay inside 320px bar; got {add_bounds:?}"
     );
+    let anchor_bounds = view
+        .read_with(vcx, |this, cx| {
+            this.ui
+                .overlays
+                .read(cx)
+                .anchor_bounds("overflow-add-anchor")
+        })
+        .expect("on_add_anchor must register bounds on overflow");
+    assert_eq!(anchor_bounds, add_bounds);
 }
 
 #[gpui::test]
@@ -486,8 +498,8 @@ fn split_dock_nav_clears_macos_inset_at_min_dock_width_and_aligns_symmetrically(
                 .draggable(self.draggable)
                 .leading(leading)
                 .trailing(trailing)
-                .render(&self.theme)
-                .debug_selector(|| "dock-nav-bar".to_owned());
+                .theme(self.theme)
+                .debug_selector("dock-nav-bar");
             div().w(px(self.width)).h(px(80.)).child(bar)
         }
     }

@@ -7,6 +7,8 @@
  * 3. Shrink-only stale allowlist detection (forces contributors to delete retired
  *    ledger entries as soon as files are decomposed or deleted).
  * 4. Crate layer DAG enforcement (prevents reverse runtime dependencies in Cargo.toml).
+ * 5. Legacy theme-render anti-regression guard (forbids new `pub fn render(...)`
+ *    or `pub fn render_interactive(...)` in `flowy-ui/src/`).
  *
  * Safe to import from Bun or Node.
  */
@@ -236,6 +238,14 @@ const SUBTABLE_PKG_RE = /^(?:package|"package"|'package')\s*=\s*(?:"([^"]+)"|'([
 const INLINE_PKG_RE = /(?:^|[\s{,])(?:package|"package"|'package')\s*=\s*(?:"([^"]+)"|'([^']+)')/g;
 const QUOTED_VALUE_RE = /^(?:"([^"]+)"|'([^']+)')/;
 
+// Shrink-only legacy ledger of overlay shell adapters in `flowy-ui/src/` that
+// still take `(&ResolvedTheme, &UiContext, &App)` on `pub fn render(...)`.
+// All standard UI components must implement `RenderOnce` and read `cx.theme()`.
+export const LEGACY_THEME_RENDER_ALLOWLIST = new Set([
+  "flowy-ui/src/components/overlays/modal_shell.rs",
+  "flowy-ui/src/components/overlays/split_modal_shell.rs",
+]);
+
 const normalizePath = (relPath) => relPath.replaceAll("\\", "/");
 
 function resolvePreparedCode(sourceOrPrepared) {
@@ -334,6 +344,41 @@ export function inspectProdFileSizeCap(crateName, relPath, source, prepared) {
   return [];
 }
 
+const PUB_LEGACY_RENDER_RE =
+  /\bpub(?:\s*\([^)]*\))?\s+(?:(?:const|async|unsafe|extern)\s+)*fn\s+(?:r#)?render\b/g;
+const PUB_RENDER_INTERACTIVE_RE =
+  /\bpub(?:\s*\([^)]*\))?\s+(?:(?:const|async|unsafe|extern)\s+)*fn\s+(?:r#)?render_interactive\b/g;
+
+/**
+ * Guard `flowy-ui/src/` against re-introducing legacy `pub fn render(...)` or
+ * `pub fn render_interactive(...)` component methods instead of `RenderOnce`.
+ */
+export function inspectLegacyThemeRender(crateName, relPath, prepared) {
+  if (crateName !== "flowy-ui") return [];
+  const normalized = normalizePath(relPath);
+  const { production, code } = resolvePreparedCode(prepared);
+  const issues = [];
+
+  PUB_RENDER_INTERACTIVE_RE.lastIndex = 0;
+  for (const match of code.matchAll(PUB_RENDER_INTERACTIVE_RE)) {
+    const line = production.slice(0, match.index).split("\n").length;
+    issues.push(
+      `${normalized}:${line}: legacy 'pub fn render_interactive' in flowy-ui is forbidden — implement RenderOnce + Clickable/Styled instead; see flowy18_wip/docs/conventions.md`,
+    );
+  }
+
+  if (!LEGACY_THEME_RENDER_ALLOWLIST.has(normalized)) {
+    PUB_LEGACY_RENDER_RE.lastIndex = 0;
+    for (const match of code.matchAll(PUB_LEGACY_RENDER_RE)) {
+      const line = production.slice(0, match.index).split("\n").length;
+      issues.push(
+        `${normalized}:${line}: legacy 'pub fn render' in flowy-ui is forbidden — implement RenderOnce and read cx.theme() via GlobalTheme/ActiveTheme instead; see flowy18_wip/docs/conventions.md`,
+      );
+    }
+  }
+  return issues;
+}
+
 /**
  * Ensure all shrink-only architecture allowlists stay strictly accurate: every entry
  * must still exist in workspace production sources and still violate the underlying
@@ -345,6 +390,7 @@ export function inspectStaleArchitectureAllowlists(
     studioPanel: STUDIO_PANEL_LEGACY_ALLOWLIST,
     flowyApp: FLOWY_APP_LEGACY_ALLOWLIST,
     prodFileLines: PROD_FILE_LINE_ALLOWLIST,
+    legacyThemeRender: LEGACY_THEME_RENDER_ALLOWLIST,
   },
 ) {
   const byPath = new Map(workspaceSources.map((entry) => [normalizePath(entry.relPath), entry]));
@@ -382,6 +428,22 @@ export function inspectStaleArchitectureAllowlists(
     if (lineCount <= PROD_FILE_MAX_LINES) {
       issues.push(
         `${allowPath}: stale entry in PROD_FILE_LINE_ALLOWLIST (production lines ${lineCount} <= ${PROD_FILE_MAX_LINES}) — remove it from scripts/lib/architecture-gates.mjs`,
+      );
+    }
+  }
+
+  for (const allowPath of allowlists.legacyThemeRender ?? []) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(
+        `${allowPath}: stale entry in LEGACY_THEME_RENDER_ALLOWLIST (file no longer exists in production sources) — remove it from scripts/lib/architecture-gates.mjs`,
+      );
+      continue;
+    }
+    const { code } = resolvePreparedCode(entry.prepared ?? entry.source);
+    if (!hasMatch(PUB_LEGACY_RENDER_RE, code)) {
+      issues.push(
+        `${allowPath}: stale entry in LEGACY_THEME_RENDER_ALLOWLIST (no longer contains legacy 'pub fn render') — remove it from scripts/lib/architecture-gates.mjs`,
       );
     }
   }
@@ -772,4 +834,44 @@ export function selfTestArchitectureGates(check) {
       3,
     ),
   );
+
+  // 5. Legacy theme-render anti-regression gate
+  for (const [crateName, path, src] of [
+    ["flowy-ui", "flowy-ui/src/components/button.rs", "impl RenderOnce for Button { fn render(self, _w: &mut Window, cx: &mut App) -> impl IntoElement { div() } }"],
+    ["flowy-ui", "flowy-ui/src/window/top_bar.rs", "impl TopBarTab { fn render(self, theme: ResolvedTheme) -> impl IntoElement { div() } }"],
+    ["flowy-ui", "flowy-ui/src/components/form_controls/rich_textarea.rs", "impl InlineToken { pub fn render_default_pill(self) -> Div { div() } }"],
+    ["flowy-ui", "flowy-ui/src/components/overlays/modal_shell.rs", "impl ModalShell { pub fn render(self, theme: &ResolvedTheme, ui: &UiContext) -> AnyElement { todo!() } }"],
+    ["flowy-ui", "flowy-ui/src/components/test_only.rs", "#[cfg(test)]\nmod t { impl X { pub fn render(self, theme: &ResolvedTheme) {} pub fn render_interactive(self) {} } }"],
+    ["flowy-studio", "flowy-studio/src/view.rs", "impl Foo { pub fn render(self, theme: &ResolvedTheme) {} }"],
+  ]) {
+    check(() => assert.deepEqual(inspectLegacyThemeRender(crateName, path, prep(src)), [], `allowed: ${path}`));
+  }
+
+  for (const [path, src, expected] of [
+    ["flowy-ui/src/components/bad.rs", "impl Bad { pub fn render(self, theme: &ResolvedTheme) -> Div { div() } }", /bad\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/no_theme.rs", "impl Bad { pub fn render(self) -> Div { div() } }", /no_theme\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/alias.rs", "use crate::ResolvedTheme as Theme; impl Bad { pub fn render(self, theme: &Theme) {} }", /alias\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/where_bypass.rs", "impl Bad { pub fn render<T>(self, t: T) where T: AsRef<ResolvedTheme> {} }", /where_bypass\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/const_gen.rs", "impl Bad { pub fn render<const N: usize = { 2 > 1 }>(self, theme: &ResolvedTheme) {} }", /const_gen\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/raw_ident.rs", "impl Bad { pub fn r#render(self) {} }", /raw_ident\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/pub_in.rs", "impl Bad { pub(in crate::components) extern \"C\" fn render(self) {} }", /pub_in\.rs:1:.*legacy 'pub fn render/],
+    ["flowy-ui/src/components/overlays/modal_shell.rs", "impl ModalShell { pub fn render_interactive(self, theme: &ResolvedTheme) {} }", /modal_shell\.rs:1:.*render_interactive/],
+    ["flowy-ui/src/components/raw_inter.rs", "impl Bad { pub(crate) fn r#render_interactive(self) {} }", /raw_inter\.rs:1:.*render_interactive/],
+  ]) {
+    check(() => assert.match(inspectLegacyThemeRender("flowy-ui", path, prep(src))[0] ?? "", expected));
+  }
+
+  const staleRenderIssues = inspectStaleArchitectureAllowlists(
+    [{ crateName: "flowy-ui", relPath: "flowy-ui/src/components/overlays/modal_shell.rs", source: "impl RenderOnce for ModalShell {}", prepared: prep("impl RenderOnce for ModalShell {}") }],
+    {
+      studioPanel: new Set(),
+      flowyApp: new Set(),
+      prodFileLines: new Map(),
+      legacyThemeRender: new Set([
+        "flowy-ui/src/components/overlays/modal_shell.rs",
+        "flowy-ui/src/components/overlays/deleted.rs",
+      ]),
+    },
+  );
+  check(() => assert.equal(staleRenderIssues.length, 2, "detects stale and missing entries in LEGACY_THEME_RENDER_ALLOWLIST"));
 }

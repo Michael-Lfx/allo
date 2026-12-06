@@ -297,7 +297,7 @@ impl FlowyApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.invite_email_field(cx)),
+                            .child(self.invite_email_field()),
                     )
                     .child(self.invite_action_button(
                         "send-invite",
@@ -308,14 +308,13 @@ impl FlowyApp {
             )
     }
 
-    fn invite_email_field(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn invite_email_field(&self) -> impl IntoElement {
         theme::TextField::new(
             "invite-email",
             self.t("invite.email_title"),
             self.invite.email.clone(),
         )
         .placeholder(self.t("invite.email_placeholder"))
-        .render(&self.theme, cx)
     }
 
     fn quiet_button(

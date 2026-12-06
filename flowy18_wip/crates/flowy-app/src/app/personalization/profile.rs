@@ -16,7 +16,6 @@ pub(super) fn form(
         .gap(px(16.))
         .child(field(
             app,
-            cx,
             "more-nickname",
             "more.nickname",
             "more.nickname_placeholder",
@@ -24,7 +23,6 @@ pub(super) fn form(
         ))
         .child(field(
             app,
-            cx,
             "more-occupation",
             "more.occupation",
             "more.occupation_placeholder",
@@ -59,7 +57,6 @@ pub(super) fn form(
 
 fn field(
     app: &FlowyApp,
-    cx: &Context<'_, FlowyApp>,
     id: &'static str,
     label_key: &'static str,
     placeholder_key: &'static str,
@@ -86,7 +83,7 @@ fn field(
                 .text_color(app.theme.ink())
                 .child(label),
         )
-        .child(input.render(&app.theme, cx))
+        .child(input)
 }
 
 /// The multi-line twin of [`field`]: same shell, fixed editor height.
@@ -103,7 +100,6 @@ fn area(
         .placeholder(app.t(placeholder_key))
         .quiet()
         .height(px(146.))
-        .render(&app.theme, cx)
         // Plain Enter is bound to the composer's submit action for every
         // `Input`-context editor; keep it a line break in this field.
         .on_action(cx.listener({

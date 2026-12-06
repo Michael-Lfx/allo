@@ -129,29 +129,23 @@ impl FlowyApp {
 
     fn skills_create_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let open = self.skills.create_menu;
-        theme::anchor_trigger(
-            theme::SelectField::new(
-                "skills-create",
-                self.t("skills.create"),
-                self.t("skills.create"),
-            )
-            .size(theme::ControlSize::Small)
-            .height(theme::top_bar_control_height(&self.theme))
-            .expanded(open)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    let next = !app.skills.create_menu;
-                    app.close_dock_popovers();
-                    app.prepare_dock_popover_toggle(cx);
-                    app.skills.create_menu = next;
-                    cx.notify();
-                }),
-            ),
+        theme::SelectField::new(
             "skills-create",
-            &self.ui,
+            self.t("skills.create"),
+            self.t("skills.create"),
         )
+        .size(theme::ControlSize::Small)
+        .height(theme::top_bar_control_height(&self.theme))
+        .expanded(open)
+        .anchor("skills-create", &self.ui)
+        .on_click(cx.listener(|app, _event, _window, cx| {
+            cx.stop_propagation();
+            let next = !app.skills.create_menu;
+            app.close_dock_popovers();
+            app.prepare_dock_popover_toggle(cx);
+            app.skills.create_menu = next;
+            cx.notify();
+        }))
     }
 
     fn skills_import_error(
@@ -159,35 +153,15 @@ impl FlowyApp {
         key: &'static str,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        div()
-            .id("skills-import-error")
-            .mx_4()
-            .mb_2()
-            .px_3()
-            .py_2()
-            .rounded(self.theme.radius_control())
-            .border_1()
-            .border_color(self.theme.danger())
-            .bg(self.theme.danger_bg())
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
+        theme::Notice::new("skills-import-error", self.t(key))
+            .error()
+            .bordered()
+            .icon(
                 theme::icons::circle_alert()
                     .size(px(16.))
                     .text_color(self.theme.danger()),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font(theme::ui_font())
-                    .text_size(self.theme.body_size())
-                    .text_color(self.theme.ink())
-                    .whitespace_normal()
-                    .child(self.t(key)),
-            )
-            .child(
+            .trailing(
                 theme::IconButton::new(
                     "skills-import-error-close",
                     self.t("ui.close"),
@@ -201,6 +175,11 @@ impl FlowyApp {
                     },
                 )),
             )
+            .mx_4()
+            .mb_2()
+            .rounded(self.theme.radius_control())
+            .bg(self.theme.danger_bg())
+            .text_color(self.theme.ink())
     }
 
     pub(in crate::app) fn skills_create_menu(
@@ -368,7 +347,7 @@ impl FlowyApp {
                 ),
             );
         }
-        row.render()
+        row
     }
 
     fn skills_grid(&self, cx: &Context<'_, Self>) -> impl IntoElement {

@@ -48,47 +48,16 @@ pub fn legacy_handoff_banner(
     on_continue: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let hint = i18n.t("chat.legacy_session_handoff_hint");
-    div()
-        .id("composer-legacy-handoff-banner")
-        .debug_selector(|| "composer-legacy-handoff-banner".to_owned())
-        .role(gpui::Role::Status)
-        .aria_label(hint.clone())
-        .w_full()
-        .px(theme.space(12.))
-        .py(theme.space(8.))
-        .rounded(theme.radius_control())
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.soft().opacity(0.65))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(theme.space(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(theme.space(8.))
-                .child(
-                    theme::icons::circle_alert()
-                        .size(px(14.))
-                        .flex_none()
-                        .text_color(theme.muted()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font(theme::ui_font())
-                        .text_size(theme.helper_size())
-                        .text_color(theme.muted())
-                        .whitespace_normal()
-                        .child(crate::selectable::label(hint)),
-                ),
+    theme::Notice::new("composer-legacy-handoff-banner", hint.clone())
+        .bordered()
+        .aria_label(hint)
+        .debug_selector("composer-legacy-handoff-banner")
+        .icon(
+            theme::icons::circle_alert()
+                .size(px(14.))
+                .text_color(theme.muted()),
         )
-        .child(
+        .trailing(
             div()
                 .flex_none()
                 .debug_selector(|| "composer-continue-new-chat".to_owned())
@@ -102,6 +71,11 @@ pub fn legacy_handoff_banner(
                     .on_click(on_continue),
                 ),
         )
+        .theme(theme)
+        .w_full()
+        .rounded(theme.radius_control())
+        .bg(theme.soft().opacity(0.65))
+        .text_size(theme.helper_size())
         .into_any_element()
 }
 
@@ -211,21 +185,13 @@ pub fn quote_banner(
                 )
                 .when_some(summary_badge, |row, summary| {
                     row.child(
-                        div()
-                            .debug_selector(|| {
-                                "composer-quote-attachment-summary".to_owned()
-                            })
-                            .flex_none()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(theme.radius_pill())
-                            .border_1()
-                            .border_color(theme.hairline())
-                            .bg(theme.card())
-                            .font(theme::ui_font())
-                            .text_size(theme.caption_size())
-                            .text_color(theme.muted())
-                            .child(summary),
+                        theme::StatusPill::new(summary)
+                            .compact()
+                            .colors(theme.card(), theme.muted())
+                            .bordered(theme.hairline())
+                            .debug_selector("composer-quote-attachment-summary")
+                            .theme(theme)
+                            .py(px(2.)),
                     )
                 }),
         )
@@ -351,66 +317,50 @@ pub fn home_draft_recovery_banner(
 ) -> AnyElement {
     let hover_bg = theme.dock_hover();
     let ink = theme.ink();
-    div()
-        .id("composer-home-draft-recovery-banner")
-        .debug_selector(|| "composer-home-draft-recovery-banner".to_owned())
-        .w_full()
-        .px(theme.space(12.))
-        .py(px(6.))
-        .rounded(theme.radius_control())
-        .border_1()
-        .border_color(theme.hairline())
-        .bg(theme.soft().opacity(0.75))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(theme.space(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .truncate()
-                .font(theme::ui_font())
-                .text_size(theme.helper_size())
-                .text_color(theme.muted())
-                .child(spec.preview_excerpt.clone()),
-        )
-        .child(
-            div()
-                .flex_none()
+    theme::Notice::new(
+        "composer-home-draft-recovery-banner",
+        spec.preview_excerpt.clone(),
+    )
+    .bordered()
+    .single_line()
+    .debug_selector("composer-home-draft-recovery-banner")
+    .trailing(
+        h_flex()
+            .gap(px(4.))
+            .child(
+                theme::Button::new(
+                    "composer-draft-restore",
+                    spec.restore_label.clone(),
+                )
+                .variant(theme::ControlVariant::Secondary)
+                .size(theme::ControlSize::Small)
+                .on_click(on_restore),
+            )
+            .child(
+                theme::interactive(
+                    "composer-draft-dismiss",
+                    spec.dismiss_label.clone(),
+                    &theme,
+                )
+                .size(px(20.))
+                .rounded(theme.radius_pill())
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .child(
-                    theme::Button::new(
-                        "composer-draft-restore",
-                        spec.restore_label.clone(),
-                    )
-                    .variant(theme::ControlVariant::Secondary)
-                    .size(theme::ControlSize::Small)
-                    .on_click(on_restore),
-                )
-                .child(
-                    theme::interactive(
-                        "composer-draft-dismiss",
-                        spec.dismiss_label.clone(),
-                        &theme,
-                    )
-                    .size(px(20.))
-                    .rounded(theme.radius_pill())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.muted())
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg).text_color(ink))
-                    .child(theme::icons::x().size(px(11.)))
-                    .on_click(on_dismiss),
-                ),
-        )
-        .into_any_element()
+                .justify_center()
+                .text_color(theme.muted())
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_bg).text_color(ink))
+                .child(theme::icons::x().size(px(11.)))
+                .on_click(on_dismiss),
+            ),
+    )
+    .theme(theme)
+    .w_full()
+    .py(px(6.))
+    .rounded(theme.radius_control())
+    .bg(theme.soft().opacity(0.75))
+    .text_size(theme.helper_size())
+    .into_any_element()
 }
 
 /// Compact interactive banner for durable `pending_router_followups` waiting
@@ -492,19 +442,11 @@ pub fn queued_followups_banner(
                         .items_center()
                         .gap(theme.space(8.))
                         .child(
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(theme.radius_pill())
-                                .border_1()
-                                .border_color(theme.hairline())
-                                .bg(theme.card())
-                                .font(theme::ui_font())
-                                .text_size(theme.caption_size())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.muted())
-                                .child(badge_label),
+                            theme::StatusPill::new(badge_label)
+                                .compact()
+                                .colors(theme.card(), theme.muted())
+                                .bordered(theme.hairline())
+                                .theme(theme),
                         )
                         .child(
                             div()

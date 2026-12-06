@@ -392,51 +392,11 @@ impl StudioPanel {
             )
         };
 
-        div()
-            .w_full()
+        theme::PanelCard::new(title)
+            .subtitle(subtitle)
+            .trailing(metric_seg)
             .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
             .justify_between()
-            .gap(self.theme.space(10.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(title)),
-                            )
-                            .when(!subtitle.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(self.theme.muted())
-                                        .child(crate::selectable::label(
-                                            subtitle,
-                                        )),
-                                )
-                            }),
-                    )
-                    .child(metric_seg),
-            )
             .child(chart_body)
             .child(
                 div()

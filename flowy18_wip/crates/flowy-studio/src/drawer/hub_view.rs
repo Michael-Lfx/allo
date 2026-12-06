@@ -6,7 +6,6 @@
 use flowy_agent::ChildWorkSummary;
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
-use flowy_ui::status_pill;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
@@ -829,26 +828,17 @@ impl StudioPanel {
         };
 
         let badge_elem = if is_missing {
-            Some(status_pill(
-                self.theme.soft(),
-                self.theme.muted(),
-                self.t("drawer.file_missing_badge"),
-                None,
-            ))
+            Some(theme::StatusPill::new(self.t("drawer.file_missing_badge")))
         } else {
             item.badge.map(|badge| match badge {
-                DeliverableVerifyBadge::Verified => status_pill(
-                    self.theme.status_verified_bg(),
-                    self.theme.status_verified(),
-                    self.t("verify.card.passed"),
-                    None,
-                ),
-                DeliverableVerifyBadge::Overridden => status_pill(
-                    self.theme.status_attention_bg(),
-                    self.theme.status_attention(),
-                    self.t("verify.override.badge"),
-                    None,
-                ),
+                DeliverableVerifyBadge::Verified => {
+                    theme::StatusPill::new(self.t("verify.card.passed"))
+                        .success()
+                }
+                DeliverableVerifyBadge::Overridden => {
+                    theme::StatusPill::new(self.t("verify.override.badge"))
+                        .warning()
+                }
             })
         };
 
@@ -1264,35 +1254,29 @@ impl StudioPanel {
             })
         });
         let is_running = work.state == flowy_agent::ChildWorkState::Running;
-        let (pill_bg, pill_fg) = if badge_key == "verify.card.passed" {
-            (
-                self.theme.status_verified_bg(),
-                self.theme.status_verified(),
-            )
+        let pill_tone = if badge_key == "verify.card.passed" {
+            theme::PillTone::Success
         } else {
             match work.state {
                 flowy_agent::ChildWorkState::AwaitingApproval
                 | flowy_agent::ChildWorkState::NeedsVerification
-                | flowy_agent::ChildWorkState::Retrying => (
-                    self.theme.status_attention_bg(),
-                    self.theme.status_attention(),
-                ),
+                | flowy_agent::ChildWorkState::Retrying => {
+                    theme::PillTone::Warning
+                }
                 flowy_agent::ChildWorkState::Failed
                 | flowy_agent::ChildWorkState::Partial => {
-                    (self.theme.danger_bg(), self.theme.danger())
+                    theme::PillTone::Danger
                 }
                 flowy_agent::ChildWorkState::Stopped
                 | flowy_agent::ChildWorkState::Queued
                 | flowy_agent::ChildWorkState::Stopping => {
-                    (self.theme.soft(), self.theme.muted())
+                    theme::PillTone::Neutral
                 }
                 flowy_agent::ChildWorkState::Running
                 | flowy_agent::ChildWorkState::Verifying
                 | flowy_agent::ChildWorkState::Delivered
                 | flowy_agent::ChildWorkState::Completed
-                | flowy_agent::ChildWorkState::Idle => {
-                    (self.theme.status_active_bg(), self.theme.status_active())
-                }
+                | flowy_agent::ChildWorkState::Idle => theme::PillTone::Active,
             }
         };
         let pill_dot = is_running.then(|| {
@@ -1355,7 +1339,11 @@ impl StudioPanel {
                     )
                 }),
         )
-        .child(status_pill(pill_bg, pill_fg, state_label, pill_dot))
+        .child(
+            theme::StatusPill::new(state_label)
+                .tone(pill_tone)
+                .when_some(pill_dot, theme::StatusPill::leading),
+        )
         .on_click(cx.listener(move |panel, _, _, cx| {
             panel.open_work_inspector(
                 InspectedWork::Session {

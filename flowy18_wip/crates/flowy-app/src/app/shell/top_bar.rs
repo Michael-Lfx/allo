@@ -114,8 +114,7 @@ impl FlowyApp {
 
     pub(in crate::app) fn window_caption_bar(
         &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let is_login = self.screen == Screen::Login;
         let bar = theme::WindowCaptionBar::new(
@@ -129,14 +128,13 @@ impl FlowyApp {
         )
         .on_close(move |window, cx| {
             bootstrap::handle_main_window_close(is_login, window, cx);
-        });
-        let bar = if self.screen == Screen::Main {
+        })
+        .debug_selector("window-caption-bar");
+        if self.screen == Screen::Main {
             bar.leading(self.render_caption_shell_nav(cx))
         } else {
             bar
-        };
-        bar.render(window, cx, &self.theme)
-            .debug_selector(|| "window-caption-bar".to_owned())
+        }
     }
 
     pub(in crate::app) fn dock_top_bar(
@@ -153,13 +151,13 @@ impl FlowyApp {
         let bar = theme::TopBar::new("dock-top-bar")
             .surface(theme::TopBarSurface::Dock)
             .leading(leading)
-            .trailing(trailing);
+            .trailing(trailing)
+            .debug_selector("dock-top-bar");
         #[cfg(target_os = "macos")]
         let bar = bar
             .leading_inset(gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET))
             .draggable(true);
-        bar.render(&self.theme)
-            .debug_selector(|| "dock-top-bar".to_owned())
+        bar
     }
 
     pub(in crate::app) fn section_top_bar(
@@ -194,7 +192,8 @@ impl FlowyApp {
         let mut bar = theme::TopBar::new(id)
             .surface(theme::TopBarSurface::Canvas)
             .center(center)
-            .trailing(triggers);
+            .trailing(triggers)
+            .debug_selector(id);
         if !self.dock_visible && !self.custom_caption_bar {
             bar = bar.leading(self.render_shell_nav(cx));
         }
@@ -208,8 +207,7 @@ impl FlowyApp {
                 })
                 .draggable(true);
         }
-        bar.render(&self.theme)
-            .debug_selector(move || id.to_owned())
+        bar
     }
 
     pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {

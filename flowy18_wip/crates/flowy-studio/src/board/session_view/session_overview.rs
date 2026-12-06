@@ -1,6 +1,7 @@
 //! Band 2 of Single-Session Board: Session Data Overview card (execution mix
 //! + credits tile) and Band 4 Turn Ledger outer card wrapper.
 
+use flowy_ui as theme;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use super::AgentVisualState;
@@ -80,17 +81,15 @@ impl StudioPanel {
                             )),
                     )
                     .child(
-                        div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(self.theme.radius_pill())
-                            .bg(router_state.soft_bg(self.theme))
-                            .text_size(px(10.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(router_state.pill_fg(self.theme))
-                            .child(crate::selectable::label(
-                                self.t(router_state.label_key()),
-                            )),
+                        theme::StatusPill::new(
+                            self.t(router_state.label_key()),
+                        )
+                        .compact()
+                        .colors(
+                            router_state.soft_bg(self.theme),
+                            router_state.pill_fg(self.theme),
+                        )
+                        .text_size(px(10.)),
                     ),
             )
             .child(
@@ -189,58 +188,26 @@ impl StudioPanel {
                 .child(credits_tile)
         };
 
-        let overview_card = div()
-            .w_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .justify_start()
-            .gap(self.theme.space(10.))
-            .child(
+        let mut overview_card =
+            theme::PanelCard::new(self.t("board.session_overview_title"))
+                .justify_start()
+                .child(summary_row);
+        if !rel_time.is_empty() {
+            overview_card = overview_card.trailing(
                 div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(
-                                self.t("board.session_overview_title"),
-                            )),
-                    )
-                    .when(!rel_time.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .text_color(self.theme.muted())
-                                .child(rel_time.to_owned()),
-                        )
-                    }),
-            )
-            .child(summary_row)
-            .into_any_element();
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(rel_time.to_owned()),
+            );
+        }
+        let overview_card = overview_card.into_any_element();
 
         let turn_ledger_card = turn_ledger_section.map(|ledger| {
-            div()
+            theme::PanelCard::new("")
                 .id("board-turn-ledger-card")
-                .debug_selector(|| "board-turn-ledger-card".to_owned())
-                .w_full()
-                .p(self.theme.space(14.))
-                .rounded(self.theme.radius_card())
-                .border_1()
-                .border_color(self.theme.hairline())
-                .bg(self.theme.card())
-                .flex()
-                .flex_col()
+                .debug_selector("board-turn-ledger-card")
+                .gap_0()
                 .child(ledger)
                 .into_any_element()
         });

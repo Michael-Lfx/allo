@@ -517,22 +517,18 @@ impl StudioPanel {
             .border_color(self.theme.hairline())
             .bg(self.theme.card())
             .p(px(12.))
-            .child(
-                ui::TextField::new(
-                    "auto-edit-title",
-                    self.t("auto.title"),
-                    editor.title.clone(),
-                )
-                .render(&self.theme, cx),
-            )
+            .child(ui::TextField::new(
+                "auto-edit-title",
+                self.t("auto.title"),
+                editor.title.clone(),
+            ))
             .child(
                 ui::TextAreaField::new(
                     "auto-edit-text",
                     self.t("auto.instructions"),
                     editor.text.clone(),
                 )
-                .height(px(112.))
-                .render(&self.theme, cx),
+                .height(px(112.)),
             )
             .child(
                 div()

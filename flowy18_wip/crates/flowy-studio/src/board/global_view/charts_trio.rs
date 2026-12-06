@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use flowy_ui as theme;
-use gpui::{AnyElement, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, div, prelude::*, px};
 
 use crate::board::charts::{
     BarDatum, DonutSlice, InteractiveBarChart, InteractiveDonut,
@@ -122,41 +122,18 @@ impl StudioPanel {
                         ))
                         .into_any_element()
                 };
-            return div()
-                .w_full()
-                .h_full()
-                .p(self.theme.space(14.))
-                .rounded(self.theme.radius_card())
-                .border_1()
-                .border_color(self.theme.hairline())
-                .bg(self.theme.card())
-                .flex()
-                .flex_col()
-                .gap(self.theme.space(12.))
-                .child(
+            return theme::PanelCard::new(self.t("board.work_access_title"))
+                .trailing(
                     div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(self.theme.ink())
-                                .child(crate::selectable::label(
-                                    self.t("board.work_access_title"),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(self.theme.muted())
-                                .child(crate::selectable::label(
-                                    self.t("board.local_stats_tag"),
-                                )),
-                        ),
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(self.theme.muted())
+                        .child(crate::selectable::label(
+                            self.t("board.local_stats_tag"),
+                        )),
                 )
+                .h_full()
+                .gap(self.theme.space(12.))
                 .child(body)
                 .into_any_element();
         }
@@ -332,43 +309,15 @@ impl StudioPanel {
                 .into_any_element()
         };
 
-        div()
-            .w_full()
-            .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
+        theme::PanelCard::new(self.t("board.model_dist_title"))
+            .trailing(
                 div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(
-                                self.t("board.model_dist_title"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.5))
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(subtitle)),
-                    ),
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(self.theme.muted())
+                    .child(crate::selectable::label(subtitle)),
             )
+            .h_full()
             .child(body)
             .into_any_element()
     }
@@ -602,47 +551,19 @@ impl StudioPanel {
             ),
         };
 
-        div()
-            .w_full()
+        let mut card = theme::PanelCard::new(self.t("board.credits_mix_title"))
             .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
+            .child(body);
+        if !sub_label.is_empty() {
+            card = card.trailing(
                 div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(
-                                self.t("board.credits_mix_title"),
-                            )),
-                    )
-                    .when(!sub_label.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .text_color(self.theme.muted())
-                                .child(sub_label),
-                        )
-                    }),
-            )
-            .child(body)
-            .into_any_element()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(sub_label),
+            );
+        }
+        card.into_any_element()
     }
 
     fn render_rhythm_24h_card(&self) -> AnyElement {
@@ -692,44 +613,16 @@ impl StudioPanel {
         .gap(2.5)
         .show_track(false);
 
-        div()
-            .w_full()
-            .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(self.theme.space(10.))
-            .child(
+        theme::PanelCard::new(self.t("board.rhythm_24h_title"))
+            .trailing(
                 div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(
-                                self.t("board.rhythm_24h_title"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(self.theme.muted())
-                            .child(peak_label),
-                    ),
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(peak_label),
             )
+            .h_full()
+            .justify_between()
             .child(
                 div()
                     .w_full()

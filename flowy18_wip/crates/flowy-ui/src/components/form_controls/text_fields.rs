@@ -21,7 +21,27 @@ use super::editors::{
 type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type FieldModifier = Box<dyn FnOnce(InputFieldElement) -> InputFieldElement>;
 
-#[derive(Debug)]
+fn finalize_field(
+    mut field: InputFieldElement,
+    style: &StyleRefinement,
+    debug_selector: Option<SharedString>,
+    extra_children: Vec<AnyElement>,
+    modifiers: Vec<FieldModifier>,
+) -> InputFieldElement {
+    field.style().refine(style);
+    if let Some(key) = debug_selector {
+        field = field.debug_selector(move || key.to_string());
+    }
+    if !extra_children.is_empty() {
+        field = field.children(extra_children);
+    }
+    for modifier in modifiers {
+        field = modifier(field);
+    }
+    field
+}
+
+#[derive(IntoElement)]
 #[must_use]
 pub struct TextField {
     id: ElementId,
@@ -33,6 +53,9 @@ pub struct TextField {
     quiet: bool,
     error: Option<SharedString>,
     text_debug_selector: Option<SharedString>,
+    style: StyleRefinement,
+    theme_override: Option<ResolvedTheme>,
+    extra_children: Vec<AnyElement>,
 }
 impl TextField {
     pub fn new(
@@ -50,6 +73,9 @@ impl TextField {
             quiet: false,
             error: None,
             text_debug_selector: None,
+            style: StyleRefinement::default(),
+            theme_override: None,
+            extra_children: Vec::new(),
         }
     }
     pub fn placeholder(mut self, value: impl Into<SharedString>) -> Self {
@@ -79,7 +105,15 @@ impl TextField {
         self.text_debug_selector = Some(key.into());
         self
     }
-    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InputFieldElement {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+    fn build_element(
+        self,
+        theme: ResolvedTheme,
+        cx: &App,
+    ) -> InputFieldElement {
         let disabled = self.mode == InputMode::Disabled;
         let has_error = self.error.is_some();
         let border = if has_error {
@@ -129,7 +163,7 @@ impl TextField {
             // Kit keeps the single-line and multi-line engines in separate
             // states; this control owns the single-line one, `TextAreaField`
             // the multi-line one.
-            let input = text_input(self.id.clone(), &self.state, theme);
+            let input = text_input(self.id.clone(), &self.state, &theme);
             let mut hint_node = div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
@@ -192,12 +226,46 @@ impl TextField {
                 .child(value_node);
             None
         };
-        InputFieldElement::new(
-            shell.test_support(),
-            focus_handle,
-            focus_border,
-            hover_border,
+        finalize_field(
+            InputFieldElement::new(
+                shell.test_support(),
+                focus_handle,
+                focus_border,
+                hover_border,
+            ),
+            &self.style,
+            None,
+            self.extra_children,
+            Vec::new(),
         )
+    }
+}
+impl Styled for TextField {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+impl ParentElement for TextField {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.extra_children.extend(elements);
+    }
+}
+impl RenderOnce for TextField {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        self.build_element(theme, cx)
+    }
+}
+impl std::fmt::Debug for TextField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextField")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("mode", &self.mode)
+            .field("size", &self.size)
+            .field("quiet", &self.quiet)
+            .field("has_error", &self.error.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -207,7 +275,7 @@ impl TextField {
 /// [`TextField`] — which wraps the single-line `InputState` — cannot serve a
 /// multi-line field. This is its parallel control: same shell, same builders,
 /// fixed height with the editor scrolling inside it.
-#[derive(Debug)]
+#[derive(IntoElement)]
 #[must_use]
 pub struct TextAreaField {
     id: ElementId,
@@ -219,6 +287,10 @@ pub struct TextAreaField {
     quiet: bool,
     error: Option<SharedString>,
     placeholder_debug_selector: Option<SharedString>,
+    style: StyleRefinement,
+    theme_override: Option<ResolvedTheme>,
+    extra_children: Vec<AnyElement>,
+    modifiers: Vec<FieldModifier>,
 }
 impl TextAreaField {
     pub fn new(
@@ -236,6 +308,10 @@ impl TextAreaField {
             quiet: false,
             error: None,
             placeholder_debug_selector: None,
+            style: StyleRefinement::default(),
+            theme_override: None,
+            extra_children: Vec::new(),
+            modifiers: Vec::new(),
         }
     }
     pub fn placeholder(mut self, value: impl Into<SharedString>) -> Self {
@@ -269,7 +345,23 @@ impl TextAreaField {
         self.placeholder_debug_selector = Some(key.into());
         self
     }
-    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InputFieldElement {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+    pub fn on_action<A: Action>(
+        mut self,
+        listener: impl Fn(&A, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.modifiers
+            .push(Box::new(move |el| el.on_action(listener)));
+        self
+    }
+    fn build_element(
+        self,
+        theme: ResolvedTheme,
+        cx: &App,
+    ) -> InputFieldElement {
         let input_id: ElementId = (self.id.clone(), "input").into();
         let disabled = self.mode == InputMode::Disabled;
         let has_error = self.error.is_some();
@@ -314,7 +406,7 @@ impl TextAreaField {
             let area: AnyElement = text_area_with_padding(
                 input_id,
                 &self.state,
-                theme,
+                &theme,
                 editor_paddings(),
             )
             .into_any_element();
@@ -368,12 +460,46 @@ impl TextAreaField {
                 );
             None
         };
-        InputFieldElement::new(
-            shell.test_support(),
-            focus_handle,
-            focus_border,
-            hover_border,
+        finalize_field(
+            InputFieldElement::new(
+                shell.test_support(),
+                focus_handle,
+                focus_border,
+                hover_border,
+            ),
+            &self.style,
+            None,
+            self.extra_children,
+            self.modifiers,
         )
+    }
+}
+impl Styled for TextAreaField {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+impl ParentElement for TextAreaField {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.extra_children.extend(elements);
+    }
+}
+impl RenderOnce for TextAreaField {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        self.build_element(theme, cx)
+    }
+}
+impl std::fmt::Debug for TextAreaField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextAreaField")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("mode", &self.mode)
+            .field("height", &self.height)
+            .field("quiet", &self.quiet)
+            .field("has_error", &self.error.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -580,23 +706,18 @@ impl SearchField {
             .children(clear_button)
             .test_support();
 
-        let mut field = InputFieldElement::new(
-            shell,
-            Some(focus_handle),
-            theme.focus_ring(),
-            Some(theme.control_border_hover()),
-        );
-        field.style().refine(&self.style);
-        if let Some(key) = self.debug_selector {
-            field = field.debug_selector(move || key.to_string());
-        }
-        if !self.extra_children.is_empty() {
-            field = field.children(self.extra_children);
-        }
-        for modifier in self.modifiers {
-            field = modifier(field);
-        }
-        field
+        finalize_field(
+            InputFieldElement::new(
+                shell,
+                Some(focus_handle),
+                theme.focus_ring(),
+                Some(theme.control_border_hover()),
+            ),
+            &self.style,
+            self.debug_selector,
+            self.extra_children,
+            self.modifiers,
+        )
     }
 }
 

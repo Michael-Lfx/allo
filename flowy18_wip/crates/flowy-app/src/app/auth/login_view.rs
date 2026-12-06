@@ -127,7 +127,7 @@ impl FlowyApp {
                                         self.login_otp_form(busy, &code, cx)
                                             .into_any_element()
                                     } else {
-                                        self.login_email_form(busy, cx)
+                                        self.login_email_form(busy)
                                             .into_any_element()
                                     })
                                     .children(message.map(|text| {
@@ -353,11 +353,7 @@ impl FlowyApp {
             ))
     }
 
-    fn login_email_form(
-        &self,
-        busy: bool,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn login_email_form(&self, busy: bool) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -369,7 +365,7 @@ impl FlowyApp {
                     .text_color(self.theme.ink())
                     .child(self.t("login.email")),
             )
-            .child(self.email_field(busy, cx))
+            .child(self.email_field(busy))
             .child(
                 div()
                     .text_size(self.theme.caption_size())
@@ -496,11 +492,7 @@ impl FlowyApp {
             .on_click(cx.listener(|app, _, _, cx| app.reset_login_to_email(cx)))
     }
 
-    fn email_field(
-        &self,
-        locked: bool,
-        cx: &Context<'_, Self>,
-    ) -> impl gpui::IntoElement {
+    fn email_field(&self, locked: bool) -> impl gpui::IntoElement {
         theme::TextField::new(
             "email",
             self.t("login.email"),
@@ -513,7 +505,6 @@ impl FlowyApp {
         } else {
             theme::InputMode::Editable
         })
-        .render(&self.theme, cx)
         .when(locked, |field| field.opacity(0.7))
     }
 

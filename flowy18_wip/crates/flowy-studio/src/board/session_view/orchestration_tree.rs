@@ -107,24 +107,15 @@ impl StudioPanel {
                                             )),
                                     )
                                     .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded(self.theme.radius_pill())
-                                            .bg(router_state
-                                                .soft_bg(self.theme))
-                                            .text_size(px(10.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(
-                                                router_state
-                                                    .pill_fg(self.theme),
-                                            )
-                                            .child(
-                                                crate::selectable::label(
-                                                    self.t(router_state
-                                                        .label_key()),
-                                                ),
-                                            ),
+                                        theme::StatusPill::new(
+                                            self.t(router_state.label_key()),
+                                        )
+                                        .compact()
+                                        .colors(
+                                            router_state.soft_bg(self.theme),
+                                            router_state.pill_fg(self.theme),
+                                        )
+                                        .text_size(px(10.)),
                                     ),
                             )
                             .child(

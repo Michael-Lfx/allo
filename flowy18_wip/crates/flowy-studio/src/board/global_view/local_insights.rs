@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use flowy_ui as theme;
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use crate::board::charts::proportional_hbar_row;
 use crate::board::state::DeliverableSubTab;
@@ -172,45 +173,17 @@ impl StudioPanel {
             }
         }
 
-        div()
-            .w_full()
-            .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .gap(self.theme.space(10.))
-            .child(
+        theme::PanelCard::new(self.t("board.workspace_dist_title"))
+            .trailing(
                 div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(
-                                self.t("board.workspace_dist_title"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(
-                                self.t("board.workspace_dist_sub"),
-                            )),
-                    ),
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(crate::selectable::label(
+                        self.t("board.workspace_dist_sub"),
+                    )),
             )
+            .h_full()
             .child(list)
             .into_any_element()
     }
@@ -330,34 +303,10 @@ impl StudioPanel {
             }
         };
 
-        div()
-            .w_full()
+        theme::PanelCard::new(title)
+            .trailing(seg)
             .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
             .gap(self.theme.space(12.))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(title)),
-                    )
-                    .child(seg),
-            )
             .child(body)
             .into_any_element()
     }

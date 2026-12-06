@@ -3,18 +3,28 @@
 
 use std::rc::Rc;
 
-use crate::{ControlSize, InteractiveDiv, ResolvedTheme, interactive, ui_font};
+use crate::prelude::*;
+use crate::{
+    ControlSize, InteractiveDiv, ResolvedTheme, UiContext, interactive, ui_font,
+};
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement, Pixels,
-    Role, SharedString, Styled, Window, accesskit, div, prelude::*, px,
+    RenderOnce, Role, SharedString, Styled, Window, accesskit, div, prelude::*,
+    px,
 };
 use gpui_kit::base::TestSupportExt as _;
 
 use super::a11y_element::A11yElement;
 
+type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type BoolCallback = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+type ChoiceCallback =
+    Box<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
+
 /// Unified dropdown trigger pixel-aligned with [`super::TextField`] (same
 /// `control_height`, `radius_control` 8px, `1px control_border`, `px(12.)`,
 /// explicit `body_size`, and trailing chevron).
+#[derive(IntoElement)]
 #[must_use]
 pub struct SelectField {
     id: ElementId,
@@ -27,6 +37,9 @@ pub struct SelectField {
     disabled: bool,
     expanded: bool,
     leading: Option<AnyElement>,
+    anchor: Option<(SharedString, UiContext)>,
+    theme_override: Option<ResolvedTheme>,
+    on_click: Option<ClickCallback>,
 }
 
 impl SelectField {
@@ -46,6 +59,9 @@ impl SelectField {
             disabled: false,
             expanded: false,
             leading: None,
+            anchor: None,
+            theme_override: None,
+            on_click: None,
         }
     }
 
@@ -71,11 +87,6 @@ impl SelectField {
         self
     }
 
-    pub const fn disabled(mut self, value: bool) -> Self {
-        self.disabled = value;
-        self
-    }
-
     /// Visual open state only (omits `.aria_expanded(...)` to preserve Windows
     /// UIA `InvokePattern` in `gpui-pre 0.3.14`).
     pub const fn expanded(mut self, value: bool) -> Self {
@@ -88,14 +99,43 @@ impl SelectField {
         self
     }
 
-    /// Returns an [`A11yElement<InteractiveDiv>`] that preserves disabled
-    /// accessibility semantics and can be wrapped directly in
-    /// [`crate::anchor_trigger`] for anchored dropdown popovers.
-    pub fn render(
-        self,
-        theme: &ResolvedTheme,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> A11yElement<InteractiveDiv> {
+    /// Wraps this field directly in [`crate::anchor_trigger`] so dropdown
+    /// popovers attach without an extra wrapper or double tab stop.
+    pub fn anchor(
+        mut self,
+        anchor_id: impl Into<SharedString>,
+        ui: &UiContext,
+    ) -> Self {
+        self.anchor = Some((anchor_id.into(), ui.clone()));
+        self
+    }
+
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl Clickable for SelectField {
+    fn on_click(
+        mut self,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(listener));
+        self
+    }
+}
+
+impl Disableable for SelectField {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for SelectField {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let border = if self.expanded {
             theme.control_border_hover()
         } else {
@@ -103,13 +143,18 @@ impl SelectField {
         };
         let hover_border = theme.control_border_hover();
         let hover_bg = theme.soft();
+        let on_click = self.on_click;
 
         let element = crate::button(
             self.id,
             self.a11y_label,
             self.disabled,
-            theme,
-            on_click,
+            &theme,
+            move |event, window, cx| {
+                if let Some(cb) = &on_click {
+                    cb(event, window, cx);
+                }
+            },
         )
         .when_some(self.width, Styled::w)
         .when(self.full_width && self.width.is_none(), Styled::w_full)
@@ -134,11 +179,8 @@ impl SelectField {
             el.hover(move |style| style.border_color(hover_border).bg(hover_bg))
         })
         .child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .flex()
-                .items_center()
+            h_flex()
+                .flex_fill()
                 .gap(px(8.))
                 .children(self.leading)
                 .child(
@@ -156,7 +198,12 @@ impl SelectField {
                 .flex_none()
                 .text_color(theme.muted()),
         );
-        A11yElement::new(element).disabled(self.disabled)
+        let a11y = A11yElement::new(element).disabled(self.disabled);
+        if let Some((anchor_id, ui)) = self.anchor {
+            crate::anchor_trigger(a11y, anchor_id, &ui).into_any_element()
+        } else {
+            a11y.into_any_element()
+        }
     }
 }
 
@@ -173,17 +220,20 @@ impl std::fmt::Debug for SelectField {
             .field("disabled", &self.disabled)
             .field("expanded", &self.expanded)
             .field("has_leading", &self.leading.is_some())
-            .finish()
+            .field("has_anchor", &self.anchor.is_some())
+            .finish_non_exhaustive()
     }
 }
 
-#[derive(Debug)]
+#[derive(IntoElement)]
 #[must_use]
 pub struct Switch {
     id: ElementId,
     label: SharedString,
     checked: bool,
     disabled: bool,
+    theme_override: Option<ResolvedTheme>,
+    on_change: Option<BoolCallback>,
 }
 impl Switch {
     pub fn new(
@@ -196,24 +246,43 @@ impl Switch {
             label: label.into(),
             checked,
             disabled: false,
+            theme_override: None,
+            on_change: None,
         }
     }
-    pub const fn disabled(mut self, value: bool) -> Self {
-        self.disabled = value;
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Box::new(handler));
         self
     }
-    pub fn render(
-        self,
-        theme: &ResolvedTheme,
-        on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    ) -> InteractiveDiv {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+impl Disableable for Switch {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+impl RenderOnce for Switch {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let checked = self.checked;
+        let on_change = self.on_change;
         crate::button(
             self.id,
             self.label,
             self.disabled,
-            theme,
-            move |_, w, c| on_change(&!checked, w, c),
+            &theme,
+            move |_, w, c| {
+                if let Some(cb) = &on_change {
+                    cb(&!checked, w, c);
+                }
+            },
         )
         .role(Role::Switch)
         .aria_toggled(if checked {
@@ -241,6 +310,16 @@ impl Switch {
         .test_support()
     }
 }
+impl std::fmt::Debug for Switch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Switch")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("checked", &self.checked)
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A stable key and localized label for radio and tab choices.
 #[derive(Clone, Debug)]
@@ -263,7 +342,7 @@ impl Choice {
 }
 
 /// A controlled radio group. Arrow keys select the next enabled option, wrapping.
-#[derive(Debug)]
+#[derive(IntoElement)]
 #[must_use]
 pub struct RadioGroup {
     id: ElementId,
@@ -271,6 +350,8 @@ pub struct RadioGroup {
     selected: SharedString,
     choices: Vec<Choice>,
     tabs: bool,
+    theme_override: Option<ResolvedTheme>,
+    on_change: Option<ChoiceCallback>,
 }
 impl RadioGroup {
     pub fn new(
@@ -285,16 +366,26 @@ impl RadioGroup {
             selected: selected.into(),
             choices,
             tabs: false,
+            theme_override: None,
+            on_change: None,
         }
     }
-    pub fn render(
-        self,
-        theme: &ResolvedTheme,
-        window: &mut Window,
-        cx: &mut App,
-        on_change: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
-    ) -> InteractiveDiv {
-        let callback = Rc::new(on_change);
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Box::new(handler));
+        self
+    }
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+impl RenderOnce for RadioGroup {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let callback = self.on_change.map(Rc::new);
         let enabled: Vec<SharedString> = self
             .choices
             .iter()
@@ -342,8 +433,12 @@ impl RadioGroup {
                 choice.id.clone(),
                 choice.label.clone(),
                 choice.disabled,
-                theme,
-                move |_, w, c| click(&chosen, w, c),
+                &theme,
+                move |_, w, c| {
+                    if let Some(cb) = &click {
+                        cb(&chosen, w, c);
+                    }
+                },
             )
             .track_focus(&focus_handle)
             .tab_stop(
@@ -395,7 +490,9 @@ impl RadioGroup {
                     };
                     if let Some(next) = next {
                         w.focus(&focus_handles[&options[next]], c);
-                        keyboard(&options[next], w, c);
+                        if let Some(cb) = &keyboard {
+                            cb(&options[next], w, c);
+                        }
                         c.stop_propagation();
                     }
                 });
@@ -405,7 +502,18 @@ impl RadioGroup {
         root.test_support()
     }
 }
-#[derive(Debug)]
+impl std::fmt::Debug for RadioGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RadioGroup")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("selected", &self.selected)
+            .field("choices", &self.choices)
+            .field("tabs", &self.tabs)
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Debug, IntoElement)]
 #[must_use]
 pub struct Tabs(RadioGroup);
 impl Tabs {
@@ -419,14 +527,21 @@ impl Tabs {
         group.tabs = true;
         Self(group)
     }
-    pub fn render(
-        self,
-        theme: &ResolvedTheme,
-        window: &mut Window,
-        cx: &mut App,
-        on_change: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
-    ) -> InteractiveDiv {
-        self.0.render(theme, window, cx, on_change).test_support()
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.0 = self.0.on_change(handler);
+        self
+    }
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.0.theme_override = Some(theme);
+        self
+    }
+}
+impl RenderOnce for Tabs {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        self.0
     }
 }
 

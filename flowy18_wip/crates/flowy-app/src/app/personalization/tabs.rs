@@ -63,7 +63,6 @@ pub(super) fn render(
                         "more-tab-knowledge",
                         "more.knowledge",
                     ))
-                    .render()
                     .w_auto(),
                 )
                 .child(help.mt(px(2.))),

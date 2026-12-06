@@ -19,118 +19,68 @@ impl StudioPanel {
         let title = crate::ports::redact_trace_text(stale.title.trim());
         let owner_sid = stale.owner_session_id.clone();
         let owner_title = title.clone();
+        let banner_title = if title.is_empty() {
+            heading.clone()
+        } else {
+            format!("{heading} · {title}")
+        };
+        let actions = h_flex()
+            .gap(px(4.))
+            .when_some(owner_sid, |row, sid| {
+                row.child(
+                    theme::Button::new(
+                        "stale-target-inspect",
+                        self.t("chat.attention_inspect_reason"),
+                    )
+                    .variant(theme::ControlVariant::Secondary)
+                    .size(theme::ControlSize::Small)
+                    .on_click(cx.listener(
+                        move |panel, _, _, cx| {
+                            panel.open_work_inspector(
+                                crate::drawer::InspectedWork::Session {
+                                    id: sid.clone(),
+                                    title: owner_title.clone(),
+                                },
+                                cx,
+                            );
+                        },
+                    )),
+                )
+            })
+            .child(
+                theme::IconButton::new(
+                    "stale-target-close",
+                    self.t("a11y.stale_notice_close"),
+                    theme::icons::x(),
+                )
+                .size(theme::ControlSize::Small)
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.clear_stale_attention_notice(cx);
+                })),
+            );
         div()
             .w_full()
             .flex()
             .justify_center()
             .child(
-                div()
-                    .id("chat-stale-target-banner")
-                    .debug_selector(|| "chat-stale-target-banner".to_owned())
+                theme::Notice::new("chat-stale-target-banner", detail)
+                    .title(banner_title)
                     .role(gpui::Role::Alert)
-                    .aria_label(heading.clone())
+                    .aria_label(heading)
+                    .bordered()
+                    .debug_selector("chat-stale-target-banner")
+                    .icon(
+                        theme::icons::circle_alert()
+                            .size(px(14.))
+                            .text_color(self.theme.muted()),
+                    )
+                    .trailing(actions)
                     .flex_1()
                     .min_w_0()
                     .max_w(px(crate::STAGE_MAX_W))
                     .mx(self.theme.space(32.))
-                    .px(self.theme.space(12.))
-                    .py(self.theme.space(8.))
-                    .rounded(self.theme.radius_card())
-                    .border_1()
-                    .border_color(self.theme.hairline())
                     .bg(self.theme.soft().opacity(0.65))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(self.theme.space(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(self.theme.space(6.))
-                                    .min_w_0()
-                                    .child(
-                                        theme::icons::circle_alert()
-                                            .size(px(14.))
-                                            .flex_none()
-                                            .text_color(self.theme.muted()),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(self.theme.ink())
-                                            .whitespace_normal()
-                                            .child(if title.is_empty() {
-                                                heading
-                                            } else {
-                                                format!("{heading} · {title}")
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .when_some(owner_sid, |row, sid| {
-                                        row.child(
-                                            theme::Button::new(
-                                                "stale-target-inspect",
-                                                self.t(
-                                                    "chat.attention_inspect_reason",
-                                                ),
-                                            )
-                                            .variant(
-                                                theme::ControlVariant::Secondary,
-                                            )
-                                            .size(theme::ControlSize::Small)
-                                            .on_click(cx.listener(
-                                                move |panel, _, _, cx| {
-                                                    panel.open_work_inspector(
-                                                        crate::drawer::InspectedWork::Session {
-                                                            id: sid.clone(),
-                                                            title: owner_title.clone(),
-                                                        },
-                                                        cx,
-                                                    );
-                                                },
-                                            )),
-                                        )
-                                    })
-                                    .child(
-                                        theme::IconButton::new(
-                                            "stale-target-close",
-                                            self.t("a11y.stale_notice_close"),
-                                            theme::icons::x(),
-                                        )
-                                        .size(theme::ControlSize::Small)
-                                        .on_click(cx.listener(
-                                            |panel, _, _, cx| {
-                                                panel
-                                                    .clear_stale_attention_notice(
-                                                        cx,
-                                                    );
-                                            },
-                                        )),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(self.theme.muted())
-                            .whitespace_normal()
-                            .child(crate::selectable::label(detail)),
-                    ),
+                    .text_xs(),
             )
             .into_any_element()
     }

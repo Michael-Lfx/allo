@@ -154,37 +154,19 @@ impl FlowyApp {
             DockIcon::Board,
         )
         .when(board_blockers > 0, |row| {
-            let caption = self.theme.caption_size();
             row.child(div().flex_1().min_w_0()).child(
-                div()
-                    .flex_none()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(5.))
-                    .bg(self.theme.status_attention_bg())
-                    .font(theme::ui_font())
-                    .text_size(caption)
-                    .line_height(caption * 1.5)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(self.theme.status_attention())
-                    .child(board_blockers.to_string()),
+                theme::StatusPill::new(board_blockers.to_string())
+                    .warning()
+                    .compact()
+                    .rounded(px(5.)),
             )
         })
         .when(board_blockers == 0 && board_active > 0, |row| {
-            let caption = self.theme.caption_size();
             row.child(div().flex_1().min_w_0()).child(
-                div()
-                    .flex_none()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(5.))
-                    .bg(self.theme.status_active_bg())
-                    .font(theme::ui_font())
-                    .text_size(caption)
-                    .line_height(caption * 1.5)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(self.theme.status_active())
-                    .child(board_active.to_string()),
+                theme::StatusPill::new(board_active.to_string())
+                    .active()
+                    .compact()
+                    .rounded(px(5.)),
             )
         })
         .on_click(cx.listener(|app, _event, _window, cx| {
@@ -473,24 +455,15 @@ impl FlowyApp {
                                             .child(title),
                                     )
                                     .when(is_working, |row| {
-                                        let caption = self.theme.caption_size();
                                         row.child(
-                                            div()
-                                                .flex_none()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded_full()
-                                                .bg(self.theme.card())
-                                                .font(theme::ui_font())
-                                                .text_size(caption)
-                                                .line_height(caption * 1.5)
-                                                .font_weight(
-                                                    gpui::FontWeight::MEDIUM,
-                                                )
-                                                .text_color(
-                                                    self.theme.status_active(),
-                                                )
-                                                .child(active_work.to_string()),
+                                            theme::StatusPill::new(
+                                                active_work.to_string(),
+                                            )
+                                            .colors(
+                                                self.theme.card(),
+                                                self.theme.status_active(),
+                                            )
+                                            .compact(),
                                         )
                                     })
                                     .when(!is_working && hovered, |row| {

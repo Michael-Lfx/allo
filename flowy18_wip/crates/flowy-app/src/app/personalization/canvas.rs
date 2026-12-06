@@ -34,16 +34,13 @@ impl FlowyApp {
                 .child(self.knowledge_pane(cx)),
         };
 
-        let local_notice = ui::notice(
+        let local_notice = ui::Notice::new(
             "personalization-local-only-notice",
             self.t("more.local_only_notice"),
-            ui::NoticeKind::Info,
-            &self.theme,
         )
+        .bordered()
         .aria_label(self.t("more.local_only_notice"))
-        .debug_selector(|| "personalization-local-only-notice".to_owned())
-        .border_1()
-        .border_color(self.theme.hairline());
+        .debug_selector("personalization-local-only-notice");
 
         div()
             .flex_1()

@@ -117,17 +117,13 @@ impl StudioPanel {
                                 .child(worker.title.clone()),
                         )
                         .child(
-                            div()
-                                .flex_none()
+                            theme::StatusPill::new(role_label)
+                                .compact()
+                                .colors(self.theme.canvas(), self.theme.muted())
+                                .bordered(self.theme.hairline())
                                 .px(px(5.))
-                                .py(px(1.))
-                                .rounded(self.theme.radius_pill())
-                                .border_1()
-                                .border_color(self.theme.hairline())
-                                .bg(self.theme.canvas())
                                 .text_size(px(9.5))
-                                .text_color(self.theme.muted())
-                                .child(role_label),
+                                .font_weight(FontWeight::NORMAL),
                         ),
                 )
                 .child(
@@ -174,17 +170,13 @@ impl StudioPanel {
                         .items_center()
                         .gap(px(6.))
                         .child(
-                            div()
-                                .flex_none()
+                            theme::StatusPill::new(mode_label)
+                                .compact()
+                                .colors(self.theme.canvas(), self.theme.muted())
+                                .bordered(self.theme.hairline())
                                 .px(px(5.))
-                                .py(px(1.))
-                                .rounded(self.theme.radius_pill())
-                                .border_1()
-                                .border_color(self.theme.hairline())
-                                .bg(self.theme.canvas())
                                 .text_size(px(9.5))
-                                .text_color(self.theme.muted())
-                                .child(mode_label),
+                                .font_weight(FontWeight::NORMAL),
                         )
                         .when(tool_calls > 0, |meta| {
                             meta.child(

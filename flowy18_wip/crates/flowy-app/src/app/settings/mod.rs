@@ -370,29 +370,22 @@ impl FlowyApp {
             Page::Data => return self.data_body(cx).into_any_element(),
             Page::General => {}
         }
-        let language_control = theme::anchor_trigger(
-            theme::SelectField::new(
-                "language-button",
-                self.t("settings.language"),
-                Locale::endonym(self.i18n.locale()).to_string(),
-            )
-            .width(px(220.))
-            .expanded(self.settings.picker == Picker::Language)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.settings.picker =
-                        if app.settings.picker == Picker::Language {
-                            Picker::None
-                        } else {
-                            Picker::Language
-                        };
-                    cx.notify();
-                }),
-            ),
+        let language_control = theme::SelectField::new(
             "language-button",
-            &self.ui,
-        );
+            self.t("settings.language"),
+            Locale::endonym(self.i18n.locale()).to_string(),
+        )
+        .width(px(220.))
+        .expanded(self.settings.picker == Picker::Language)
+        .anchor("language-button", &self.ui)
+        .on_click(cx.listener(|app, _event, _window, cx| {
+            app.settings.picker = if app.settings.picker == Picker::Language {
+                Picker::None
+            } else {
+                Picker::Language
+            };
+            cx.notify();
+        }));
         div()
             .w_full()
             .flex()
@@ -504,12 +497,11 @@ impl FlowyApp {
     ) -> impl IntoElement {
         theme::SettingRow::new(
             self.t(key),
-            theme::Switch::new(id, self.t(key), on).render(
-                &self.theme,
-                cx.listener(move |app, _event, _window, cx| {
+            theme::Switch::new(id, self.t(key), on).on_change(cx.listener(
+                move |app, _checked, _window, cx| {
                     app.toggle_pref(which, cx);
-                }),
-            ),
+                },
+            )),
         )
     }
 }
@@ -835,12 +827,11 @@ impl FlowyApp {
                             self.t("settings.telemetry"),
                             !self.prefs.telemetry_opt_out,
                         )
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
+                        .on_change(cx.listener(
+                            |app, _checked, _window, cx| {
                                 app.toggle_pref(PrefToggle::Telemetry, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .description(self.t("settings.telemetry_help")),
                 )

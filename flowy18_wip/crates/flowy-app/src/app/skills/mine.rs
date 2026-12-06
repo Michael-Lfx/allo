@@ -232,7 +232,7 @@ impl FlowyApp {
             .flex_col()
             .gap(self.theme.space(12.))
             .child(self.my_skills_filter_strip(cx))
-            .child(tabs.render());
+            .child(tabs);
         let page = theme::PageColumn::new().child(filter_strip).child(body);
         theme::scroll_area(
             if tab == MySkillsTab::Saved {
@@ -574,28 +574,22 @@ impl FlowyApp {
             auto_enabled,
         )
         .disabled(skill.disable_model_invocation)
-        .render(
-            &self.theme,
-            cx.listener(move |app, enabled, _window, cx| {
-                app.set_auto_invoke(auto_id.clone(), *enabled, cx);
-            }),
-        );
+        .on_change(cx.listener(move |app, enabled, _window, cx| {
+            app.set_auto_invoke(auto_id.clone(), *enabled, cx);
+        }));
         let scripts = theme::Switch::new(
             "my-skill-scripts",
             scripts_label.clone(),
             skill.scripts_enabled,
         )
-        .render(
-            &self.theme,
-            cx.listener(move |app, enabled, _window, cx| {
-                if *enabled {
-                    app.skills.script_confirm = Some(scripts_id.clone());
-                    app.activate_dialog(ActiveDialog::SkillScriptConfirm, cx);
-                } else {
-                    app.set_scripts_enabled(scripts_id.clone(), false, cx);
-                }
-            }),
-        );
+        .on_change(cx.listener(move |app, enabled, _window, cx| {
+            if *enabled {
+                app.skills.script_confirm = Some(scripts_id.clone());
+                app.activate_dialog(ActiveDialog::SkillScriptConfirm, cx);
+            } else {
+                app.set_scripts_enabled(scripts_id.clone(), false, cx);
+            }
+        }));
         let actions = div()
             .flex()
             .flex_wrap()

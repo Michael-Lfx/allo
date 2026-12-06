@@ -1,7 +1,6 @@
 //! Local environment status popover and shared floating card helper.
 
 use flowy_ui as theme;
-use flowy_ui::status_pill;
 use gpui::{Context, FontWeight, IntoElement, Stateful, div, prelude::*, px};
 
 use crate::panel::StudioPanel;
@@ -36,18 +35,10 @@ impl StudioPanel {
         let env = &self.local_env;
         let l3_enabled = env.semantic_verify_enabled;
         let ready = matches!(env.overall, crate::ports::EnvSeverity::Ready);
-        let (pill_bg, pill_fg, pill_text) = if ready {
-            (
-                self.theme.status_verified_bg(),
-                self.theme.status_verified(),
-                self.t("env.pill_ready"),
-            )
+        let status_pill = if ready {
+            theme::StatusPill::new(self.t("env.pill_ready")).success()
         } else {
-            (
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-                self.t("env.pill_attention"),
-            )
+            theme::StatusPill::new(self.t("env.pill_attention")).warning()
         };
         let mut card = self
             .popover_card("env-status-card", 300.0, 14.0, 8.0)
@@ -66,7 +57,7 @@ impl StudioPanel {
                                 self.t("env.popover_title"),
                             )),
                     )
-                    .child(status_pill(pill_bg, pill_fg, pill_text, None)),
+                    .child(status_pill),
             )
             .child(theme::h_divider());
 

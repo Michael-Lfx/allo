@@ -384,29 +384,16 @@ impl ChatFeed {
             .then(|| self.latest_deliverables())
             .flatten();
             let status_pill = if ok {
-                div()
-                    .flex_none()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(self.theme.radius_pill())
-                    .bg(self.theme.status_verified_bg())
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
+                theme::StatusPill::new(self.t("verify.card.passed"))
+                    .success()
+                    .leading(
                         theme::icons::check()
                             .size(px(12.))
                             .text_color(self.theme.status_verified()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(self.theme.status_verified())
-                            .child(crate::selectable::label(
-                                self.t("verify.card.passed"),
-                            )),
-                    )
+                    .theme(self.theme)
+                    .px(px(6.))
+                    .gap(px(4.))
                     .into_any_element()
             } else {
                 let badge = self.t("verify.override.badge");

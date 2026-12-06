@@ -159,44 +159,18 @@ impl StudioPanel {
             );
         }
 
-        div()
-            .w_full()
-            .h_full()
-            .p(self.theme.space(14.))
-            .rounded(self.theme.radius_card())
-            .border_1()
-            .border_color(self.theme.hairline())
-            .bg(self.theme.card())
-            .flex()
-            .flex_col()
-            .justify_start()
-            .gap(self.theme.space(10.))
-            .child(
+        theme::PanelCard::new(self.t("board.ctx_compare_title"))
+            .trailing(
                 div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(self.theme.ink())
-                            .child(crate::selectable::label(
-                                self.t("board.ctx_compare_title"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(self.theme.muted())
-                            .child(crate::selectable::label(
-                                self.t("board.ctx_compare_hint"),
-                            )),
-                    ),
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(self.theme.muted())
+                    .child(crate::selectable::label(
+                        self.t("board.ctx_compare_hint"),
+                    )),
             )
+            .h_full()
+            .justify_start()
             .child(rows)
             .into_any_element()
     }

@@ -184,7 +184,8 @@ impl StudioPanel {
                 self.t("dock.automation"),
                 &self.theme,
             ))
-            .trailing(self.render_global_status_triggers(cx));
+            .trailing(self.render_global_status_triggers(cx))
+            .debug_selector("automation-top-bar");
         if let Some(nav) = self.render_collapsed_shell_nav(cx) {
             bar = bar.leading(nav);
         }
@@ -198,8 +199,7 @@ impl StudioPanel {
                 })
                 .draggable(true);
         }
-        bar.render(&self.theme)
-            .debug_selector(|| "automation-top-bar".to_owned())
+        bar
     }
 
     /// Main workspace 44px top bar composed strictly from `flowy-ui::TopBar`.
@@ -315,7 +315,8 @@ impl StudioPanel {
         let mut bar = theme::TopBar::new("studio-top-bar")
             .surface(theme::TopBarSurface::Canvas)
             .bottom_divider(!is_blank_home || self.drawer_open)
-            .trailing(trailing);
+            .trailing(trailing)
+            .debug_selector("studio-top-bar");
 
         if let Some(nav) = self.render_collapsed_shell_nav(cx) {
             bar = bar.leading(nav);
@@ -336,8 +337,7 @@ impl StudioPanel {
                 .draggable(true);
         }
 
-        bar.render(&self.theme)
-            .debug_selector(|| "studio-top-bar".to_owned())
+        bar
     }
 
     /// Single-source global status triggers (`env_status_pill` when attention is
