@@ -355,7 +355,11 @@ fn rich_formats_classify_markdown_csv_json_text_and_pdf() {
             ..
         } => {
             assert_eq!(language, "json");
-            assert!(formatted.contains("  \"a\": 1"));
+            assert!(
+                formatted
+                    .as_deref()
+                    .is_some_and(|s| s.contains("  \"a\": 1"))
+            );
         }
         _ => panic!("expected code"),
     }
@@ -934,9 +938,12 @@ fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
     cx.run_until_parked();
     panel.read_with(cx, |panel, _| {
         assert!(
-            matches!(panel.preview_state.body, Some(PreviewBody::Markdown(_))),
+            matches!(
+                panel.preview_state.body(),
+                Some(PreviewBody::Markdown(_))
+            ),
             "fallback FilePreview(A) must finish loading instead of stranding Loading: {:?}",
-            panel.preview_state.body
+            panel.preview_state.body()
         );
     });
 
@@ -1216,7 +1223,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
 
     let fp_v1 = panel.read_with(cx, |panel, _| {
         assert!(matches!(
-            &panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Markdown(text)) if text.contains("Initial content.")
         ));
         panel
@@ -1236,7 +1243,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
 
     let fp_v2 = panel.read_with(cx, |panel, _| {
         assert!(matches!(
-            &panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Markdown(text))
                 if text.contains("Updated content after agent edit.")
         ));
@@ -1259,7 +1266,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.drawer_tab_epoch, epoch_before);
         assert!(matches!(
-            &panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Markdown(text))
                 if text.contains("Live background refresh reloaded cleanly!")
         ));
@@ -1273,7 +1280,7 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
     cx.run_until_parked();
     panel.read_with(cx, |panel, _| {
         assert!(matches!(
-            panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Notice("chat.preview_missing"))
         ));
         assert!(panel.preview_state.fingerprint.is_none());
@@ -2813,7 +2820,7 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     // 1. DOCX renders with honest quick-preview hint and supports Source mode.
     panel.read_with(cx, |panel, _| {
         assert!(matches!(
-            panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::OfficeDocument { .. })
         ));
     });
@@ -2846,8 +2853,8 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.preview_state.active_sheet, 0);
         assert!(matches!(
-            panel.preview_state.body,
-            Some(PreviewBody::Workbook { ref sheets, .. }) if sheets.len() == 2
+            panel.preview_state.body(),
+            Some(PreviewBody::Workbook { sheets, .. }) if sheets.len() == 2
         ));
     });
     assert!(
@@ -2869,11 +2876,7 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
             panel.preview_state.active_sheet, 1,
             "Clicking sheet tab 2 must switch active_sheet to 1"
         );
-        let body = panel
-            .preview_state
-            .body
-            .as_ref()
-            .expect("Workbook body loaded");
+        let body = panel.preview_state.body().expect("Workbook body loaded");
         assert_eq!(
             crate::drawer::file_preview::copyable_text(
                 body,
@@ -2964,11 +2967,7 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
             panel.preview_state.active_sheet, 0,
             "Refreshing to a 1-sheet workbook must clamp active_sheet back to 0"
         );
-        let body = panel
-            .preview_state
-            .body
-            .as_ref()
-            .expect("Reloaded Workbook body");
+        let body = panel.preview_state.body().expect("Reloaded Workbook body");
         assert_eq!(
             crate::drawer::file_preview::copyable_text(
                 body,
@@ -3035,11 +3034,7 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     });
     draw_settled(cx);
     panel.read_with(cx, |panel, _| {
-        let body = panel
-            .preview_state
-            .body
-            .as_ref()
-            .expect("Blank workbook loaded");
+        let body = panel.preview_state.body().expect("Blank workbook loaded");
         assert_eq!(
             crate::drawer::file_preview::copyable_text(
                 body,
@@ -3067,7 +3062,7 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
             "Opening a new file must reset active_sheet to 0"
         );
         assert!(matches!(
-            panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::PresentationOutline { slide_count: 2, .. })
         ));
     });
@@ -3212,5 +3207,249 @@ fn refresh_active_context_reports_ignores_stale_board_snapshot(
         assert_eq!(report.cache_read_tokens, Some(12_000));
     });
     drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn drawer_image_preview_enforces_bounded_exif_decode_drops_gpu_textures_and_syncs_code_exts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) = build_harness(cx, "drawer-image-unify", true);
+
+    // 1. Valid 4x2 PNG loads to upright RenderImage; closing/replacing queues GPU drop and drains on render.
+    let valid_png = root.join("photo.png");
+    let mut png_bytes = Vec::new();
+    image::RgbaImage::from_pixel(4, 2, image::Rgba([10, 20, 30, 255]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode png");
+    std::fs::write(&valid_png, &png_bytes).expect("write valid png");
+
+    let valid_path = valid_png.to_string_lossy().into_owned();
+    let loaded = load_file_preview(&valid_path);
+    assert!(
+        matches!(loaded, PreviewBody::Image { dims: (4, 2), .. }),
+        "valid PNG must decode into bounded RenderImage with exact dims; got {loaded:?}"
+    );
+    panel.update(cx, |panel, _| {
+        panel.preview_state.set_body(Some(loaded));
+        assert_eq!(panel.preview_state.pending_image_drop_count(), 0);
+        panel.preview_state.clear();
+        assert_eq!(
+            panel.preview_state.pending_image_drop_count(),
+            1,
+            "clearing PreviewBody::Image must queue evicted RenderImage for GPU release"
+        );
+    });
+    draw_settled(cx);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.preview_state.pending_image_drop_count(),
+            0,
+            "StudioPanel::render must drain pending GPU RenderImage drops"
+        );
+    });
+
+    // 2. Spoofed `.png` with garbage text fails closed cleanly.
+    let spoofed = root.join("spoofed.png");
+    std::fs::write(&spoofed, b"definitely not png bytes")
+        .expect("write spoofed png");
+    assert!(matches!(
+        load_file_preview(&spoofed.to_string_lossy()),
+        PreviewBody::Notice("library.error.render")
+    ));
+
+    // 3. Decompression-bomb PNG header (50_000 x 50_000) fails closed as too large.
+    let bomb_png = root.join("bomb.png");
+    let mut ihdr = Vec::with_capacity(17);
+    ihdr.extend_from_slice(b"IHDR");
+    ihdr.extend_from_slice(&50_000_u32.to_be_bytes());
+    ihdr.extend_from_slice(&50_000_u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &b in &ihdr {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    let mut bomb_bytes = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    bomb_bytes.extend_from_slice(&13_u32.to_be_bytes());
+    bomb_bytes.extend_from_slice(&ihdr);
+    bomb_bytes.extend_from_slice(&(!crc).to_be_bytes());
+    std::fs::write(&bomb_png, &bomb_bytes).expect("write bomb png");
+    assert!(matches!(
+        load_file_preview(&bomb_png.to_string_lossy()),
+        PreviewBody::Notice("chat.preview_too_large")
+    ));
+
+    // 4. `.env` / `.ini` load as Code in Drawer AND are fullscreen-eligible in Lightbox.
+    let env_file = root.join("config.env");
+    std::fs::write(&env_file, "KEY=VALUE\n").expect("write env");
+    let env_path = env_file.to_string_lossy().into_owned();
+    assert!(crate::drawer::file_preview::extension_supports_fullscreen(
+        &env_path
+    ));
+    assert!(matches!(
+        load_file_preview(&env_path),
+        PreviewBody::Code { ref language, .. } if language == "env"
+    ));
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn drawer_image_preview_preserves_aspect_height_and_drains_when_studio_unmounted(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct UnmountedAwareHost {
+        mount_studio: bool,
+        panel: gpui::Entity<StudioPanel>,
+    }
+
+    impl gpui::Render for UnmountedAwareHost {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<'_, Self>,
+        ) -> impl gpui::IntoElement {
+            self.panel.update(cx, |panel, cx| {
+                panel.drain_evicted_images(window, cx);
+            });
+            gpui::div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .when(self.mount_studio, |row| row.child(self.panel.clone()))
+        }
+    }
+
+    let root = scratch("drawer-img-layout", "root");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create root");
+
+    let write_png = |name: &str, w: u32, h: u32| -> String {
+        let path = root.join(name);
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(w, h, image::Rgba([40, 120, 200, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode png");
+        std::fs::write(&path, &bytes).expect("write png");
+        path.to_string_lossy().into_owned()
+    };
+
+    let landscape = write_png("landscape.png", 1280, 720);
+    let portrait = write_png("portrait.png", 600, 1200);
+    let tiny = write_png("tiny.png", 40, 24);
+
+    let store_root = root.clone();
+    let (host, cx) = cx.add_window_view(move |window, cx| {
+        let ui = flowy_ui::UiContext::new(
+            flowy_ui::ThemeOptions::default(),
+            false,
+            cx,
+        );
+        let panel = cx.new(|cx| {
+            StudioPanel::new(
+                crate::test_support::test_studio_config(store_root),
+                ui,
+                window,
+                cx,
+            )
+        });
+        UnmountedAwareHost {
+            mount_studio: true,
+            panel,
+        }
+    });
+    let panel = host.read_with(cx, |h, _| h.panel.clone());
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
+
+    panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_session().expect("create session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.drawer_open = true;
+        panel.set_preview_file(Some(landscape.clone()), cx);
+    });
+    draw_settled(cx);
+
+    let landscape_h = f32::from(
+        cx.debug_bounds("drawer-image-preview")
+            .expect("landscape drawer-image-preview must mount")
+            .size
+            .height,
+    );
+    assert!(
+        (165.0..=215.0).contains(&landscape_h),
+        "1280x720 landscape preview in 360px drawer must scale proportionally (~189px), not letterbox to 420px; got {landscape_h}"
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_file(Some(portrait.clone()), cx);
+    });
+    draw_settled(cx);
+
+    let portrait_h = f32::from(
+        cx.debug_bounds("drawer-image-preview")
+            .expect("portrait drawer-image-preview must mount")
+            .size
+            .height,
+    );
+    assert!(
+        (415.0..=426.0).contains(&portrait_h),
+        "600x1200 portrait preview must cap cleanly near 420px; got {portrait_h}"
+    );
+
+    panel.update(cx, |panel, cx| {
+        panel.set_preview_file(Some(tiny.clone()), cx);
+    });
+    draw_settled(cx);
+
+    let tiny_h = f32::from(
+        cx.debug_bounds("drawer-image-preview")
+            .expect("tiny drawer-image-preview must mount")
+            .size
+            .height,
+    );
+    assert!(
+        (22.0..=30.0).contains(&tiny_h),
+        "40x24 tiny image must stay at native 1:1 height (~26px with border) without upscaling; got {tiny_h}"
+    );
+
+    // Simulate sign-out / section switch: clear drawer image AND unmount StudioPanel before next frame.
+    panel.update(cx, |panel, _| {
+        panel.preview_state.clear();
+        assert_eq!(
+            panel.preview_state.pending_image_drop_count(),
+            1,
+            "clearing active image preview must queue GPU texture drop"
+        );
+    });
+    host.update(cx, |host, cx| {
+        host.mount_studio = false;
+        cx.notify();
+    });
+    draw_settled(cx);
+
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(
+            panel.preview_state.pending_image_drop_count(),
+            0,
+            "host shell root frame must drain pending GPU textures even when StudioPanel is unmounted"
+        );
+    });
+
+    drop(host);
     let _ = std::fs::remove_dir_all(root);
 }

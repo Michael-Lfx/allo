@@ -164,20 +164,9 @@ impl LibraryPanel {
 
     /// Format plus size; files under 1 KiB show exact bytes, not `0.0 KiB`.
     fn file_info(&self, format: &str, bytes: u64) -> String {
-        if bytes < 1024 {
-            self.i18n.tf(
-                "library.preview.file_info_bytes",
-                &[("format", format), ("size", &bytes.to_string())],
-            )
-        } else {
-            self.i18n.tf(
-                "library.preview.file_info",
-                &[
-                    ("format", format),
-                    ("size", &format!("{:.1}", bytes as f64 / 1024.)),
-                ],
-            )
-        }
+        crate::library::preview::format_library_file_info(
+            &self.i18n, format, bytes,
+        )
     }
 
     pub(super) fn item_description(&self, item: &LibraryItem) -> String {

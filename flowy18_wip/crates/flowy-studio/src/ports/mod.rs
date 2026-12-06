@@ -40,13 +40,14 @@ pub use local_env::{
     EnvSeverity, LocalEnvCheck, LocalEnvDetail, LocalEnvSnapshot,
     probe_local_env,
 };
-pub(crate) use local_path::{
-    canonical_path_key, has_unc_or_device_prefix, resolve_safe_local_dir,
-    resolve_safe_parent_dir,
-};
 pub use local_path::{
-    display_path, display_path_str, is_link_or_unsafe_reparse,
-    open_safe_local_regular_file, resolve_safe_local_file,
+    BoundedReadError, display_path, display_path_str,
+    is_link_or_unsafe_reparse, open_safe_local_regular_file,
+    read_safe_local_regular_file_bounded, resolve_safe_local_file,
+};
+pub(crate) use local_path::{
+    canonical_path_key, has_unc_or_device_prefix, read_bounded_file,
+    resolve_safe_local_dir, resolve_safe_parent_dir,
 };
 #[cfg(test)]
 pub(crate) use router_projection::project_router_children;

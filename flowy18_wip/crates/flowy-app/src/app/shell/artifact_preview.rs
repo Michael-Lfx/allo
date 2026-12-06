@@ -1,13 +1,12 @@
 use crate::app::{FlowyApp, Screen, Section, state::ActiveDialog};
 use flowy_studio::library::{
-    ArtifactAvailability, Category, LibraryEvent, LibraryItem,
-    MAX_LOCAL_PREVIEW_BYTES, PreviewEvent, PreviewPanel,
+    ArtifactAvailability, LibraryEvent, LibraryItem, MAX_LOCAL_PREVIEW_BYTES,
+    PreviewEvent, PreviewPanel,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
     Subscription, Window, div, prelude::*,
 };
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 type PreviewReadJob = gpui::Task<
@@ -63,41 +62,20 @@ pub(in crate::app) struct ArtifactFeedback {
     request_id: Option<u64>,
 }
 
-fn category_for_local_ext(ext: &str) -> Category {
-    match ext {
-        "pdf" | "md" | "markdown" | "txt" | "log" | "json" | "yaml" | "yml"
-        | "toml" | "xml" | "html" | "htm" => Category::Document,
-        "pptx" => Category::Slides,
-        "csv" | "tsv" => Category::Table,
-        "png" | "jpg" | "jpeg" | "webp" => Category::Image,
-        _ => Category::Other,
-    }
-}
-
 fn read_local_preview_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
-    let (_safe_path, file, meta) =
-        flowy_studio::ports::open_safe_local_regular_file(path).map_err(
-            |error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    "library.error.missing"
-                } else {
-                    "library.error.read"
-                }
-            },
-        )?;
-    if meta.len() > MAX_LOCAL_PREVIEW_BYTES {
-        return Err("library.error.large");
-    }
-    let mut bytes = Vec::with_capacity(
-        usize::try_from(meta.len().min(MAX_LOCAL_PREVIEW_BYTES)).unwrap_or(0),
-    );
-    file.take(MAX_LOCAL_PREVIEW_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| "library.error.read")?;
-    if bytes.len() as u64 > MAX_LOCAL_PREVIEW_BYTES {
-        return Err("library.error.large");
-    }
-    Ok(bytes)
+    flowy_studio::ports::read_safe_local_regular_file_bounded(
+        path,
+        MAX_LOCAL_PREVIEW_BYTES,
+    )
+    .map_err(|error| match error {
+        flowy_studio::ports::BoundedReadError::NotFound => {
+            "library.error.missing"
+        }
+        flowy_studio::ports::BoundedReadError::TooLarge => {
+            "library.error.large"
+        }
+        flowy_studio::ports::BoundedReadError::Io => "library.error.read",
+    })
 }
 
 impl FlowyApp {
@@ -282,7 +260,7 @@ impl FlowyApp {
             title: file_name.clone(),
             original_name: file_name.clone(),
             description: String::new(),
-            category: category_for_local_ext(&extension),
+            category: crate::library::category_for_extension(&extension),
             date: String::new(),
             time: String::new(),
             pending: false,

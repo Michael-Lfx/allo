@@ -121,41 +121,7 @@ pub struct LibraryItem {
 
 impl LibraryItem {
     pub fn inline_preview_supported(&self) -> bool {
-        matches!(
-            self.extension
-                .trim_start_matches('.')
-                .to_ascii_lowercase()
-                .as_str(),
-            "jpg"
-                | "jpeg"
-                | "png"
-                | "webp"
-                | "pdf"
-                | "pptx"
-                | "md"
-                | "markdown"
-                | "txt"
-                | "log"
-                | "csv"
-                | "tsv"
-                | "json"
-                | "yaml"
-                | "yml"
-                | "toml"
-                | "xml"
-                | "html"
-                | "htm"
-                | "css"
-                | "js"
-                | "ts"
-                | "tsx"
-                | "jsx"
-                | "py"
-                | "rs"
-                | "sql"
-                | "sh"
-                | "ps1"
-        )
+        crate::library::supports_lightbox_preview_ext(&self.extension)
     }
 
     pub fn default_open_supported(&self) -> bool {
@@ -445,7 +411,7 @@ mod tests {
             "jpg", "jpeg", "png", "webp", "pdf", "pptx", "md", "markdown",
             "txt", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml",
             "html", "htm", "css", "js", "ts", "tsx", "jsx", "py", "rs", "sql",
-            "sh", "ps1", ".MD", "Csv",
+            "sh", "ps1", "ini", "conf", "cfg", "env", ".MD", "Csv",
         ] {
             record.extension = ext.into();
             assert!(

@@ -191,6 +191,9 @@ impl Render for FlowyApp {
             host.set_popup(popup, window, cx);
         });
         self.reconcile_artifact_preview(window, cx);
+        self.studio.update(cx, |panel, cx| {
+            panel.drain_evicted_images(window, cx);
+        });
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
         if self.screen == Screen::Main && !self.ota.checked {
             self.ota.checked = true;

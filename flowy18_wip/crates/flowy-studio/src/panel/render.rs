@@ -225,6 +225,21 @@ impl StudioPanel {
             ) => {}
         }
     }
+
+    /// Releases evicted GPU [`gpui::RenderImage`] atlas handles held by the
+    /// thumbnail cache and drawer file previewer. Host shells call this on
+    /// every root frame so images evicted during sign-out or section switches
+    /// are freed even while `StudioPanel` is unmounted.
+    pub fn drain_evicted_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.thumbnails.update(cx, |cache, cx| {
+            cache.drain_evicted_images(window, cx);
+        });
+        self.preview_state.drain_evicted_images(window, cx);
+    }
 }
 
 impl Render for StudioPanel {
@@ -233,9 +248,7 @@ impl Render for StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        self.thumbnails.update(cx, |cache, cx| {
-            cache.drain_evicted_images(window, cx);
-        });
+        self.drain_evicted_images(window, cx);
         let model_label = self.model_label();
         let can_submit = self.can_submit_prompt();
         let active_sid = self.agent.active_session_id();

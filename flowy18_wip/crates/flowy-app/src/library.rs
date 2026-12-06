@@ -47,7 +47,7 @@ pub fn items(
                 title: receipt.display_name,
                 original_name,
                 description: String::new(),
-                category: category(&extension),
+                category: category_for_extension(&extension),
                 date: delivered_date.clone(),
                 time: delivered_time.clone(),
                 pending: false,
@@ -76,9 +76,10 @@ pub fn items(
         .collect()
 }
 
-fn category(extension: &str) -> Category {
+pub fn category_for_extension(extension: &str) -> Category {
     match extension {
-        "pdf" | "md" | "markdown" | "txt" | "doc" | "docx" | "odt" | "rtf" => {
+        "pdf" | "md" | "markdown" | "txt" | "log" | "json" | "yaml" | "yml"
+        | "toml" | "xml" | "html" | "htm" | "doc" | "docx" | "odt" | "rtf" => {
             Category::Document
         }
         "ppt" | "pptx" | "odp" => Category::Slides,
@@ -171,5 +172,30 @@ mod tests {
         let model = flowy_studio::library::LibraryModel::new(projected);
         assert_eq!(model.filtered("source-report").len(), 1);
         assert_eq!(model.filtered("missing").len(), 0);
+    }
+
+    #[test]
+    fn category_for_extension_classifies_unified_document_and_other_extensions()
+    {
+        for ext in [
+            "pdf", "md", "txt", "log", "json", "yaml", "yml", "toml", "xml",
+            "html", "htm", "docx",
+        ] {
+            assert_eq!(
+                category_for_extension(ext),
+                Category::Document,
+                "{ext} should classify as Document"
+            );
+        }
+        assert_eq!(category_for_extension("csv"), Category::Table);
+        assert_eq!(category_for_extension("pptx"), Category::Slides);
+        assert_eq!(category_for_extension("webp"), Category::Image);
+        for ext in ["rs", "py", "ts", "env", "ini", "unknown"] {
+            assert_eq!(
+                category_for_extension(ext),
+                Category::Other,
+                "{ext} should classify as Other"
+            );
+        }
     }
 }
