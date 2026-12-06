@@ -1056,6 +1056,12 @@ impl StudioPanel {
                             }),
                     );
                 div()
+                    .id(gpui::SharedString::from(format!(
+                        "conversation-automation-row-{id}"
+                    )))
+                    .debug_selector(move || {
+                        format!("conversation-automation-row-{index}")
+                    })
                     .flex()
                     .flex_col()
                     .when(index > 0, |col| {

@@ -13,12 +13,15 @@ struct ScratchRoot(PathBuf);
 
 impl ScratchRoot {
     fn new(size: usize, sample: usize) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system clock")
             .as_nanos();
         Self(std::env::temp_dir().join(format!(
-            "flowy-agent-perf-{}-{size}-{sample}-{stamp}",
+            "flowy-agent-perf-{}-{size}-{sample}-{stamp}-{seq}",
             std::process::id()
         )))
     }
@@ -463,30 +466,48 @@ fn build_multi_session_fixture(scale: usize) -> MultiSessionFixture {
     let root_count = scale - worker_count;
     let router_count = (worker_count / 2).max(1);
     let base_epoch_ms: u64 = 1_765_000_000_000;
+    let router_ids: Vec<String> = (0..router_count)
+        .map(|idx| format!("bench-router-{idx:03}"))
+        .collect();
 
     let mut core_sessions = Vec::with_capacity(scale);
     let mut ui_sessions = Vec::with_capacity(scale);
-    let mut router_ids = Vec::with_capacity(router_count);
 
-    for idx in 0..root_count {
+    for idx in 0..scale {
+        let is_worker = idx >= root_count;
         let is_router = idx < router_count;
+        let worker_idx = idx.saturating_sub(root_count);
         let id = if is_router {
-            format!("bench-router-{idx:03}")
+            router_ids[idx].clone()
+        } else if is_worker {
+            format!("bench-worker-{worker_idx:03}")
         } else {
             format!("bench-direct-{idx:03}")
         };
-        if is_router {
-            router_ids.push(id.clone());
-        }
         let archived = (idx + 1).is_multiple_of(5);
         let pinned = idx == 0;
-        let role = if is_router {
+        let role = if is_worker {
+            SessionRole::Worker
+        } else if is_router {
             SessionRole::Router
         } else {
             SessionRole::Standard
         };
-        let updated_at = base_epoch_ms + ((scale - idx) as u64) * 60_000;
-        let title = if is_router {
+        let root_session_id = is_worker
+            .then(|| router_ids[worker_idx % router_ids.len()].clone());
+        let access_mode = if is_worker && worker_idx.is_multiple_of(2) {
+            WorkAccessMode::ReadOnly
+        } else {
+            WorkAccessMode::ReadWrite
+        };
+        let updated_at = if is_worker {
+            base_epoch_ms + ((worker_idx + 1) as u64) * 45_000
+        } else {
+            base_epoch_ms + ((scale - idx) as u64) * 60_000
+        };
+        let title = if is_worker {
+            format!("Worker Audit Task #{worker_idx:03}")
+        } else if is_router {
             format!("Router Workspace Plan #{idx:03}")
         } else {
             format!("Direct Analysis Session #{idx:03}")
@@ -505,6 +526,8 @@ fn build_multi_session_fixture(scale: usize) -> MultiSessionFixture {
             pinned,
             archived,
             role,
+            root_session_id: root_session_id.clone(),
+            access_mode,
             telemetry,
             ..flowy_agent_core::SessionRecord::default()
         });
@@ -521,59 +544,7 @@ fn build_multi_session_fixture(scale: usize) -> MultiSessionFixture {
             pinned,
             archived,
             role,
-            root_session_id: None,
-            access_mode: WorkAccessMode::default(),
-            ..SessionRecord::default()
-        });
-    }
-
-    for worker_idx in 0..worker_count {
-        let parent_id = router_ids[worker_idx % router_ids.len()].clone();
-        let id = format!("bench-worker-{worker_idx:03}");
-        let archived = (root_count + worker_idx + 1).is_multiple_of(5);
-        let updated_at = base_epoch_ms + ((worker_idx + 1) as u64) * 45_000;
-        let title = format!("Worker Audit Task #{worker_idx:03}");
-        let access_mode = if worker_idx.is_multiple_of(2) {
-            WorkAccessMode::ReadOnly
-        } else {
-            WorkAccessMode::ReadWrite
-        };
-        let (messages, telemetry, lines) = build_realistic_session_payload(
-            &id,
-            updated_at,
-            root_count + worker_idx,
-        );
-
-        core_sessions.push(flowy_agent_core::SessionRecord {
-            id: id.clone(),
-            title: title.clone(),
-            titled: true,
-            updated_at,
-            status: TurnState::Completed,
-            messages,
-            origin: SessionOrigin::Home,
-            pinned: false,
-            archived,
-            role: SessionRole::Worker,
-            root_session_id: Some(parent_id.clone()),
-            access_mode,
-            telemetry,
-            ..flowy_agent_core::SessionRecord::default()
-        });
-        ui_sessions.push(SessionRecord {
-            id,
-            title,
-            updated_at,
-            lines,
-            status: TurnStatus::Completed,
-            titled: true,
-            workspace: None,
-            origin: SessionOrigin::Home,
-            session_workspace: None,
-            pinned: false,
-            archived,
-            role: SessionRole::Worker,
-            root_session_id: Some(parent_id),
+            root_session_id,
             access_mode,
             ..SessionRecord::default()
         });
@@ -737,6 +708,10 @@ fn offline_100_session_persistence_and_boot_baseline() {
             let rebuilt =
                 SessionIndex::load(&root.0).expect("load rebuilt index");
             assert_eq!(rebuilt.sessions.len(), scale);
+            assert!(
+                rebuilt.sessions.iter().all(|s| !s.lines.is_empty()),
+                "cold rebuild must recover lines for every session"
+            );
             let sample_lines = handle.session_lines(&fixture.sample_root_id);
             assert!(
                 sample_lines.iter().any(|line| matches!(
@@ -804,41 +779,21 @@ fn offline_100_session_persistence_and_boot_baseline() {
         println!(
             "scale={scale} index.json size: {index_disk_bytes} B ({index_kb:.1} KB / {index_mb:.2} MB)"
         );
-        report(
-            &format!("scale={scale} history to_vec_pretty (cpu)"),
-            &mut pretty_ser,
-        );
-        report(
-            &format!("scale={scale} history to_vec compact (cpu)"),
-            &mut compact_ser,
-        );
-        report(
-            &format!("scale={scale} history.json save (full disk)"),
-            &mut history_saves,
-        );
-        report(
-            &format!("scale={scale} history.json load"),
-            &mut history_loads,
-        );
-        report(
-            &format!("scale={scale} index.json save (full disk)"),
-            &mut index_saves,
-        );
-        report(
-            &format!("scale={scale} warm boot (with index.json)"),
-            &mut warm_boots,
-        );
-        report(
-            &format!("scale={scale} cold rebuild boot (no index.json)"),
-            &mut cold_boots,
-        );
-        report(
-            &format!("scale={scale} board_snapshot_inputs (all)"),
-            &mut full_snapshots,
-        );
-        report(
-            &format!("scale={scale} session_board_snapshot_inputs (1 router)"),
-            &mut single_snapshots,
-        );
+        for (metric, samples) in [
+            ("history to_vec_pretty (cpu)", &mut pretty_ser[..]),
+            ("history to_vec compact (cpu)", &mut compact_ser[..]),
+            ("history.json save (full disk)", &mut history_saves[..]),
+            ("history.json load", &mut history_loads[..]),
+            ("index.json save (full disk)", &mut index_saves[..]),
+            ("warm boot (with index.json)", &mut warm_boots[..]),
+            ("cold rebuild boot (no index.json)", &mut cold_boots[..]),
+            ("board_snapshot_inputs (all)", &mut full_snapshots[..]),
+            (
+                "session_board_snapshot_inputs (1 router)",
+                &mut single_snapshots[..],
+            ),
+        ] {
+            report(&format!("scale={scale} {metric}"), samples);
+        }
     }
 }
