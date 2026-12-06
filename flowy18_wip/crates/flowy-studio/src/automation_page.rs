@@ -957,13 +957,19 @@ impl StudioPanel {
                             }),
                     )
                     .child(
-                        div().text_xs().text_color(self.theme.muted()).child(
-                            crate::selectable::label(format!(
-                                "{} \u{00b7} {}",
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(self.theme.space(8.))
+                            .text_xs()
+                            .text_color(self.theme.muted())
+                            .child(crate::selectable::label(
                                 self.t(state_key(automation)),
-                                self.trigger_text(&automation.trigger)
+                            ))
+                            .child(crate::selectable::label(
+                                self.trigger_text(&automation.trigger),
                             )),
-                        ),
                     )
                     .when_some(automation.next_run_at_ms, |col, time| {
                         col.child(
@@ -1050,6 +1056,12 @@ impl StudioPanel {
                             }),
                     );
                 div()
+                    .id(gpui::SharedString::from(format!(
+                        "conversation-automation-row-{id}"
+                    )))
+                    .debug_selector(move || {
+                        format!("conversation-automation-row-{index}")
+                    })
                     .flex()
                     .flex_col()
                     .when(index > 0, |col| {

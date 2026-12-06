@@ -7209,6 +7209,26 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
             .is_some(),
         "running/unconfirmed/failed automations must show status dot"
     );
+    let popover_bounds = vcx
+        .debug_bounds("conversation-automations-popover")
+        .expect("popover container must render");
+    let row_bounds: Vec<_> = [
+        "conversation-automation-row-0",
+        "conversation-automation-row-1",
+        "conversation-automation-row-2",
+    ]
+    .into_iter()
+    .map(|selector| {
+        vcx.debug_bounds(selector)
+            .expect("each popover automation row must render distinctly")
+    })
+    .collect();
+    for bounds in &row_bounds {
+        assert!(bounds.size.height > gpui::px(0.));
+        assert!(bounds.size.width <= popover_bounds.size.width);
+    }
+    assert!(row_bounds[0].origin.y < row_bounds[1].origin.y);
+    assert!(row_bounds[1].origin.y < row_bounds[2].origin.y);
     let cancel_bounds = vcx
         .debug_bounds("conversation-automation-cancel")
         .expect("running task in popover must render Cancel button");

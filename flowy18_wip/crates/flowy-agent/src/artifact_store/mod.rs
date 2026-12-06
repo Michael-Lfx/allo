@@ -871,27 +871,28 @@ impl ArtifactStore {
         }
 
         let _guard = self.lock();
-        let mut committed_ids = BTreeSet::new();
+        let mut delivery_artifact_ids = BTreeSet::new();
         let mut committed_owners: HashMap<String, HashSet<(String, String)>> =
             HashMap::new();
         self.for_each_delivery_marker_locked(|marker| {
             let session_id = marker.commit.session_id;
             let submission_id = marker.commit.submission_id;
             for artifact_id in marker.commit.artifact_ids {
-                committed_ids.insert(artifact_id.clone());
+                delivery_artifact_ids.insert(artifact_id.clone());
                 committed_owners
                     .entry(artifact_id)
                     .or_default()
                     .insert((session_id.clone(), submission_id.clone()));
             }
         })?;
-        if committed_ids.is_empty() {
-            return Ok((committed_ids, HashMap::new()));
+        if delivery_artifact_ids.is_empty() {
+            return Ok((BTreeSet::new(), HashMap::new()));
         }
         let deleted_sessions = self.session_deletion_ids_locked()?;
         let preferences = self.preferences_locked()?;
-        let mut records = HashMap::with_capacity(committed_ids.len());
-        for artifact_id in &committed_ids {
+        let mut committed_ids = BTreeSet::new();
+        let mut records = HashMap::with_capacity(delivery_artifact_ids.len());
+        for artifact_id in &delivery_artifact_ids {
             if validate_identifier(artifact_id).is_ok()
                 && let Ok(Some(record)) = self.get_locked(
                     artifact_id,
@@ -908,6 +909,7 @@ impl ArtifactStore {
                     },
                 )
             {
+                committed_ids.insert(artifact_id.clone());
                 records.insert(artifact_id.clone(), record);
             }
         }
