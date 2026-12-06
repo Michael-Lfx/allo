@@ -13,8 +13,10 @@ pub use model::{
 };
 pub use preview::MAX_LOCAL_PREVIEW_BYTES;
 pub(crate) use preview::{
-    TablePreview, is_text_preview_ext, parse_delimited_table,
-    pretty_json_if_valid,
+    ClassifiedTextPreview, MAX_TEXT_PREVIEW_BYTES, TablePreview,
+    TextPreviewError, bound_display_text, classify_text_preview,
+    decode_bounded_render_image, is_image_preview_ext,
+    supports_lightbox_preview_ext,
 };
 pub(crate) use preview_view::render_table_preview;
 pub use preview_view::{PreviewEvent, PreviewPanel};

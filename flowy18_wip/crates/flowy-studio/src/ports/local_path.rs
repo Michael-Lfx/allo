@@ -170,6 +170,55 @@ pub fn open_safe_local_regular_file(
     Ok((safe_path, file, handle_meta))
 }
 
+/// Failure category returned by bounded safe local file reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundedReadError {
+    NotFound,
+    TooLarge,
+    Io,
+}
+
+/// Reads an already-opened regular file up to `limit` bytes, rejecting files
+/// whose metadata or actual stream length exceeds `limit`.
+pub fn read_bounded_file(
+    file: std::fs::File,
+    declared_len: u64,
+    limit: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
+    use std::io::Read as _;
+
+    if declared_len > limit {
+        return Err(BoundedReadError::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(declared_len.min(limit)).unwrap_or(0),
+    );
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| BoundedReadError::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(BoundedReadError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Opens a safe local regular file (non-following reparse/symlink check) and
+/// reads at most `limit` bytes in a single bounded pass.
+pub fn read_safe_local_regular_file_bounded(
+    path: &Path,
+    limit: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let (_safe_path, file, meta) =
+        open_safe_local_regular_file(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                BoundedReadError::NotFound
+            } else {
+                BoundedReadError::Io
+            }
+        })?;
+    read_bounded_file(file, meta.len(), limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +474,29 @@ mod tests {
             let _ = std::fs::remove_file(&file_link);
         }
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_safe_local_regular_file_bounded_enforces_exact_limit_and_missing() {
+        let base = crate::test_support::temp_test_path("bounded-local-read");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let file = base.join("exact.txt");
+        std::fs::write(&file, b"12345").expect("write 5 bytes");
+
+        assert_eq!(
+            read_safe_local_regular_file_bounded(&file, 5),
+            Ok(b"12345".to_vec())
+        );
+        assert_eq!(
+            read_safe_local_regular_file_bounded(&file, 4),
+            Err(BoundedReadError::TooLarge)
+        );
+        assert_eq!(
+            read_safe_local_regular_file_bounded(&base.join("absent.txt"), 16),
+            Err(BoundedReadError::NotFound)
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -486,7 +486,7 @@ impl StudioPanel {
         let generation = self.preview_state.generation;
         self.preview_state.file = Some(target.clone());
         self.preview_state.mode = PreviewMode::Rendered;
-        self.preview_state.body = Some(PreviewBody::Loading);
+        self.preview_state.set_body(Some(PreviewBody::Loading));
         let load_path = target;
         let job = cx.background_executor().spawn(async move {
             load_file_preview_with_fingerprint(&load_path)
@@ -513,7 +513,7 @@ impl StudioPanel {
                     panel.emit_notice(Some("verify.card.failed"), cx);
                     return;
                 }
-                panel.preview_state.body = Some(loaded);
+                panel.preview_state.set_body(Some(loaded));
                 panel.preview_state.fingerprint = fingerprint;
                 panel.preview_state.task = None;
                 cx.notify();
@@ -537,7 +537,7 @@ impl StudioPanel {
         let generation = self.preview_state.generation;
         let expected_fp = self.preview_state.fingerprint;
         let was_missing = matches!(
-            self.preview_state.body,
+            self.preview_state.body(),
             Some(PreviewBody::Notice("chat.preview_missing"))
         );
         let job = cx.background_executor().spawn(async move {
@@ -591,7 +591,7 @@ impl StudioPanel {
                             panel.preview_state.active_sheet = 0;
                         }
                     }
-                    panel.preview_state.body = Some(body);
+                    panel.preview_state.set_body(Some(body));
                     panel.preview_state.fingerprint = fingerprint;
                     cx.notify();
                 });
@@ -670,7 +670,7 @@ impl StudioPanel {
         sheet_idx: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        let max_idx = match &self.preview_state.body {
+        let max_idx = match self.preview_state.body() {
             Some(PreviewBody::Workbook { sheets, .. }) => {
                 sheets.len().saturating_sub(1)
             }

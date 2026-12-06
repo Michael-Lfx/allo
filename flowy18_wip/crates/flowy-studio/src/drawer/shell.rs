@@ -183,6 +183,20 @@ impl StudioPanel {
         }
     }
 
+    pub(in crate::drawer) fn active_drawer_width(&self) -> f32 {
+        match self.drawer_resize {
+            Some(drag) => compute_drawer_width(
+                self.workspace_width_px,
+                drag.current_width,
+            ),
+            None => compute_drawer_width_expanded(
+                self.workspace_width_px,
+                self.drawer_width,
+                self.drawer_expanded,
+            ),
+        }
+    }
+
     /// Unified right-hand workbench drawer: pinned Hub (`Deliverables`) plus
     /// dynamic `Steps`, `FilePreview`, and single-slot `WorkInspector` tabs.
     pub(crate) fn render_drawer(
@@ -193,17 +207,7 @@ impl StudioPanel {
         // Workspace width is sampled continuously on the persistent `workspace`
         // container (`StudioPanel::workspace`), so opening the drawer already
         // knows the real container width on frame 1 with zero wide-toggle flash.
-        let drawer_w = match self.drawer_resize {
-            Some(drag) => compute_drawer_width(
-                self.workspace_width_px,
-                drag.current_width,
-            ),
-            None => compute_drawer_width_expanded(
-                self.workspace_width_px,
-                self.drawer_width,
-                self.drawer_expanded,
-            ),
-        };
+        let drawer_w = self.active_drawer_width();
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let scale = crate::motion::travel_scale(policy);
         let resize_a11y = self.t("a11y.resize_drawer");
@@ -214,7 +218,7 @@ impl StudioPanel {
             DrawerTabId::Deliverables => self.workbench_hub_view(window, cx),
             DrawerTabId::FilePreview(path) => {
                 let path_str = path.to_string_lossy();
-                match (&self.preview_state.file, &self.preview_state.body) {
+                match (&self.preview_state.file, self.preview_state.body()) {
                     (Some(loaded_path), Some(preview))
                         if loaded_path == path_str.as_ref() =>
                     {

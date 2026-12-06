@@ -11,7 +11,8 @@ const MAX_SIDE: u32 = 16_000;
 pub(super) const CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_INPUT: u64 = 128 * 1024 * 1024;
 pub const MAX_LOCAL_PREVIEW_BYTES: u64 = MAX_INPUT;
-const MAX_TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
+pub const MAX_TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_DISPLAY_CHARS: usize = 32_768;
 const MAX_JSON_PRETTY_BYTES: usize = 256 * 1024;
 const MAX_CSV_ROWS: usize = 500;
 const MAX_CSV_COLS: usize = 64;
@@ -58,15 +59,45 @@ pub(super) fn load(
         .unwrap_or(Err("library.error.render"))
 }
 
-pub fn is_text_preview_ext(ext: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPreviewError {
+    TooLarge,
+    Binary,
+}
+
+pub enum ClassifiedTextPreview {
+    Markdown(String),
+    Table {
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+        truncated_rows: bool,
+        raw: String,
+    },
+    Code {
+        language: String,
+        formatted: Option<String>,
+        raw: String,
+        line_count: usize,
+    },
+    PlainText(String),
+}
+
+fn normalize_preview_ext(ext: &str) -> String {
+    ext.trim_start_matches('.').to_ascii_lowercase()
+}
+
+pub fn is_image_preview_ext(ext: &str) -> bool {
+    matches!(ext, "jpg" | "jpeg" | "png" | "webp")
+}
+
+fn is_paginated_preview_ext(ext: &str) -> bool {
+    matches!(ext, "pdf" | "pptx")
+}
+
+fn is_code_preview_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "md" | "markdown"
-            | "txt"
-            | "log"
-            | "csv"
-            | "tsv"
-            | "json"
+        "json"
             | "yaml"
             | "yml"
             | "toml"
@@ -83,10 +114,129 @@ pub fn is_text_preview_ext(ext: &str) -> bool {
             | "sql"
             | "sh"
             | "ps1"
+            | "ini"
+            | "conf"
+            | "cfg"
+            | "env"
     )
 }
 
-pub fn pretty_json_if_valid(text: &str) -> Option<String> {
+fn is_text_preview_ext(ext: &str) -> bool {
+    matches!(ext, "md" | "markdown" | "txt" | "log" | "csv" | "tsv")
+        || is_code_preview_ext(ext)
+}
+
+/// Single source of truth for whether an extension supports the fullscreen
+/// Lightbox preview (shared by `LibraryItem::inline_preview_supported` and
+/// drawer fullscreen eligibility).
+#[must_use]
+pub fn supports_lightbox_preview_ext(ext: &str) -> bool {
+    let normalized = normalize_preview_ext(ext);
+    is_image_preview_ext(&normalized)
+        || is_paginated_preview_ext(&normalized)
+        || is_text_preview_ext(&normalized)
+}
+
+/// Zero-allocation character-boundary truncation for large text previews so
+/// neither Drawer nor Lightbox stalls GPUI text shaping.
+#[must_use]
+pub fn bound_display_text(text: &str) -> (&str, bool) {
+    match text.char_indices().nth(MAX_DISPLAY_CHARS) {
+        Some((byte_idx, _)) => (&text[..byte_idx], true),
+        None => (text, false),
+    }
+}
+
+/// Shared format + size label used by Library list/card rows and Lightbox
+/// header; files under 1 KiB display exact bytes instead of `0.0 KB`.
+#[must_use]
+pub(super) fn format_library_file_info(
+    i18n: &flowy_i18n::I18n,
+    format: &str,
+    bytes: u64,
+) -> String {
+    if bytes < 1024 {
+        i18n.tf(
+            "library.preview.file_info_bytes",
+            &[("format", format), ("size", &bytes.to_string())],
+        )
+    } else {
+        i18n.tf(
+            "library.preview.file_info",
+            &[
+                ("format", format),
+                ("size", &format!("{:.1}", bytes as f64 / 1024.)),
+            ],
+        )
+    }
+}
+
+/// Single text classification pipeline shared by Lightbox and Drawer previews:
+/// enforces the 1 MiB text bound, rejects NUL-byte binaries, and classifies
+/// Markdown, CSV/TSV tables, pretty-printed JSON/code, and plain text.
+pub fn classify_text_preview(
+    ext: &str,
+    bytes: &[u8],
+) -> Result<ClassifiedTextPreview, TextPreviewError> {
+    if bytes.len() as u64 > MAX_TEXT_PREVIEW_BYTES {
+        return Err(TextPreviewError::TooLarge);
+    }
+    if bytes.contains(&0) {
+        return Err(TextPreviewError::Binary);
+    }
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let normalized = normalize_preview_ext(ext);
+    Ok(match normalized.as_str() {
+        "md" | "markdown" => ClassifiedTextPreview::Markdown(text),
+        "csv" | "tsv" => {
+            let delimiter = if normalized == "tsv" { '\t' } else { ',' };
+            let (headers, rows, truncated_rows) =
+                parse_delimited_table(&text, delimiter);
+            ClassifiedTextPreview::Table {
+                headers,
+                rows,
+                truncated_rows,
+                raw: text,
+            }
+        }
+        code_ext if is_code_preview_ext(code_ext) => {
+            let formatted = (code_ext == "json")
+                .then(|| pretty_json_if_valid(&text))
+                .flatten();
+            let display = formatted.as_deref().unwrap_or(&text);
+            let line_count = display
+                .lines()
+                .count()
+                .max(usize::from(!display.is_empty()));
+            ClassifiedTextPreview::Code {
+                language: normalized,
+                formatted,
+                raw: text,
+                line_count,
+            }
+        }
+        _ => ClassifiedTextPreview::PlainText(text),
+    })
+}
+
+/// Decodes a raster image off-thread under the shared memory-bounding `WORKER`
+/// lock with header-first pixel/side limits (`16M` pixels / `16k` side),
+/// magic-byte format verification, and EXIF orientation normalization.
+pub fn decode_bounded_render_image(
+    bytes: &[u8],
+) -> Result<(Arc<RenderImage>, (u32, u32)), &'static str> {
+    let _worker = WORKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::panic::catch_unwind(|| {
+        let rgba = decode_image(bytes, MAX_PIXELS)?;
+        let dims = (rgba.width(), rgba.height());
+        Ok((bgra_image(rgba), dims))
+    })
+    .unwrap_or(Err("library.error.render"))
+}
+
+fn pretty_json_if_valid(text: &str) -> Option<String> {
     if text.len() > MAX_JSON_PRETTY_BYTES {
         return None;
     }
@@ -99,9 +249,9 @@ fn load_inner(
     source: &[u8],
     extension: &str,
 ) -> Result<Arc<Document>, &'static str> {
-    let ext = extension.trim_start_matches('.').to_ascii_lowercase();
-    let is_image = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp");
-    let is_pdf_or_deck = matches!(ext.as_str(), "pdf" | "pptx");
+    let ext = normalize_preview_ext(extension);
+    let is_image = is_image_preview_ext(&ext);
+    let is_pdf_or_deck = is_paginated_preview_ext(&ext);
     let is_text = is_text_preview_ext(&ext);
     if !is_image && !is_pdf_or_deck && !is_text {
         return Err("library.error.unsupported");
@@ -111,32 +261,32 @@ fn load_inner(
     }
     let file_size = source.len() as u64;
     if is_text {
-        if file_size > MAX_TEXT_PREVIEW_BYTES {
-            return Err("library.error.large");
-        }
-        if source.contains(&0) {
-            return Err("library.error.unsupported");
-        }
-        let mut text = String::from_utf8_lossy(source).into_owned();
-        let content = match ext.as_str() {
-            "md" | "markdown" => Content::Markdown(text),
-            "csv" | "tsv" => {
-                let delimiter = if ext == "tsv" { '\t' } else { ',' };
-                let (headers, rows, truncated_rows) =
-                    parse_delimited_table(&text, delimiter);
-                Content::Table {
-                    headers,
-                    rows,
-                    truncated_rows,
-                }
+        let content = match classify_text_preview(&ext, source) {
+            Ok(ClassifiedTextPreview::Markdown(text)) => {
+                Content::Markdown(text)
             }
-            "json" => {
-                if let Some(pretty) = pretty_json_if_valid(&text) {
-                    text = pretty;
-                }
+            Ok(ClassifiedTextPreview::Table {
+                headers,
+                rows,
+                truncated_rows,
+                ..
+            }) => Content::Table {
+                headers,
+                rows,
+                truncated_rows,
+            },
+            Ok(ClassifiedTextPreview::Code { formatted, raw, .. }) => {
+                Content::CodeText(formatted.unwrap_or(raw))
+            }
+            Ok(ClassifiedTextPreview::PlainText(text)) => {
                 Content::CodeText(text)
             }
-            _ => Content::CodeText(text),
+            Err(TextPreviewError::TooLarge) => {
+                return Err("library.error.large");
+            }
+            Err(TextPreviewError::Binary) => {
+                return Err("library.error.unsupported");
+            }
         };
         return Ok(Arc::new(Document {
             dims: Vec::new(),
@@ -267,7 +417,7 @@ fn bounded_scale((width, height): (f32, f32), requested: f32) -> f32 {
         .min(MAX_SIDE as f32 / width.max(height))
 }
 
-pub fn parse_delimited_table(
+fn parse_delimited_table(
     raw: &str,
     delimiter: char,
 ) -> (Vec<String>, Vec<Vec<String>>, bool) {
@@ -775,5 +925,80 @@ mod tests {
         let over_table = over_doc.table_data().unwrap();
         assert_eq!(over_table.rows.len(), MAX_CSV_ROWS);
         assert!(over_table.truncated_rows);
+    }
+
+    fn png_bomb_header(width: u32, height: u32) -> Vec<u8> {
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &b in &ihdr {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        out.extend_from_slice(&13_u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn bound_display_text_and_bounded_image_decode_enforce_exif_and_bomb_limits()
+     {
+        // Zero-alloc char boundary truncation on multi-byte UTF-8.
+        let exact = "中".repeat(MAX_DISPLAY_CHARS);
+        assert_eq!(bound_display_text(&exact), (exact.as_str(), false));
+        let over = format!("{exact}尾");
+        let (head, truncated) = bound_display_text(&over);
+        assert!(truncated);
+        assert_eq!(head, exact.as_str());
+
+        // Extension consistency across ini/conf/cfg/env.
+        for ext in ["ini", "conf", "cfg", "env", ".ENV"] {
+            assert!(supports_lightbox_preview_ext(ext));
+        }
+
+        // Valid 4x2 JPEG with EXIF Orientation=6 (Rotate 90 CW) must swap to upright 2x4.
+        let src = RgbaImage::from_pixel(4, 2, image::Rgba([20, 40, 60, 255]));
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgba8(src)
+            .to_rgb8()
+            .write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        let exif_app1: [u8; 36] = [
+            0xFF, 0xE1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0x00, 0x00, b'M',
+            b'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12,
+            0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00,
+        ];
+        let mut rotated_jpeg = Vec::with_capacity(jpeg.len() + exif_app1.len());
+        rotated_jpeg.extend_from_slice(&jpeg[..2]);
+        rotated_jpeg.extend_from_slice(&exif_app1);
+        rotated_jpeg.extend_from_slice(&jpeg[2..]);
+        let (_img, dims) =
+            decode_bounded_render_image(&rotated_jpeg).expect("decode EXIF");
+        assert_eq!(dims, (2, 4), "EXIF orientation 6 must rotate 4x2 -> 2x4");
+
+        // Spoofed/non-image payload must fail closed.
+        assert_eq!(
+            decode_bounded_render_image(b"not a real png").err(),
+            Some("library.error.unsupported")
+        );
+
+        // Oversized-dimension PNG bomb header must fail closed with library.error.large.
+        let bomb = png_bomb_header(50_000, 50_000);
+        assert_eq!(
+            decode_bounded_render_image(&bomb).err(),
+            Some("library.error.large")
+        );
     }
 }

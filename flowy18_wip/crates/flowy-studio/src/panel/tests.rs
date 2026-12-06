@@ -2280,7 +2280,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
         assert!(matches!(
-            panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Markdown(_))
         ));
 
@@ -2326,7 +2326,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
         panel.sync_drawer_files(cx);
         assert!(
             panel.preview_state.file.is_none()
-                && panel.preview_state.body.is_none(),
+                && panel.preview_state.body().is_none(),
             "active preview must be evicted when later turn fails verification"
         );
         assert!(panel.deliverables.is_none());
@@ -2473,7 +2473,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
         panel.set_preview_file(Some(b_str.clone()), cx);
         assert_eq!(panel.preview_state.file.as_deref(), Some(b_str.as_str()));
         assert!(matches!(
-            panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Loading)
         ));
     });
@@ -2481,7 +2481,7 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.preview_state.file.as_deref(), Some(b_str.as_str()));
         assert!(matches!(
-            panel.preview_state.body,
+            panel.preview_state.body(),
             Some(PreviewBody::Table { .. })
         ));
         assert!(
