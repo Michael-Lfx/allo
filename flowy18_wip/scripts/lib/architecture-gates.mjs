@@ -99,7 +99,10 @@ export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([
   "flowy-app/src/app/notifications/popover.rs",
   "flowy-app/src/app/notifications/sync.rs",
   "flowy-app/src/app/personalization/canvas.rs",
+  "flowy-app/src/app/personalization/memory.rs",
   "flowy-app/src/app/personalization/mod.rs",
+  "flowy-app/src/app/personalization/profile.rs",
+  "flowy-app/src/app/personalization/tabs.rs",
   "flowy-app/src/app/runtime/automation.rs",
   "flowy-app/src/app/runtime/cloud_sync.rs",
   "flowy-app/src/app/runtime/ota.rs",
@@ -157,24 +160,53 @@ const godStructRegex = (typeName) =>
     "g",
   );
 
+// Match same-crate free-function / helper parameter bypasses referencing
+// `&[mut] Host`, `Context<...Host>`, or `WeakEntity<Host>`.
+const hostRefBypassRegex = (typeName) =>
+  new RegExp(
+    `(?:&\\s*(?:(?:'\\w+\\s+)?(?:mut\\s+)?)?|\\bContext\\s*<[^>]*|\\bWeakEntity\\s*<\\s*)(?:(?:::\\s*)?\\w+\\s*::\\s*)*${typeName}\\b`,
+    "g",
+  );
+
+// Match same-crate extension trait impls (`impl Trait for Host`) outside core files.
+const hostTraitImplRegex = (typeName) =>
+  new RegExp(
+    `\\bimpl(?:\\s*<[^>]*>)?\\s+([^{;]+?)\\s+for\\s+(?:\\(\\s*)*(?:::\\s*)?(?:\\w+\\s*::\\s*)*${typeName}\\b`,
+    "g",
+  );
+
+const ALLOWED_HOST_TRAITS = new Set(["Debug", "Render", "EventEmitter", "Focusable"]);
+
+function extractTraitName(rawTraitSpec) {
+  const withoutGenerics = rawTraitSpec.split("<")[0].trim();
+  const segments = withoutGenerics.split("::").map((s) => s.trim()).filter(Boolean);
+  return segments.at(-1) ?? "";
+}
+
 const GOD_STRUCT_RULES = [
   {
     key: "studioPanel",
     typeName: "StudioPanel",
+    ownerPrefix: "flowy-studio/src/",
     allowlistName: "STUDIO_PANEL_LEGACY_ALLOWLIST",
     coreFiles: STUDIO_PANEL_CORE_FILES,
     legacyAllowlist: STUDIO_PANEL_LEGACY_ALLOWLIST,
     regex: godStructRegex("StudioPanel"),
+    hostRefRegex: hostRefBypassRegex("StudioPanel"),
+    hostTraitRegex: hostTraitImplRegex("StudioPanel"),
     coreLabel: "core panel files",
     guidance: "extract a RenderOnce/Entity component or pure state module instead",
   },
   {
     key: "flowyApp",
     typeName: "FlowyApp",
+    ownerPrefix: "flowy-app/src/",
     allowlistName: "FLOWY_APP_LEGACY_ALLOWLIST",
     coreFiles: FLOWY_APP_CORE_FILES,
     legacyAllowlist: FLOWY_APP_LEGACY_ALLOWLIST,
     regex: godStructRegex("FlowyApp"),
+    hostRefRegex: hostRefBypassRegex("FlowyApp"),
+    hostTraitRegex: hostTraitImplRegex("FlowyApp"),
     coreLabel: "core app files",
     guidance: "extract a RenderOnce/Entity component or focused controller instead",
   },
@@ -269,9 +301,41 @@ export function countProductionLines(source) {
   return normalized.length === 0 ? 0 : normalized.split("\n").length;
 }
 
+function collectGodStructViolations(rule, normalized, production, code) {
+  const issues = [];
+  rule.regex.lastIndex = 0;
+  for (const match of code.matchAll(rule.regex)) {
+    const line = production.slice(0, match.index).split("\n").length;
+    issues.push(
+      `${normalized}:${line}: new inherent 'impl ${rule.typeName}' outside ${rule.coreLabel} is forbidden — ${rule.guidance}; see flowy18_wip/docs/conventions.md`,
+    );
+  }
+  if (!normalized.startsWith(rule.ownerPrefix)) return issues;
+
+  rule.hostRefRegex.lastIndex = 0;
+  for (const match of code.matchAll(rule.hostRefRegex)) {
+    const line = production.slice(0, match.index).split("\n").length;
+    issues.push(
+      `${normalized}:${line}: free-function/helper reference to '${rule.typeName}' outside ${rule.coreLabel} is forbidden — ${rule.guidance}; see flowy18_wip/docs/conventions.md`,
+    );
+  }
+
+  rule.hostTraitRegex.lastIndex = 0;
+  for (const match of code.matchAll(rule.hostTraitRegex)) {
+    const traitName = extractTraitName(match[1]);
+    if (ALLOWED_HOST_TRAITS.has(traitName)) continue;
+    const line = production.slice(0, match.index).split("\n").length;
+    issues.push(
+      `${normalized}:${line}: extension trait 'impl ${traitName} for ${rule.typeName}' outside ${rule.coreLabel} is forbidden — ${rule.guidance}; see flowy18_wip/docs/conventions.md`,
+    );
+  }
+  return issues;
+}
+
 /**
- * Guard against spreading new inherent `impl StudioPanel` or `impl FlowyApp` blocks
- * into additional source files outside core files and shrink-only legacy ledgers.
+ * Guard against spreading new inherent `impl StudioPanel` / `impl FlowyApp` blocks,
+ * same-crate free-function host references, or extension traits outside core files
+ * and shrink-only legacy ledgers.
  */
 export function inspectGodStructSpread(relPath, prepared) {
   const normalized = normalizePath(relPath);
@@ -279,13 +343,7 @@ export function inspectGodStructSpread(relPath, prepared) {
   const issues = [];
   for (const rule of GOD_STRUCT_RULES) {
     if (rule.coreFiles.has(normalized) || rule.legacyAllowlist.has(normalized)) continue;
-    rule.regex.lastIndex = 0;
-    for (const match of code.matchAll(rule.regex)) {
-      const line = production.slice(0, match.index).split("\n").length;
-      issues.push(
-        `${normalized}:${line}: new inherent 'impl ${rule.typeName}' outside ${rule.coreLabel} is forbidden — ${rule.guidance}; see flowy18_wip/docs/conventions.md`,
-      );
-    }
+    issues.push(...collectGodStructViolations(rule, normalized, production, code));
   }
   return issues;
 }
@@ -373,10 +431,10 @@ export function inspectStaleArchitectureAllowlists(
         );
         continue;
       }
-      const { code } = resolvePreparedCode(entry.prepared ?? entry.source);
-      if (!hasMatch(rule.regex, code)) {
+      const { production, code } = resolvePreparedCode(entry.prepared ?? entry.source);
+      if (collectGodStructViolations(rule, allowPath, production, code).length === 0) {
         issues.push(
-          `${allowPath}: stale entry in ${rule.allowlistName} (no longer contains inherent 'impl ${rule.typeName}') — remove it from scripts/lib/architecture-gates.mjs`,
+          `${allowPath}: stale entry in ${rule.allowlistName} (no longer contains '${rule.typeName}' impl/host-ref/extension-trait) — remove it from scripts/lib/architecture-gates.mjs`,
         );
       }
     }
@@ -631,21 +689,27 @@ export function selfTestArchitectureGates(check) {
   const prep = (source) => ({ production: stripTestCode(source) });
   const lines = (n) => Array.from({ length: n }, (_, i) => `fn f${i}() {}`).join("\n") + "\n";
 
-  // 1. God Struct spread gate (core, legacy, new, generic/paren/qualified bypasses, non-inherent ignores)
+  // 1. God Struct spread gate (core, legacy, new, generic/paren/qualified/free-fn/ext-trait bypasses)
   for (const [path, src] of [
     ["flowy-studio/src/panel/render.rs", "impl StudioPanel {}"],
     ["flowy-app/src/app/render.rs", "impl FlowyApp {}"],
+    ["flowy-app/src/app/bootstrap.rs", "fn boot(app: &mut FlowyApp, cx: &mut Context<'_, FlowyApp>) {}"],
     ["flowy-studio/src/menus.rs", "impl StudioPanel {}"],
     ["flowy-app/src/app/shell/dock.rs", "impl FlowyApp {}"],
+    ["flowy-app/src/app/personalization/memory.rs", "fn card(app: &FlowyApp, cx: &Context<'_, FlowyApp>) {}"],
+    ["flowy-app/src/app/new_bridge.rs", "fn bridge(panel: &mut StudioPanel, cx: &mut Context<'_, StudioPanel>) {}"],
     [
       "flowy-studio/src/new_feature.rs",
       [
         "// impl StudioPanel {}",
-        'const S: &str = "impl FlowyApp {}";',
+        'const S: &str = "impl FlowyApp {} fn f(a: &StudioPanel) {}";',
+        "struct Holder { studio: Entity<StudioPanel> }",
         "impl Render for StudioPanel {}",
-        "impl<T> Trait for StudioPanel {}",
+        "impl gpui::EventEmitter<StudioEvent> for StudioPanel {}",
+        "impl Focusable for StudioPanel {}",
         "impl std::fmt::Debug for FlowyApp {}",
         "#[cfg(test)]\nimpl StudioPanel {}",
+        "#[cfg(test)]\nfn test_helper(panel: &mut StudioPanel) {}",
       ].join("\n"),
     ],
   ]) {
@@ -658,8 +722,15 @@ export function selfTestArchitectureGates(check) {
     ["flowy-studio/src/gen.rs", "impl<> StudioPanel {}", /gen\.rs:1:.*impl StudioPanel/],
     ["flowy-studio/src/lt.rs", "impl<'a> StudioPanel {}", /lt\.rs:1:.*impl StudioPanel/],
     ["flowy-studio/src/paren.rs", "impl (StudioPanel) {}", /paren\.rs:1:.*impl StudioPanel/],
+    ["flowy-studio/src/free_fn.rs", "fn cheat(panel: &mut StudioPanel) {}", /free_fn\.rs:1:.*free-function\/helper reference to 'StudioPanel'/],
+    ["flowy-studio/src/ctx_fn.rs", "fn cheat(cx: &mut Context<'_, StudioPanel>) {}", /ctx_fn\.rs:1:.*free-function\/helper reference to 'StudioPanel'/],
+    ["flowy-studio/src/weak_fn.rs", "fn cheat(w: WeakEntity<StudioPanel>) {}", /weak_fn\.rs:1:.*free-function\/helper reference to 'StudioPanel'/],
+    ["flowy-studio/src/ext_trait.rs", "impl StudioPanelExt for StudioPanel {}", /ext_trait\.rs:1:.*extension trait 'impl StudioPanelExt for StudioPanel'/],
+    ["flowy-studio/src/gen_trait.rs", "impl<T> crate::Ext<T> for StudioPanel {}", /gen_trait\.rs:1:.*extension trait 'impl Ext for StudioPanel'/],
     ["flowy-app/src/app/new_view.rs", "fn ok() {}\nimpl FlowyApp {}", /new_view\.rs:2:.*impl FlowyApp/],
     ["flowy-app/src/app/gen_app.rs", "impl<> (FlowyApp) {}", /gen_app\.rs:1:.*impl FlowyApp/],
+    ["flowy-app/src/app/session_reset.rs", "fn sign_out(app: &mut FlowyApp) {}", /session_reset\.rs:1:.*free-function\/helper reference to 'FlowyApp'/],
+    ["flowy-app/src/app/ext_app.rs", "impl FlowyAppExt for FlowyApp {}", /ext_app\.rs:1:.*extension trait 'impl FlowyAppExt for FlowyApp'/],
   ]) {
     check(() => assert.match(inspectGodStructSpread(path, prep(src))[0] ?? "", expected));
   }
@@ -700,13 +771,14 @@ export function selfTestArchitectureGates(check) {
       { crateName: "flowy-studio", relPath: "flowy-studio/src/a.rs", source: "impl StudioPanel {}", prepared: prep("impl StudioPanel {}") },
       { crateName: "flowy-studio", relPath: "flowy-studio/src/cleaned.rs", source: "fn ok() {}", prepared: prep("fn ok() {}") },
       { crateName: "flowy-app", relPath: "flowy-app/src/b.rs", source: "impl FlowyApp {}", prepared: prep("impl FlowyApp {}") },
+      { crateName: "flowy-app", relPath: "flowy-app/src/ref_bypass.rs", source: "fn f(app: &FlowyApp) {}", prepared: prep("fn f(app: &FlowyApp) {}") },
       { crateName: "flowy-app", relPath: "flowy-app/src/cleaned_app.rs", source: "// impl FlowyApp {}", prepared: prep("// impl FlowyApp {}") },
       { crateName: "flowy-studio", relPath: "flowy-studio/src/big.rs", source: lines(850), prepared: prep(lines(850)) },
       { crateName: "flowy-studio", relPath: "flowy-studio/src/shrunk.rs", source: lines(780), prepared: prep(lines(780)) },
     ],
     {
       studioPanel: new Set(["flowy-studio/src/a.rs", "flowy-studio/src/missing.rs", "flowy-studio/src/cleaned.rs"]),
-      flowyApp: new Set(["flowy-app/src/b.rs", "flowy-app/src/cleaned_app.rs"]),
+      flowyApp: new Set(["flowy-app/src/b.rs", "flowy-app/src/ref_bypass.rs", "flowy-app/src/cleaned_app.rs"]),
       prodFileLines: new Map([
         ["flowy-studio/src/big.rs", 900],
         ["flowy-studio/src/shrunk.rs", 850],
