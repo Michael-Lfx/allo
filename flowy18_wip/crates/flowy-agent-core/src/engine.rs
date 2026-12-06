@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use rpi_agent::{AgentEmitter, AgentEvent, StreamFn};
-use rpi_ai::types::AssistantMessageEvent;
+use rpi_agent::StreamFn;
 
 use crate::invocation_telemetry::{
     InvocationTelemetryRecord, TurnTelemetryCollector,
@@ -21,14 +20,14 @@ use crate::loop_runner::{
     run_turn,
 };
 use crate::multimodal::VisionDowngradeReason;
-use crate::run_fence::{PublishToken, RunFence, RunTicket};
+use crate::run_fence::{RunFence, RunTicket};
 use crate::session::{
     DeliveryCommit, DeliveryCommitter, DeliveryDependency, DispatchRecord,
-    ObjectVerifyState, PendingCard, PendingCardResolution,
-    PendingRouterFollowup, ScopedFileEditLock, SessionIndex, SessionOrigin,
-    SessionRecord, SessionRole, SessionWorkspace, StopHandoffManifest,
-    SubmissionAttribution, SubmissionOutcome, TrackedObject, TurnState,
-    WorkAccessMode, WorkContract, WorkspaceTargetCandidate,
+    PendingCard, PendingCardResolution, PendingRouterFollowup,
+    ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
+    SessionRole, SessionWorkspace, StopHandoffManifest, SubmissionAttribution,
+    SubmissionOutcome, TrackedObject, TurnState, WorkAccessMode, WorkContract,
+    WorkspaceTargetCandidate,
 };
 use crate::tools::{
     ActivatedToolSet, RegistryTool, TOOL_SEARCH_NAME, ToolExposure,
@@ -38,6 +37,10 @@ use crate::types::{
     ArtifactReceipt, CancelToken, ContentBlock, Message, MessageSource,
     PromptTurn, Role, TodoSink, ToolRunContext,
 };
+
+mod emitter;
+
+use emitter::{CancelTrace, EngineEmitter, TurnStreamTracker};
 
 /// UI-facing turn events. All methods have no-op defaults so a caller may
 /// implement only what it renders. Callbacks are synchronous and must not
@@ -253,6 +256,12 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Single Engine-layer persistence seam for mutating `SessionIndex`.
+    /// Callers retain exact lock scope and rollback/logging semantics on error.
+    fn persist_index_locked(&self, inner: &EngineState) -> std::io::Result<()> {
+        inner.index.save(&self.root)
+    }
+
     pub fn set_config(&self, config: EngineConfig) {
         self.lock_inner().config = config;
     }
@@ -341,7 +350,9 @@ impl Engine {
     pub fn set_active(&self, id: Option<String>) -> std::io::Result<()> {
         let mut inner = self.lock_inner();
         inner.index.active = id;
-        inner.index.save(&self.root)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
     }
 
     /// Create an empty session and persist its record.
@@ -547,7 +558,7 @@ impl Engine {
         let prev_updated = record.updated_at;
         record.pending_router_followups.push(item);
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.pending_router_followups.pop();
                 record.updated_at = prev_updated;
@@ -594,7 +605,7 @@ impl Engine {
         let prev_updated = record.updated_at;
         let removed = record.pending_router_followups.remove(pos);
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.pending_router_followups.insert(pos, removed);
                 record.updated_at = prev_updated;
@@ -628,7 +639,7 @@ impl Engine {
             return Ok(false);
         }
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.open_goals = previous;
                 record.updated_at = previous_updated;
@@ -725,7 +736,7 @@ impl Engine {
             }
         }
         record.updated_at = std::cmp::max(record.updated_at, updated_at);
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
                 record.updated_at = prev_updated;
@@ -773,7 +784,7 @@ impl Engine {
         if !changed {
             return Ok(());
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
             }
@@ -851,7 +862,7 @@ impl Engine {
                 entry.summary_result_keys.clear();
             }
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
             }
@@ -897,7 +908,7 @@ impl Engine {
                 evicted.push((oldest_key, removed));
             }
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(session) = inner.index.get_mut(router_id) {
                 if let Some(old) = previous {
                     session.dispatch_requests.insert(key, old);
@@ -949,7 +960,7 @@ impl Engine {
         if session.dispatch_requests.len() == before.len() {
             return Ok(());
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(session) = inner.index.get_mut(router_id) {
                 session.dispatch_requests = before;
             }
@@ -1010,7 +1021,7 @@ impl Engine {
         let prev = record
             .receipt_attributions
             .insert(receipt_id.to_owned(), attribution);
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 if let Some(old) = prev {
                     record
@@ -1052,7 +1063,7 @@ impl Engine {
         record.pending_cards.clear();
         record.status = next_status;
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.status = prev_status;
@@ -1085,7 +1096,7 @@ impl Engine {
         if !record.dismissed_attentions.insert(event_key.to_owned()) {
             return Ok(false);
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.dismissed_attentions.remove(event_key);
             }
@@ -1112,7 +1123,9 @@ impl Engine {
         })?;
         record.origin = origin;
         record.workspace = workspace;
-        inner.index.save(&self.root)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
     }
 
     /// Persist the active versioned work contract for a session and optionally
@@ -1136,7 +1149,9 @@ impl Engine {
                 .insert(sub_id.to_owned(), contract.revision);
         }
         record.work_contract = Some(contract);
-        inner.index.save(&self.root)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
     }
 
     /// Record the contract revision for an auxiliary submission (such as an
@@ -1158,7 +1173,9 @@ impl Engine {
         record
             .submission_revisions
             .insert(submission_id.to_owned(), revision);
-        inner.index.save(&self.root)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
     }
 
     /// Persist a submission outcome directly (for example after an explicit
@@ -1179,7 +1196,9 @@ impl Engine {
         record
             .submission_outcomes
             .insert(submission_id.to_owned(), outcome);
-        inner.index.save(&self.root)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
     }
 
     /// Persist a pending interactive card on `id` and transition its durable
@@ -1237,7 +1256,7 @@ impl Engine {
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.card_origins = prev_card_origins;
@@ -1286,7 +1305,7 @@ impl Engine {
             record.status = next_status;
         }
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards.insert(pos, removed);
                 record.work_contract = prev_contract;
@@ -1389,7 +1408,7 @@ impl Engine {
             record.work_contract = Some(contract);
         }
         record.updated_at = now;
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards.insert(pos, removed);
                 record.work_contract = prev_contract;
@@ -1457,7 +1476,7 @@ impl Engine {
             record.status = next_status;
         }
         record.updated_at = now;
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards.insert(pos, removed);
                 record.status = prev_status;
@@ -1532,7 +1551,7 @@ impl Engine {
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.card_origins = prev_card_origins;
@@ -1610,7 +1629,7 @@ impl Engine {
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.card_origins = prev_card_origins;
@@ -1651,7 +1670,7 @@ impl Engine {
                 .target_candidates
                 .insert(cand.candidate_id.clone(), cand);
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.target_candidates = prev;
             }
@@ -1676,7 +1695,7 @@ impl Engine {
         })?;
         let prev = record.scoped_target_lock.clone();
         record.scoped_target_lock = target_lock;
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.scoped_target_lock = prev;
             }
@@ -1701,7 +1720,7 @@ impl Engine {
         })?;
         let prev = record.active_task_version;
         record.active_task_version = Some(version.max(1));
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.active_task_version = prev;
             }
@@ -1726,7 +1745,7 @@ impl Engine {
         })?;
         let prev = record.dependency.clone();
         record.dependency = dependency;
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.dependency = prev;
             }
@@ -1764,7 +1783,7 @@ impl Engine {
         ) {
             record.status = TurnState::Idle;
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(session_id) {
                 record.delivery_commits = prev_commits;
                 record.submission_outcomes = prev_outcomes;
@@ -1833,7 +1852,7 @@ impl Engine {
             wc.revision = target_version;
         }
         record.updated_at = now_ms;
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.revision_ledger = prev_ledger;
                 record.active_task_version = prev_active;
@@ -1884,7 +1903,7 @@ impl Engine {
                 entry.status = crate::CorrectionStatus::Superseded;
             }
         }
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.revision_ledger = prev_ledger;
             }
@@ -1910,7 +1929,7 @@ impl Engine {
         })?;
         let prev = record.resolved_target_locks.clone();
         record.resolved_target_locks.insert(key, target_lock);
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.resolved_target_locks = prev;
             }
@@ -1924,7 +1943,9 @@ impl Engine {
     pub fn insert_session(&self, record: SessionRecord) -> std::io::Result<()> {
         let mut inner = self.lock_inner();
         inner.index.upsert(record);
-        inner.index.save(&self.root)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
     }
 
     /// Update the durable title of one session.
@@ -1960,7 +1981,7 @@ impl Engine {
             record.titled = titled;
             (prev_title, prev_titled, prev_snapshots)
         };
-        let saved = inner.index.save(&self.root);
+        let saved = self.persist_index_locked(&inner);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.title = prev_title;
@@ -1997,7 +2018,7 @@ impl Engine {
             record.pinned = pinned;
             prev
         };
-        let saved = inner.index.save(&self.root);
+        let saved = self.persist_index_locked(&inner);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pinned = prev;
@@ -2028,7 +2049,7 @@ impl Engine {
             record.archived = archived;
             prev
         };
-        let saved = inner.index.save(&self.root);
+        let saved = self.persist_index_locked(&inner);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.archived = prev;
@@ -2074,7 +2095,7 @@ impl Engine {
                 existing.submission_id != commit.submission_id
             });
             record.delivery_commits.push(commit.clone());
-            inner.index.save(&self.root)
+            self.persist_index_locked(&inner)
         };
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(&commit.session_id) {
@@ -2117,7 +2138,7 @@ impl Engine {
             return Ok(false);
         }
         record.messages.push(message);
-        if let Err(error) = inner.index.save(&self.root) {
+        if let Err(error) = self.persist_index_locked(&inner) {
             if let Some(record) = inner.index.get_mut(session_id) {
                 record.messages.pop();
             }
@@ -2137,7 +2158,7 @@ impl Engine {
         }
         let before = inner.index.clone();
         let removed = inner.index.remove(id).is_some();
-        if removed && let Err(error) = inner.index.save(&self.root) {
+        if removed && let Err(error) = self.persist_index_locked(&inner) {
             // A failed delete is not a source-deletion confirmation, and a
             // later unrelated save must not silently complete it.
             inner.index = before;
@@ -2268,7 +2289,9 @@ impl Engine {
                     .or_insert(SubmissionOutcome::Aborted);
             }
         }
-        inner.index.save(&self.root).map(|()| true)
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved.map(|()| true)
     }
 
     fn settle_cancelled_run(&self, ctx: &CancelSettlementContext<'_>) {
@@ -2295,7 +2318,7 @@ impl Engine {
             record.status = TurnState::Stopped;
             record.last_stop_handoff = Some(manifest.clone());
             record.updated_at = now_ms();
-            let save_failed = inner.index.save(&self.root).is_err();
+            let save_failed = self.persist_index_locked(&inner).is_err();
             drop(inner);
             (manifest, save_failed)
         };
@@ -2611,7 +2634,7 @@ impl Engine {
                 .saturating_sub(1);
             record.status = TurnState::Running;
             record.updated_at = now;
-            let saved = inner.index.save(&self.root);
+            let saved = self.persist_index_locked(&inner);
             if submission.is_some()
                 && let Err(error) = saved
             {
@@ -2972,7 +2995,7 @@ impl Engine {
                 }
             };
             record.append_telemetry(telemetry.drain());
-            if let Err(error) = inner.index.save(&self.root) {
+            if let Err(error) = self.persist_index_locked(&inner) {
                 // A later successful save must never resurrect this turn's
                 // uncommitted receipts or its DeliveryCommit.
                 before.status = TurnState::Error {
@@ -3454,381 +3477,6 @@ fn now_ms() -> u64 {
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
-}
-
-#[derive(Default)]
-struct CancelTrace {
-    last_command: Option<String>,
-    in_flight_tools: HashMap<String, (String, Option<String>)>,
-    modified_files: Vec<String>,
-    verified_effects: Vec<String>,
-    verified_paths: Vec<String>,
-}
-
-impl CancelTrace {
-    fn record_tool_start(
-        &mut self,
-        call_id: &str,
-        name: &str,
-        args: &serde_json::Value,
-    ) {
-        let target = args
-            .get("path")
-            .or_else(|| args.get("file_path"))
-            .or_else(|| args.get("command"))
-            .or_else(|| args.get("cmd"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| crate::loop_runner::log_preview(s, 120));
-        let summary = match &target {
-            Some(t) => format!("{name}: {t}"),
-            None => name.to_owned(),
-        };
-        self.last_command = Some(summary);
-        self.in_flight_tools
-            .insert(call_id.to_owned(), (name.to_owned(), target));
-    }
-
-    fn record_tool_end(
-        &mut self,
-        call_id: &str,
-        name: &str,
-        result_text: &str,
-        is_error: bool,
-        aborted: bool,
-    ) {
-        if aborted {
-            // Preserve the interrupted entry in `in_flight_tools` so
-            // `StopHandoffManifest.pending_checks` reports `interrupted:*`.
-            return;
-        }
-        let entry = self.in_flight_tools.remove(call_id);
-        if is_error {
-            return;
-        }
-        let target = entry.and_then(|(_, target)| target);
-        if matches!(
-            name,
-            "write_file" | "edit_file" | "create_deck" | "publish_file"
-        ) && let Some(path) = target.as_ref()
-        {
-            if !self.modified_files.contains(path) {
-                self.modified_files.push(path.clone());
-            }
-            let effect = format!("{name} -> {path}");
-            if !self.verified_effects.contains(&effect) {
-                self.verified_effects.push(effect);
-            }
-        } else if matches!(name, "verify_deck" | "verify_artifact") {
-            let parsed =
-                serde_json::from_str::<serde_json::Value>(result_text).ok();
-            let passed = parsed
-                .as_ref()
-                .and_then(|val| val.get("ok"))
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-            if !passed {
-                return;
-            }
-            let verified_path = parsed
-                .as_ref()
-                .and_then(|val| val.get("artifact"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or(target);
-            let effect = match &verified_path {
-                Some(path) => format!("{name} ({path})"),
-                None => name.to_owned(),
-            };
-            if !self.verified_effects.contains(&effect) {
-                self.verified_effects.push(effect);
-            }
-            if let Some(path) = verified_path
-                && !self.verified_paths.contains(&path)
-            {
-                self.verified_paths.push(path);
-            }
-        }
-    }
-
-    fn is_object_verified(&self, obj: &crate::session::TrackedObject) -> bool {
-        if matches!(
-            obj.verify_state,
-            ObjectVerifyState::Passed { .. }
-                | ObjectVerifyState::Overridden { .. }
-        ) {
-            return true;
-        }
-        self.verified_paths.iter().any(|raw| {
-            let path = Path::new(raw);
-            if let Some(expected) = obj.filename.as_deref() {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-            } else {
-                path.extension().and_then(|e| e.to_str()).is_some_and(
-                    |actual| actual.eq_ignore_ascii_case(&obj.extension),
-                )
-            }
-        })
-    }
-
-    fn build_manifest(
-        &self,
-        record: &SessionRecord,
-        prompt: &str,
-    ) -> StopHandoffManifest {
-        let input_revision = record
-            .work_contract
-            .as_ref()
-            .map_or(0, |contract| contract.revision);
-        let command_summary = self.last_command.clone().unwrap_or_else(|| {
-            let trimmed = prompt.trim();
-            if trimmed.is_empty() {
-                "cancelled idle turn".to_owned()
-            } else {
-                crate::loop_runner::log_preview(trimmed, 160)
-            }
-        });
-        let mut pending_checks: Vec<String> = self
-            .in_flight_tools
-            .values()
-            .map(|(name, target)| match target {
-                Some(t) => format!("interrupted:{name}:{t}"),
-                None => format!("interrupted:{name}"),
-            })
-            .collect();
-        pending_checks.sort();
-        if let Some(contract) = &record.work_contract {
-            for obj in contract.writable_deliverables() {
-                if !self.is_object_verified(obj) {
-                    pending_checks
-                        .push(format!("unverified:{}", obj.display_label()));
-                }
-            }
-        }
-        let rollback_hint = if self.modified_files.is_empty() {
-            "card.stop_rollback_none".to_owned()
-        } else {
-            "card.stop_rollback_modified".to_owned()
-        };
-        StopHandoffManifest {
-            input_revision,
-            command_summary,
-            modified_files: self.modified_files.clone(),
-            verified_effects: self.verified_effects.clone(),
-            pending_checks,
-            rollback_hint,
-        }
-    }
-}
-
-#[derive(Default)]
-struct TurnStreamTracker {
-    last_llm_streamed: String,
-    segment_open: bool,
-}
-
-struct EngineEmitter {
-    session: String,
-    observer: Arc<dyn TurnObserver>,
-    publisher: PublishToken,
-    trace: Option<Arc<Mutex<CancelTrace>>>,
-    telemetry: Option<Arc<TurnTelemetryCollector>>,
-    stream_tracker: Arc<Mutex<TurnStreamTracker>>,
-}
-
-impl AgentEmitter for EngineEmitter {
-    fn emit(&self, event: AgentEvent) -> BoxFuture<'static, ()> {
-        let session = self.session.clone();
-        let observer = Arc::clone(&self.observer);
-        let publisher = self.publisher.clone();
-        let trace = self.trace.clone();
-        let telemetry = self.telemetry.clone();
-        let stream_tracker = Arc::clone(&self.stream_tracker);
-        Box::pin(async move {
-            if let Some(collector) = &telemetry {
-                match &event {
-                    AgentEvent::ToolExecutionStart {
-                        tool_call_id,
-                        tool_name,
-                        ..
-                    } => {
-                        collector.record_tool_start(tool_call_id, tool_name);
-                    }
-                    AgentEvent::ToolExecutionEnd {
-                        tool_call_id,
-                        tool_name,
-                        result,
-                        is_error,
-                    } => {
-                        let aborted = !publisher.is_current() && *is_error;
-                        collector.record_tool_end(
-                            tool_call_id,
-                            tool_name,
-                            &result.details,
-                            *is_error,
-                            aborted,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            let trace_end = match &event {
-                AgentEvent::ToolExecutionEnd {
-                    tool_call_id,
-                    tool_name,
-                    result,
-                    is_error,
-                } if trace.is_some() => {
-                    let text = result
-                        .content
-                        .iter()
-                        .filter_map(|item| match item {
-                            rpi_agent::TextContentOrImage::Text(text) => {
-                                Some(text.text.as_str())
-                            }
-                            rpi_agent::TextContentOrImage::Image(_) => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("");
-                    Some((
-                        tool_call_id.clone(),
-                        tool_name.clone(),
-                        text,
-                        *is_error,
-                    ))
-                }
-                _ => None,
-            };
-            if let (Some(trace), Some((call_id, name, text, is_error))) =
-                (&trace, trace_end)
-            {
-                let aborted = !publisher.is_current() && is_error;
-                trace
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .record_tool_end(&call_id, &name, &text, is_error, aborted);
-            }
-            publisher.publish(|| match event {
-                AgentEvent::MessageUpdate {
-                    assistant_message_event,
-                    ..
-                } => match *assistant_message_event {
-                    AssistantMessageEvent::Start { .. } => {
-                        let mut tracker = stream_tracker
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        tracker.last_llm_streamed.clear();
-                        tracker.segment_open = true;
-                    }
-                    AssistantMessageEvent::TextDelta { delta, .. } => {
-                        if !delta.is_empty() {
-                            let mut tracker = stream_tracker
-                                .lock()
-                                .unwrap_or_else(
-                                    std::sync::PoisonError::into_inner,
-                                );
-                            if !tracker.segment_open {
-                                tracker.last_llm_streamed.clear();
-                                tracker.segment_open = true;
-                            }
-                            tracker.last_llm_streamed.push_str(&delta);
-                        }
-                        observer.text(&session, &delta);
-                    }
-                    AssistantMessageEvent::ThinkingDelta { delta, .. } => {
-                        observer.reasoning(&session, &delta);
-                    }
-                    AssistantMessageEvent::Done { .. } => {
-                        let mut tracker = stream_tracker
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if !tracker.segment_open {
-                            tracker.last_llm_streamed.clear();
-                        }
-                        tracker.segment_open = false;
-                    }
-                    AssistantMessageEvent::Error { error, reason, .. } => {
-                        let text: String = error
-                            .content
-                            .iter()
-                            .filter_map(|content| match content {
-                                rpi_ai::types::Content::Text(text) => {
-                                    Some(text.text.as_str())
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        tracing::warn!(
-                            target: "flowy.prompt",
-                            stage = "EngineEmitter",
-                            session = %session,
-                            ?reason,
-                            error = %crate::loop_runner::log_preview(&text, 500),
-                            "assistant stream error"
-                        );
-                    }
-                    _ => {}
-                },
-                AgentEvent::ToolExecutionStart {
-                    tool_call_id,
-                    tool_name,
-                    args,
-                } => {
-                    if let Some(trace) = &trace {
-                        trace
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .record_tool_start(
-                                &tool_call_id,
-                                &tool_name,
-                                &args,
-                            );
-                    }
-                    observer.tool_start(
-                        &session,
-                        &tool_call_id,
-                        &tool_name,
-                        &args,
-                    );
-                }
-                AgentEvent::ToolExecutionEnd {
-                    tool_call_id,
-                    tool_name,
-                    result,
-                    is_error,
-                } => {
-                    stream_tracker
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .segment_open = false;
-                    let text = result
-                        .content
-                        .iter()
-                        .filter_map(|item| match item {
-                            rpi_agent::TextContentOrImage::Text(text) => {
-                                Some(text.text.as_str())
-                            }
-                            rpi_agent::TextContentOrImage::Image(_) => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("");
-                    observer.tool_end(
-                        &session,
-                        &tool_call_id,
-                        &tool_name,
-                        &text,
-                        is_error,
-                    );
-                }
-                _ => {}
-            });
-        })
-    }
 }
 
 #[cfg(test)]
