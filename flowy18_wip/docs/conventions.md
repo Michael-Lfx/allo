@@ -6,10 +6,12 @@
 
 ## 1. 新代码放哪（职责定位决策树）
 
-1. **无业务状态的通用控件、令牌、图标、窗口原语** → `flowy-ui`（按 `tokens/`、`icons/`、`components/`、`window/` 四层落位，严禁反向依赖业务 crate）。
-2. **会话、看板、输入编排、工作台抽屉、资料库等工作区交互视图** → `flowy-studio`（依赖 `flowy-ui` / `flowy-i18n` 与领域 crate / `ports/`，不直接碰宿主外壳 `flowy-app` / `flowy-shell` 或鉴权/云同步状态）。
-3. **应用壳装配、鉴权、设置、技能页、云同步、OTA、通知与后台线程托管** → `flowy-app`（后台 OS 线程统一经 [`app/runtime/background_worker.rs`](../crates/flowy-app/src/app/runtime/background_worker.rs) 派生，禁止裸 `std::thread::spawn`）。
-4. **领域内核、协议、存储、沙箱与平台能力** → 对应下沉 crate（`flowy-agent-core` / `flowy-agent` / `flowy-skills` / `flowy-ota` / `flowy-auth` / `flowy-net` / `flowy-shell` / `flowy-automation` 等，完整清单见 [`AGENTS.md`](../AGENTS.md)）。
+1. **无业务状态的通用控件、令牌、图标、主题/交互 traits 与窗口原语** → `flowy-ui`（按 `tokens/`、`icons/`、`traits/`+`prelude`、`components/`、`window/` 五层落位，严禁反向依赖任何业务 crate）。
+2. **零 GPUI 的跨界面只读模型、路径安全端口与诊断/看板 DTO** → `flowy-studio-ports`（零 `gpui*`、`flowy-ui`、`flowy-i18n` 与 `flowy-shell` 依赖）。
+3. **独立 UI 领域特性 crate** → `flowy-library`（资料库、受限本地/Office/PDF 预览与 Markdown 渲染）、`flowy-composer`（首页/对话统一输入编排器、补全弹层、草稿与缩略图）、`flowy-board`（全局/单会话进度看板、零全局交互图表与共享调用时间线）；三者严禁反向依赖 `flowy-studio` / `flowy-app` / `flowy-shell` / `flowy-desktop`。
+4. **会话主时间线、`WorkbenchDrawer` 独立抽屉、待处理卡与可复用 `AutomationManagerView`** → `flowy-studio`（依赖 `flowy-ui` / `flowy-i18n` / `flowy-studio-ports` 与三大特性 crate，不直接碰宿主外壳 `flowy-app` / `flowy-shell` 或鉴权/云同步状态）。
+5. **应用壳装配、导航顶栏/左侧栏/快搜/账号、鉴权、通知、设置、技能、个性化、云同步、OTA 与后台线程托管（含直挂 `AutomationManagerView`）** → `flowy-app`（后台 OS 线程统一经 [`app/runtime/background_worker.rs`](../crates/flowy-app/src/app/runtime/background_worker.rs) 派生，禁止裸 `std::thread::spawn`）。
+6. **领域内核、协议、存储、沙箱与平台能力** → 对应下沉 crate（`flowy-agent-core` / `flowy-agent` / `flowy-skills` / `flowy-mcp` / `flowy-ota` / `flowy-auth` / `flowy-net` / `flowy-shell` / `flowy-automation` 等，完整清单见 [`AGENTS.md`](../AGENTS.md)）。
 
 ## 2. 命名铁律（命名即职责）
 
@@ -48,10 +50,10 @@
 
 每次涉及 UI crate（`flowy-ui`、`flowy-studio`、`flowy-app`、`flowy-desktop`、`flowy-shell`、`flowy-i18n` 及拆出的只读端口/特性 crate）的 PR，在提交与 L2 独立审查前都必须逐条过以下五问，并同步通过 [`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的自动化门禁：
 
-1. **`flowy-ui` 共享原语是否已优先复用？** 所需的控件、语义令牌、动效常量、弹窗壳（`ModalShell` / `SplitModalShell`）、滚动容器（`scroll_area` / `scroll_list_host`）或图标是否已在 `flowy-ui` 存在？能直接复用或通过最小参数扩展复用的，绝不在业务 crate 另起炉灶，严禁绕开令牌硬编码裸色值、裸字体或裸可点击 `div`。
-2. **是否优先选择 `RenderOnce` 而非扩充 `Entity` / God Struct 方法？** 新 UI 片段能否实现为纯渲染函数或 `#[derive(IntoElement)]` + `RenderOnce` 组件，而非继续向 `StudioPanel` / `FlowyApp` 追加 `impl` 方法或引入重型 `Entity`？[`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectGodStructSpread` 已硬禁在核心文件之外新增 `impl StudioPanel` / `impl FlowyApp`（`STUDIO_PANEL_LEGACY_ALLOWLIST` 与 `FLOWY_APP_LEGACY_ALLOWLIST` 均已清零，仅允许 5 个 `panel/` 核心文件与 7 个 `app/` 核心文件）。
+1. **`flowy-ui` 共享原语与 `GlobalTheme` 是否已优先复用？** 所需的控件、语义令牌（经 `flowy_ui::prelude::*` + `ActiveTheme::theme(cx)` / `cx.theme()` 获取）、动效常量、分子组件（`PanelCard` / `Notice` / `StatusPill` / `EmptyState` / `ProgressRing` / `RichTextarea`）、弹窗壳（`ModalShell` / `SplitModalShell`）、滚动容器（`scroll_area` / `scroll_list_host`）或图标是否已在 `flowy-ui` 存在？能直接复用或通过最小参数扩展复用的，绝不在业务 crate 另起炉灶，严禁绕开令牌硬编码裸色值、裸字体或裸可点击 `div`。
+2. **是否优先选择 `RenderOnce` 而非扩充 `Entity` / God Struct 方法或旧 `.render()`？** 新 UI 片段能否实现为纯渲染函数或 `#[derive(IntoElement)]` + `RenderOnce` 组件（`flowy-ui` 内由 `inspectLegacyThemeRender` 硬禁新增传统 `pub fn render(...)` / `render_interactive(...)`，`LEGACY_THEME_RENDER_ALLOWLIST` 仅余 `modal_shell.rs` 与 `split_modal_shell.rs` 2 个遮罩壳），而非继续向 `StudioPanel` / `FlowyApp` 追加 `impl` 方法或引入重型 `Entity`？[`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectGodStructSpread` 已硬禁在核心文件之外新增 inherent `impl StudioPanel` / `impl FlowyApp`、同 crate 自由函数宿主引用（`&[mut] Host` / `Context` / `Entity` / `WeakEntity` 等）及扩展 trait（`STUDIO_PANEL_LEGACY_ALLOWLIST` 与 `FLOWY_APP_LEGACY_ALLOWLIST` 均已清零并在门禁自测中锁定，仅允许 `STUDIO_PANEL_CORE_FILES` 8 个 `panel/` 核心文件与 `FLOWY_APP_CORE_FILES` 7 个 `app/` 核心文件）。
 3. **状态是否最小且保持单一真源？** 新增字段是否确实无法由现有读模型派生？是否确保父子视图、派生缓存与持久化层之间不出现多份同步镜像状态，且创建、更新、重置、恢复路径语义一致？
 4. **是否零反向依赖与零投机预留代码？** crate 运行时依赖是否严格遵守单向分层 DAG（`flowy-ui` 禁依赖任何 `flowy-*`；`flowy-studio-ports` 零 GPUI / `flowy-ui` / `flowy-i18n`；`flowy-library` / `flowy-composer` / `flowy-board` 禁反向依赖 `flowy-studio` / `flowy-app` / `flowy-shell` / `flowy-desktop`；`flowy-studio` 禁反向依赖 `flowy-app` / `flowy-shell` / `flowy-desktop`，由 `inspectCrateLayerDag` 自动拦截），且不含未接线的死代码、空架子抽象或多余过渡兼容层？
-5. **净代码量与只减不增历史账本是否收敛？** 变更后的净增代码是否克制、受影响生产文件是否严格守住 **800 行**（不含 `#[cfg(test)]`）CI 硬上限，且能否在同 PR 中移除已清零的历史白名单条目？[`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectStaleArchitectureAllowlists` 会在任意历史条目对应的文件已删除或不再违例时直接判红，强制账本只减不增。
+5. **净代码量与只减不增历史账本是否收敛？** 变更后的净增代码是否克制、受影响生产文件是否严格守住 **800 行**（不含 `#[cfg(test)]`）CI 硬上限，且能否在同 PR 中移除已清零的历史白名单条目？[`scripts/lib/architecture-gates.mjs`](../scripts/lib/architecture-gates.mjs) 的 `inspectStaleArchitectureAllowlists` 会在任意历史条目对应的文件已删除或不再违例时直接判红，强制账本只减不增（当前 `PROD_FILE_LINE_ALLOWLIST` 仅余 10 项，`flowy-app` 为 0）。
 
 > **L2 审查卡口**：凡非琐碎 UI 变更（`>150` 行，或新增模块/共享原语/状态机/跨 crate 边界/持久化交互），不可仅凭单测或 E2E 全绿放行，必须由独立只读审查者对照上述五问与 `bun scripts/check-fast.mjs` 结果完成 L2 审查并清零全部 `[Required]` 项后方可合入。

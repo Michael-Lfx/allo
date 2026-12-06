@@ -66,11 +66,12 @@ TextareaState::new(window, cx)
 「排队 + 下一帧 render 落地」：
 
 ```rust
-// flowy-app
-app.set_input_text(&state, "text", cx);      // InputState
-app.set_textarea_text(&state, "text", cx);   // TextareaState
+// flowy-app（宿主快捷入口 + 子控制器共享 PendingInputQueue，见 crates/flowy-app/src/app/state.rs）
+app.set_input_text(&state, "text", cx);            // InputState
+pending_inputs.set_input(&state, "text");          // 子控制器入队 InputState
+pending_inputs.set_textarea(&state, "text");       // 子控制器入队 TextareaState
 
-// flowy-studio
+// flowy-studio / flowy-composer
 panel.prompt_text(cx)      // 读（含未落地的 pending）
 panel.set_prompt_text(..)  // 写（入队）
 ```
@@ -150,7 +151,7 @@ KeyBinding::new("tab", InsertIndent, Some("Input")), // 后注册 → 赢
 ```
 
 handler 里自己判断当前焦点是不是多行框，**不是就兜底执行原本的行为**，否则单行框
-的那个键会被静默吞掉：
+的那个键会被静默吞掉（当前实现在 [`crates/flowy-app/src/app/render.rs`](../crates/flowy-app/src/app/render.rs) 委托 `PersonalizationController::try_insert_indent` 处理）：
 
 ```rust
 let focused = window.focused(cx);
@@ -225,8 +226,8 @@ window.find_all_by_role(Role::Button)
 1. `find_all_by_label` **包含不可见注册**。ce 的 a11y 树只含已绘制节点，
    所以断言写过「必须渲染」的地方要加 `.visible()` 过滤。
 2. `find_by_label` 遇重名会 **panic**。
-3. 拿不到 label 的元素（`Button::render` 返回 `AnyElement`）用
-   `.debug_selector()` + `debug_bounds()` 定位。
+3. 无 label 的布局节点或需要精准边界断言的 `RenderOnce` 控件用
+   `.debug_selector()`（如 `IconButton::debug_selector()`）+ `debug_bounds()` 定位。
 
 ## 热补丁
 
@@ -259,9 +260,9 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
    `stub.o` 并将 `__chkstk` 等符号由 `EXTERNAL` 降为 `STATIC`，改由 `msvcrt.lib`
    原生 `chkstk.obj` 解析。
 5. **1-hop 文件监听范围**：`dx 0.7.10` 忽略 `[web.watcher] watch_path`，只递归监听
-   `flowy-desktop` 的直接依赖 → `crates/flowy-desktop/Cargo.toml` 直接声明
-   `flowy-studio` / `flowy-ui` / `flowy-i18n`（均已是 `flowy-app` 传递依赖），使
-   修改这些 UI crate 也能自动触发拓扑级联热补丁。
+   `flowy-desktop` 的直接依赖 → `crates/flowy-desktop/Cargo.toml` 直接声明全部 6 个 UI crate
+   （`flowy-board` / `flowy-composer` / `flowy-i18n` / `flowy-library` / `flowy-studio` / `flowy-ui`，
+   均已是 `flowy-app` 传递依赖），使修改这些 UI crate 也能自动触发拓扑级联热补丁。
 
 **边界不变**：渲染、布局、文案与绘制改动可原位热补丁（进程 PID 与窗口/登录状态保持）；
 修改 struct 字段、静态初始化器或依赖增删仍需按 `r` 重建或重启。
@@ -313,6 +314,8 @@ Windows 下的五处联动缺陷，现已通过脚本与本地 wrapper 全部规
 
 ## 相关文档
 
-- `DESIGN.md` —— 界面规则与布局陷阱
-- `BLOCKED.md` —— 已验证不可行的方向与能力缺口对照表
-- `PROGRESS.md` —— 迁移进度与遗留清单
+- [`../DESIGN.md`](../DESIGN.md) —— 界面规则、设计令牌、组件契约与布局陷阱
+- [`conventions.md`](conventions.md) —— 模块职责定位、命名红线与五问自检门禁
+- [`../BLOCKED.md`](../BLOCKED.md) —— `gpui-pre` / `gpui-kit` 平台能力缺口对照表
+- [`architecture/flowy-v0/BLOCKED.md`](architecture/flowy-v0/BLOCKED.md) —— 现役产品/架构裁决与冻结边界
+- [`../PROGRESS.md`](../PROGRESS.md) —— 早期迁移进度与遗留清单

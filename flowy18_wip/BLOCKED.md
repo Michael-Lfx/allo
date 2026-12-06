@@ -1,6 +1,6 @@
 # 迁移阻塞记录（gpui-ce → gpui-pre + gpui-kit）
 
-> **说明**：本文件记录 2026-11-24 `gpui-ce → gpui-pre + gpui-kit` 迁移期的能力缺口与取舍；文中标注「已解决 / 已修复」的条目仅保留历史排查脉络，当前仍有效的平台约束以对应现役条目与 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md) 为准。
+> **说明**：本文件记录 2026-11-24 `gpui-ce → gpui-pre + gpui-kit` 迁移期的平台能力缺口与取舍；文中标注「已解决 / 已修复」的条目仅保留历史排查脉络，当前仍有效的平台约束以对应现役条目与 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md) 为准。产品与架构裁决/冻结边界（如 `persona.rs` 暂缓、`V6` 外发通道不做、桌面 E2E 边界）见 [`docs/architecture/flowy-v0/BLOCKED.md`](docs/architecture/flowy-v0/BLOCKED.md)。
 
 ## 结论（2026-11-24）
 
@@ -71,7 +71,7 @@
 4. RTL 未接线，阿语/希语下根方向与局部方向不一致
 5. a11y 播报与隐藏语义退化
 6. 关窗：托盘可用时最小化到托盘，不可用时退出（`gpui-pre` 没有 `set_visible`）
-7. 输入框内 Tab：**多行框已改为插入 4 个空格**，单行框仍移焦点。注意首页 composer 用的是裸 `text_area`，不在那四个字段里，Tab 仍移焦点
+7. 输入框内 Tab：**多行框已改为插入 4 个空格**（委托 `PersonalizationController::try_insert_indent`），单行框仍移焦点。注意首页/对话统一输入器已迁至 `flowy-composer` 并统一使用 `flowy_ui::RichTextarea`（[`crates/flowy-composer/src/view.rs`](crates/flowy-composer/src/view.rs)，裸 `text_area()` 在 `flowy-ui/src/components/form_controls/` 外已硬禁），其 Tab 键用于触发目录/补全交互而非插空格
 8. 光标闪烁间隔、letter_spacing 回默认
 9. 启动固定落 Home，不再自动恢复上次会话
 10. `set_value` 不发 change 事件，所有「写值 → 等事件 → 落盘」的链路都需要
@@ -80,10 +80,9 @@
 ## 2026-11-24 · Clippy 欠债清理（fix-flowy18-clippy-debt）
 
 - 待裁决：无。
-- 已处理：`Cargo.toml` 的 `[workspace.dependencies]` 里那条 `flowy-skills` 没有任何
-  成员依赖，每次 `cargo check` 都会报 `unused_workspace_dependencies`。该行已删除；
-  `crates/flowy-skills` 仍是 workspace 成员，随时可以被别的 crate 以
-  `flowy-skills = { path = "..." }` 或重新登记的 workspace 依赖接上。
+- 已处理（2026-11-24 历史记录；后续 `flowy-skills` 已重新接入 workspace 依赖并由 `flowy-app` / `flowy-agent` 使用）：当时 `Cargo.toml` 的 `[workspace.dependencies]` 里那条 `flowy-skills` 没有任何
+  成员依赖，每次 `cargo check` 都会报 `unused_workspace_dependencies`。该行当时先删除；
+  `crates/flowy-skills` 保留为 workspace 成员并在后续技能市场接入时重新登记。
 
 ## 2026-11-24 · 运行时与遗留（实测）
 
@@ -111,7 +110,7 @@
     1 条 `let...else`、1 条先取值后释放锁、1 条文档反引号、1 条缺分号，
     以及字段 `_ancestors` 的下划线绑定——最后这条用带 reason 的 `#[expect]`，
     因为下划线前缀是有意的语义标记。
-  - 门禁已同步：`flowy18-ui.yml` 的 clippy 命令现在包含 `-p flowy-agent`，
+  - 门禁已同步（2026-11-24 历史节点；现已随拆包扩展至全工作区 20 crate）：当时 `flowy18-ui.yml` 的 clippy 命令接入 `-p flowy-agent`，
     跑完整五 crate 命令退出 0。代价是 Windows 作业多检查一个 crate 的测试目标。
 - **资料库导入被跳过（已修复）**：日志 `artifact import skipped ...
   publisher directory is a link or reparse point`。本机 `%APPDATA%\Flowy` 是指向

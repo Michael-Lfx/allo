@@ -30,7 +30,7 @@
    - 本架构归属 **`flowy18_wip/`** 嵌套 GPUI 工作区（基于 `flowy-agent-core` + `pi-rust`）。
    - 仓库根目录下的 [crates/agent/](../../../crates/agent/README.md)（24 个 `nomi-*` / `flowy-web` crate，包含旧版 `nomi-browser`、`nomi-computer`、`nomi-tools`）是**另一套独立 Rust workspace**，服务旧 Tauri/Web 架构；`flowy18_wip/` 与 `nomi-*` 无任何依赖关系。
 2. **两类职责截然不同的「自动化」（切勿混为一谈）**：
-   - **A 类 · 调度 / 触发器自动化（Control-Plane / Scheduled Automation）**：管理定时任务、事件触发器与周期唤醒，目前已落地 [flowy-automation](../../crates/flowy-automation/src/lib.rs) 存储/调度底座、[automation_tools.rs](../../crates/flowy-agent/src/automation_tools.rs) 工具集、[handle/automation.rs](../../crates/flowy-agent/src/handle/automation.rs)（`AgentRunExecutor` 实现 `RunExecutor` 与 `deliver_run`）以及全局管理页 [automation_manager/mod.rs](../../crates/flowy-studio/src/automation_manager/mod.rs)（`StudioSurface::Automation` 在存在定时任务、查看详情/运行记录或加载异常时渲染管理页，仅在列表为空时回退展示 [automation.rs](../../crates/flowy-studio/src/automation.rs) 空态欢迎画布与 `auto.later` 提示），对应架构预留 [先记.md §5.14](flowy-v0/先记.md#L22-L38) 的第 3 类「定时或外部事件」Trigger。对话中管理规则的工具已收口在用户派发的 `Worker (ReadWrite)` 中；**定时 `AgentTask` 到期触发后的真实执行体仍是受控隔离的 `Worker`（按任务 `Access` 决定 `ReadOnly` / `ReadWrite`）**。
+   - **A 类 · 调度 / 触发器自动化（Control-Plane / Scheduled Automation）**：管理定时任务、事件触发器与周期唤醒，目前已落地 [flowy-automation](../../crates/flowy-automation/src/lib.rs) 存储/调度底座、[automation_tools.rs](../../crates/flowy-agent/src/automation_tools.rs) 工具集、[handle/automation.rs](../../crates/flowy-agent/src/handle/automation.rs)（`AgentRunExecutor` 实现 `RunExecutor` 与 `deliver_run`）、宿主运行时 [runtime/automation_runtime.rs](../../crates/flowy-app/src/app/runtime/automation_runtime.rs) 以及由 `FlowyApp` 在 `Section::Automation` 直接挂载的全局管理页 [automation_manager/mod.rs](../../crates/flowy-studio/src/automation_manager/mod.rs)（在存在定时任务、查看详情/运行记录或加载异常时渲染管理页，仅在列表为空时回退展示 [automation.rs](../../crates/flowy-studio/src/automation.rs) 空态欢迎画布与 `auto.later` 提示；`StudioPanel` 已彻底移除 `Automation` surface），对应架构预留 [先记.md §5.14](flowy-v0/先记.md#L22-L38) 的第 3 类「定时或外部事件」Trigger。对话中管理规则的工具已收口在用户派发的 `Worker (ReadWrite)` 中；**定时 `AgentTask` 到期触发后的真实执行体仍是受控隔离的 `Worker`（按任务 `Access` 决定 `ReadOnly` / `ReadWrite`）**。
    - **B 类 · 外部执行 / 操控类自动化（Execution-Plane Automation）**：如浏览器 CDP、桌面 UIA、系统级 GUI 点击或长耗时外部工作流 Tool。此类 Tool **必须只挂在 `Worker (ReadWrite)`**，绝不能挂入 `Router` 或 `Worker (ReadOnly)`。
 
 ### 1.3 各角色 / 模式完整能力清单对照矩阵
@@ -59,7 +59,7 @@
 flowchart TD
     subgraph UI["UI 展示层 · flowy-studio / flowy-app · 主干维护区（同事勿碰核心逻辑）"]
         Panel["StudioPanel<br/>对话入口默认走 submit_router_chat_if_active"]
-        AutoUI["automation_manager/mod.rs + automation.rs<br/>StudioSurface::Automation 管理页与空态引导"]
+        AutoUI["automation_manager/mod.rs + automation.rs<br/>FlowyApp Section::Automation 直挂管理页与空态引导"]
         Cards["ChatFeed / PendingCard / Board<br/>自动投影 ToolCall / ToolApproval / ChildWorks"]
     end
 
@@ -108,7 +108,7 @@ flowchart TD
     end
 
     Panel --> Router
-    AutoUI -.->|"flowy-app/src/app/automation.rs 已接线"| AutoSched
+    AutoUI -.->|"flowy-app/src/app/runtime/automation_runtime.rs 已接线"| AutoSched
     AutoSched -.->|"dispatch_run -> AcceptanceQueue 受配额调度"| Queue
     Router -.->|"投影 Artifact / Verification / PendingCard"| Cards
     WorkerRO --> Lock
@@ -166,7 +166,7 @@ flowchart TD
 | `flowy-agent` | [handle/guards.rs](../../crates/flowy-agent/src/handle/guards.rs#L21-L646) | `RESERVED_HOST_TOOLS`、`stage_tool_providers`、`merge_staged_providers`、`mount_tool_providers`、绑定式 `consume_or_request_approval` 与防绕过 `build_pre_tool_hook` | **同事勿改** |
 | `flowy-agent` | [handle/router.rs](../../crates/flowy-agent/src/handle/router.rs#L581-L624) & [L1846-L1978](../../crates/flowy-agent/src/handle/router.rs#L1846-L1978) | `router_tool_registry`、`dispatch_work` schema、`append_worker_capabilities_section` 只读 `cached_router_hint` 汇总 `[WorkerCapabilities]` | **同事勿改**（实现 `router_capability_hint` 即生效） |
 | `flowy-agent` | [handle/boot.rs](../../crates/flowy-agent/src/handle/boot.rs)、[sessions.rs](../../crates/flowy-agent/src/handle/sessions.rs)、[queue.rs](../../crates/flowy-agent/src/handle/queue.rs#L576-L973)、[work.rs](../../crates/flowy-agent/src/handle/work.rs#L1011-L1459)、[work_events.rs](../../crates/flowy-agent/src/handle/work_events.rs)、[workspace_lock.rs](../../crates/flowy-agent/src/handle/workspace_lock.rs)、[observer.rs](../../crates/flowy-agent/src/handle/observer.rs)、[artifacts.rs](../../crates/flowy-agent/src/handle/artifacts.rs) | 启动恢复、会话列表、`spawn_blocking` `AcceptanceQueue`、锁外审批恢复与 `verify_provider_approval_binding`、Router 合批、`WorkspaceLockTable`、终态清理、资料库 | **同事勿改** |
-| `flowy-studio` | [panel/mod.rs](../../crates/flowy-studio/src/panel/mod.rs)、[panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs)、[automation_manager/mod.rs](../../crates/flowy-studio/src/automation_manager/mod.rs)、[automation.rs](../../crates/flowy-studio/src/automation.rs)、[work_action_runner.rs](../../crates/flowy-studio/src/work_action_runner.rs)、[board/mod.rs](../../crates/flowy-studio-ports/src/board/mod.rs)、[router_projection.rs](../../crates/flowy-studio-ports/src/router_projection.rs) | 主聊天、`StudioSurface::Automation` 管理页与空态引导、卡片动作、看板投影 | A 类定时管理已接入 `flowy-automation` + `automation_manager/mod.rs`；B 类工具 **无需改 UI** |
+| `flowy-studio` / `flowy-app` | [panel/mod.rs](../../crates/flowy-studio/src/panel/mod.rs)、[panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs)、[automation_manager/mod.rs](../../crates/flowy-studio/src/automation_manager/mod.rs)、[automation.rs](../../crates/flowy-studio/src/automation.rs)、[runtime/automation_runtime.rs](../../crates/flowy-app/src/app/runtime/automation_runtime.rs)、[work_action_runner.rs](../../crates/flowy-studio/src/work_action_runner.rs)、[board/mod.rs](../../crates/flowy-studio-ports/src/board/mod.rs)、[router_projection.rs](../../crates/flowy-studio-ports/src/router_projection.rs) | 主聊天、`FlowyApp` `Section::Automation` 直挂管理页与空态引导、卡片动作、看板投影 | A 类定时管理已接入 `flowy-automation` + `automation_manager/mod.rs`；B 类工具 **无需改 UI** |
 
 ### 3.2 运行时交互时序图（派发、按需发现、审批挂起预激活恢复与定时触发）
 
@@ -407,8 +407,8 @@ impl ToolProvider for AutomationToolProvider {
    - `bun scripts/check-fast.mjs`（覆盖 `check-ui-contracts`、`check-docs-and-scroll` 含活文档路径门禁与 `cargo fmt --all -- --check`）
    - `cargo test -p flowy-agent-core --locked`（**禁带 `--lib`**，以免漏跑 `tests/*.rs` 5 个集成测试目标）
    - `cargo test -p flowy-agent --locked -- --test-threads=1`（**禁带 `--lib`**，以免漏跑 `tests/router_*.rs` 4 个集成测试目标；并发/队列改动另需默认并行对齐 Linux/macOS CI，Windows `--test-threads=1` 防 NTFS `fsync` 抖动）
-   - `cargo test -p flowy-studio --locked` 及 `cargo test -p flowy-ui --locked`（**`flowy-ui` 禁带 `--lib`**，覆盖 `tests/*.rs` 全部集成测试）
-   - `cargo clippy -p flowy-agent-core -p flowy-agent -p flowy-studio -p flowy-app -p flowy-desktop --all-targets -- -D warnings`
+   - `cargo test -p flowy-studio-ports -p flowy-studio -p flowy-ui --locked`（**`flowy-ui` 禁带 `--lib`**，覆盖 `tests/*.rs` 全部集成测试；若涉及资料库/输入器/看板/宿主壳，同步覆盖 `flowy-library` / `flowy-composer` / `flowy-board` / `flowy-app`）
+   - `cargo clippy -p flowy-agent-core -p flowy-agent -p flowy-studio-ports -p flowy-library -p flowy-composer -p flowy-board -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings`
    - `cargo check -p flowy-desktop --locked`
 
 ---
