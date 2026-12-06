@@ -22,6 +22,7 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let reports: &[AgentContextReport] = self
+            .diagnostics_cache
             .cached_active_context_reports
             .as_ref()
             .filter(|(sid, _)| sid == session_id || session_id.is_empty())

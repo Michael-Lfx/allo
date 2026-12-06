@@ -470,13 +470,13 @@ fn external_open_gate_blocks_executables_and_missing_files() {
     std::fs::write(&safe, b"%PDF-1.4").expect("write safe");
     std::fs::write(&script, b"Write-Host boom").expect("write script");
 
-    assert!(StudioPanel::can_open_file_externally(
+    assert!(crate::board_projection::can_open_file_externally(
         safe.to_str().expect("utf8")
     ));
-    assert!(!StudioPanel::can_open_file_externally(
+    assert!(!crate::board_projection::can_open_file_externally(
         script.to_str().expect("utf8")
     ));
-    assert!(!StudioPanel::can_open_file_externally(
+    assert!(!crate::board_projection::can_open_file_externally(
         "flowy-nonexistent-doc.pdf"
     ));
 
@@ -1915,11 +1915,12 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     );
     panel.read_with(cx, |panel, _| {
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "cached_diagnostics must stay None while on Hub tab"
         );
         assert!(
             panel
+                .diagnostics_cache
                 .cached_active_context_reports
                 .as_ref()
                 .is_some_and(|(s, list)| s == &sid && !list.is_empty()),
@@ -1983,6 +1984,7 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     // Lazy single-row span copy looks up span by id without render-time allocation.
     panel.update(cx, |panel, cx| {
         let span_id = panel
+            .diagnostics_cache
             .cached_diagnostics
             .as_ref()
             .and_then(|(_, spans)| spans.first().map(|s| s.span_id.clone()))
@@ -1998,17 +2000,17 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
 
     // Switching back to Hub OR closing Diagnostics OR closing drawer clears cached_diagnostics.
     panel.update(cx, |panel, cx| {
-        assert!(panel.cached_diagnostics.is_some());
+        assert!(panel.diagnostics_cache.cached_diagnostics.is_some());
         panel.select_drawer_tab(&DrawerTabId::Deliverables, cx);
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "leaving Diagnostics tab must free cached_diagnostics"
         );
         panel.select_drawer_tab(&DrawerTabId::Diagnostics, cx);
-        assert!(panel.cached_diagnostics.is_some());
+        assert!(panel.diagnostics_cache.cached_diagnostics.is_some());
         panel.close_drawer_tab(&DrawerTabId::Diagnostics, cx);
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "closing Diagnostics tab must free cached_diagnostics"
         );
     });
@@ -2274,7 +2276,7 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
     // cleanly; provider-reported context flows directly from `AgentHandle`.
     panel.update(cx, |panel, cx| {
         panel.refresh_active_context_reports();
-        panel.cached_diagnostics = Some((
+        panel.diagnostics_cache.cached_diagnostics = Some((
             sid.clone(),
             vec![InvocationSpan {
                 span_id: "t1-llm-1".to_owned(),
@@ -2333,6 +2335,7 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
             "ProviderReported summary must drop `~` and say measured: {clip_summary}"
         );
         let rep = panel
+            .diagnostics_cache
             .cached_active_context_reports
             .as_ref()
             .and_then(|(_, list)| list.first())
@@ -3081,7 +3084,7 @@ fn refresh_active_context_reports_succeeds_even_with_empty_board_snapshot(
         panel.surface = StudioSurface::Chat;
         // Simulate Chat context refresh before any global Board snapshot ran.
         panel.board_snapshot = crate::ports::WorkBoardSnapshot::default();
-        panel.cached_active_context_reports = None;
+        panel.diagnostics_cache.cached_active_context_reports = None;
         panel.refresh_active_context_reports();
         sid
     });
@@ -3177,7 +3180,7 @@ fn refresh_active_context_reports_ignores_stale_board_snapshot(
                 cache_read_tokens: None,
                 cache_write_tokens: None,
             });
-        panel.cached_active_context_reports = None;
+        panel.diagnostics_cache.cached_active_context_reports = None;
         panel.refresh_active_context_reports();
     });
     panel.read_with(vcx, |panel, _| {

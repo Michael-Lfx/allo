@@ -221,7 +221,7 @@ impl StudioPanel {
         self.refresh_chat_using_state(cx, structural_update, false);
         let status_changed = self.status != prev_status;
         let telemetry_changed = self.agent.telemetry_revision()
-            != self.last_context_telemetry_revision;
+            != self.diagnostics_cache.last_context_telemetry_revision;
         if structural_update || status_changed || telemetry_changed {
             self.refresh_board_snapshot(cx);
             if structural_update || status_changed {
@@ -446,7 +446,8 @@ impl StudioPanel {
             .map(|root| crate::workspaces::lexical_path_key(&root));
         if current_ws_key.as_deref()
             != self
-                .active_workspace_status
+                .workspace_availability
+                .active_status
                 .as_ref()
                 .map(|(key, _)| key.as_str())
         {
@@ -542,9 +543,8 @@ impl StudioPanel {
 
     pub(crate) fn refresh_working(&self, cx: &mut Context<'_, Self>) {
         let active_session = self.agent.active_session_id();
-        let retrying_current = self
-            .retrying_delivery
-            .as_deref()
+        let retrying_delivery = self.work_actions.read(cx).retrying_delivery();
+        let retrying_current = retrying_delivery
             .is_some_and(|session| active_session.as_deref() == Some(session));
         let label = if self.submission_pending {
             self.t("chat.status_running")
@@ -564,7 +564,7 @@ impl StudioPanel {
             || retrying_current
             || working_line_visible(&self.status);
         let retry = !self.submission_pending
-            && self.retrying_delivery.is_none()
+            && retrying_delivery.is_none()
             && matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed);
         let retry_label = if retry {
             self.t("chat.retry_delivery")
@@ -626,6 +626,145 @@ impl StudioPanel {
             }
             other => self.t(other.key()),
         }
+    }
+
+    pub(crate) fn refresh_mention_deliverables(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        self.cached_mention_deliverables = self
+            .feed
+            .read(cx)
+            .artifact_items()
+            .into_iter()
+            .take(40)
+            .map(|item| crate::composer::DeliverableMentionSeed {
+                artifact_id: item.id,
+                display_name: item.title,
+                subtitle: (!item.description.trim().is_empty())
+                    .then_some(item.description),
+            })
+            .collect();
+    }
+
+    pub(crate) fn refresh_mention_threads(&mut self) {
+        self.cached_mention_threads = self
+            .agent
+            .list_sessions()
+            .into_iter()
+            .filter(|s| !s.archived)
+            .take(40)
+            .map(|session| {
+                let title = crate::ports::redact_trace_text(&session.title);
+                let title = if title.trim().is_empty() {
+                    self.t("dock.chief_assistant")
+                } else {
+                    title
+                };
+                crate::composer::ThreadMentionSeed {
+                    session_id: session.id,
+                    title,
+                    subtitle: None,
+                }
+            })
+            .collect();
+    }
+
+    /// Synchronizes both claimable pending receipts (for legacy tests/counts)
+    /// and all non-terminal visible receipts (`Queued`/`Running`/`Retrying`/
+    /// `Quarantined`/`Dead`) from the kernel's durable journal.
+    pub(crate) fn sync_receipts(&mut self) {
+        self.pending_receipts = self.agent.pending_acceptances();
+        self.visible_receipts = self.agent.visible_acceptances();
+        self.dismissed_receipt_ids = self.agent.dismissed_receipt_ids();
+        self.refresh_popover_works();
+        if let Some(sid) = self.agent.active_session_id() {
+            let root = self.agent.root_session_id(&sid);
+            self.active_attentions = self
+                .all_attentions_map
+                .get(&root)
+                .into_iter()
+                .flatten()
+                .filter(|item| root == sid || item.owner_session_id == sid)
+                .cloned()
+                .collect();
+        } else {
+            self.active_attentions.clear();
+        }
+    }
+
+    /// Clears cloud credentials, stops any in-flight submission, applies the
+    /// disconnected config (locking out autonomous drain), synchronously
+    /// cancels all running sessions and non-terminal receipts, and resets UI v2
+    /// overlays, filters, cache, and retry state on sign-out.
+    pub fn prepare_for_sign_out(
+        &mut self,
+        disconnected: flowy_agent::LlmConfig,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(stop) = &self.submission_stop {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.invalidate_submission(cx);
+        self.cloud_ready = false;
+        self.catalog_loading = false;
+        self.catalog = flowy_agent::ProviderCatalog::new();
+        self.tiers.clear();
+        self.plan = flowy_agent::Plan::Free;
+        self.credits = crate::CreditsViewState::Unavailable;
+        self.board_credits
+            .reset_for_mode(crate::BillingMode::SignedOut);
+        self.pending_card_selected.clear();
+        self.work_actions
+            .update(cx, crate::work_action_runner::WorkActionRunner::reset);
+        self.automation.update(
+            cx,
+            crate::automation_manager::AutomationManagerView::reset,
+        );
+        self.pending_card_focus = None;
+        self.pending_card_scroll_target = None;
+        self.pending_card_focus_target = None;
+        self.stale_attention_notice = None;
+        self.expanded_reason_keys.clear();
+        self.revision_target = None;
+        self.close_all_popovers();
+        self.update_board_state(
+            cx,
+            flowy_board::BoardState::reset_for_sign_out,
+        );
+        self.reset_drawer(cx);
+        self.workspace_availability.clear();
+        self.diagnostics_cache.clear_all();
+        // Apply disconnected config first so autonomous drain cannot claim new
+        // receipts while we synchronously cancel in-flight work.
+        let _ = self.agent.apply_config(disconnected);
+        let mut busy = self.agent.busy_session_ids();
+        if busy.is_empty()
+            && let Some(active) = self.agent.active_session_id()
+        {
+            busy.push(active);
+        }
+        for session_id in busy {
+            let _ = self
+                .agent
+                .cancel_task(flowy_agent::TaskTarget::Session(session_id));
+        }
+        for (receipt, state) in self.agent.visible_acceptances() {
+            if matches!(
+                state,
+                flowy_agent::ReceiptState::Queued
+                    | flowy_agent::ReceiptState::Running
+                    | flowy_agent::ReceiptState::Retrying
+            ) {
+                let _ = self
+                    .agent
+                    .cancel_task(flowy_agent::TaskTarget::Receipt(receipt.id));
+            }
+        }
+        self.sync_receipts();
+        self.refresh_local_env();
+        self.refresh_board_snapshot(cx);
+        cx.notify();
     }
 }
 

@@ -14,7 +14,7 @@ pub use crate::global_status::{
     GlobalStatusPopoverView, GlobalStatusTriggersView,
 };
 use crate::panel::StudioSurface;
-use crate::studio::surface_supports_drawer;
+use crate::popover_layout::surface_supports_drawer;
 
 /// Action emitted by [`StudioTopBarView`] and [`AutomationTopBarView`].
 #[derive(Clone, Debug, PartialEq, Eq)]

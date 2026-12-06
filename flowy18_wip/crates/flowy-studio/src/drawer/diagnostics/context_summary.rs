@@ -192,6 +192,7 @@ impl StudioPanel {
         session_id: &str,
     ) -> Option<String> {
         let report = self
+            .diagnostics_cache
             .cached_active_context_reports
             .as_ref()
             .filter(|(sid, _)| sid == session_id)

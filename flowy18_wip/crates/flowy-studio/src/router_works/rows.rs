@@ -26,7 +26,7 @@ pub enum RouterWorkAction {
     CancelReceipt {
         receipt_id: String,
     },
-    OpenAttentionTarget(crate::work_actions::AttentionNavTarget),
+    OpenAttentionTarget(crate::AttentionNavTarget),
     OpenChildWorkInParent {
         root_session_id: String,
         work_id: String,
@@ -323,8 +323,7 @@ pub fn render_child_work_row(
     let dismiss_target = attn
         .filter(|i| i.capabilities.can_dismiss)
         .map(|i| (i.root_session_id.clone(), i.event_key.clone()));
-    let attention_target =
-        attn.map(crate::work_actions::AttentionNavTarget::from_item);
+    let attention_target = attn.map(crate::AttentionNavTarget::from_item);
     let show_reason = matches!(
         work.state,
         ChildWorkState::NeedsVerification
@@ -420,7 +419,7 @@ pub fn render_child_work_row(
                 if is_waiting_card {
                     on_open(
                         RouterWorkAction::OpenAttentionTarget(
-                            crate::work_actions::AttentionNavTarget {
+                            crate::AttentionNavTarget {
                                 root_session_id: root_open.clone(),
                                 owner_session_id: Some(wid_open.clone()),
                                 card_id: card_open.clone(),

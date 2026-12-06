@@ -27,7 +27,7 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
         panel.open_board(cx);
         assert_eq!(panel.board_state(cx).selected_session_id(), None);
         assert!(
-            panel.cached_trace.is_none(),
+            panel.diagnostics_cache.cached_trace.is_none(),
             "Global Board must not load trace cache eagerly"
         );
 
@@ -44,14 +44,18 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
             cx,
         );
         assert_eq!(
-            panel.cached_trace.as_ref().map(|(id, _)| id.as_str()),
+            panel
+                .diagnostics_cache
+                .cached_trace
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
             Some(sid.as_str()),
             "opening AgentTrace modal must populate cached_trace"
         );
 
         panel.close_board_drawer(cx);
         assert!(
-            panel.cached_trace.is_none(),
+            panel.diagnostics_cache.cached_trace.is_none(),
             "closing board modal/drawer must drop cached_trace"
         );
     });
@@ -500,7 +504,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     );
 
     panel.update(vcx, |panel, cx| {
-        panel.automation_page = Some(crate::AutomationPage::default());
+        panel.set_automation_page(Some(crate::AutomationPage::default()), cx);
         cx.notify();
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));

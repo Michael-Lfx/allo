@@ -1,208 +1,43 @@
-//! `StudioPanel` host configuration sync, emitters, context-chip actions, and `Render`.
+//! `StudioPanel` top-level shell rendering, popovers, home/chat views, and `Render`.
 
-use super::{
-    ActivePopover, StudioEvent, StudioPanel, StudioSurface, TierView,
-    prompt_accessibility,
-};
+use super::{ActivePopover, StudioEvent, StudioPanel, StudioSurface};
 use crate::composer_state::{ComposerStateInputs, build_composer_view_state};
 use crate::conversation_automations_popover::{
-    ConversationAutomationsActionHandler, ConversationAutomationsPopover,
-    ConversationAutomationsToggleHandler, ConversationAutomationsTrigger,
+    ConversationAutomationsPopover, ConversationAutomationsTrigger,
 };
-use flowy_agent::{Model, Plan};
-use flowy_i18n::I18n;
+use crate::popover_layout::{
+    StudioWorkspaceFrame, composer_popover_max_height,
+    composer_trigger_popover_above, render_notice_banner,
+    render_studio_workspace_frame, surface_supports_drawer,
+};
+use flowy_ui as theme;
 use gpui::{AnyElement, Context, IntoElement, Render, Window};
 use std::sync::Arc;
 
+type PanelActionCb =
+    Arc<dyn Fn(&mut Window, &mut gpui::App) + Send + Sync + 'static>;
+type PanelArgCb<A> =
+    Arc<dyn Fn(A, &mut Window, &mut gpui::App) + Send + Sync + 'static>;
+
 impl StudioPanel {
-    pub fn skill_catalog(&self) -> Vec<flowy_agent::InstalledSkill> {
-        self.agent.skill_catalog()
-    }
-
-    pub fn set_skill_catalog(
-        &mut self,
-        skills: Vec<flowy_agent::InstalledSkill>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.agent.replace_skill_catalog(skills);
-        cx.emit(StudioEvent::SkillsChanged);
-        cx.notify();
-    }
-
-    /// Pushes a host-supplied read-only knowledge catalog for `@knowledge`
-    /// mentions and forwards full entry bodies to `AgentHandle` for on-demand
-    /// lookup strictly when explicitly `@`-referenced on submit.
-    pub fn set_knowledge_catalog(
-        &mut self,
-        entries: std::sync::Arc<[crate::composer::KnowledgeMentionSeed]>,
-        bodies: std::sync::Arc<std::collections::HashMap<String, String>>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.knowledge_catalog = entries;
-        self.agent.set_knowledge_bodies(bodies);
-        cx.notify();
-    }
-
-    pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
-        self.i18n = i18n.clone();
-        self.prompt.update(cx, |state, _cx| {
-            state.set_accessibility(prompt_accessibility(&self.i18n));
-        });
-        self.composer
-            .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
-        self.board
-            .update(cx, |board, cx| board.sync_i18n(i18n.clone(), cx));
-        self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));
-        self.refresh_working(cx);
-        let active_sid = self.agent.active_session_id();
-        self.refresh_queued_followups_cache(active_sid.as_deref());
-        self.refresh_mention_threads();
-        self.refresh_board_snapshot(cx);
-        cx.notify();
-    }
-
-    pub fn sync_model(
-        &mut self,
-        model: Model,
-        plan: Plan,
-        model_info_version: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.model = model;
-        self.plan = plan;
-        self.model_info_version = model_info_version;
-        self.refresh_active_context_reports();
-        cx.notify();
-    }
-
-    pub fn set_notice(
-        &mut self,
-        notice: Option<&'static str>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let notice = notice.or_else(|| {
-            self.recent_workspace_store_failed
-                .then_some("project.storage_error")
-        });
-        if self.notice != notice {
-            self.notice = notice;
-            cx.notify();
-        }
-    }
-
-    pub fn set_tiers(
-        &mut self,
-        tiers: Vec<TierView>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.tiers != tiers {
-            self.tiers = tiers;
-            cx.notify();
-        }
-    }
-
-    /// Open the validated local folder holding `path` (rejecting executables,
-    /// URIs, UNC shares, device namespaces, and symlinks / NTFS reparse points).
-    pub(crate) fn reveal_file(
-        &mut self,
-        path: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(folder) = crate::ports::resolve_safe_parent_dir(path) else {
-            self.emit_notice(Some("project.view_failed"), cx);
-            return;
-        };
-        if open::that(&folder).is_err() {
-            self.emit_notice(Some("project.view_failed"), cx);
-        }
-    }
-
-    pub(crate) fn refresh_mention_deliverables(
-        &mut self,
+    fn panel_cb(
         cx: &Context<'_, Self>,
-    ) {
-        self.cached_mention_deliverables = self
-            .feed
-            .read(cx)
-            .artifact_items()
-            .into_iter()
-            .take(40)
-            .map(|item| crate::composer::DeliverableMentionSeed {
-                artifact_id: item.id,
-                display_name: item.title,
-                subtitle: (!item.description.trim().is_empty())
-                    .then_some(item.description),
-            })
-            .collect();
+        f: impl Fn(&mut Self, &mut Context<'_, Self>) + Send + Sync + 'static,
+    ) -> PanelActionCb {
+        let weak = cx.entity().downgrade();
+        Arc::new(move |_window, cx| {
+            let _ = weak.update(cx, |panel, cx| f(panel, cx));
+        })
     }
 
-    pub(crate) fn refresh_mention_threads(&mut self) {
-        self.cached_mention_threads = self
-            .agent
-            .list_sessions()
-            .into_iter()
-            .filter(|s| !s.archived)
-            .take(40)
-            .map(|session| {
-                let title = crate::ports::redact_trace_text(&session.title);
-                let title = if title.trim().is_empty() {
-                    self.t("dock.chief_assistant")
-                } else {
-                    title
-                };
-                crate::composer::ThreadMentionSeed {
-                    session_id: session.id,
-                    title,
-                    subtitle: None,
-                }
-            })
-            .collect();
-    }
-
-    pub(super) fn handle_context_chip_action(
-        &mut self,
-        action: &crate::context_chips::ContextChipAction,
-        cx: &mut Context<'_, Self>,
-    ) {
-        match action {
-            crate::context_chips::ContextChipAction::RevealWorkspaceFile(
-                path,
-            ) => {
-                self.reveal_file(&path.to_string_lossy(), cx);
-            }
-            crate::context_chips::ContextChipAction::PreviewArtifact(id) => {
-                cx.emit(StudioEvent::PreviewArtifact(id.clone()));
-            }
-            crate::context_chips::ContextChipAction::OpenConversation(sid) => {
-                self.open_session(sid, cx);
-            }
-            crate::context_chips::ContextChipAction::OpenExternalUrl(url) => {
-                if let Some(safe_url) =
-                    crate::context_chips::validated_external_http_url(url)
-                {
-                    let _ = open::that(&safe_url);
-                }
-            }
-            crate::context_chips::ContextChipAction::InspectSkill(_)
-            | crate::context_chips::ContextChipAction::InspectPastedSnippet(
-                _,
-            ) => {}
-        }
-    }
-
-    /// Releases evicted GPU [`gpui::RenderImage`] atlas handles held by the
-    /// thumbnail cache and drawer file previewer. Host shells call this on
-    /// every root frame so images evicted during sign-out or section switches
-    /// are freed even while `StudioPanel` is unmounted.
-    pub fn drain_evicted_images(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.thumbnails.update(cx, |cache, cx| {
-            cache.drain_evicted_images(window, cx);
-        });
-        self.preview_state.drain_evicted_images(window, cx);
+    fn panel_arg_cb<A: 'static>(
+        cx: &Context<'_, Self>,
+        f: impl Fn(&mut Self, A, &mut Context<'_, Self>) + Send + Sync + 'static,
+    ) -> PanelArgCb<A> {
+        let weak = cx.entity().downgrade();
+        Arc::new(move |arg, _window, cx| {
+            let _ = weak.update(cx, |panel, cx| f(panel, arg, cx));
+        })
     }
 
     pub(crate) fn starter_section(&self, cx: &Context<'_, Self>) -> AnyElement {
@@ -226,20 +61,6 @@ impl StudioPanel {
         _window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let weak_sparkle = cx.entity().downgrade();
-        let on_cycle_sparkle: crate::home::HomeActionCallback =
-            Arc::new(move |_window, cx| {
-                let _ = weak_sparkle.update(cx, |panel, cx| {
-                    panel.cycle_home_sparkle(cx);
-                });
-            });
-        let weak_bg = cx.entity().downgrade();
-        let on_toggle_bg_tasks: crate::home::HomeActionCallback =
-            Arc::new(move |_window, cx| {
-                let _ = weak_bg.update(cx, |panel, cx| {
-                    panel.toggle_bg_tasks(cx);
-                });
-            });
         crate::home::HomeStageView {
             hero: self.home_hero.clone(),
             composer: self.composer.clone(),
@@ -248,8 +69,8 @@ impl StudioPanel {
             bg_tasks_open: self.popover == ActivePopover::BgTasks,
             ui: self.ui.clone(),
             i18n: self.i18n.clone(),
-            on_cycle_sparkle,
-            on_toggle_bg_tasks,
+            on_cycle_sparkle: Self::panel_cb(cx, Self::cycle_home_sparkle),
+            on_toggle_bg_tasks: Self::panel_cb(cx, Self::toggle_bg_tasks),
         }
     }
 
@@ -257,13 +78,6 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let weak = cx.entity().downgrade();
-        let on_toggle_bg_tasks: crate::chat::ToggleBgTasksHandler =
-            Arc::new(move |_window, cx| {
-                let _ = weak.update(cx, |panel, cx| {
-                    panel.toggle_bg_tasks(cx);
-                });
-            });
         crate::chat::ChatCanvasView {
             feed: self.feed.clone(),
             composer: self.composer.clone(),
@@ -273,7 +87,7 @@ impl StudioPanel {
             bg_pill: self.router_bg_pill_summary(),
             bg_tasks_open: self.popover == ActivePopover::BgTasks,
             ui: self.ui.clone(),
-            on_toggle_bg_tasks,
+            on_toggle_bg_tasks: Self::panel_cb(cx, Self::toggle_bg_tasks),
         }
     }
 
@@ -282,38 +96,34 @@ impl StudioPanel {
         max_height_px: f32,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let weak = cx.entity().downgrade();
-        let on_action: crate::workspace_picker::WorkspacePickerActionHandler =
-            Arc::new(move |action, _window, cx| {
-                let _ = weak.update(cx, |panel, cx| {
-                    use crate::workspace_picker::WorkspacePickerAction;
-                    match action {
-                        WorkspacePickerAction::PickFolder => {
-                            panel.close_all_popovers();
-                            cx.emit(StudioEvent::PickDraftWorkspace);
-                            cx.notify();
-                        }
-                        WorkspacePickerAction::SelectDefault => {
-                            panel.close_all_popovers();
-                            panel.bind_default_workspace(cx);
-                        }
-                        WorkspacePickerAction::SelectRecent(root) => {
-                            panel.close_all_popovers();
-                            let _ = panel.bind_draft_workspace(&root, cx);
-                        }
-                        WorkspacePickerAction::TogglePinRecent(root) => {
-                            panel.toggle_recent_workspace_pinned(&root, cx);
-                        }
-                        WorkspacePickerAction::RemoveRecent(root) => {
-                            panel.remove_recent_workspace(&root, cx);
-                        }
-                    }
-                });
+        use crate::workspace_picker::WorkspacePickerAction as A;
+        let on_action =
+            Self::panel_arg_cb(cx, |panel, action, cx| match action {
+                A::PickFolder => {
+                    panel.close_all_popovers();
+                    cx.emit(StudioEvent::PickDraftWorkspace);
+                    cx.notify();
+                }
+                A::SelectDefault => {
+                    panel.close_all_popovers();
+                    panel.bind_default_workspace(cx);
+                }
+                A::SelectRecent(root) => {
+                    panel.close_all_popovers();
+                    let _ = panel.bind_draft_workspace(&root, cx);
+                }
+                A::TogglePinRecent(root) => {
+                    panel.toggle_recent_workspace_pinned(&root, cx);
+                }
+                A::RemoveRecent(root) => {
+                    panel.remove_recent_workspace(&root, cx);
+                }
             });
         crate::workspace_picker::WorkspacePickerPopover {
             recent_workspaces: self.recent_workspaces.clone(),
             recent_workspace_unavailable: self
-                .recent_workspace_unavailable
+                .workspace_availability
+                .recent_unavailable
                 .clone(),
             draft_workspace: self.draft_workspace.clone(),
             max_height_px,
@@ -325,12 +135,7 @@ impl StudioPanel {
     fn studio_top_bar_action_handler(
         cx: &Context<'_, Self>,
     ) -> crate::studio_top_bar::StudioTopBarActionHandler {
-        let weak = cx.entity().downgrade();
-        Arc::new(move |action, _window, cx| {
-            let _ = weak.update(cx, |panel, cx| {
-                panel.handle_studio_top_bar_action(action, cx);
-            });
-        })
+        Self::panel_arg_cb(cx, Self::handle_studio_top_bar_action)
     }
 
     pub(crate) fn automation_top_bar(
@@ -391,37 +196,514 @@ impl StudioPanel {
         }
     }
 
-    pub(crate) fn automation_canvas(
+    pub(crate) fn render_notice_banner(
+        &self,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        render_notice_banner(self.notice, &self.i18n, self.theme)
+    }
+
+    pub(crate) fn cycle_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
+        self.home_hero.cycle_sparkle();
+        cx.notify();
+    }
+
+    pub(crate) fn bump_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
+        self.home_hero.bump_sparkle();
+        cx.notify();
+    }
+
+    pub(crate) fn has_non_empty_composer_draft(&self, cx: &gpui::App) -> bool {
+        if let Some(pending) = self.pending_prompt_content()
+            && (!pending.text().trim().is_empty()
+                || !pending.tokens().is_empty())
+        {
+            return true;
+        }
+        let editor = self.prompt.read(cx);
+        !editor.value().trim().is_empty() || !editor.tokens().is_empty()
+    }
+
+    pub(crate) fn request_fill_starter(
+        &mut self,
+        index: usize,
+        prompt: String,
+        skill_hint: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.has_non_empty_composer_draft(cx)
+            && self.starter_confirm != Some(index)
+        {
+            self.starter_confirm = Some(index);
+            cx.notify();
+            return;
+        }
+        self.starter_confirm = None;
+        self.home_hero.bump_sparkle();
+        if let Some(hint) = skill_hint
+            && let Some(skill) = crate::starter::find_matching_installed_skill(
+                &self.installed_skills,
+                hint,
+            )
+            .cloned()
+        {
+            let content = self.composer.update(cx, |composer, _| {
+                composer.prepare_skill_prefill_content(&skill, &prompt)
+            });
+            self.set_prompt_content(content, cx);
+            return;
+        }
+        self.fill_prompt(&prompt, cx);
+    }
+
+    pub(crate) fn set_credit_hover(
+        &mut self,
+        hovered: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if hovered {
+            self.credits_close = None;
+            if self.popover == ActivePopover::None
+                && self.ui.overlays.read(cx).active_scope().is_none()
+            {
+                self.popover = ActivePopover::Credits;
+                cx.notify();
+            }
+            return;
+        }
+        if self.popover != ActivePopover::Credits {
+            return;
+        }
+        self.credits_close = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(crate::motion::FAST).await;
+            let _ = weak.update(cx, |app, cx| {
+                if app.popover == ActivePopover::Credits {
+                    app.popover = ActivePopover::None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn handle_global_status_action(
+        &mut self,
+        action: crate::studio_top_bar::GlobalStatusAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::studio_top_bar::GlobalStatusAction;
+        match action {
+            GlobalStatusAction::ToggleEnvStatus => {
+                let opening = self.popover != ActivePopover::EnvStatus;
+                self.toggle_popover(ActivePopover::EnvStatus);
+                if opening {
+                    self.refresh_local_env();
+                }
+                cx.notify();
+            }
+            GlobalStatusAction::ToggleCredits => {
+                self.toggle_popover(ActivePopover::Credits);
+                cx.notify();
+            }
+            GlobalStatusAction::SetCreditHover(hovered) => {
+                self.set_credit_hover(hovered, cx);
+            }
+            GlobalStatusAction::ToggleSemanticVerify => {
+                self.toggle_semantic_verify(cx);
+            }
+        }
+    }
+
+    pub(super) fn handle_studio_top_bar_action(
+        &mut self,
+        action: crate::studio_top_bar::StudioTopBarAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::studio_top_bar::StudioTopBarAction;
+        match action {
+            StudioTopBarAction::ShellNav(cmd) => {
+                cx.emit(StudioEvent::ShellNav(cmd));
+            }
+            StudioTopBarAction::OpenWorkspaceFolder(root) => {
+                self.open_workspace_folder(&root, cx);
+            }
+            StudioTopBarAction::ToggleDeliverables => {
+                self.toggle_deliverables(cx);
+            }
+            StudioTopBarAction::ReturnToChat => {
+                self.set_surface(StudioSurface::Chat, cx);
+            }
+            StudioTopBarAction::GlobalStatus(global) => {
+                self.handle_global_status_action(global, cx);
+            }
+        }
+    }
+
+    pub(super) const fn env_needs_attention(&self) -> bool {
+        !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready)
+    }
+
+    fn global_status_action_handler(
+        cx: &Context<'_, Self>,
+    ) -> crate::studio_top_bar::GlobalStatusActionHandler {
+        Self::panel_arg_cb(cx, Self::handle_global_status_action)
+    }
+
+    pub fn render_global_status_triggers(
         &self,
         cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        crate::automation::AutomationWelcomeView {
-            top_bar: self.automation_top_bar(cx).into_any_element(),
-            notice_banner: self
-                .render_notice_banner()
-                .map(IntoElement::into_any_element),
+    ) -> AnyElement {
+        crate::studio_top_bar::GlobalStatusTriggersView {
+            env_needs_attention: self.env_needs_attention(),
+            credits_label: self.credits_label(),
+            ui: self.ui.clone(),
             i18n: self.i18n.clone(),
+            on_action: Self::global_status_action_handler(cx),
         }
+        .into_any_element()
+    }
+
+    pub fn render_global_status_popover(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let kind =
+            crate::studio_top_bar::GlobalStatusPopoverKind::from_active_popover(
+                self.popover,
+            )?;
+        Some(
+            crate::studio_top_bar::GlobalStatusPopoverView {
+                kind,
+                local_env: self.local_env.clone(),
+                plan: self.plan,
+                credits: self.credits.clone(),
+                ui: self.ui.clone(),
+                i18n: self.i18n.clone(),
+                on_action: Self::global_status_action_handler(cx),
+            }
+            .into_any_element(),
+        )
+    }
+
+    fn dismiss_model_info(&mut self, cx: &mut Context<'_, Self>) {
+        self.model_info_version = env!("CARGO_PKG_VERSION").to_string();
+        self.emit_model(cx);
+        self.close_all_popovers();
+        cx.notify();
+    }
+
+    fn model_info(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        crate::model_popovers::ModelInfoPopover {
+            i18n: self.i18n.clone(),
+            on_got_it: Self::panel_cb(cx, Self::dismiss_model_info),
+            on_upgrade: Self::panel_cb(cx, |panel, cx| {
+                panel.dismiss_model_info(cx);
+                panel.note("notice.upgrade_later", cx);
+            }),
+        }
+    }
+
+    fn model_menu(
+        &self,
+        max_height_px: f32,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        crate::model_popovers::ModelMenuPopover {
+            tiers: self.tiers.clone(),
+            catalog_loading: self.catalog_loading,
+            max_height_px,
+            ui: self.ui.clone(),
+            i18n: self.i18n.clone(),
+            on_select_tier: Self::panel_arg_cb(cx, |panel, tier, cx| {
+                if panel.agent.turn_status().is_busy() {
+                    return;
+                }
+                cx.emit(StudioEvent::TierSelected(tier));
+                panel.close_all_popovers();
+                cx.notify();
+            }),
+            on_refresh_models: Self::panel_cb(cx, |_panel, cx| {
+                cx.emit(StudioEvent::RefreshModels);
+            }),
+        }
+    }
+
+    fn add_menu_popover(
+        &self,
+        max_height_px: f32,
+        cx: &Context<'_, Self>,
+    ) -> flowy_composer::AddMenuPopover {
+        let mounted_skill_ids = self.composer.read(cx).mounted_skill_ids(cx);
+        let panel_handle = cx.entity().downgrade();
+        let on_action: flowy_composer::AddMenuActionHandler =
+            Arc::new(move |action, window, cx| {
+                let _ = panel_handle.update(cx, |panel, cx| match action {
+                    flowy_composer::AddMenuAction::PickLocalFiles => {
+                        panel.close_all_popovers();
+                        panel.pick_composer_local_files(cx);
+                    }
+                    flowy_composer::AddMenuAction::OpenMentionContext => {
+                        panel.open_composer_mention_trigger(window, cx);
+                    }
+                    flowy_composer::AddMenuAction::OpenSkillsPage => {
+                        panel.add_menu_page = super::AddMenuPage::Skills;
+                        cx.notify();
+                    }
+                    flowy_composer::AddMenuAction::BackToRoot => {
+                        panel.add_menu_page = super::AddMenuPage::Root;
+                        cx.notify();
+                    }
+                    flowy_composer::AddMenuAction::MountSkill(skill_ref) => {
+                        panel.mount_composer_skill(skill_ref, window, cx);
+                        cx.notify();
+                    }
+                    flowy_composer::AddMenuAction::ToggleSemanticVerify => {
+                        panel.toggle_semantic_verify(cx);
+                    }
+                });
+            });
+        flowy_composer::AddMenuPopover::new(
+            self.add_menu_page,
+            max_height_px,
+            self.i18n.clone(),
+            self.installed_skills.clone(),
+            mounted_skill_ids,
+            self.agent.semantic_verify_enabled(),
+            on_action,
+        )
+    }
+
+    pub(crate) fn studio_shell(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let chrome = self.surface != StudioSurface::Automation;
+        let top_bar =
+            chrome.then(|| self.studio_top_bar(window, cx).into_any_element());
+        let notice_banner = chrome.then(|| {
+            self.render_notice_banner()
+                .map(IntoElement::into_any_element)
+        });
+        let content = match self.surface {
+            StudioSurface::Home => {
+                self.home_stage(window, cx).into_any_element()
+            }
+            StudioSurface::Chat => self.chat_canvas(cx).into_any_element(),
+            StudioSurface::Board => self.board.clone().into_any_element(),
+            StudioSurface::Automation => {
+                let bar = self.automation_top_bar(cx).into_any_element();
+                let banner = self
+                    .render_notice_banner()
+                    .map(IntoElement::into_any_element);
+                self.automation
+                    .update(cx, |view, cx| view.render_surface(bar, banner, cx))
+            }
+        };
+        let drawer = (surface_supports_drawer(self.surface)
+            && self.drawer_open)
+            .then(|| self.render_drawer(window, cx).into_any_element());
+        let popover = if chrome && !self.has_board_drawer() {
+            self.render_active_popover(window, self.i18n.locale().is_rtl(), cx)
+        } else if !chrome
+            && !self.has_board_drawer()
+            && !self.host_owns_global_popovers
+            && self.has_global_status_popover()
+        {
+            self.render_global_status_popover(window, cx)
+        } else {
+            None
+        };
+        let resize_capture = self.drawer_resize.is_some().then(|| {
+            flowy_ui::panel_resize_capture(
+                cx.listener(|panel, event, _, cx| {
+                    panel.update_drawer_resize(event, cx);
+                }),
+                cx.listener(|panel, _event, _, cx| {
+                    panel.finish_drawer_resize(cx);
+                }),
+            )
+            .into_any_element()
+        });
+        let weak_panel = cx.entity().downgrade();
+        render_studio_workspace_frame(
+            StudioWorkspaceFrame {
+                top_bar,
+                notice_banner: notice_banner.flatten(),
+                content,
+                drawer,
+                popover,
+                resize_capture,
+                theme: self.theme,
+            },
+            move |bounds, cx| {
+                let next_w = f32::from(bounds.size.width);
+                let next_h = f32::from(bounds.size.height);
+                if next_w >= 200.0 || next_h >= 120.0 {
+                    let _ = weak_panel.update(cx, |panel, cx| {
+                        let w_changed = next_w >= 200.0
+                            && (panel.workspace_width_px - next_w).abs() > 2.0;
+                        if w_changed {
+                            panel.workspace_width_px = next_w;
+                            panel.drawer_width_spring_epoch =
+                                panel.drawer_width_spring_epoch.wrapping_add(1);
+                        }
+                        let h_changed = next_h >= 120.0
+                            && (panel.workspace_height_px - next_h).abs() > 2.0;
+                        if h_changed {
+                            panel.workspace_height_px = next_h;
+                        }
+                        if w_changed || h_changed {
+                            cx.notify();
+                        }
+                    });
+                }
+            },
+        )
+    }
+
+    fn composer_popover_box(
+        &self,
+        id: &'static str,
+        anchor: &'static str,
+        missing_override: bool,
+        max_h_cap: f32,
+        cx: &Context<'_, Self>,
+        build: impl FnOnce(f32) -> AnyElement,
+    ) -> AnyElement {
+        let ws_h = self.workspace_height_px;
+        let rtl = self.i18n.locale().is_rtl();
+        let max_h =
+            composer_popover_max_height(&self.ui, anchor, ws_h, max_h_cap, cx);
+        composer_trigger_popover_above(
+            id,
+            anchor,
+            missing_override,
+            ws_h,
+            max_h_cap,
+            build(max_h),
+            rtl,
+            &self.ui,
+            self.theme,
+            cx,
+        )
+    }
+
+    fn render_active_popover(
+        &self,
+        window: &mut Window,
+        rtl: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let drawer_active =
+            surface_supports_drawer(self.surface) && self.drawer_open;
+        let (id, anchor, above, body) = match self.popover {
+            ActivePopover::None => return None,
+            ActivePopover::ModelMenu => {
+                return Some(self.composer_popover_box(
+                    "model-list",
+                    "composer-model-trigger",
+                    false,
+                    320.0,
+                    cx,
+                    |h| self.model_menu(h, cx).into_any_element(),
+                ));
+            }
+            ActivePopover::AddMenu => {
+                return Some(self.composer_popover_box(
+                    "composer-add-menu",
+                    "composer-add-trigger",
+                    false,
+                    320.0,
+                    cx,
+                    |h| self.add_menu_popover(h, cx).into_any_element(),
+                ));
+            }
+            ActivePopover::WorkspacePicker => {
+                return Some(self.composer_popover_box(
+                    "composer-workspace-picker",
+                    "composer-workspace-trigger",
+                    self.surface != StudioSurface::Home,
+                    300.0,
+                    cx,
+                    |h| self.workspace_picker_menu(h, cx).into_any_element(),
+                ));
+            }
+            ActivePopover::EnvStatus | ActivePopover::Credits => {
+                return (!self.host_owns_global_popovers)
+                    .then(|| self.render_global_status_popover(window, cx))
+                    .flatten();
+            }
+            ActivePopover::ModelInfo => (
+                "model-info",
+                "composer-model-trigger",
+                true,
+                self.model_info(cx).into_any_element(),
+            ),
+            ActivePopover::BgTasks => (
+                "bg-tasks-popover",
+                "bg-tasks-trigger",
+                true,
+                self.router_bg_tasks_popover(cx).into_any_element(),
+            ),
+            ActivePopover::StopTasks => (
+                "stop-tasks-popover",
+                "composer-stop-trigger",
+                true,
+                self.composer_stop_tasks_popover(cx).into_any_element(),
+            ),
+            ActivePopover::Automations => (
+                "conversation-automations-popover",
+                "conversation-automations-trigger",
+                false,
+                self.conversation_automations_popover(cx).into_any_element(),
+            ),
+            ActivePopover::BoardScope => (
+                "board-scope-menu",
+                "board-scope-trigger",
+                false,
+                self.board.update(cx, |board, cx| {
+                    board.render_scope_popover(cx).into_any_element()
+                }),
+            ),
+            ActivePopover::DrawerAddTab if drawer_active => (
+                "drawer-add-tab-menu",
+                "drawer-add-tab-trigger",
+                false,
+                self.drawer_add_tab_menu(cx).into_any_element(),
+            ),
+            ActivePopover::DrawerDiagCopy if drawer_active => (
+                "drawer-diag-copy-menu",
+                "drawer-diag-copy-trigger",
+                false,
+                self.drawer_diag_copy_menu(cx).into_any_element(),
+            ),
+            ActivePopover::DrawerAddTab | ActivePopover::DrawerDiagCopy => {
+                return None;
+            }
+        };
+        let wrapped = if above {
+            theme::popover_above(id, anchor, body, &self.ui, window, cx, rtl)
+                .into_any_element()
+        } else {
+            theme::popover(id, anchor, body, &self.ui, window, cx, rtl)
+                .into_any_element()
+        };
+        Some(wrapped)
     }
 
     fn conversation_automations_trigger(
         &self,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let weak = cx.entity().downgrade();
-        let on_toggle: ConversationAutomationsToggleHandler =
-            Arc::new(move |_window, cx| {
-                let _ = weak.update(cx, |panel, cx| {
-                    panel.toggle_popover(ActivePopover::Automations);
-                    cx.notify();
-                });
-            });
         ConversationAutomationsTrigger::new(
             self.conversation_automations.clone(),
             self.popover == ActivePopover::Automations,
             self.ui.clone(),
             self.i18n.clone(),
-            on_toggle,
+            Self::panel_cb(cx, |panel, cx| {
+                panel.toggle_popover(ActivePopover::Automations);
+                cx.notify();
+            }),
         )
         .into_any_element()
     }
@@ -430,17 +712,12 @@ impl StudioPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let weak = cx.entity().downgrade();
-        let on_action: ConversationAutomationsActionHandler =
-            Arc::new(move |action, _window, cx| {
-                let _ = weak.update(cx, |_panel, cx| {
-                    cx.emit(StudioEvent::Automation(Box::new(action)));
-                });
-            });
         ConversationAutomationsPopover::new(
             self.conversation_automations.clone(),
             self.i18n.clone(),
-            on_action,
+            Self::panel_arg_cb(cx, |_panel, action, cx| {
+                cx.emit(StudioEvent::Automation(Box::new(action)));
+            }),
         )
     }
 }

@@ -1,0 +1,373 @@
+//! Pure Visual Board snapshot projection, `BoardState` staleness
+//! reconciliation, and TOCTOU-safe local file opening guard.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use flowy_agent::{
+    AcceptedMessage, AgentHandle, AttentionItem, AttentionKind,
+    AttentionTargetResolution, ReceiptState, SessionRole,
+};
+use flowy_board::{BoardModal, BoardState, ROUTER_AGENT_ID};
+use flowy_i18n::I18n;
+
+use crate::panel::StudioSurface;
+use crate::ports::{
+    AgentPersonaRole, AttentionNavTarget, StaleAttentionNotice,
+    WorkBoardSnapshot,
+};
+
+/// Resolves a local file path only when it satisfies the safe-extension
+/// allowlist both before and after canonical regular-file resolution.
+fn resolve_openable_local_file(path: &str) -> Option<PathBuf> {
+    flowy_agent::can_open_with_default_app(path)
+        .then(|| crate::ports::resolve_safe_local_file(path))
+        .flatten()
+        .filter(|canon| {
+            canon
+                .to_str()
+                .is_some_and(flowy_agent::can_open_with_default_app)
+        })
+}
+
+/// Validates and opens a local file in the OS default application.
+///
+/// Checks `can_open_with_default_app` both before and after canonical local
+/// file resolution (closing TOCTOU symlink-to-executable swap windows).
+pub fn open_safe_local_file(path: &str) -> Result<(), &'static str> {
+    let safe_path =
+        resolve_openable_local_file(path).ok_or("library.error.open")?;
+    open::that(&safe_path).map_err(|_| "library.error.open")
+}
+
+/// Whether `path` is an existing safe local regular file allowed to launch in
+/// the OS default application (blocks executables/scripts, UNC shares, device
+/// namespaces, symlinks, and NTFS reparse points).
+#[cfg(test)]
+#[must_use]
+pub fn can_open_file_externally(path: &str) -> bool {
+    resolve_openable_local_file(path).is_some()
+}
+
+/// Output of one pure Progress Board snapshot rebuild from [`AgentHandle`].
+#[derive(Clone, Debug)]
+pub struct BoardSnapshotProjection {
+    pub snapshot: WorkBoardSnapshot,
+    pub all_attentions_map: HashMap<String, Vec<AttentionItem>>,
+    pub observed_telemetry_revision: u64,
+}
+
+/// Projects the cached Progress Board snapshot and unified attention map from
+/// [`AgentHandle`] outside `Render::render`.
+#[must_use]
+pub fn build_board_snapshot_projection(
+    agent: &AgentHandle,
+    visible_receipts: &[(AcceptedMessage, ReceiptState)],
+    i18n: &I18n,
+    generation: u64,
+) -> BoardSnapshotProjection {
+    use crate::ports::BoardDataSource as _;
+    let observed_telemetry_revision = agent.telemetry_revision();
+    let default_label = i18n.t("studio.space_default_sub");
+    let unassigned_title = i18n.t("chat.bg_tasks_title");
+    let snapshot = agent.build_board_snapshot(
+        visible_receipts,
+        &default_label,
+        &unassigned_title,
+        generation,
+        &|key| i18n.t(key),
+    );
+    let all_attentions_map = snapshot.session_attentions.clone();
+    BoardSnapshotProjection {
+        snapshot,
+        all_attentions_map,
+        observed_telemetry_revision,
+    }
+}
+
+/// Reconciles `BoardState` scope, selected agent, and active window-root modal
+/// against a freshly rebuilt [`WorkBoardSnapshot`]. Returns `true` if `state`
+/// was mutated.
+pub fn reconcile_board_state_for_snapshot(
+    state: &mut BoardState,
+    snapshot: &WorkBoardSnapshot,
+    surface: StudioSurface,
+    agent: &AgentHandle,
+) -> bool {
+    let mut changed = false;
+    let mut board_scope_vanished = false;
+    let selected_sid = state.selected_session_id().map(str::to_owned);
+    if let Some(selected_sid) = selected_sid {
+        match snapshot
+            .sessions
+            .iter()
+            .find(|group| group.session_id == selected_sid)
+        {
+            None => {
+                let keep_modal = surface == StudioSurface::Chat;
+                let saved_modal =
+                    keep_modal.then(|| state.active_modal.take()).flatten();
+                state.enter_global();
+                state.active_modal = saved_modal;
+                board_scope_vanished = true;
+                changed = true;
+            }
+            Some(group) => {
+                if state.selected_agent_id != ROUTER_AGENT_ID
+                    && !group
+                        .child_workers
+                        .iter()
+                        .any(|w| w.session_id == state.selected_agent_id)
+                {
+                    state.select_agent(ROUTER_AGENT_ID.to_owned());
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    let modal_stale = match (surface, state.active_modal.as_ref()) {
+        (_, None) => false,
+        (StudioSurface::Board, Some(modal)) => {
+            if board_scope_vanished {
+                true
+            } else if let Some(group) =
+                state.selected_session_id().and_then(|sid| {
+                    snapshot.sessions.iter().find(|g| g.session_id == sid)
+                })
+            {
+                match modal {
+                    BoardModal::AgentTrace {
+                        agent_id,
+                        session_id,
+                        ..
+                    } => {
+                        if agent_id == ROUTER_AGENT_ID {
+                            session_id != &group.session_id
+                        } else {
+                            !group
+                                .child_workers
+                                .iter()
+                                .any(|w| w.session_id == *agent_id)
+                        }
+                    }
+                    BoardModal::ContextDetail {
+                        agent_id,
+                        session_id,
+                        ..
+                    } => {
+                        session_id != &group.session_id
+                            || (agent_id != ROUTER_AGENT_ID
+                                && !group
+                                    .child_workers
+                                    .iter()
+                                    .any(|w| w.session_id == *agent_id))
+                    }
+                }
+            } else {
+                false
+            }
+        }
+        (StudioSurface::Chat, Some(modal)) => match agent.active_session_id() {
+            None => true,
+            Some(active_sid) => {
+                let root_sid = agent.root_session_id(&active_sid);
+                let group_opt = snapshot
+                    .sessions
+                    .iter()
+                    .find(|group| group.session_id == root_sid);
+                match group_opt {
+                    None => true,
+                    Some(group) if group.archived => true,
+                    Some(group) => match modal {
+                        BoardModal::AgentTrace {
+                            agent_id,
+                            session_id,
+                            ..
+                        } => {
+                            if agent_id == ROUTER_AGENT_ID {
+                                session_id != &group.session_id
+                            } else {
+                                !group.child_workers.iter().any(|w| {
+                                    w.session_id == *agent_id
+                                        && w.session_id == *session_id
+                                })
+                            }
+                        }
+                        BoardModal::ContextDetail {
+                            agent_id,
+                            session_id,
+                            ..
+                        } => {
+                            session_id != &group.session_id
+                                || (agent_id != ROUTER_AGENT_ID
+                                    && !group
+                                        .child_workers
+                                        .iter()
+                                        .any(|w| w.session_id == *agent_id))
+                        }
+                    },
+                }
+            }
+        },
+        (StudioSurface::Home | StudioSurface::Automation, Some(_)) => true,
+    };
+    if modal_stale {
+        state.close_modal();
+        changed = true;
+    }
+    changed
+}
+
+/// Resolves a child worker's display title under `root_session_id`, falling
+/// back to the localized background-task label when absent.
+#[must_use]
+pub fn resolve_worker_title(
+    agent: &AgentHandle,
+    root_session_id: &str,
+    worker_id: &str,
+    i18n: &I18n,
+) -> String {
+    agent
+        .child_works(root_session_id)
+        .into_iter()
+        .find(|work| work.work_id == worker_id)
+        .map_or_else(|| i18n.t("chat.bg_task_fallback"), |work| work.title)
+}
+
+/// Resolves `(agent_id, agent_title, role)` when opening the window-root
+/// `BoardModal::AgentTrace` modal for `session_id`.
+#[must_use]
+pub fn resolve_trace_modal_target(
+    board_snapshot: &WorkBoardSnapshot,
+    agent: &AgentHandle,
+    session_id: &str,
+    i18n: &I18n,
+) -> (String, String, AgentPersonaRole) {
+    if let Some(worker) = board_snapshot
+        .sessions
+        .iter()
+        .flat_map(|group| group.child_workers.iter())
+        .find(|worker| worker.session_id == session_id)
+    {
+        return (
+            worker.session_id.clone(),
+            worker.title.clone(),
+            worker.live_activity.role,
+        );
+    }
+    if agent.session_role(session_id) == SessionRole::Worker {
+        let root_id = agent.root_session_id(session_id);
+        let title = resolve_worker_title(agent, &root_id, session_id, i18n);
+        return (session_id.to_owned(), title, AgentPersonaRole::Helper);
+    }
+    (
+        ROUTER_AGENT_ID.to_owned(),
+        i18n.t("board.lead_assistant_name"),
+        AgentPersonaRole::Lead,
+    )
+}
+
+/// Pure navigation plan computed before mutating `StudioPanel` focus/surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttentionOpenPlan {
+    Missing,
+    AlreadyResolved {
+        root_session_id: String,
+        notice: StaleAttentionNotice,
+    },
+    ActiveCard {
+        root_session_id: String,
+        card_id: String,
+    },
+    ActiveCardless {
+        root_session_id: String,
+        event_key: String,
+    },
+}
+
+/// Resolves `AttentionNavTarget` against the kernel into a deterministic plan.
+#[must_use]
+pub fn plan_attention_open(
+    agent: &AgentHandle,
+    target: AttentionNavTarget,
+) -> AttentionOpenPlan {
+    match agent.lookup_attention_target(
+        &target.root_session_id,
+        target.owner_session_id.as_deref(),
+        target.card_id.as_deref(),
+        target.receipt_id.as_deref(),
+        target.event_key.as_deref(),
+    ) {
+        AttentionTargetResolution::SessionMissing => AttentionOpenPlan::Missing,
+        AttentionTargetResolution::AlreadyResolved {
+            detail_key,
+            detail,
+            owner_session_id,
+            owner_title,
+        } => {
+            let title = owner_title
+                .or(target.fallback_title)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(detail);
+            AttentionOpenPlan::AlreadyResolved {
+                root_session_id: target.root_session_id.clone(),
+                notice: StaleAttentionNotice {
+                    root_session_id: target.root_session_id,
+                    owner_session_id,
+                    title,
+                    detail_key,
+                },
+            }
+        }
+        AttentionTargetResolution::Active(item) => {
+            let item = *item;
+            if item.kind == AttentionKind::PendingCard
+                && let Some(card_id) = item.card_id
+            {
+                AttentionOpenPlan::ActiveCard {
+                    root_session_id: item.root_session_id,
+                    card_id,
+                }
+            } else {
+                AttentionOpenPlan::ActiveCardless {
+                    root_session_id: item.root_session_id,
+                    event_key: item.event_key,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_resets_vanished_session_scope_and_closes_stale_board_modal() {
+        let store_root =
+            crate::test_support::temp_test_path("board_projection_reconcile");
+        let agent = AgentHandle::new(store_root.clone());
+        let mut state = BoardState::default();
+        state.enter_session("s-gone".to_owned());
+        state.open_agent_trace(
+            ROUTER_AGENT_ID.to_owned(),
+            "s-gone".to_owned(),
+            "Lead".to_owned(),
+            AgentPersonaRole::Lead,
+        );
+
+        let empty = WorkBoardSnapshot::default();
+        let changed = reconcile_board_state_for_snapshot(
+            &mut state,
+            &empty,
+            StudioSurface::Board,
+            &agent,
+        );
+        assert!(changed);
+        assert_eq!(state.selected_session_id(), None);
+        assert!(state.active_modal.is_none());
+
+        let _ = std::fs::remove_dir_all(store_root);
+    }
+}

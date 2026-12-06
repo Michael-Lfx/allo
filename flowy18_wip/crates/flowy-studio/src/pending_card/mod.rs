@@ -407,3 +407,40 @@ fn render_pending_cards_stack(
         .child(stack)
         .into_any_element()
 }
+
+/// Refreshes `CardSelection::ApproveTool`'s `args_hash` from the live kernel
+/// pending card right before dispatching, returning `Err("notice.card_not_found")`
+/// if the approval card vanished.
+pub(crate) fn prepare_card_selection(
+    agent: &AgentHandle,
+    session_id: &str,
+    root_session_id: &str,
+    card_id: &str,
+    selection: CardSelection,
+) -> Result<CardSelection, &'static str> {
+    let CardSelection::ApproveTool { args_hash } = selection else {
+        return Ok(selection);
+    };
+    let live_hash = tool_approval_args_hash(agent, session_id, card_id)
+        .unwrap_or(args_hash);
+    if live_hash.is_empty() {
+        tracing::warn!(
+            target: "flowy.studio.pending_card",
+            session_id = %session_id,
+            root_session_id = %root_session_id,
+            card_id = %card_id,
+            "tool_approval_approve: no pending approval card"
+        );
+        return Err("notice.card_not_found");
+    }
+    tracing::info!(
+        target: "flowy.studio.pending_card",
+        session_id = %session_id,
+        root_session_id = %root_session_id,
+        card_id = %card_id,
+        "tool_approval_approve_click"
+    );
+    Ok(CardSelection::ApproveTool {
+        args_hash: live_hash,
+    })
+}

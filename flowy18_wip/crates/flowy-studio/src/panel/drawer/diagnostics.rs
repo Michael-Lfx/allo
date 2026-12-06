@@ -271,7 +271,7 @@ impl StudioPanel {
                     self.trace_filter = next_filter;
                 }
                 if sub_view == DiagnosticsSubView::Context {
-                    self.cached_active_context_reports = None;
+                    self.diagnostics_cache.cached_active_context_reports = None;
                 }
                 self.open_drawer_tab(DrawerTabId::Diagnostics, cx);
                 self.apply_diagnostics_focus(focus);
@@ -283,6 +283,7 @@ impl StudioPanel {
 
     fn apply_diagnostics_focus(&mut self, focus: Option<InspectFocus>) {
         let spans = self
+            .diagnostics_cache
             .cached_diagnostics
             .as_ref()
             .map(|(_, rows)| rows.as_slice());
@@ -394,12 +395,14 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(payload) =
-            self.cached_diagnostics.as_ref().and_then(|(_, spans)| {
-                spans
-                    .iter()
-                    .find(|span| span.span_id == span_id)
-                    .map(crate::ports::format_span_copy_text)
-            })
+            self.diagnostics_cache.cached_diagnostics.as_ref().and_then(
+                |(_, spans)| {
+                    spans
+                        .iter()
+                        .find(|span| span.span_id == span_id)
+                        .map(crate::ports::format_span_copy_text)
+                },
+            )
         else {
             return;
         };
@@ -434,12 +437,13 @@ impl StudioPanel {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        let jsonl = self.cached_diagnostics.as_ref().map_or_else(
-            String::new,
-            |(_, spans)| {
+        let jsonl = self
+            .diagnostics_cache
+            .cached_diagnostics
+            .as_ref()
+            .map_or_else(String::new, |(_, spans)| {
                 crate::ports::format_diagnostics_jsonl(spans, self.trace_filter)
-            },
-        );
+            });
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(jsonl));
         self.emit_notice(Some("trace.copied"), cx);
     }
@@ -454,6 +458,7 @@ impl StudioPanel {
             .unwrap_or_default();
         let ctx_line = self.active_context_clipboard_summary(&sid);
         let spans = self
+            .diagnostics_cache
             .cached_diagnostics
             .as_ref()
             .map_or(&[][..], |(_, rows)| rows.as_slice());

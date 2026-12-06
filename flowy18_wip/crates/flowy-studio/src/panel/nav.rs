@@ -214,10 +214,10 @@ impl StudioPanel {
         root: &std::path::Path,
         cx: &mut Context<'_, Self>,
     ) {
-        let key = crate::workspaces::lexical_path_key(root);
         let safe_dir = crate::ports::resolve_safe_local_dir(root)
             .filter(|dir| std::fs::read_dir(dir).is_ok());
-        self.active_workspace_status = Some((key, safe_dir.is_some()));
+        self.workspace_availability
+            .set_active_status(root, safe_dir.is_some());
         let Some(safe_dir) = safe_dir else {
             self.emit_notice(Some("project.folder_unavailable"), cx);
             return;

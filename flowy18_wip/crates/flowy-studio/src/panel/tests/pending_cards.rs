@@ -978,7 +978,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
     // Stale click for already-resolved card-second must explain unavailability & never focus card-first.
     panel.update(vcx, |panel, cx| {
         panel.open_attention_target(
-            crate::work_actions::AttentionNavTarget {
+            crate::AttentionNavTarget {
                 root_session_id: "r-ux06".into(),
                 owner_session_id: Some("w-c2".into()),
                 card_id: Some("card-second".into()),

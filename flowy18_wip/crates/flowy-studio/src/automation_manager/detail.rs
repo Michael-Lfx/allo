@@ -1,0 +1,296 @@
+//! Automation detail, delete confirmation, and run-history views.
+
+use flowy_automation::{Automation, AutomationId, Run};
+use flowy_ui::{
+    self as ui, Clickable as _, ControlVariant, Disableable as _, ResolvedTheme,
+};
+use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+
+use super::{
+    AutomationManagerView, AutomationPage, AutomationUiAction, AutomationView,
+};
+use crate::conversation_automations_popover::{
+    access_key, action_text, automation_time, state_key, status_key,
+};
+
+impl AutomationManagerView {
+    pub(super) fn automation_detail(
+        &self,
+        item: &Automation,
+        page: &AutomationPage,
+        theme: ResolvedTheme,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let id = item.id;
+        let button = |label, action, variant| {
+            self.automation_button(label, label, action, page.busy, variant, cx)
+        };
+        let toggle = if item.enabled {
+            button(
+                "auto.pause",
+                AutomationUiAction::Pause(id),
+                ControlVariant::Secondary,
+            )
+        } else {
+            button(
+                "auto.resume",
+                AutomationUiAction::Resume(id),
+                ControlVariant::Secondary,
+            )
+        };
+        let edit = item.clone();
+        let confirming = self.confirm == Some(id);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.automation_back(AutomationView::List, cx))
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .child(crate::selectable::label(item.title.clone())),
+            )
+            .child(div().text_color(theme.muted()).child(
+                crate::selectable::label(format!(
+                    "{} · {} · {}",
+                    self.t(state_key(item)),
+                    self.trigger_text(&item.trigger),
+                    self.t(access_key(item.access))
+                )),
+            ))
+            .when_some(item.next_run_at_ms, |body, time| {
+                body.child(
+                    self.i18n.tf(
+                        "auto.next_run",
+                        &[("time", &automation_time(time))],
+                    ),
+                )
+            })
+            .child(div().child(action_text(&item.action).to_owned()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(toggle)
+                    .child(
+                        ui::Button::new("auto-edit", self.t("auto.edit"))
+                            .disabled(page.busy)
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| {
+                                    view.open_automation_editor(
+                                        edit.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                    )
+                    .when(!confirming, |row| {
+                        row.child(
+                            ui::Button::new(
+                                "auto-delete",
+                                self.t("auto.delete"),
+                            )
+                            .variant(ControlVariant::Ghost)
+                            .disabled(page.busy)
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.confirm = Some(id);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child(button(
+                        "auto.open_conversation",
+                        AutomationUiAction::OpenConversation(
+                            item.conversation_id.clone(),
+                        ),
+                        ControlVariant::Primary,
+                    )),
+            )
+            .when(confirming, |body| {
+                body.child(self.automation_delete_confirm(id, page.busy, cx))
+            })
+            .when_some(self.editor.as_ref(), |body, editor| {
+                body.child(
+                    self.automation_edit_form(editor, page.busy, theme, cx),
+                )
+            })
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_size(px(16.))
+                    .child(crate::selectable::label(self.t("auto.history"))),
+            )
+            .child(
+                self.automation_runs(&page.runs, false, page.busy, theme, cx),
+            )
+            .into_any_element()
+    }
+
+    fn automation_delete_confirm(
+        &self,
+        id: AutomationId,
+        busy: bool,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                div().w_full().child(crate::selectable::label(
+                    self.t("auto.delete_confirm"),
+                )),
+            )
+            .child(
+                ui::Button::new("auto-delete-cancel", self.t("auto.back"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.confirm = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                ui::Button::new("auto-delete-confirm", self.t("auto.delete"))
+                    .variant(ControlVariant::Danger)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.confirm = None;
+                        cx.emit(AutomationUiAction::Delete(id));
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn automation_run_view(
+        &self,
+        run: &Run,
+        page: &AutomationPage,
+        theme: ResolvedTheme,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let owner = page
+            .automations
+            .iter()
+            .find(|item| item.id == run.automation_id);
+        let title = owner.map(|item| item.title.clone());
+        let conversation = owner.map(|item| item.conversation_id.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                self.automation_back(
+                    AutomationView::Detail(run.automation_id),
+                    cx,
+                ),
+            )
+            .when_some(title, |body, title| {
+                body.child(
+                    div()
+                        .text_size(px(20.))
+                        .child(crate::selectable::label(title)),
+                )
+            })
+            .child(self.automation_runs(
+                std::slice::from_ref(run),
+                true,
+                page.busy,
+                theme,
+                cx,
+            ))
+            .when_some(conversation, |body, conversation| {
+                body.child(div().child(self.automation_button(
+                    "auto-open-conversation",
+                    "auto.open_conversation",
+                    AutomationUiAction::OpenConversation(conversation),
+                    page.busy,
+                    ControlVariant::Primary,
+                    cx,
+                )))
+            })
+            .into_any_element()
+    }
+
+    fn automation_runs(
+        &self,
+        runs: &[Run],
+        detail: bool,
+        busy: bool,
+        theme: ResolvedTheme,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .when(runs.is_empty(), |body| {
+                body.child(crate::selectable::label(self.t("auto.runs_empty")))
+            })
+            .children(runs.iter().enumerate().map(|(index, run)| {
+                let row = div()
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .min_w_0()
+                    .child(automation_time(
+                        run.started_at_ms.unwrap_or(run.created_at_ms),
+                    ))
+                    .child(div().text_color(theme.muted()).child(
+                        crate::selectable::label(
+                            self.t(status_key(run.status)),
+                        ),
+                    ));
+                let inner = if detail {
+                    row.when_some(run.error.clone(), |row, error| {
+                        row.child(crate::selectable::label(error))
+                    })
+                    .child(self.automation_run_actions(run, busy, cx))
+                } else {
+                    row.child(div().child(self.automation_button(
+                        SharedString::from(format!("auto-run-{}", run.id)),
+                        "auto.view_run",
+                        AutomationUiAction::Navigate(AutomationView::Run(
+                            run.id,
+                        )),
+                        false,
+                        ControlVariant::Secondary,
+                        cx,
+                    )))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .when(index > 0, |col| col.child(ui::h_divider()))
+                    .child(inner)
+            }))
+            .into_any_element()
+    }
+
+    fn automation_run_actions(
+        &self,
+        run: &Run,
+        busy: bool,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .when(!run.status.is_final(), |row| {
+                row.child(self.automation_button(
+                    "auto-cancel-run",
+                    "auto.cancel_run",
+                    AutomationUiAction::Cancel(run.id),
+                    busy,
+                    ControlVariant::Secondary,
+                    cx,
+                ))
+            })
+            .into_any_element()
+    }
+}

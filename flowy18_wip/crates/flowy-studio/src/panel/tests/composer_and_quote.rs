@@ -685,7 +685,12 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
         assert_eq!(panel.surface, StudioSurface::Chat);
         assert!(panel.agent.has_messages());
         assert!(!panel.drawer_open);
-        assert!(panel.cached_active_context_reports.is_some());
+        assert!(
+            panel
+                .diagnostics_cache
+                .cached_active_context_reports
+                .is_some()
+        );
     });
     vcx.refresh().expect("render active chat with ring");
     // Second frame ensures ComposerView repaints after StudioPanel pushes sync_state.
@@ -711,7 +716,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             crate::ports::DiagnosticsSubView::Context
         );
         assert!(
-            panel.cached_active_context_reports.is_some(),
+            panel.diagnostics_cache.cached_active_context_reports.is_some(),
             "Diagnostics -> Context must keep cached_active_context_reports populated"
         );
     });
@@ -727,9 +732,9 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             .agent
             .active_session_id()
             .expect("active session id");
-        panel.cached_active_context_reports = None;
+        panel.diagnostics_cache.cached_active_context_reports = None;
         let gen_before = panel.board_generation;
-        panel.last_context_telemetry_revision =
+        panel.diagnostics_cache.last_context_telemetry_revision =
             panel.agent.telemetry_revision().wrapping_add(1);
         panel.process_agent_updates(
             vec![flowy_agent::AgentUpdate::Session { id: active_sid }],
@@ -740,11 +745,11 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             "telemetry revision drift must trigger refresh_board_snapshot while drawer is closed"
         );
         assert_eq!(
-            panel.last_context_telemetry_revision,
+            panel.diagnostics_cache.last_context_telemetry_revision,
             panel.agent.telemetry_revision()
         );
         assert!(
-            panel.cached_active_context_reports.is_some(),
+            panel.diagnostics_cache.cached_active_context_reports.is_some(),
             "closed-drawer telemetry refresh must repopulate cached_active_context_reports"
         );
     });

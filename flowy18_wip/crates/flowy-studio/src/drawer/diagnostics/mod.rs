@@ -118,6 +118,7 @@ impl StudioPanel {
         let body = match sub_view {
             DiagnosticsSubView::Calls => {
                 let spans: &[InvocationSpan] = self
+                    .diagnostics_cache
                     .cached_diagnostics
                     .as_ref()
                     .filter(|(sid, _)| sid == &session_id)

@@ -383,7 +383,7 @@ impl StudioPanel {
                 std::mem::discriminant(&self.status),
                 self.agent.telemetry_revision(),
             );
-            if self.cached_diagnostics.is_none()
+            if self.diagnostics_cache.cached_diagnostics.is_none()
                 || self.diagnostics_drawer.sync_stamp.as_ref() != Some(&stamp)
             {
                 self.diagnostics_drawer.sync_stamp = Some(stamp);

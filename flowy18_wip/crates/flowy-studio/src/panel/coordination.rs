@@ -1,9 +1,11 @@
 //! `StudioPanel` thin view/action coordination bridging pure `RenderOnce` views
 //! and `Entity<WorkActionRunner>` back onto `StudioPanel`.
 
-use super::{ActivePopover, StudioPanel, StudioSurface};
-use flowy_agent::{AttentionItem, AttentionKind, CardSelection, SessionRole};
-use flowy_automation::AutomationId;
+use super::{StudioPanel, StudioSurface};
+use flowy_agent::{
+    AttentionItem, AttentionKind, CancelOutcome, CardActionOutcome,
+    CardSelection, SessionRole,
+};
 use gpui::{AnyElement, Context, IntoElement, Window, div};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,8 +18,9 @@ impl StudioPanel {
         outcome: crate::work_action_runner::WorkActionOutcome,
         cx: &mut Context<'_, Self>,
     ) {
+        use crate::work_action_runner::WorkActionOutcome as O;
         match outcome {
-            crate::work_action_runner::WorkActionOutcome::PendingCardResolved {
+            O::PendingCardResolved {
                 session_id,
                 root_session_id,
                 card_id,
@@ -50,9 +53,90 @@ impl StudioPanel {
                         }
                     }
                 }
-                cx.notify();
+            }
+            O::TaskCancelled { result, updates } => {
+                self.process_agent_updates(updates, cx);
+                match result {
+                    Ok(
+                        CancelOutcome::Cancelled
+                        | CancelOutcome::AlreadySettled,
+                    ) => {
+                        self.sync_receipts();
+                        self.refresh_chat(cx);
+                        self.refresh_board_snapshot(cx);
+                    }
+                    Ok(CancelOutcome::FinalizingNotCancellable) => {
+                        self.emit_notice(Some("notice.cancel_finalizing"), cx);
+                    }
+                    Err(error) => self.emit_notice(Some(error), cx),
+                }
+            }
+            O::StopWorkCompleted {
+                sync_receipts,
+                result,
+                updates,
+            } => {
+                self.process_agent_updates(updates, cx);
+                match result {
+                    Ok(res) if res.outcome == "finalizing_not_cancellable" => {
+                        self.emit_notice(Some("notice.cancel_finalizing"), cx);
+                    }
+                    Ok(_) => {
+                        if sync_receipts {
+                            self.sync_receipts();
+                        }
+                        self.refresh_chat(cx);
+                        self.refresh_board_snapshot(cx);
+                    }
+                    Err(error) => self.emit_notice(Some(error), cx),
+                }
+            }
+            O::AttentionDismissed {
+                event_key,
+                result,
+                updates,
+            } => {
+                self.process_agent_updates(updates, cx);
+                match result {
+                    Ok(()) => {
+                        self.expanded_reason_keys.remove(&event_key);
+                        self.sync_receipts();
+                        self.refresh_chat(cx);
+                        self.refresh_board_snapshot(cx);
+                        cx.emit(super::StudioEvent::SessionsChanged);
+                    }
+                    Err(err) => self.emit_notice(Some(err), cx),
+                }
+            }
+            O::DeadReceiptRetried { result, updates } => {
+                self.process_agent_updates(updates, cx);
+                match result {
+                    Ok(outcome) => {
+                        self.sync_receipts();
+                        self.refresh_board_snapshot(cx);
+                        if matches!(
+                            outcome,
+                            CardActionOutcome::ReceiptRequeued { .. }
+                        ) {
+                            self.emit_notice(None, cx);
+                        }
+                    }
+                    Err(error) => self.emit_notice(Some(error), cx),
+                }
+            }
+            O::DeliveryRetried { result, updates } => {
+                self.process_agent_updates(updates, cx);
+                if let Err(error) = result
+                    && error != "chat.status_delivery_failed"
+                {
+                    self.emit_notice(Some(error), cx);
+                }
+                self.refresh_chat(cx);
+                self.refresh_board_snapshot(cx);
+                self.refresh_working(cx);
             }
         }
+        cx.notify();
     }
 
     pub(crate) fn resolve_pending_card(
@@ -114,39 +198,20 @@ impl StudioPanel {
                 {
                     return;
                 }
-                let selection = match selection {
-                    CardSelection::ApproveTool { args_hash } => {
-                        let live_hash =
-                            crate::pending_card::tool_approval_args_hash(
-                                &self.agent,
-                                &session_id,
-                                &card_id,
-                            )
-                            .unwrap_or(args_hash);
-                        if live_hash.is_empty() {
-                            tracing::warn!(
-                                target: "flowy.studio.pending_card",
-                                session_id = %session_id,
-                                root_session_id = %root_session_id,
-                                card_id = %card_id,
-                                "tool_approval_approve: no pending approval card"
-                            );
-                            self.emit_notice(Some("notice.card_not_found"), cx);
+                let selection =
+                    match crate::pending_card::prepare_card_selection(
+                        &self.agent,
+                        &session_id,
+                        &root_session_id,
+                        &card_id,
+                        selection,
+                    ) {
+                        Ok(sel) => sel,
+                        Err(notice) => {
+                            self.emit_notice(Some(notice), cx);
                             return;
                         }
-                        tracing::info!(
-                            target: "flowy.studio.pending_card",
-                            session_id = %session_id,
-                            root_session_id = %root_session_id,
-                            card_id = %card_id,
-                            "tool_approval_approve_click"
-                        );
-                        CardSelection::ApproveTool {
-                            args_hash: live_hash,
-                        }
-                    }
-                    other => other,
-                };
+                    };
                 self.resolve_pending_card(
                     session_id,
                     root_session_id,
@@ -234,17 +299,18 @@ impl StudioPanel {
             } else {
                 HashMap::new()
             };
+        let runner = self.work_actions.read(cx);
         let props = crate::pending_card::PendingCardsSlotProps {
             routed_cards,
             child_titles,
             stale_notice,
             cardless_attentions,
             selected_options: self.pending_card_selected.clone(),
-            resolving_sessions: self.work_actions.read(cx).resolving_sessions(),
+            resolving_sessions: runner.resolving_sessions(),
             focused_card_id: self.pending_card_focus.clone(),
             focus_handles: self.pending_card_focus_handles.clone(),
             expanded_reason_keys: self.expanded_reason_keys.clone(),
-            dismissing_attentions: self.dismissing_attentions.clone(),
+            dismissing_attentions: runner.dismissing_attentions().clone(),
             scroll_handle: self.pending_cards_scroll.clone(),
             i18n: self.i18n.clone(),
         };
@@ -275,61 +341,6 @@ impl StudioPanel {
         }
         crate::pending_card::StopHandoffView::new(manifest, self.i18n.clone())
             .into_any_element()
-    }
-
-    // ── Home / Chat / Starter / Workspace Picker ────────────────────────────
-
-    pub(crate) fn cycle_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
-        self.home_hero.cycle_sparkle();
-        cx.notify();
-    }
-
-    pub(crate) fn bump_home_sparkle(&mut self, cx: &mut Context<'_, Self>) {
-        self.home_hero.bump_sparkle();
-        cx.notify();
-    }
-
-    pub(crate) fn has_non_empty_composer_draft(&self, cx: &gpui::App) -> bool {
-        if let Some(pending) = self.pending_prompt_content()
-            && (!pending.text().trim().is_empty()
-                || !pending.tokens().is_empty())
-        {
-            return true;
-        }
-        let editor = self.prompt.read(cx);
-        !editor.value().trim().is_empty() || !editor.tokens().is_empty()
-    }
-
-    pub(crate) fn request_fill_starter(
-        &mut self,
-        index: usize,
-        prompt: String,
-        skill_hint: Option<&'static str>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.has_non_empty_composer_draft(cx)
-            && self.starter_confirm != Some(index)
-        {
-            self.starter_confirm = Some(index);
-            cx.notify();
-            return;
-        }
-        self.starter_confirm = None;
-        self.home_hero.bump_sparkle();
-        if let Some(hint) = skill_hint
-            && let Some(skill) = crate::starter::find_matching_installed_skill(
-                &self.installed_skills,
-                hint,
-            )
-            .cloned()
-        {
-            let content = self.composer.update(cx, |composer, _| {
-                composer.prepare_skill_prefill_content(&skill, &prompt)
-            });
-            self.set_prompt_content(content, cx);
-            return;
-        }
-        self.fill_prompt(&prompt, cx);
     }
 
     // ── Router Works Snapshot & Popovers ────────────────────────────────────
@@ -518,182 +529,241 @@ impl StudioPanel {
         }
     }
 
-    // ── Top Bar, Global Status & Conversation Automations ───────────────────
+    // ── WorkActionRunner Forwarders & Attention Navigation ──────────────────
 
-    pub(crate) fn set_credit_hover(
-        &mut self,
-        hovered: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if hovered {
-            self.credits_close = None;
-            if self.popover == ActivePopover::None
-                && self.ui.overlays.read(cx).active_scope().is_none()
-            {
-                self.popover = ActivePopover::Credits;
-                cx.notify();
-            }
-            return;
-        }
-        if self.popover != ActivePopover::Credits {
-            return;
-        }
-        self.credits_close = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(crate::motion::FAST).await;
-            let _ = weak.update(cx, |app, cx| {
-                if app.popover == ActivePopover::Credits {
-                    app.popover = ActivePopover::None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    pub(super) fn handle_global_status_action(
-        &mut self,
-        action: crate::studio_top_bar::GlobalStatusAction,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use crate::studio_top_bar::GlobalStatusAction;
-        match action {
-            GlobalStatusAction::ToggleEnvStatus => {
-                let opening = self.popover != ActivePopover::EnvStatus;
-                self.toggle_popover(ActivePopover::EnvStatus);
-                if opening {
-                    self.refresh_local_env();
-                }
-                cx.notify();
-            }
-            GlobalStatusAction::ToggleCredits => {
-                self.toggle_popover(ActivePopover::Credits);
-                cx.notify();
-            }
-            GlobalStatusAction::SetCreditHover(hovered) => {
-                self.set_credit_hover(hovered, cx);
-            }
-            GlobalStatusAction::ToggleSemanticVerify => {
-                self.toggle_semantic_verify(cx);
-            }
-        }
-    }
-
-    pub(super) fn handle_studio_top_bar_action(
-        &mut self,
-        action: crate::studio_top_bar::StudioTopBarAction,
-        cx: &mut Context<'_, Self>,
-    ) {
-        use crate::studio_top_bar::StudioTopBarAction;
-        match action {
-            StudioTopBarAction::ShellNav(cmd) => {
-                cx.emit(super::StudioEvent::ShellNav(cmd));
-            }
-            StudioTopBarAction::OpenWorkspaceFolder(root) => {
-                self.open_workspace_folder(&root, cx);
-            }
-            StudioTopBarAction::ToggleDeliverables => {
-                self.toggle_deliverables(cx);
-            }
-            StudioTopBarAction::ReturnToChat => {
-                self.set_surface(StudioSurface::Chat, cx);
-            }
-            StudioTopBarAction::GlobalStatus(global) => {
-                self.handle_global_status_action(global, cx);
-            }
-        }
-    }
-
-    pub(super) const fn env_needs_attention(&self) -> bool {
-        !matches!(self.local_env.overall, crate::ports::EnvSeverity::Ready)
-    }
-
-    fn global_status_action_handler(
-        cx: &Context<'_, Self>,
-    ) -> crate::studio_top_bar::GlobalStatusActionHandler {
-        let weak = cx.entity().downgrade();
-        Arc::new(move |action, _window, cx| {
-            let _ = weak.update(cx, |panel, cx| {
-                panel.handle_global_status_action(action, cx);
-            });
-        })
-    }
-
-    pub fn render_global_status_triggers(
+    pub(crate) fn stop_session_turn(
         &self,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        crate::studio_top_bar::GlobalStatusTriggersView {
-            env_needs_attention: self.env_needs_attention(),
-            credits_label: self.credits_label(),
-            ui: self.ui.clone(),
-            i18n: self.i18n.clone(),
-            on_action: Self::global_status_action_handler(cx),
-        }
-        .into_any_element()
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions
+            .update(cx, |r, cx| r.stop_session_turn(agent, session_id, cx));
     }
 
-    pub fn render_global_status_popover(
+    pub(crate) fn stop_router_reply_target(
         &self,
-        _window: &mut Window,
+        router_id: &str,
         cx: &mut Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let kind =
-            crate::studio_top_bar::GlobalStatusPopoverKind::from_active_popover(
-                self.popover,
-            )?;
-        Some(
-            crate::studio_top_bar::GlobalStatusPopoverView {
-                kind,
-                local_env: self.local_env.clone(),
-                plan: self.plan,
-                credits: self.credits.clone(),
-                ui: self.ui.clone(),
-                i18n: self.i18n.clone(),
-                on_action: Self::global_status_action_handler(cx),
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions.update(cx, |r, cx| {
+            r.stop_router_reply_target(agent, router_id, cx);
+        });
+    }
+
+    pub(crate) fn cancel_child_work(
+        &self,
+        root_session_id: &str,
+        worker_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions.update(cx, |r, cx| {
+            r.cancel_child_work(agent, root_session_id, worker_id, cx);
+        });
+    }
+
+    pub(crate) fn cancel_receipt(
+        &self,
+        receipt_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions
+            .update(cx, |r, cx| r.cancel_receipt(agent, receipt_id, cx));
+    }
+
+    pub fn dismiss_attention(
+        &self,
+        session_id: String,
+        event_key: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions.update(cx, |r, cx| {
+            r.dismiss_attention(agent, session_id, event_key, cx);
+        });
+    }
+
+    pub(crate) fn retry_dead_receipt(
+        &self,
+        receipt_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        self.work_actions
+            .update(cx, |r, cx| r.retry_dead_receipt(agent, receipt_id, cx));
+    }
+
+    pub(crate) fn retry_delivery_for_session(
+        &self,
+        session_id: &str,
+        submission_id: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let agent = self.agent.clone();
+        let started = self.work_actions.update(cx, |r, cx| {
+            r.retry_delivery_for_session(agent, session_id, submission_id, cx)
+        });
+        if started {
+            self.refresh_working(cx);
+            cx.notify();
+        }
+    }
+
+    #[must_use]
+    pub fn pending_card_focus_id(&self) -> Option<&str> {
+        self.pending_card_focus.as_deref()
+    }
+
+    #[must_use]
+    pub fn is_pending_card_focused(
+        &self,
+        card_id: &str,
+        window: &Window,
+    ) -> bool {
+        self.pending_card_focus_handles
+            .get(card_id)
+            .is_some_and(|handle| handle.is_focused(window))
+    }
+
+    #[must_use]
+    pub const fn session_attention_map(
+        &self,
+    ) -> &HashMap<String, Vec<AttentionItem>> {
+        &self.all_attentions_map
+    }
+
+    pub(crate) fn apply_pending_card_scroll_and_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Chat {
+            return;
+        }
+        let Some(active_sid) = self.agent.active_session_id() else {
+            return;
+        };
+        let routed_cards = self.agent.root_pending_cards(&active_sid);
+        if routed_cards.is_empty() {
+            self.pending_card_scroll_target = None;
+            self.pending_card_focus_target = None;
+            return;
+        }
+        for routed in &routed_cards {
+            let cid = routed.card.card_id();
+            if !self.pending_card_focus_handles.contains_key(cid) {
+                self.pending_card_focus_handles
+                    .insert(cid.to_owned(), cx.focus_handle());
             }
-            .into_any_element(),
-        )
-    }
-
-    /// The host pushes the open conversation's scheduled tasks here. The
-    /// list popover closes itself once the conversation has none left.
-    pub fn set_conversation_automations(
-        &mut self,
-        items: Vec<crate::ConversationAutomation>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if items == self.conversation_automations {
-            return;
         }
-        self.conversation_automations = items;
-        if self.conversation_automations.is_empty()
-            && self.popover == ActivePopover::Automations
-        {
-            self.close_all_popovers();
-        }
-        cx.notify();
-    }
-
-    /// Opens the conversation's `⏰ N` scheduled tasks popover when the panel is
-    /// on the Chat surface and has matching tasks.
-    pub fn open_automations_popover(
-        &mut self,
-        target: Option<AutomationId>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.surface != StudioSurface::Chat
-            || self.conversation_automations.is_empty()
-        {
-            return;
-        }
-        if let Some(id) = target
-            && !self
-                .conversation_automations
+        if let Some(target_cid) = self.pending_card_scroll_target.clone() {
+            if let Some(idx) = routed_cards
                 .iter()
-                .any(|item| item.automation.id == id)
-        {
-            return;
+                .position(|c| c.card.card_id() == target_cid)
+            {
+                self.pending_cards_scroll.scroll_to_item(idx);
+                if self.pending_cards_scroll.bounds_for_item(idx).is_none() {
+                    let weak = cx.weak_entity();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                    return;
+                }
+            }
+            self.pending_card_scroll_target = None;
         }
-        self.open_popover(ActivePopover::Automations);
+        if let Some(focus_cid) = self.pending_card_focus_target.take()
+            && let Some(handle) =
+                self.pending_card_focus_handles.get(&focus_cid).cloned()
+        {
+            handle.focus(window, cx);
+            window.defer(cx, move |window, cx| handle.focus(window, cx));
+        }
+    }
+
+    fn clear_pending_card_focus(&mut self) {
+        self.pending_card_focus = None;
+        self.pending_card_scroll_target = None;
+        self.pending_card_focus_target = None;
+    }
+
+    fn focus_root_session_for_attention(
+        &mut self,
+        root_session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.agent.active_session_id().as_deref() != Some(root_session_id)
+            || self.surface != StudioSurface::Chat
+        {
+            self.open_session_with_focus_policy(root_session_id, true, cx);
+        }
+        self.reset_drawer(cx);
+    }
+
+    /// Shared navigator called identically by original chat questions, background
+    /// queue rows, sidebar items, and Progress Board actions.
+    pub fn open_attention_target(
+        &mut self,
+        target: crate::AttentionNavTarget,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use crate::board_projection::AttentionOpenPlan;
+        self.close_all_popovers();
+        self.close_board_drawer_state(cx);
+        self.stale_attention_notice = None;
+        match crate::board_projection::plan_attention_open(&self.agent, target)
+        {
+            AttentionOpenPlan::Missing => {
+                self.clear_pending_card_focus();
+                self.emit_notice(Some("notice.target_card_unavailable"), cx);
+            }
+            AttentionOpenPlan::AlreadyResolved {
+                root_session_id,
+                notice,
+            } => {
+                let detail_key = notice.detail_key;
+                self.focus_root_session_for_attention(&root_session_id, cx);
+                self.surface = StudioSurface::Chat;
+                self.clear_pending_card_focus();
+                self.stale_attention_notice = Some(notice);
+                self.emit_notice(Some(detail_key), cx);
+            }
+            AttentionOpenPlan::ActiveCard {
+                root_session_id,
+                card_id,
+            } => {
+                self.focus_root_session_for_attention(&root_session_id, cx);
+                self.surface = StudioSurface::Chat;
+                self.pending_card_focus = Some(card_id.clone());
+                self.pending_card_scroll_target = Some(card_id.clone());
+                self.pending_card_focus_target = Some(card_id);
+                self.sync_receipts();
+            }
+            AttentionOpenPlan::ActiveCardless {
+                root_session_id,
+                event_key,
+            } => {
+                self.focus_root_session_for_attention(&root_session_id, cx);
+                if self.agent.has_messages()
+                    || !self
+                        .agent
+                        .root_pending_cards(&root_session_id)
+                        .is_empty()
+                    || !self
+                        .agent
+                        .session_attention_items(&root_session_id)
+                        .is_empty()
+                {
+                    self.surface = StudioSurface::Chat;
+                }
+                self.clear_pending_card_focus();
+                self.expanded_reason_keys.insert(event_key);
+                self.sync_receipts();
+            }
+        }
         cx.notify();
     }
 }

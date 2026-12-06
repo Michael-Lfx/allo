@@ -503,7 +503,7 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
         panel.close_drawer(cx);
         assert!(!panel.drawer_open);
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "cached_diagnostics must stay None while drawer and trace modal are closed"
         );
         panel.status = flowy_agent::TurnStatus::Error {
@@ -542,7 +542,7 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
         );
         assert_eq!(panel.trace_filter, crate::ports::TraceFilter::WarnAndError);
         assert!(
-            panel.cached_diagnostics.is_some(),
+            panel.diagnostics_cache.cached_diagnostics.is_some(),
             "cached_diagnostics must populate on demand when Diagnostics opens"
         );
 
@@ -562,7 +562,7 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
 
         panel.close_drawer(cx);
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "closing the drawer must release cached_diagnostics back to None"
         );
     });

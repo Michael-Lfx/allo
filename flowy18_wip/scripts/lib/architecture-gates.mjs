@@ -56,7 +56,6 @@ export const FLOWY_APP_CORE_FILES = new Set([
 // carry inherent `impl StudioPanel` blocks. Never add new entries; remove each
 // entry in the same PR that finishes extracting it.
 export const STUDIO_PANEL_LEGACY_ALLOWLIST = new Set([
-  "flowy-studio/src/automation_page.rs",
   "flowy-studio/src/drawer/diagnostics/context_pane.rs",
   "flowy-studio/src/drawer/diagnostics/context_summary.rs",
   "flowy-studio/src/drawer/diagnostics/mod.rs",
@@ -72,8 +71,6 @@ export const STUDIO_PANEL_LEGACY_ALLOWLIST = new Set([
   "flowy-studio/src/panel/drawer/preview.rs",
   "flowy-studio/src/panel/drawer/steps.rs",
   "flowy-studio/src/panel/drawer/workspace_sync.rs",
-  "flowy-studio/src/studio.rs",
-  "flowy-studio/src/work_actions.rs",
 ]);
 
 // Shrink-only legacy ledger of files outside FLOWY_APP_CORE_FILES that still
@@ -130,7 +127,6 @@ export const PROD_FILE_LINE_ALLOWLIST = new Map([
   ["flowy-studio/src/feed/process_blocks.rs", 807],
   ["flowy-studio/src/panel/nav.rs", 880],
   ["flowy-studio/src/panel/submit.rs", 1061],
-  ["flowy-studio/src/work_actions.rs", 1485],
   ["flowy-ui/src/components/scroll.rs", 1122],
   ["flowy-ui/src/tokens/motion.rs", 839],
   ["flowy-ui/src/window/backdrop_blur.rs", 955],
@@ -801,7 +797,7 @@ export function selfTestArchitectureGates(check) {
     ["flowy-studio/src/panel/render.rs", "impl StudioPanel {}"],
     ["flowy-app/src/app/render.rs", "impl FlowyApp {}"],
     ["flowy-app/src/app/bootstrap.rs", "fn boot(app: &mut FlowyApp, cx: &mut Context<'_, FlowyApp>) {}"],
-    ["flowy-studio/src/work_actions.rs", "impl StudioPanel {}"],
+    ["flowy-studio/src/drawer/shell.rs", "impl StudioPanel {}"],
     ["flowy-app/src/app/shell/dock.rs", "impl FlowyApp {}"],
     ["flowy-app/src/app/personalization/memory.rs", "fn card(app: &FlowyApp, cx: &Context<'_, FlowyApp>) {}"],
     ["flowy-app/src/app/new_bridge.rs", "struct Holder { studio: Entity<StudioPanel> }\nfn bridge(apply: impl FnOnce(&mut StudioPanel, &mut Context<'_, StudioPanel>)) {}"],

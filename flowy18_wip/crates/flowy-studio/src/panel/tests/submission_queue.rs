@@ -355,7 +355,9 @@ fn retrying_delivery_shows_saving_state_and_blocks_reentry(
         let id = panel.agent.create_home_session().unwrap();
         panel.open_session(&id, cx);
         panel.status = flowy_agent::TurnStatus::DeliveryFailed;
-        panel.retrying_delivery = Some(id.clone());
+        panel.work_actions.update(cx, |runner, _| {
+            runner.set_retrying_delivery(Some(id.clone()));
+        });
         panel.refresh_working(cx);
 
         let label = panel.working.read(cx).label_for_test().to_owned();
@@ -365,7 +367,10 @@ fn retrying_delivery_shows_saving_state_and_blocks_reentry(
         // A second activation while the background retry is in flight is
         // ignored instead of queueing another job behind the dispatcher.
         panel.retry_delivery(cx);
-        assert_eq!(panel.retrying_delivery.as_deref(), Some(id.as_str()));
+        assert_eq!(
+            panel.work_actions.read(cx).retrying_delivery(),
+            Some(id.as_str())
+        );
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -599,8 +604,10 @@ fn prepare_for_sign_out_cancels_queued_receipts_and_invalidates_submission(
         panel.submission_pending = true;
         panel.submission = Some(42);
         panel.submission_stop = Some(stop);
-        panel.retrying_receipts.insert(receipt.id);
-        panel.cached_trace = Some(("s1".into(), Vec::new()));
+        panel.work_actions.update(cx, |runner, _| {
+            runner.insert_retrying_receipt(receipt.id);
+        });
+        panel.diagnostics_cache.cached_trace = Some(("s1".into(), Vec::new()));
 
         panel.prepare_for_sign_out(
             LlmConfig {
@@ -619,8 +626,8 @@ fn prepare_for_sign_out_cancels_queued_receipts_and_invalidates_submission(
         assert!(!panel.cloud_ready);
         assert!(!panel.catalog_loading);
         assert!(!panel.can_submit_prompt());
-        assert_eq!(panel.retrying_receipts.len(), 0);
-        assert!(panel.cached_trace.is_none());
+        assert_eq!(panel.work_actions.read(cx).retrying_receipts().len(), 0);
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
         assert_eq!(panel.visible_receipts.len(), 0);
         assert_eq!(panel.agent.pending_acceptances().len(), 0);
     });

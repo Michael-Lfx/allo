@@ -414,9 +414,12 @@ impl StudioPanel {
                                                     r.card.card_id().to_owned()
                                                 });
                                             panel.open_attention_target(
-                                                crate::work_actions::AttentionNavTarget {
-                                                    root_session_id: root_for_locate.clone(),
-                                                    owner_session_id: Some(locate_id.clone()),
+                                                crate::AttentionNavTarget {
+                                                    root_session_id:
+                                                        root_for_locate.clone(),
+                                                    owner_session_id: Some(
+                                                        locate_id.clone(),
+                                                    ),
                                                     card_id,
                                                     receipt_id: None,
                                                     event_key: None,
@@ -436,12 +439,14 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Ghost)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::sliders_horizontal())
-                                .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.open_session_trace_modal(
-                                        trace_id.clone(),
-                                        cx,
-                                    );
-                                })),
+                                .on_click(
+                                    cx.listener(move |panel, _, _, cx| {
+                                        panel.open_session_trace_modal(
+                                            trace_id.clone(),
+                                            cx,
+                                        );
+                                    }),
+                                ),
                             ),
                     ),
             )
@@ -502,7 +507,11 @@ impl StudioPanel {
         };
         let dismiss_sid = item.root_session_id.clone();
         let dismiss_key = item.event_key.clone();
-        let dismiss_busy = self.dismissing_attentions.contains(&item.event_key);
+        let dismiss_busy = self
+            .work_actions
+            .read(cx)
+            .dismissing_attentions()
+            .contains(&item.event_key);
         let retry_rid = item.receipt_id.clone();
         let retry_deliv_receipt = retry_rid.clone();
         let retry_deliv_sid = item.owner_session_id.clone();
@@ -748,7 +757,11 @@ impl StudioPanel {
             && !receipt.needs_verification
             && receipt.failure_class
                 != Some(flowy_agent::FailureClass::Deterministic);
-        let retrying = self.retrying_receipts.contains(receipt.id.as_str());
+        let retrying = self
+            .work_actions
+            .read(cx)
+            .retrying_receipts()
+            .contains(receipt.id.as_str());
         let status_pill = if receipt.needs_verification {
             theme::StatusPill::new(self.t("chat.status_needs_verification"))
                 .warning()

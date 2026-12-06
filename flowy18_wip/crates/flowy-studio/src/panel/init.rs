@@ -2,7 +2,7 @@
 
 use super::{
     ActivePopover, StudioConfig, StudioEvent, StudioPanel, StudioSurface,
-    prompt_accessibility,
+    TierView, prompt_accessibility,
 };
 use crate::composer::{ComposerEvent, ComposerView};
 use crate::drawer::PreviewState;
@@ -10,7 +10,8 @@ use crate::feed::{
     ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
     QuoteMessage, RevealFile, WorkingIndicator, WorkingIndicatorEvent,
 };
-use flowy_agent::{AgentHandle, ProviderCatalog, SessionOrigin};
+use flowy_agent::{AgentHandle, Model, Plan, ProviderCatalog, SessionOrigin};
+use flowy_i18n::I18n;
 use flowy_ui::UiContext;
 use gpui::{AppContext, Context, Window};
 
@@ -419,6 +420,18 @@ impl StudioPanel {
             cx.observe(&work_actions, |_panel, _runner, cx| {
                 cx.notify();
             });
+        let automation = cx.new(|_| {
+            crate::automation_manager::AutomationManagerView::new(i18n.clone())
+        });
+        let automation_sub = cx.subscribe(
+            &automation,
+            |_panel, _, action: &crate::AutomationUiAction, cx| {
+                cx.emit(StudioEvent::Automation(Box::new(action.clone())));
+            },
+        );
+        let automation_obs = cx.observe(&automation, |_panel, _view, cx| {
+            cx.notify();
+        });
         let home_recovery_available =
             composer.read(cx).recoverable_home_draft_excerpt().is_some();
         let status = agent.turn_status();
@@ -444,10 +457,10 @@ impl StudioPanel {
             pending_receipts,
             visible_receipts,
             dismissed_receipt_ids,
-            retrying_receipts: std::collections::HashSet::new(),
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),
             work_actions,
+            automation,
             pending_card_focus: None,
             pending_cards_scroll: gpui::ScrollHandle::new(),
             pending_card_focus_handles: std::collections::HashMap::new(),
@@ -455,13 +468,14 @@ impl StudioPanel {
             pending_card_focus_target: None,
             active_attentions: Vec::new(),
             all_attentions_map: agent.session_attention_map(),
-            dismissing_attentions: std::collections::HashSet::new(),
             stale_attention_notice: None,
             expanded_reason_keys: std::collections::HashSet::new(),
             _composer_sub: composer_sub,
             _board_sub: board_sub,
             _work_actions_sub: work_actions_sub,
             _work_actions_obs: work_actions_obs,
+            _automation_sub: automation_sub,
+            _automation_obs: automation_obs,
             _feed_sub: feed_sub,
             _open_attention_sub: open_attention_sub,
             _reveal_sub: reveal_sub,
@@ -477,7 +491,6 @@ impl StudioPanel {
             submission_pending: false,
             submission_generation: 0,
             submission_stop: None,
-            retrying_delivery: None,
             working,
             status,
             last_elapsed: None,
@@ -489,8 +502,8 @@ impl StudioPanel {
             recent_workspaces,
             draft_workspace: None,
             recent_workspace_store_failed,
-            active_workspace_status: None,
-            recent_workspace_unavailable: std::collections::HashSet::new(),
+            workspace_availability:
+                crate::workspace_availability::WorkspaceAvailabilityCache::default(),
             agent,
             credits: crate::CreditsViewState::Unavailable,
             board_credits: crate::BoardCreditsSnapshot::default(),
@@ -513,10 +526,8 @@ impl StudioPanel {
             cached_sent_prompts_key: None,
             cached_queued_followups: std::sync::Arc::from([]),
             trace_filter: crate::board::TraceFilter::All,
-            cached_trace: None,
-            cached_diagnostics: None,
-            cached_active_context_reports: None,
-            last_context_telemetry_revision: 0,
+            diagnostics_cache:
+                crate::diagnostics_cache::DiagnosticsTraceCache::default(),
             diagnostics_drawer: super::drawer::DiagnosticsDrawerState::default(
             ),
             drawer_deck: crate::drawer::DrawerTabDeck::new(),
@@ -553,9 +564,6 @@ impl StudioPanel {
             store_root,
             product,
             surface,
-            automation_page: None,
-            automation_editor: None,
-            automation_confirm: None,
             conversation_automations: Vec::new(),
             notice: initial_notice,
             session_opened_by_user: false,
@@ -597,5 +605,155 @@ impl StudioPanel {
         // A persisted failed status must be visible on the first frame too.
         panel.refresh_working(cx);
         panel
+    }
+
+    pub fn skill_catalog(&self) -> Vec<flowy_agent::InstalledSkill> {
+        self.agent.skill_catalog()
+    }
+
+    pub fn set_skill_catalog(
+        &mut self,
+        skills: Vec<flowy_agent::InstalledSkill>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.agent.replace_skill_catalog(skills);
+        cx.emit(StudioEvent::SkillsChanged);
+        cx.notify();
+    }
+
+    /// Pushes a host-supplied read-only knowledge catalog for `@knowledge`
+    /// mentions and forwards full entry bodies to `AgentHandle` for on-demand
+    /// lookup strictly when explicitly `@`-referenced on submit.
+    pub fn set_knowledge_catalog(
+        &mut self,
+        entries: std::sync::Arc<[crate::composer::KnowledgeMentionSeed]>,
+        bodies: std::sync::Arc<std::collections::HashMap<String, String>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.knowledge_catalog = entries;
+        self.agent.set_knowledge_bodies(bodies);
+        cx.notify();
+    }
+
+    pub fn sync_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {
+        self.i18n = i18n.clone();
+        self.prompt.update(cx, |state, _cx| {
+            state.set_accessibility(prompt_accessibility(&self.i18n));
+        });
+        self.composer
+            .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
+        self.board
+            .update(cx, |board, cx| board.sync_i18n(i18n.clone(), cx));
+        self.automation
+            .update(cx, |view, cx| view.sync_i18n(i18n.clone(), cx));
+        self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));
+        self.refresh_working(cx);
+        let active_sid = self.agent.active_session_id();
+        self.refresh_queued_followups_cache(active_sid.as_deref());
+        self.refresh_mention_threads();
+        self.refresh_board_snapshot(cx);
+        cx.notify();
+    }
+
+    pub fn sync_model(
+        &mut self,
+        model: Model,
+        plan: Plan,
+        model_info_version: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.model = model;
+        self.plan = plan;
+        self.model_info_version = model_info_version;
+        self.refresh_active_context_reports();
+        cx.notify();
+    }
+
+    pub fn set_notice(
+        &mut self,
+        notice: Option<&'static str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let notice = notice.or_else(|| {
+            self.recent_workspace_store_failed
+                .then_some("project.storage_error")
+        });
+        if self.notice != notice {
+            self.notice = notice;
+            cx.notify();
+        }
+    }
+
+    pub fn set_tiers(
+        &mut self,
+        tiers: Vec<TierView>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.tiers != tiers {
+            self.tiers = tiers;
+            cx.notify();
+        }
+    }
+
+    /// Open the validated local folder holding `path` (rejecting executables,
+    /// URIs, UNC shares, device namespaces, and symlinks / NTFS reparse points).
+    pub(crate) fn reveal_file(
+        &mut self,
+        path: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(folder) = crate::ports::resolve_safe_parent_dir(path) else {
+            self.emit_notice(Some("project.view_failed"), cx);
+            return;
+        };
+        if open::that(&folder).is_err() {
+            self.emit_notice(Some("project.view_failed"), cx);
+        }
+    }
+
+    pub(super) fn handle_context_chip_action(
+        &mut self,
+        action: &crate::context_chips::ContextChipAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match action {
+            crate::context_chips::ContextChipAction::RevealWorkspaceFile(
+                path,
+            ) => {
+                self.reveal_file(&path.to_string_lossy(), cx);
+            }
+            crate::context_chips::ContextChipAction::PreviewArtifact(id) => {
+                cx.emit(StudioEvent::PreviewArtifact(id.clone()));
+            }
+            crate::context_chips::ContextChipAction::OpenConversation(sid) => {
+                self.open_session(sid, cx);
+            }
+            crate::context_chips::ContextChipAction::OpenExternalUrl(url) => {
+                if let Some(safe_url) =
+                    crate::context_chips::validated_external_http_url(url)
+                {
+                    let _ = open::that(&safe_url);
+                }
+            }
+            crate::context_chips::ContextChipAction::InspectSkill(_)
+            | crate::context_chips::ContextChipAction::InspectPastedSnippet(
+                _,
+            ) => {}
+        }
+    }
+
+    /// Releases evicted GPU [`gpui::RenderImage`] atlas handles held by the
+    /// thumbnail cache and drawer file previewer. Host shells call this on
+    /// every root frame so images evicted during sign-out or section switches
+    /// are freed even while `StudioPanel` is unmounted.
+    pub fn drain_evicted_images(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.thumbnails.update(cx, |cache, cx| {
+            cache.drain_evicted_images(window, cx);
+        });
+        self.preview_state.drain_evicted_images(window, cx);
     }
 }

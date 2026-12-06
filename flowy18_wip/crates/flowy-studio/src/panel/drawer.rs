@@ -175,7 +175,10 @@ impl StudioPanel {
                 self.inspected_work = None;
                 if self.diagnostics_drawer.sub_view
                     == crate::ports::DiagnosticsSubView::Context
-                    && self.cached_active_context_reports.is_none()
+                    && self
+                        .diagnostics_cache
+                        .cached_active_context_reports
+                        .is_none()
                 {
                     self.refresh_active_context_reports();
                 }

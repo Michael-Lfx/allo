@@ -196,8 +196,8 @@ impl StudioPanel {
 
         let created = if let Some(root) = bound_root {
             let available = crate::workspaces::root_available(&root);
-            self.active_workspace_status =
-                Some((crate::workspaces::lexical_path_key(&root), available));
+            self.workspace_availability
+                .set_active_status(&root, available);
             if !available {
                 self.emit_notice(Some("project.folder_unavailable"), cx);
                 return Err("project.folder_unavailable");
@@ -601,7 +601,7 @@ impl StudioPanel {
         .detach();
     }
 
-    pub(super) fn retry_delivery(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn retry_delivery(&self, cx: &mut Context<'_, Self>) {
         if !matches!(self.status, flowy_agent::TurnStatus::DeliveryFailed) {
             return;
         }
@@ -622,7 +622,7 @@ impl StudioPanel {
     pub(crate) fn stop_single_target(
         &mut self,
         target: &flowy_agent::StopTarget,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
         match &target.target {

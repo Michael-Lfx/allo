@@ -224,8 +224,6 @@ pub struct StudioPanel {
     /// cached from `AgentHandle::dismissed_receipt_ids()` for consistent queue
     /// and board surfacing without mutating durable journal history.
     pub(crate) dismissed_receipt_ids: std::collections::HashSet<String>,
-    /// Receipts currently being requeued via `CardAction::RetryDeadReceipt`.
-    pub(crate) retrying_receipts: std::collections::HashSet<String>,
     /// Verification report IDs currently executing `CardAction::OverrideDeliver`
     /// on a background worker (prevents double-click re-entry).
     pub(crate) overriding_reports: std::collections::HashSet<String>,
@@ -235,6 +233,9 @@ pub struct StudioPanel {
     /// Dedicated async runner entity executing background pending-card / work actions.
     pub(crate) work_actions:
         Entity<crate::work_action_runner::WorkActionRunner>,
+    /// Standalone Automation Manager surface entity (list / detail / editor / run).
+    pub(crate) automation:
+        Entity<crate::automation_manager::AutomationManagerView>,
     /// Card ID focused from a status pill, board, or background-task click.
     pub(crate) pending_card_focus: Option<String>,
     /// Persisted scroll handle for `pending-cards-stack` so overflowing target cards scroll into view.
@@ -251,17 +252,16 @@ pub struct StudioPanel {
     /// Snapshot of active unified attention items across all conversations (`root_session_id` -> items).
     pub(crate) all_attentions_map:
         std::collections::HashMap<String, Vec<flowy_agent::AttentionItem>>,
-    /// Event keys currently executing `dismiss_attention` to guard repeat clicks.
-    pub(crate) dismissing_attentions: std::collections::HashSet<String>,
     /// Cardless/stale target explanation banner when a clicked card/task is no longer actionable.
-    pub(crate) stale_attention_notice:
-        Option<crate::work_actions::StaleAttentionNotice>,
+    pub(crate) stale_attention_notice: Option<crate::StaleAttentionNotice>,
     /// Event keys whose cardless `查看原因` details are expanded inline.
     pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
     _composer_sub: gpui::Subscription,
     _board_sub: gpui::Subscription,
     _work_actions_sub: gpui::Subscription,
     _work_actions_obs: gpui::Subscription,
+    _automation_sub: gpui::Subscription,
+    _automation_obs: gpui::Subscription,
     _feed_sub: gpui::Subscription,
     _open_attention_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
@@ -277,8 +277,6 @@ pub struct StudioPanel {
     pub(crate) submission_pending: bool,
     submission_generation: u64,
     pub(crate) submission_stop: Option<Arc<AtomicBool>>,
-    /// Session whose durable delivery marker is currently being retried.
-    pub(crate) retrying_delivery: Option<String>,
     pub(crate) working: Entity<WorkingIndicator>,
     pub(crate) status: flowy_agent::TurnStatus,
     last_elapsed: Option<u64>,
@@ -291,8 +289,8 @@ pub struct StudioPanel {
     pub recent_workspaces: Vec<crate::workspaces::RecentWorkspace>,
     pub draft_workspace: Option<PathBuf>,
     recent_workspace_store_failed: bool,
-    pub(crate) active_workspace_status: Option<(String, bool)>,
-    pub(crate) recent_workspace_unavailable: std::collections::HashSet<String>,
+    pub(crate) workspace_availability:
+        crate::workspace_availability::WorkspaceAvailabilityCache,
     pub agent: AgentHandle,
     pub credits: crate::CreditsViewState,
     pub board_credits: crate::BoardCreditsSnapshot,
@@ -307,24 +305,9 @@ pub struct StudioPanel {
     pub(crate) workspace_width_px: f32,
     pub(crate) workspace_height_px: f32,
     pub(crate) trace_filter: crate::board::TraceFilter,
-    /// Dirty-cached redacted traces for the currently open Trace modal so
-    /// `Render::render` never touches kernel journal files on disk.
-    pub(crate) cached_trace:
-        Option<(String, Vec<crate::ports::RedactedTraceEntry>)>,
-    /// Dirty-cached structured Diagnostics spans (`None` whenever neither
-    /// `DrawerTabId::Diagnostics` nor `BoardModal::AgentTrace` is open).
-    pub(crate) cached_diagnostics:
-        Option<(String, Vec<crate::ports::InvocationSpan>)>,
-    /// Dirty-cached per-agent context reports for the active conversation
-    /// (refreshed only on snapshot/session updates, zero render allocations).
-    pub(crate) cached_active_context_reports: Option<(
-        String,
-        Vec<crate::board::context_report::AgentContextReport>,
-    )>,
-    /// Last lock-free `AgentHandle::telemetry_revision()` observed when
-    /// refreshing `cached_active_context_reports` so the composer context ring
-    /// stays fresh mid-turn even while the right drawer is closed.
-    pub(crate) last_context_telemetry_revision: u64,
+    /// Dirty-cached trace, diagnostics spans, and active context reports.
+    pub(crate) diagnostics_cache:
+        crate::diagnostics_cache::DiagnosticsTraceCache,
     /// Encapsulated Diagnostics drawer sub-view, expansion, focus, and copy state.
     pub(crate) diagnostics_drawer: drawer::DiagnosticsDrawerState,
     pub(crate) drawer_deck: crate::drawer::DrawerTabDeck,
@@ -384,10 +367,6 @@ pub struct StudioPanel {
     pub store_root: PathBuf,
     pub product: &'static str,
     pub surface: StudioSurface,
-    pub(crate) automation_page: Option<crate::AutomationPage>,
-    pub(crate) automation_editor:
-        Option<crate::automation_page::DefinitionEditor>,
-    pub(crate) automation_confirm: Option<flowy_automation::AutomationId>,
     /// Scheduled tasks of the open conversation, pushed by the host.
     pub(crate) conversation_automations: Vec<crate::ConversationAutomation>,
     pub notice: Option<&'static str>,
@@ -502,6 +481,298 @@ impl StudioPanel {
         cx: &mut gpui::Context<'_, Self>,
     ) {
         self.emit_notice(Some(key), cx);
+    }
+
+    /// Pushes the Automation Manager page state and current session titles into
+    /// the standalone [`crate::AutomationManagerView`] entity.
+    pub fn set_automation_page(
+        &mut self,
+        page: Option<crate::AutomationPage>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let session_titles = if page.is_some() {
+            self.agent
+                .list_sessions()
+                .into_iter()
+                .map(|session| (session.id, session.title))
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+        self.automation.update(cx, |view, cx| {
+            view.set_page(page, session_titles, cx);
+        });
+    }
+
+    pub fn close_automation_editor(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.automation.update(cx, |view, cx| {
+            view.close_editor(cx);
+        });
+    }
+
+    /// The host pushes the open conversation's scheduled tasks here. The
+    /// list popover closes itself once the conversation has none left.
+    pub fn set_conversation_automations(
+        &mut self,
+        items: Vec<crate::ConversationAutomation>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if items == self.conversation_automations {
+            return;
+        }
+        self.conversation_automations = items;
+        if self.conversation_automations.is_empty()
+            && self.popover == ActivePopover::Automations
+        {
+            self.close_all_popovers();
+        }
+        cx.notify();
+    }
+
+    /// Opens the conversation's `⏰ N` scheduled tasks popover when the panel is
+    /// on the Chat surface and has matching tasks.
+    pub fn open_automations_popover(
+        &mut self,
+        target: Option<flowy_automation::AutomationId>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Chat
+            || self.conversation_automations.is_empty()
+        {
+            return;
+        }
+        if let Some(id) = target
+            && !self
+                .conversation_automations
+                .iter()
+                .any(|item| item.automation.id == id)
+        {
+            return;
+        }
+        self.open_popover(ActivePopover::Automations);
+        cx.notify();
+    }
+
+    /// Where a queued receipt belongs, in the user's words.
+    pub(crate) fn receipt_owner(
+        &self,
+        receipt: &flowy_agent::AcceptedMessage,
+    ) -> String {
+        crate::popover_layout::resolve_receipt_owner(
+            &self.agent,
+            receipt,
+            &self.i18n,
+        )
+    }
+
+    /// Opens `path` in the OS default application after verifying the
+    /// safe-extension allowlist before AND after resolving the canonical local
+    /// file path (closes TOCTOU symlink-to-executable swap windows).
+    pub(crate) fn open_file_externally(
+        &mut self,
+        path: &str,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if let Err(notice) = crate::open_safe_local_file(path) {
+            self.emit_notice(Some(notice), cx);
+        }
+    }
+
+    /// Rebinds new sessions to the default isolated workspace without
+    /// discarding the user's in-progress composer draft.
+    pub(crate) fn bind_default_workspace(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.draft_workspace.is_none()
+            && self.agent.active_session_id().is_none()
+        {
+            self.apply_draft_workspace(None);
+            self.refresh_local_env();
+            cx.notify();
+            return;
+        }
+        let clear_error = if self.agent.active_session_id().is_some() {
+            self.agent.clear_active().err()
+        } else {
+            None
+        };
+        self.invalidate_submission(cx);
+        self.revision_target = None;
+        self.close_board_modal_state(cx);
+        self.reset_drawer(cx);
+        self.apply_draft_workspace(None);
+        if self.surface == StudioSurface::Chat {
+            self.surface = StudioSurface::Home;
+            self.refresh_chat(cx);
+        }
+        self.refresh_popover_works();
+        self.refresh_local_env();
+        self.emit_notice(clear_error, cx);
+        cx.emit(StudioEvent::SessionsChanged);
+        cx.notify();
+    }
+
+    /// Rebuilds the cached local environment health snapshot (never called per
+    /// render frame).
+    pub(crate) fn refresh_local_env(&mut self) {
+        self.refresh_recent_workspace_availability();
+        self.refresh_active_workspace_availability();
+        let model_ready = self.agent.can_run_turns()
+            && (self.cloud_ready || !self.agent.requires_cloud_ready());
+        self.local_env = crate::ports::probe_local_env(
+            &self.recent_workspaces,
+            &self.installed_skills,
+            model_ready,
+            self.agent.semantic_verify_enabled(),
+        );
+    }
+
+    /// Public entry point for `flowy-app` after mutating `cloud_ready`.
+    pub fn refresh_env_status(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        self.refresh_local_env();
+        cx.notify();
+    }
+
+    /// Pushes installed skills from `flowy-app` (`flowy-skills`) into Studio.
+    pub fn set_installed_skills(
+        &mut self,
+        skills: Vec<crate::ports::SkillChip>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.installed_skills != skills {
+            self.installed_skills = skills;
+            self.refresh_local_env();
+            cx.notify();
+        }
+    }
+
+    /// Toggles the kernel L3 semantic verification disclosure switch.
+    pub(crate) fn toggle_semantic_verify(
+        &mut self,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        let next = !self.agent.semantic_verify_enabled();
+        self.agent.set_semantic_verify_enabled(next);
+        self.refresh_local_env();
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_active_workspace_availability(&mut self) {
+        self.workspace_availability.refresh_active(&self.agent);
+    }
+
+    #[must_use]
+    pub(crate) fn is_bound_workspace_available(
+        &self,
+        root: &std::path::Path,
+    ) -> bool {
+        self.workspace_availability.is_bound_available(root)
+    }
+
+    pub(crate) fn refresh_recent_workspace_availability(&mut self) {
+        self.workspace_availability
+            .refresh_recent(&self.recent_workspaces);
+    }
+
+    /// Overlay scope identifier of the currently open Studio popover, if any.
+    #[must_use]
+    pub const fn active_popup_scope(&self) -> Option<&'static str> {
+        self.popover.scope()
+    }
+
+    /// Whether a host-mounted global status popover (`Credits` or `EnvStatus`)
+    /// is currently open.
+    #[must_use]
+    pub const fn has_global_status_popover(&self) -> bool {
+        matches!(
+            self.popover,
+            ActivePopover::Credits | ActivePopover::EnvStatus
+        )
+    }
+
+    /// Dismisses whichever Studio popover, Board modal, or Board narrow drawer matches `scope`.
+    /// Returns `true` when state changed and notified observers.
+    pub fn dismiss_overlay(
+        &mut self,
+        scope: &str,
+        cx: &mut gpui::Context<'_, Self>,
+    ) -> bool {
+        if matches!(scope, "board-agent-trace" | "board-context-detail") {
+            if self.active_board_modal_scope(cx) == Some(scope) {
+                self.close_board_modal(cx);
+                return true;
+            }
+            return false;
+        }
+        if scope == "board-inspector-drawer" {
+            if !self.has_board_drawer() {
+                return false;
+            }
+            self.close_board_drawer(cx);
+            return true;
+        }
+        if (scope == "credit-card" && self.popover == ActivePopover::Credits)
+            || self.popover.scope() == Some(scope)
+        {
+            self.close_all_popovers();
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Closes all mutually exclusive transient popovers in one place so new
+    /// cockpit menus cannot be missed by navigation or dialog transitions.
+    pub fn close_all_popovers(&mut self) {
+        self.popover = ActivePopover::None;
+        self.add_menu_page = AddMenuPage::Root;
+        self.credits_close = None;
+    }
+
+    pub(crate) fn toggle_popover(&mut self, next: ActivePopover) {
+        self.credits_close = None;
+        self.add_menu_page = AddMenuPage::Root;
+        self.popover = if self.popover == next {
+            ActivePopover::None
+        } else {
+            next
+        };
+        if matches!(self.popover, ActivePopover::WorkspacePicker) {
+            self.refresh_recent_workspace_availability();
+        }
+    }
+
+    pub(crate) fn open_popover(&mut self, next: ActivePopover) {
+        self.credits_close = None;
+        self.add_menu_page = AddMenuPage::Root;
+        self.popover = next;
+        if matches!(self.popover, ActivePopover::WorkspacePicker) {
+            self.refresh_recent_workspace_availability();
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_model_menu_open(&self) -> bool {
+        matches!(self.popover, ActivePopover::ModelMenu)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_bg_tasks_open(&self) -> bool {
+        matches!(self.popover, ActivePopover::BgTasks)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_add_menu_open(&self) -> bool {
+        matches!(self.popover, ActivePopover::AddMenu)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_workspace_menu_open(&self) -> bool {
+        matches!(self.popover, ActivePopover::WorkspacePicker)
     }
 }
 
