@@ -416,7 +416,7 @@ fn s0_repro_cardless_needs_verification_and_cross_session_failure_attention(
         }
         panel.open_session("r1", cx);
         panel.refresh_popover_works();
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         cx.notify();
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -654,7 +654,7 @@ fn ux07_ux08_cardless_reason_legacy_recovery_themes_narrow_keyboard_and_a11y(
         }
         panel.open_session("r-mixed", cx);
         panel.refresh_popover_works();
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = checks.clone();
         panel.agent.set_external_effect_verifier(Some(std::sync::Arc::new(move |_| {
@@ -967,7 +967,7 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
             }
             panel.open_session("r-nv-bug", cx);
             panel.sync_receipts();
-            panel.refresh_board_snapshot();
+            panel.refresh_board_snapshot(cx);
             cx.notify();
         });
         vcx.run_until_parked();
@@ -1074,9 +1074,9 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
     queue
         .bury_needs_verification(&nv_rcpt_2.id, "第二次写入中断", now + 11)
         .expect("bury nv2");
-    panel2.update(&mut vcx2, |p, _| {
+    panel2.update(&mut vcx2, |p, cx| {
         p.sync_receipts();
-        p.refresh_board_snapshot();
+        p.refresh_board_snapshot(cx);
         assert!(
             p.popover_visible_receipts(&[])
                 .iter()

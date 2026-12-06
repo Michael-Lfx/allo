@@ -59,7 +59,7 @@ impl StudioPanel {
     ) -> bool {
         if self.surface == StudioSurface::Board {
             let target_key = crate::ports::canonical_path_key(path);
-            return self.active_board_session_group().is_some_and(|group| {
+            return self.active_board_session_group(cx).is_some_and(|group| {
                 group.branches.iter().any(|branch| {
                     matches!(
                         &branch.phase,

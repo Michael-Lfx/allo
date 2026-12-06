@@ -99,7 +99,7 @@ impl Render for FlowyApp {
         self.apply_pending_input_text(window, cx);
         let board_modal_scope = (self.screen == Screen::Main
             && matches!(self.section, Section::Board | Section::Studio))
-        .then(|| self.studio.read(cx).active_board_modal_scope())
+        .then(|| self.studio.read(cx).active_board_modal_scope(cx))
         .flatten()
         .map(gpui::SharedString::from);
         let dialog_modal = self
@@ -384,8 +384,9 @@ impl Render for FlowyApp {
         };
         if self.active_dialog == state::ActiveDialog::None
             && board_modal_scope.is_some()
-            && let Some(board_modal) =
-                self.studio.read(cx).board_modal_layer(&self.studio, cx)
+            && let Some(board_modal) = self
+                .studio
+                .update(cx, |panel, cx| panel.board_modal_layer(cx))
         {
             root = root.child(board_modal);
         }

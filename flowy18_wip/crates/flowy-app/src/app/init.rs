@@ -180,7 +180,7 @@ impl FlowyApp {
                 app.sync_section_from_studio(cx);
                 let studio = app.studio.read(cx);
                 if studio.has_global_status_popover()
-                    || studio.active_board_modal_scope().is_some()
+                    || studio.active_board_modal_scope(cx).is_some()
                 {
                     app.close_dock_popovers();
                     app.session_menu = None;

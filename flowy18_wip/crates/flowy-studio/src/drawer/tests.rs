@@ -759,7 +759,7 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
         assert!(panel.dismiss_overlay("drawer-add-tab-menu", cx));
         assert_eq!(panel.active_popup_scope(), None);
 
-        panel.reset_drawer();
+        panel.reset_drawer(cx);
         assert_eq!(panel.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
         assert!(!panel.drawer_expanded);
     });
@@ -1088,7 +1088,7 @@ fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
             panel.drawer_search.update(cx, |input, cx| {
                 input.set_value("stale-query", window, cx);
             });
-            panel.reset_drawer();
+            panel.reset_drawer(cx);
             assert_eq!(panel.drawer_search_query(cx), "");
         });
     });
@@ -1550,7 +1550,7 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
         panel.toggle_step_turn(&sid, 19, true, cx);
         assert!(panel.steps_drawer.closing_item.is_some());
         assert!(panel.steps_drawer.closing_turn.is_some());
-        panel.reset_drawer();
+        panel.reset_drawer(cx);
         assert!(panel.steps_drawer.closing_item.is_none());
         assert!(panel.steps_drawer.closing_turn.is_none());
     });
@@ -1896,7 +1896,7 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
         panel.status = TurnStatus::Error {
             message: "upstream failed Bearer sk-live-diagsecret999".into(),
         };
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         panel.drawer_open = true;
         cx.notify();
         sid
@@ -2251,7 +2251,7 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
         let sid = "router-telemetry-diag".to_owned();
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         panel.drawer_open = true;
         panel.handle_inspect(
             crate::ports::InspectRequest::Diagnostics {
@@ -3162,7 +3162,7 @@ fn refresh_active_context_reports_ignores_stale_board_snapshot(
         }
         panel.open_session("router-stale", cx);
         panel.surface = StudioSurface::Chat;
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         // Mutate cached board_snapshot to stale usage for the same root_sid.
         let group = panel
             .board_snapshot

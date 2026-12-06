@@ -10,6 +10,7 @@ members = [
     "crates/flowy-studio-ports",
     "crates/flowy-library",
     "crates/flowy-composer",
+    "crates/flowy-board",
     "crates/flowy-studio",
     "crates/flowy-agent",
     "crates/flowy-agent-core",
@@ -31,6 +32,7 @@ default-members = [
     "crates/flowy-studio-ports",
     "crates/flowy-library",
     "crates/flowy-composer",
+    "crates/flowy-board",
     "crates/flowy-studio",
     "crates/flowy-agent",
     "crates/flowy-agent-core",
@@ -82,6 +84,7 @@ flowy-shell = { path = "crates/flowy-shell" }
 flowy-studio-ports = { path = "crates/flowy-studio-ports" }
 flowy-library = { path = "crates/flowy-library" }
 flowy-composer = { path = "crates/flowy-composer" }
+flowy-board = { path = "crates/flowy-board" }
 flowy-studio = { path = "crates/flowy-studio" }
 flowy-net = { path = "crates/flowy-net" }
 flowy-ota = { path = "crates/flowy-ota" }

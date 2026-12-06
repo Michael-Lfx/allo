@@ -229,8 +229,8 @@ impl StudioPanel {
         self.pending_card_focus_target = None;
         self.stale_attention_notice = None;
         self.close_all_popovers();
-        self.board_state.close_action_drawer();
-        self.reset_drawer();
+        self.close_board_drawer_state(cx);
+        self.reset_drawer(cx);
         self.invalidate_submission(cx);
         self.draft_workspace = None;
         self.session_opened_by_user = true;
@@ -246,8 +246,8 @@ impl StudioPanel {
         self.sync_receipts();
         self.refresh_active_workspace_availability();
         self.refresh_chat(cx);
-        self.refresh_board_snapshot();
-        self.refresh_trace_cache();
+        self.refresh_board_snapshot(cx);
+        self.refresh_trace_cache(cx);
         self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
@@ -346,7 +346,7 @@ impl StudioPanel {
                     match outcome {
                         Ok(_) => {
                             panel.sync_receipts();
-                            panel.refresh_board_snapshot();
+                            panel.refresh_board_snapshot(cx);
                             panel.emit_notice(None, cx);
                             cx.emit(StudioEvent::SessionsChanged);
                         }
@@ -418,7 +418,7 @@ impl StudioPanel {
                     }
                     if self.agent.autonomous_drain() {
                         self.sync_receipts();
-                        self.refresh_board_snapshot();
+                        self.refresh_board_snapshot(cx);
                         cx.notify();
                     } else {
                         self.refresh_pending_receipts(cx);
@@ -549,7 +549,7 @@ impl StudioPanel {
                         panel.draft_workspace = None;
                         panel.surface = StudioSurface::Chat;
                         panel.refresh_chat(cx);
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                         panel.refresh_mention_threads();
                         panel.emit_notice(None, cx);
                         cx.emit(StudioEvent::SessionsChanged);
@@ -574,7 +574,7 @@ impl StudioPanel {
                         {
                             panel.draft_quotes.remove(&session_id);
                         }
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                         panel.refresh_mention_threads();
                         cx.emit(StudioEvent::SessionsChanged);
                     }
@@ -668,7 +668,7 @@ impl StudioPanel {
                 } else {
                     panel.sync_receipts();
                     panel.refresh_chat(cx);
-                    panel.refresh_board_snapshot();
+                    panel.refresh_board_snapshot(cx);
                 }
                 cx.notify();
             });

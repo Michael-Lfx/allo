@@ -29,7 +29,8 @@ impl StudioPanel {
         let heading: String = cleaned.chars().take(40).collect();
         let owner =
             crate::ports::redact_trace_text(&self.receipt_owner(receipt));
-        let (state_fg, state_label, _) = self.receipt_state_visual(state);
+        let (state_fg, state_label, _) =
+            flowy_board::receipt_state_visual(self.theme, &self.i18n, state);
         let can_cancel = matches!(
             state,
             ReceiptState::Queued

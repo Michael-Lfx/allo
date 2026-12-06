@@ -1,0 +1,29 @@
+[package]
+name = "flowy-board"
+description = "Progress Board entity, Global/Session views, charts, context reports, modals, and shared calls timeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+chrono = { workspace = true }
+flowy-agent = { workspace = true }
+flowy-i18n = { workspace = true }
+flowy-studio-ports = { workspace = true }
+flowy-ui = { workspace = true }
+gpui = { workspace = true }
+gpui-kit = { workspace = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

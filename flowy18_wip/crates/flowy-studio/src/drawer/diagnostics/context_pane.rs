@@ -14,7 +14,7 @@ use crate::panel::StudioPanel;
 use crate::ports::ContextAccuracy;
 
 impl StudioPanel {
-    /// Context breakdown sub-view sharing `board/context_report.rs` categories,
+    /// Context breakdown sub-view sharing `flowy_board::context_report` categories,
     /// agent switcher tabs, honest `估算` accuracy tag, and borderless groups.
     pub(super) fn render_diagnostics_context_pane(
         &self,

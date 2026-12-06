@@ -13,6 +13,7 @@ use crate::feed::{ChatFeed, WorkingIndicator};
 use flowy_agent::{
     AgentHandle, LlmConfig, Model, Plan, ProviderCatalog, ReceiptState,
 };
+use flowy_board::BoardView;
 use flowy_i18n::I18n;
 use flowy_ui::{ResolvedTheme, UiContext};
 use gpui::{Entity, EventEmitter, Task};
@@ -205,6 +206,7 @@ pub struct StudioPanel {
     pub prompt: Entity<gpui_kit::base::input::TextareaState>,
     pub(crate) feed: Entity<ChatFeed>,
     pub(crate) composer: Entity<ComposerView>,
+    pub(crate) board: Entity<BoardView>,
     pub(crate) thumbnails: Entity<crate::media::ImageThumbnailCache>,
     /// Messages the host took responsibility for but has not run yet.
     ///
@@ -254,6 +256,7 @@ pub struct StudioPanel {
     /// Event keys whose cardless `查看原因` details are expanded inline.
     pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
     _composer_sub: gpui::Subscription,
+    _board_sub: gpui::Subscription,
     _feed_sub: gpui::Subscription,
     _open_attention_sub: gpui::Subscription,
     _reveal_sub: gpui::Subscription,
@@ -298,7 +301,6 @@ pub struct StudioPanel {
     pub(crate) local_env: crate::ports::LocalEnvSnapshot,
     pub(crate) workspace_width_px: f32,
     pub(crate) workspace_height_px: f32,
-    pub(crate) board_state: crate::board::BoardState,
     pub(crate) trace_filter: crate::board::TraceFilter,
     /// Dirty-cached redacted traces for the currently open Trace modal so
     /// `Render::render` never touches kernel journal files on disk.

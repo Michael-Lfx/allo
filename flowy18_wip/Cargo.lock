@@ -2476,6 +2476,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-board"
+version = "1.8.0"
+dependencies = [
+ "chrono",
+ "flowy-agent",
+ "flowy-i18n",
+ "flowy-studio-ports",
+ "flowy-ui",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+]
+
+[[package]]
 name = "flowy-composer"
 version = "1.8.0"
 dependencies = [
@@ -2505,6 +2519,7 @@ dependencies = [
  "flowy-agent",
  "flowy-agent-core",
  "flowy-app",
+ "flowy-board",
  "flowy-composer",
  "flowy-core",
  "flowy-i18n",
@@ -2645,6 +2660,7 @@ dependencies = [
  "chrono",
  "flowy-agent",
  "flowy-automation",
+ "flowy-board",
  "flowy-composer",
  "flowy-i18n",
  "flowy-library",

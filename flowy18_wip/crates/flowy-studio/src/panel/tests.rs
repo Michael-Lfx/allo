@@ -1,6 +1,7 @@
 use super::*;
 use gpui::{AppContext, Context, TestAppContext, Window};
 
+mod board_integration;
 mod board_surfaces_and_i18n;
 mod composer_and_quote;
 mod composer_integration;

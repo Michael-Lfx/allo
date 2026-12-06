@@ -74,7 +74,9 @@ impl crate::panel::StudioPanel {
             crate::panel::StudioSurface::Chat => {
                 self.chat_canvas(cx).into_any_element()
             }
-            crate::panel::StudioSurface::Board => self.board_canvas(window, cx),
+            crate::panel::StudioSurface::Board => {
+                self.board.clone().into_any_element()
+            }
             crate::panel::StudioSurface::Automation => {
                 if let Some(page) = &self.automation_page {
                     self.automation_page_view(page, cx).into_any_element()
@@ -256,10 +258,13 @@ impl crate::panel::StudioPanel {
                     ));
                 }
                 ActivePopover::BoardScope => {
+                    let scope_popover = self.board.update(cx, |board, cx| {
+                        board.render_scope_popover(cx).into_any_element()
+                    });
                     workspace = workspace.child(theme::popover(
                         "board-scope-menu",
                         "board-scope-trigger",
-                        self.board_scope_popover(cx),
+                        scope_popover,
                         &self.ui,
                         window,
                         cx,
