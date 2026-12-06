@@ -2509,9 +2509,13 @@ fn work_switch_morphs_stable_donut_and_keeps_context_card_height_invariant(
             panel.update_board_state(cx, |s| s.view_transition_epoch = 0);
             cx.notify();
 
-            let reports = panel.build_session_context_reports(
-                &panel.board_snapshot.sessions[0],
-            );
+            let reports =
+                crate::board::context_report::build_session_context_reports(
+                    &panel.board_snapshot.sessions[0],
+                    panel.active_context_window_tokens(),
+                    panel.installed_skills.len(),
+                    &panel.i18n,
+                );
             let work_rep = &reports[1];
             ((work_rep.used_tokens as f32)
                 / (work_rep.context_window_tokens.max(1) as f32))
@@ -3043,7 +3047,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
                 msg.target_session_id = Some(sid1.clone());
                 receipts.push((msg, ReceiptState::Running));
             }
-            panel.visible_receipts = receipts;
+            panel.visible_receipts = std::sync::Arc::new(receipts);
             panel.agent.select_session(&sid1).expect("select sid1");
             // Keep an old Board session scope around to ensure Chat live-refresh
             // does not falsely evict a Chat-opened AgentTrace modal.
@@ -3088,7 +3092,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         assert!(panel.board_state(cx).active_modal.is_none());
         panel.surface = StudioSurface::Chat;
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "cached_diagnostics must stay None when neither Diagnostics nor AgentTrace is open"
         );
     });
@@ -3102,6 +3106,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
             Some("board-agent-trace")
         );
         let cached = panel
+            .diagnostics_cache
             .cached_trace
             .as_ref()
             .expect("cached_trace must be populated");
@@ -3210,7 +3215,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
     vcx.update(|window, cx| window.draw(cx).clear(cx));
     panel.read_with(&vcx, |panel, cx| {
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
         assert!(!panel.ui.overlays.read(cx).modal_active());
     });
     assert!(vcx.debug_bounds("board-agent-trace-modal").is_none());
@@ -3236,7 +3241,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         panel.open_session_trace_modal(sid1.clone(), cx);
         assert!(panel.dismiss_overlay("board-agent-trace", cx));
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
     });
 
     // Close Path 4: switching sessions within Chat (`open_session(&sid2)`) closes AgentTrace.
@@ -3248,7 +3253,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
             panel.board_state(cx).active_modal.is_none(),
             "open_session must close Chat-opened AgentTrace modal"
         );
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
     });
 
     // Close Path 5 & 6: switching away to Home or Automation closes modal.
@@ -3258,13 +3263,13 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         panel.open_session_trace_modal(sid1.clone(), cx);
         panel.set_surface(StudioSurface::Home, cx);
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
 
         panel.surface = StudioSurface::Chat;
         panel.open_session_trace_modal(sid1.clone(), cx);
         panel.set_surface(StudioSurface::Automation, cx);
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
 
         // Close Path 6b: open_board from Chat closes Chat-opened AgentTrace modal.
         panel.surface = StudioSurface::Chat;
@@ -3272,7 +3277,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         panel.open_board(cx);
         assert_eq!(panel.surface, StudioSurface::Board);
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
     });
 
     // Close Path 7: prepare_for_sign_out clears Chat-opened AgentTrace + cached_trace.
@@ -3281,7 +3286,7 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         panel.open_session_trace_modal(sid1, cx);
         panel.prepare_for_sign_out(LlmConfig::default(), cx);
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.cached_trace.is_none());
+        assert!(panel.diagnostics_cache.cached_trace.is_none());
     });
 
     drop(panel);

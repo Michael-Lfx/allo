@@ -94,9 +94,11 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        assert!(panel.drawer_open);
+        assert!(panel.drawer.read(cx).drawer_open);
         assert_eq!(
             panel
+                .drawer
+                .read(cx)
                 .deliverables
                 .as_ref()
                 .map(crate::drawer::DeliverablesSource::files),
@@ -139,7 +141,7 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
         });
         panel.sync_drawer_files(cx);
         assert_eq!(
-            panel.deliverables,
+            panel.drawer.read(cx).deliverables,
             Some(crate::drawer::DeliverablesSource::TurnSnapshot(vec![
                 entry_a.clone(),
             ])),
@@ -149,12 +151,15 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
 
         // Start previewing A, then Turn 3 fails verification on A via variant path.
         panel.set_preview_file(Some(a_str.clone()), cx);
-        assert_eq!(panel.preview_state.file.as_deref(), Some(a_str.as_str()));
+        assert_eq!(
+            panel.drawer.read(cx).preview_state.file.as_deref(),
+            Some(a_str.as_str())
+        );
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
         assert!(matches!(
-            panel.preview_state.body(),
+            panel.drawer.read(cx).preview_state.body(),
             Some(PreviewBody::Markdown(_))
         ));
 
@@ -199,23 +204,23 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
         });
         panel.sync_drawer_files(cx);
         assert!(
-            panel.preview_state.file.is_none()
-                && panel.preview_state.body().is_none(),
+            panel.drawer.read(cx).preview_state.file.is_none()
+                && panel.drawer.read(cx).preview_state.body().is_none(),
             "active preview must be evicted when later turn fails verification"
         );
-        assert!(panel.deliverables.is_none());
+        assert!(panel.drawer.read(cx).deliverables.is_none());
         assert_eq!(panel.notice, Some("verify.card.failed"));
 
         // Attempting to re-open historical FileChanges([A]) or preview A is blocked.
         panel.close_drawer(cx);
         panel.emit_notice(None, cx);
         panel.open_deliverables(vec![entry_a.clone()], cx);
-        assert!(!panel.drawer_open);
+        assert!(!panel.drawer.read(cx).drawer_open);
         assert_eq!(panel.notice, Some("verify.card.failed"));
 
         panel.emit_notice(None, cx);
         panel.set_preview_file(Some(a_str.clone()), cx);
-        assert!(panel.preview_state.file.is_none());
+        assert!(panel.drawer.read(cx).preview_state.file.is_none());
         assert_eq!(panel.notice, Some("verify.card.failed"));
     });
 
@@ -326,40 +331,59 @@ fn drawer_workbench_async_preview_fix_in_chat_and_scope_switching(
 
         // Toggle drawer captures both failed banner & latest workspace items.
         panel.toggle_deliverables(cx);
-        assert!(panel.drawer_open);
+        assert!(panel.drawer.read(cx).drawer_open);
         assert!(panel.feed.read(cx).has_trace_attention());
         assert_eq!(panel.feed.read(cx).failed_verifications().len(), 1);
         assert_eq!(
-            panel.visible_workspace_deliverables(cx).len(),
+            panel
+                .drawer
+                .read(cx)
+                .visible_workspace_deliverables(cx)
+                .len(),
             1,
             "Latest scope shows only turn 2 settled beta.csv"
         );
 
         // Switch to All scope -> surfaces alpha.md + beta.csv.
-        panel.set_deliverables_view_scope(
-            crate::drawer::DeliverablesFilterMode::All,
-            cx,
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_deliverables_view_scope(
+                crate::drawer::DeliverablesFilterMode::All,
+                cx,
+            );
+        });
+        assert_eq!(
+            panel
+                .drawer
+                .read(cx)
+                .visible_workspace_deliverables(cx)
+                .len(),
+            2
         );
-        assert_eq!(panel.visible_workspace_deliverables(cx).len(), 2);
 
         // Rapid async preview switch A -> B cancels stale A load.
         panel.set_preview_file(Some(a_str.clone()), cx);
         panel.set_preview_file(Some(b_str.clone()), cx);
-        assert_eq!(panel.preview_state.file.as_deref(), Some(b_str.as_str()));
+        assert_eq!(
+            panel.drawer.read(cx).preview_state.file.as_deref(),
+            Some(b_str.as_str())
+        );
         assert!(matches!(
-            panel.preview_state.body(),
+            panel.drawer.read(cx).preview_state.body(),
             Some(PreviewBody::Loading)
         ));
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        assert_eq!(panel.preview_state.file.as_deref(), Some(b_str.as_str()));
+        assert_eq!(
+            panel.drawer.read(cx).preview_state.file.as_deref(),
+            Some(b_str.as_str())
+        );
         assert!(matches!(
-            panel.preview_state.body(),
+            panel.drawer.read(cx).preview_state.body(),
             Some(PreviewBody::Table { .. })
         ));
         assert!(
-            !panel.deliverable_statuses.is_empty(),
+            !panel.drawer.read(cx).deliverable_statuses.is_empty(),
             "background metadata probe populates cached file statuses"
         );
 
@@ -443,8 +467,15 @@ fn set_artifacts_with_open_drawer_and_empty_workspace_files_notifies_panel(
             );
         });
         panel.toggle_deliverables(cx);
-        assert!(panel.drawer_open);
-        assert_eq!(panel.visible_workspace_deliverables(cx).len(), 0);
+        assert!(panel.drawer.read(cx).drawer_open);
+        assert_eq!(
+            panel
+                .drawer
+                .read(cx)
+                .visible_workspace_deliverables(cx)
+                .len(),
+            0
+        );
     });
     cx.run_until_parked();
     notifies.store(0, Ordering::SeqCst);
@@ -501,9 +532,9 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
         let sid = panel.agent.create_session().expect("create session");
         panel.open_session(&sid, cx);
         panel.close_drawer(cx);
-        assert!(!panel.drawer_open);
+        assert!(!panel.drawer.read(cx).drawer_open);
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "cached_diagnostics must stay None while drawer and trace modal are closed"
         );
         panel.status = flowy_agent::TurnStatus::Error {
@@ -528,21 +559,24 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
     vcx.run_until_parked();
 
     panel.update(&mut vcx, |panel, cx| {
-        assert!(
-            panel.drawer_open,
-            "InspectRequest from ChatFeed must auto-open a closed drawer"
-        );
-        assert_eq!(
-            *panel.drawer_deck.active(),
-            crate::drawer::DrawerTabId::Diagnostics
-        );
-        assert_eq!(
-            panel.diagnostics_drawer.sub_view,
-            crate::ports::DiagnosticsSubView::Calls
-        );
+        {
+            let drawer = panel.drawer.read(cx);
+            assert!(
+                drawer.drawer_open,
+                "InspectRequest from ChatFeed must auto-open a closed drawer"
+            );
+            assert_eq!(
+                *drawer.drawer_deck.active(),
+                crate::drawer::DrawerTabId::Diagnostics
+            );
+            assert_eq!(
+                drawer.diagnostics_drawer.sub_view,
+                crate::ports::DiagnosticsSubView::Calls
+            );
+        }
         assert_eq!(panel.trace_filter, crate::ports::TraceFilter::WarnAndError);
         assert!(
-            panel.cached_diagnostics.is_some(),
+            panel.diagnostics_cache.cached_diagnostics.is_some(),
             "cached_diagnostics must populate on demand when Diagnostics opens"
         );
 
@@ -562,7 +596,7 @@ fn inspect_request_from_closed_drawer_opens_diagnostics_focuses_warn_span_and_co
 
         panel.close_drawer(cx);
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "closing the drawer must release cached_diagnostics back to None"
         );
     });

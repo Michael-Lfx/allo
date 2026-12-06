@@ -1,0 +1,163 @@
+//! Public Studio surface, tier, configuration, popover, and event types.
+
+use std::path::PathBuf;
+
+use flowy_agent::{LlmConfig, Model, Plan};
+use flowy_i18n::I18n;
+pub use flowy_studio_ports::LocalFilePreviewRequest;
+
+/// Which workspace surface the panel should show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioSurface {
+    Home,
+    Chat,
+    Board,
+    Automation,
+}
+
+/// One rendered tier row.
+///
+/// Built by `flowy-app` from the local tier directory plus the current
+/// catalog/entitlement, so the menu never inspects raw model ids or account
+/// data itself. Labels are resolved from the row's tier at render time so a
+/// locale switch is reflected immediately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TierView {
+    pub tier: Model,
+    pub pro_badge: bool,
+    pub locked: bool,
+    pub unavailable: bool,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum StudioEvent {
+    Notice(Option<&'static str>),
+    Automation(Box<crate::AutomationUiAction>),
+    ModelChanged {
+        model: Model,
+        plan: Plan,
+        model_info_version: String,
+    },
+    TierSelected(Model),
+    RefreshModels,
+    /// Background agent engine finished initial load; host may now reconcile
+    /// persisted state (such as post-baseline notifications).
+    Initialized,
+    SessionsChanged,
+    SkillsChanged,
+    /// A turn reached a terminal state; credit balance may have changed.
+    TurnFinished,
+    /// A root conversation (foreground or background) settled with a completed result.
+    SessionResultSettled(flowy_agent::SettledSessionResult),
+    /// The user explicitly opened a root conversation in Studio.
+    SessionOpened(String),
+    ArtifactsChanged,
+    PreviewArtifact(String),
+    PreviewLocalFile(LocalFilePreviewRequest),
+    SaveArtifact(String),
+    LocateArtifactSource {
+        session_id: String,
+        artifact_id: String,
+    },
+    /// Requests the host to open the OS folder picker and bind the selected
+    /// local directory to the current Home draft task.
+    PickDraftWorkspace,
+    DrawerWidthChanged(f32),
+    /// Requests the host's unified session context menu at an explicit pointer
+    /// position (right-click on Progress Board session rows).
+    OpenSessionMenu {
+        session_id: String,
+        position: gpui::Point<gpui::Pixels>,
+    },
+    /// Requests the host to toggle the unified session context menu anchored
+    /// to a measured `anchor_trigger` button on a Progress Board session row.
+    ToggleSessionMenu {
+        session_id: String,
+        anchor_id: String,
+    },
+    /// Requests a refresh of Progress Board cloud billing snapshots.
+    RefreshBoardCredits {
+        dim: crate::ConsumptionDim,
+        month: String,
+    },
+    /// Explicitly retries the automatic daily check-in for a Flowy JWT user.
+    RetryDailyCheckin,
+    /// Fetches per-turn cloud credit usage (`GET /credits/usageByTurn`) for one turn.
+    FetchTurnUsage {
+        turn_id: String,
+    },
+    /// Forwards shell navigation button clicks from the embedded top bar to the host shell.
+    ShellNav(flowy_ui::ShellNavCommand),
+}
+
+/// Domain inputs used when constructing a workspace. Window UI services are supplied separately.
+pub struct StudioConfig {
+    pub product: &'static str,
+    pub i18n: I18n,
+    pub model: Model,
+    pub plan: Plan,
+    pub model_info_version: String,
+    pub model_info_open: bool,
+    pub store_root: PathBuf,
+    pub llm: LlmConfig,
+    pub drawer_width: f32,
+}
+
+impl std::fmt::Debug for StudioConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioConfig")
+            .field("product", &self.product)
+            .field("model", &self.model)
+            .field("plan", &self.plan)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Mutually exclusive transient popover open on Studio workspace.
+///
+/// Encoding popovers as a single enum guarantees two cockpit menus can never
+/// overlap visually or drift out of sync with `OverlayHost`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActivePopover {
+    #[default]
+    None,
+    ModelInfo,
+    ModelMenu,
+    BgTasks,
+    EnvStatus,
+    AddMenu,
+    WorkspacePicker,
+    Credits,
+    StopTasks,
+    /// The scheduled-task list of the open conversation.
+    Automations,
+    /// Progress Board scope selector dropdown (`全部总览` / per-session).
+    BoardScope,
+    /// Drawer `+` menu for opening dynamic views (`Steps` / `Trace`).
+    DrawerAddTab,
+    /// Diagnostics tab top-bar copy popover (`复制当前筛选 JSONL` / `复制诊断摘要`).
+    DrawerDiagCopy,
+}
+
+impl ActivePopover {
+    #[must_use]
+    pub const fn scope(self) -> Option<&'static str> {
+        match self {
+            // Closed state and information-only Credits hover card must not
+            // claim popup focus scope (prevents hover focus theft).
+            Self::None | Self::Credits => None,
+            Self::ModelMenu => Some("model-list"),
+            Self::ModelInfo => Some("model-info"),
+            Self::AddMenu => Some("composer-add-menu"),
+            Self::WorkspacePicker => Some("composer-workspace-picker"),
+            Self::EnvStatus => Some("env-status-popover"),
+            Self::BgTasks => Some("bg-tasks-popover"),
+            Self::StopTasks => Some("stop-tasks-popover"),
+            Self::Automations => Some("conversation-automations-popover"),
+            Self::BoardScope => Some("board-scope-menu"),
+            Self::DrawerAddTab => Some("drawer-add-tab-menu"),
+            Self::DrawerDiagCopy => Some("drawer-diag-copy-menu"),
+        }
+    }
+}

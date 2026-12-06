@@ -1,5 +1,6 @@
-//! Calm, borderless single-slot Diagnostics tab (`调用详情` / `上下文`) and
-//! shared read-only timeline core reused by window-root `BoardModal::AgentTrace`.
+//! Calm, borderless single-slot Diagnostics tab (`调用详情` / `上下文`) hosted
+//! on [`WorkbenchDrawer`] and sharing the read-only timeline core reused by
+//! window-root `BoardModal::AgentTrace`.
 //!
 //! Visual invariants:
 //! - Strictly 1 top header bar (`SegmentedControl` + Copy menu + Modal popout).
@@ -22,18 +23,20 @@ use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
-use crate::panel::{ActivePopover, StudioPanel};
+use crate::drawer::workbench::WorkbenchDrawer;
+use crate::panel::ActivePopover;
 use crate::ports::{DiagnosticsSubView, InvocationSpan};
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     /// Single-slot Diagnostics tab view inside the right-hand drawer.
-    pub(in crate::drawer) fn diagnostics_tab_view(
+    pub fn diagnostics_tab_view(
         &self,
         _window: &mut Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let session_id = self
-            .active_diagnostics_session_id(cx)
+            .drawer_diagnostics_session_id()
+            .or_else(|| self.diagnostics_drawer.session_id.clone())
             .or_else(|| self.agent.active_session_id())
             .unwrap_or_default();
         let sub_view = self.diagnostics_drawer.sub_view;
@@ -58,8 +61,8 @@ impl StudioPanel {
             seg = seg.option(
                 theme::SegmentedOption::new(opt_id, self.t(label_key))
                     .selected(sub_view == target)
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        panel.set_diagnostics_sub_view(target, cx);
+                    .on_click(cx.listener(move |drawer, _, _, cx| {
+                        drawer.set_diagnostics_sub_view(target, cx);
                     })),
             );
         }
@@ -69,8 +72,10 @@ impl StudioPanel {
             .variant(theme::ControlVariant::Ghost)
             .size(theme::ControlSize::Small)
             .icon(theme::icons::copy().size(px(12.)))
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.toggle_popover(ActivePopover::DrawerDiagCopy);
+            .on_click(cx.listener(|_drawer, _, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::TogglePopover(
+                    ActivePopover::DrawerDiagCopy,
+                ));
                 cx.notify();
             }));
         let copy_anchor = theme::anchor_trigger(
@@ -90,8 +95,8 @@ impl StudioPanel {
         )
         .variant(theme::ControlVariant::Ghost)
         .size(theme::ControlSize::Small)
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.popout_diagnostics_modal(cx);
+        .on_click(cx.listener(|drawer, _, _, cx| {
+            drawer.popout_diagnostics_modal(cx);
         }))
         .tooltip("drawer-diag-popout-tip", popout_label, &self.ui, rtl);
 
@@ -114,10 +119,11 @@ impl StudioPanel {
                     .child(popout_trigger),
             );
 
-        let weak_studio = cx.entity().downgrade();
+        let weak_drawer = cx.entity().downgrade();
         let body = match sub_view {
             DiagnosticsSubView::Calls => {
                 let spans: &[InvocationSpan] = self
+                    .host
                     .cached_diagnostics
                     .as_ref()
                     .filter(|(sid, _)| sid == &session_id)
@@ -125,27 +131,25 @@ impl StudioPanel {
                 let on_action: CallsTimelineActionHandler =
                     Arc::new(move |action, cx| {
                         let _ =
-                            weak_studio.update(cx, |panel, cx| match action {
+                            weak_drawer.update(cx, |drawer, cx| match action {
                                 CallsTimelineAction::SetFilter(target) => {
-                                    panel.trace_filter = target;
-                                    panel.sync_board_view(cx);
-                                    cx.notify();
+                                    drawer.set_trace_filter(target, cx);
                                 }
                                 CallsTimelineAction::ToggleTurn {
                                     turn_ix,
                                     currently_expanded,
                                 } => {
-                                    panel.toggle_diagnostics_turn(
+                                    drawer.toggle_diagnostics_turn(
                                         turn_ix,
                                         currently_expanded,
                                         cx,
                                     );
                                 }
                                 CallsTimelineAction::ToggleSpan(span_id) => {
-                                    panel.toggle_diagnostics_span(span_id, cx);
+                                    drawer.toggle_diagnostics_span(span_id, cx);
                                 }
                                 CallsTimelineAction::CopySpan(span_id) => {
-                                    panel.copy_diagnostics_span(span_id, cx);
+                                    drawer.copy_diagnostics_span(span_id, cx);
                                 }
                             });
                     });
@@ -155,7 +159,7 @@ impl StudioPanel {
                     session_id: &session_id,
                     spans,
                     in_modal: false,
-                    trace_filter: self.trace_filter,
+                    trace_filter: self.host.trace_filter,
                     expanded_turns: &self.diagnostics_drawer.expanded_turns,
                     closing_turn: self.diagnostics_drawer.closing_turn,
                     expanded_spans: &self.diagnostics_drawer.expanded_spans,
@@ -196,7 +200,7 @@ impl StudioPanel {
 
     /// Popover menu anchored to `"drawer-diag-copy-trigger"` offering
     /// filter-aware JSONL copy and redacted diagnostic summary copy.
-    pub(crate) fn drawer_diag_copy_menu(
+    pub fn drawer_diag_copy_menu(
         &self,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
@@ -236,16 +240,16 @@ impl StudioPanel {
 
         let jsonl_row = menu_row("drawer-diag-copy-jsonl", jsonl_label)
             .debug_selector(|| "drawer-diag-copy-jsonl".to_owned())
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.close_all_popovers();
-                panel.copy_diagnostics_filtered_jsonl(cx);
+            .on_click(cx.listener(|drawer, _, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::CloseAllPopovers);
+                drawer.copy_diagnostics_filtered_jsonl(cx);
             }));
 
         let summary_row = menu_row("drawer-diag-copy-summary", summary_label)
             .debug_selector(|| "drawer-diag-copy-summary".to_owned())
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.close_all_popovers();
-                panel.copy_diagnostics_summary_bundle(cx);
+            .on_click(cx.listener(|drawer, _, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::CloseAllPopovers);
+                drawer.copy_diagnostics_summary_bundle(cx);
             }));
 
         theme::menu(

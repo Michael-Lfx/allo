@@ -407,3 +407,87 @@ fn render_pending_cards_stack(
         .child(stack)
         .into_any_element()
 }
+
+/// Refreshes `CardSelection::ApproveTool`'s `args_hash` from the live kernel
+/// pending card right before dispatching, returning `Err("notice.card_not_found")`
+/// if the approval card vanished.
+pub(crate) fn prepare_card_selection(
+    agent: &AgentHandle,
+    session_id: &str,
+    root_session_id: &str,
+    card_id: &str,
+    selection: CardSelection,
+) -> Result<CardSelection, &'static str> {
+    let CardSelection::ApproveTool { args_hash } = selection else {
+        return Ok(selection);
+    };
+    let live_hash = tool_approval_args_hash(agent, session_id, card_id)
+        .unwrap_or(args_hash);
+    if live_hash.is_empty() {
+        tracing::warn!(
+            target: "flowy.studio.pending_card",
+            session_id = %session_id,
+            root_session_id = %root_session_id,
+            card_id = %card_id,
+            "tool_approval_approve: no pending approval card"
+        );
+        return Err("notice.card_not_found");
+    }
+    tracing::info!(
+        target: "flowy.studio.pending_card",
+        session_id = %session_id,
+        root_session_id = %root_session_id,
+        card_id = %card_id,
+        "tool_approval_approve_click"
+    );
+    Ok(CardSelection::ApproveTool {
+        args_hash: live_hash,
+    })
+}
+
+/// Collects `(routed_cards, child_titles, stale_notice, cardless_attentions)`
+/// for the active conversation, returning `None` when nothing should render.
+#[allow(clippy::type_complexity)]
+pub(crate) fn collect_pending_slot_items(
+    agent: &AgentHandle,
+    session_id: &str,
+    stale_attention_notice: Option<&crate::StaleAttentionNotice>,
+    active_attentions: &[AttentionItem],
+) -> Option<(
+    Vec<RoutedPendingCard>,
+    HashMap<String, String>,
+    Option<crate::StaleAttentionNotice>,
+    Vec<AttentionItem>,
+)> {
+    let routed_cards = agent.root_pending_cards(session_id);
+    let stale_notice = stale_attention_notice
+        .filter(|n| n.root_session_id == session_id)
+        .cloned();
+    let cardless_attentions: Vec<AttentionItem> = active_attentions
+        .iter()
+        .filter(|item| item.kind != AttentionKind::PendingCard)
+        .cloned()
+        .collect();
+    if stale_notice.is_none()
+        && routed_cards.is_empty()
+        && cardless_attentions.is_empty()
+    {
+        return None;
+    }
+    let child_titles = if agent.session_role(session_id) == SessionRole::Router
+    {
+        agent
+            .child_works(session_id)
+            .into_iter()
+            .map(|w| (w.work_id, w.title))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Some((
+        routed_cards,
+        child_titles,
+        stale_notice,
+        cardless_attentions,
+    ))
+}

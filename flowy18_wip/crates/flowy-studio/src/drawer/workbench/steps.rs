@@ -1,32 +1,28 @@
-//! Execution Steps drawer tab state machine and collapse/copy coordinators.
-//!
-//! Owns per-session turn toggle overrides, expanded step detail cards,
-//! transient collapse-animation guards, and epoch-guarded clipboard copy
-//! feedback (`ExecutionStepsDrawerState`). Does not render GPUI step trees or
-//! manage drawer tab deck navigation.
+//! Execution Steps drawer tab state machine and collapse/copy coordinators
+//! hosted on [`WorkbenchDrawer`].
 
 use std::collections::{HashMap, HashSet};
 
 use gpui::{Context, Task};
 
-use super::super::StudioPanel;
+use super::WorkbenchDrawer;
 
 /// Encapsulated state for the right-hand Execution Steps drawer tab.
 #[derive(Default)]
 pub struct ExecutionStepsDrawerState {
     /// Per-session overrides flipping default expand state for step turn groups.
-    pub(crate) turn_toggled: HashMap<String, HashSet<usize>>,
+    pub turn_toggled: HashMap<String, HashSet<usize>>,
     /// Most recently collapsed `(session_id, turn_ix)` kept mounted solely while
     /// its collapse animation runs so collapsed historical turns stay O(1).
-    pub(crate) closing_turn: Option<(String, usize)>,
+    pub closing_turn: Option<(String, usize)>,
     closing_turn_task: Option<Task<()>>,
     /// Expanded individual step detail cards inside the Steps tab.
-    pub(crate) expanded_items: HashSet<String>,
+    pub expanded_items: HashSet<String>,
     /// Most recently collapsed step `item_id` kept mounted solely while its
     /// collapse animation runs so collapsed steps skip detail construction.
-    pub(crate) closing_item: Option<String>,
+    pub closing_item: Option<String>,
     closing_item_task: Option<Task<()>>,
-    pub(crate) copied: Option<(String, u64)>,
+    pub copied: Option<(String, u64)>,
     copy_epoch: u64,
     copy_task: Option<Task<()>>,
 }
@@ -35,11 +31,18 @@ impl ExecutionStepsDrawerState {
     /// Clears only transient collapse-animation guards and their pending tasks
     /// on drawer reset, preserving user turn/item expansion preferences
     /// (`turn_toggled`, `expanded_items`) and active copy feedback (`copied`).
-    pub(super) fn reset_transient(&mut self) {
+    pub fn reset_transient(&mut self) {
         self.closing_turn = None;
         self.closing_turn_task = None;
         self.closing_item = None;
         self.closing_item_task = None;
+    }
+
+    /// Clears active copy-confirmation state and cancels its timer on drawer
+    /// reset/close so a bumped drawer generation cannot orphan `"Copied"`.
+    pub fn clear_copy(&mut self) {
+        self.copied = None;
+        self.copy_task = None;
     }
 
     fn toggle_turn_state(
@@ -126,19 +129,22 @@ impl ExecutionStepsDrawerState {
     }
 }
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     fn arm_closing_step_turn(
         &mut self,
         key: (String, usize),
         cx: &Context<'_, Self>,
     ) {
+        let generation = self.generation;
         self.steps_drawer.closing_turn_task =
             Some(cx.spawn(async move |weak, cx| {
                 cx.background_executor()
                     .timer(crate::motion::SLOW * 2)
                     .await;
-                let _ = weak.update(cx, |panel, cx| {
-                    if panel.steps_drawer.clear_closing_turn_if(&key) {
+                let _ = weak.update(cx, |drawer, cx| {
+                    if drawer.generation == generation
+                        && drawer.steps_drawer.clear_closing_turn_if(&key)
+                    {
                         cx.notify();
                     }
                 });
@@ -150,20 +156,23 @@ impl StudioPanel {
         item_id: String,
         cx: &Context<'_, Self>,
     ) {
+        let generation = self.generation;
         self.steps_drawer.closing_item_task =
             Some(cx.spawn(async move |weak, cx| {
                 cx.background_executor()
                     .timer(crate::motion::SLOW * 2)
                     .await;
-                let _ = weak.update(cx, |panel, cx| {
-                    if panel.steps_drawer.clear_closing_item_if(&item_id) {
+                let _ = weak.update(cx, |drawer, cx| {
+                    if drawer.generation == generation
+                        && drawer.steps_drawer.clear_closing_item_if(&item_id)
+                    {
                         cx.notify();
                     }
                 });
             }));
     }
 
-    pub(crate) fn toggle_step_turn(
+    pub fn toggle_step_turn(
         &mut self,
         session_id: &str,
         turn_ix: usize,
@@ -180,7 +189,7 @@ impl StudioPanel {
         cx.notify();
     }
 
-    pub(crate) fn toggle_step_item(
+    pub fn toggle_step_item(
         &mut self,
         item_id: String,
         cx: &mut Context<'_, Self>,
@@ -191,7 +200,7 @@ impl StudioPanel {
         cx.notify();
     }
 
-    pub(crate) fn copy_drawer_step_text(
+    pub fn copy_drawer_step_text(
         &mut self,
         item_id: String,
         text: String,
@@ -199,12 +208,15 @@ impl StudioPanel {
     ) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         let epoch = self.steps_drawer.begin_copy(item_id.clone());
+        let generation = self.generation;
         self.steps_drawer.copy_task = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(crate::motion::DRAWER_COPY_FEEDBACK)
                 .await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.steps_drawer.clear_copy_if(&item_id, epoch) {
+            let _ = weak.update(cx, |drawer, cx| {
+                if drawer.generation == generation
+                    && drawer.steps_drawer.clear_copy_if(&item_id, epoch)
+                {
                     cx.notify();
                 }
             });
@@ -266,11 +278,9 @@ mod tests {
                 .is_some_and(|turns| turns.contains(&2))
         );
 
-        // Re-opening a different turn must not cancel turn 2's closing guard.
         assert!(!state.toggle_turn_state("s1", 1, false));
         assert_eq!(state.closing_turn, Some(("s1".to_owned(), 2)));
 
-        // Re-opening the same turn immediately cancels its closing guard.
         assert!(!state.toggle_turn_state("s1", 2, false));
         assert!(state.closing_turn.is_none());
         assert!(
@@ -280,7 +290,6 @@ mod tests {
                 .is_some_and(|turns| !turns.contains(&2))
         );
 
-        // Stale timer callback must not clear a newer closing turn.
         assert!(state.toggle_turn_state("s1", 4, true));
         assert!(!state.clear_closing_turn_if(&("s1".to_owned(), 2)));
         assert_eq!(state.closing_turn, Some(("s1".to_owned(), 4)));
@@ -301,16 +310,13 @@ mod tests {
         assert!(!state.expanded_items.contains("t1-s0"));
         assert_eq!(state.closing_item.as_deref(), Some("t1-s0"));
 
-        // Expanding another item keeps the active closing guard intact.
         assert!(state.toggle_item_state("t1-s1".into()).is_none());
         assert_eq!(state.closing_item.as_deref(), Some("t1-s0"));
 
-        // Re-expanding the closing item cancels its closing guard.
         assert!(state.toggle_item_state("t1-s0".into()).is_none());
         assert!(state.closing_item.is_none());
         assert!(state.expanded_items.contains("t1-s0"));
 
-        // Stale timer callback does not clear a newer closing item.
         assert_eq!(
             state.toggle_item_state("t1-s1".into()).as_deref(),
             Some("t1-s1")

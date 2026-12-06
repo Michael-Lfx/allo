@@ -89,7 +89,7 @@ pub struct ChatFeed {
 }
 
 pub struct OpenTask(pub String);
-pub struct OpenAttention(pub crate::work_actions::AttentionNavTarget);
+pub struct OpenAttention(pub crate::AttentionNavTarget);
 #[derive(Clone, Debug)]
 pub enum ArtifactAction {
     Preview(String),
@@ -671,8 +671,7 @@ impl ChatFeed {
                     "a11y.origin_attention_target_titled",
                     &[("title", summary.as_str())],
                 );
-                let nav =
-                    crate::work_actions::AttentionNavTarget::from_item(item);
+                let nav = crate::AttentionNavTarget::from_item(item);
                 flowy_ui::interactive(
                     ("chat-origin-attn", row_id * 31 + ix as u64),
                     a11y,

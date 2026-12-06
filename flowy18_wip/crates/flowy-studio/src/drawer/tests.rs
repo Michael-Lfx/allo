@@ -7,15 +7,15 @@ use flowy_agent::{
 };
 use gpui::prelude::*;
 
-use crate::drawer::hub_view::{
+use crate::drawer::hub::{
     can_open_deliverable_externally, deliverable_matches_query,
     work_matches_query,
 };
-use crate::drawer::shell::MIN_CHAT_W;
+use crate::drawer::shell_view::MIN_CHAT_W;
 use crate::drawer::{
     DRAWER_EXPANDED_MAX_W, DrawerTabDeck, DrawerTabId, FileIndexStatus,
     InspectedWork, MAX_DRAWER_TEXT_BYTES, PaginatedDocumentKind, PreviewBody,
-    StepKind, collect_step_turns, compute_drawer_width,
+    StepKind, WorkbenchDrawer, collect_step_turns, compute_drawer_width,
     compute_drawer_width_expanded, load_file_preview, probe_file_index_status,
 };
 use crate::panel::{ActivePopover, StudioPanel, StudioSurface};
@@ -257,27 +257,35 @@ fn single_slot_work_inspector_reuses_slot_across_three_sub_works(
                 cx,
             );
         }
-        assert_eq!(
-            panel.drawer_deck.tabs(),
-            &[
-                DrawerTabId::Deliverables,
-                DrawerTabId::WorkInspector("sub-3".into()),
-            ],
-            "StudioPanel must keep exactly one WorkInspector slot after 3 sub-Works"
-        );
-        assert_eq!(
-            panel.inspected_work,
-            Some(InspectedWork::Session {
-                id: "sub-3".into(),
-                title: "Verify Numbers".into(),
-            })
-        );
-        panel.close_drawer_tab(
-            &DrawerTabId::WorkInspector("sub-3".into()),
-            cx,
-        );
-        assert_eq!(panel.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
-        assert!(panel.inspected_work.is_none());
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(
+                drawer.drawer_deck.tabs(),
+                &[
+                    DrawerTabId::Deliverables,
+                    DrawerTabId::WorkInspector("sub-3".into()),
+                ],
+                "StudioPanel must keep exactly one WorkInspector slot after 3 sub-Works"
+            );
+            assert_eq!(
+                drawer.inspected_work,
+                Some(InspectedWork::Session {
+                    id: "sub-3".into(),
+                    title: "Verify Numbers".into(),
+                })
+            );
+        }
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.close_drawer_tab(
+                &DrawerTabId::WorkInspector("sub-3".into()),
+                cx,
+            );
+        });
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(drawer.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
+            assert!(drawer.inspected_work.is_none());
+        }
     });
 
     drop(panel);
@@ -470,13 +478,13 @@ fn external_open_gate_blocks_executables_and_missing_files() {
     std::fs::write(&safe, b"%PDF-1.4").expect("write safe");
     std::fs::write(&script, b"Write-Host boom").expect("write script");
 
-    assert!(StudioPanel::can_open_file_externally(
+    assert!(crate::board_projection::can_open_file_externally(
         safe.to_str().expect("utf8")
     ));
-    assert!(!StudioPanel::can_open_file_externally(
+    assert!(!crate::board_projection::can_open_file_externally(
         script.to_str().expect("utf8")
     ));
-    assert!(!StudioPanel::can_open_file_externally(
+    assert!(!crate::board_projection::can_open_file_externally(
         "flowy-nonexistent-doc.pdf"
     ));
 
@@ -515,9 +523,12 @@ fn deliverables_drawer_resizes_via_prepaint_bounds(
 ) {
     let (panel, root, cx) = build_harness(cx, "resize", true);
     panel.update(cx, |panel, cx| {
-        panel.drawer_open = true;
         panel.shell_nav.dock_visible = true;
-        panel.drawer_width = 620.0;
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            drawer.drawer_width = 620.0;
+            cx.notify();
+        });
         cx.notify();
     });
 
@@ -532,8 +543,9 @@ fn deliverables_drawer_resizes_via_prepaint_bounds(
         wide_bounds.size.width
     );
 
-    let epoch_before_resize =
-        cx.read_entity(&panel, |panel, _| panel.drawer_width_spring_epoch);
+    let epoch_before_resize = cx.read_entity(&panel, |panel, cx| {
+        panel.drawer.read(cx).drawer_width_spring_epoch
+    });
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(720.)));
     let pending_after_resize = cx.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -541,7 +553,9 @@ fn deliverables_drawer_resizes_via_prepaint_bounds(
         window.simulate_next_frame(cx)
     });
     assert_ne!(
-        cx.read_entity(&panel, |panel, _| panel.drawer_width_spring_epoch),
+        cx.read_entity(&panel, |panel, cx| {
+            panel.drawer.read(cx).drawer_width_spring_epoch
+        }),
         epoch_before_resize,
         "live OS window resize must bump drawer_width_spring_epoch to snap immediately"
     );
@@ -581,8 +595,11 @@ fn narrow_900x640_drawer_opens_compact_on_frame_one_without_flash_or_inflation(
     panel.update(cx, |panel, cx| {
         panel.surface = StudioSurface::Chat;
         panel.shell_nav.dock_visible = true;
-        panel.drawer_width = 620.0;
-        panel.drawer_open = false;
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_width = 620.0;
+            drawer.drawer_open = false;
+            cx.notify();
+        });
         panel.feed.update(cx, |feed, cx| {
             feed.sync_history(
                 Some("narrow-900".to_owned()),
@@ -614,7 +631,10 @@ fn narrow_900x640_drawer_opens_compact_on_frame_one_without_flash_or_inflation(
     );
 
     panel.update(cx, |panel, cx| {
-        panel.drawer_open = true;
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            cx.notify();
+        });
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -657,8 +677,11 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
     let (panel, root, cx) = build_harness(cx, "coplanar-expand", true);
     panel.update(cx, |panel, cx| {
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
-        panel.drawer_width = 360.0;
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            drawer.drawer_width = 360.0;
+            cx.notify();
+        });
         cx.notify();
     });
 
@@ -689,7 +712,9 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
     );
 
     panel.update(cx, |panel, cx| {
-        panel.toggle_drawer_expanded(cx);
+        panel
+            .drawer
+            .update(cx, WorkbenchDrawer::toggle_drawer_expanded);
     });
     draw_settled(cx);
     let expanded_bounds = cx
@@ -718,7 +743,9 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
 
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
     panel.update(cx, |panel, cx| {
-        panel.toggle_drawer_expanded(cx);
+        panel
+            .drawer
+            .update(cx, WorkbenchDrawer::toggle_drawer_expanded);
     });
     draw_settled(cx);
     let restored = cx
@@ -731,8 +758,13 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
     );
 
     panel.update(cx, |panel, cx| {
-        panel.open_drawer_tab(DrawerTabId::Steps, cx);
-        assert_eq!(panel.drawer_deck.active(), &DrawerTabId::Steps);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.open_drawer_tab(DrawerTabId::Steps, cx);
+        });
+        assert_eq!(
+            panel.drawer.read(cx).drawer_deck.active(),
+            &DrawerTabId::Steps
+        );
 
         panel.open_work_inspector(
             InspectedWork::Session {
@@ -741,18 +773,26 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
             },
             cx,
         );
-        assert_eq!(
-            panel.drawer_deck.active(),
-            &DrawerTabId::WorkInspector("child-work-1".into())
-        );
-        assert!(panel.inspected_work.is_some());
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(
+                drawer.drawer_deck.active(),
+                &DrawerTabId::WorkInspector("child-work-1".into())
+            );
+            assert!(drawer.inspected_work.is_some());
+        }
 
-        panel.close_drawer_tab(
-            &DrawerTabId::WorkInspector("child-work-1".into()),
-            cx,
-        );
-        assert_eq!(panel.drawer_deck.active(), &DrawerTabId::Steps);
-        assert!(panel.inspected_work.is_none());
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.close_drawer_tab(
+                &DrawerTabId::WorkInspector("child-work-1".into()),
+                cx,
+            );
+        });
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(drawer.drawer_deck.active(), &DrawerTabId::Steps);
+            assert!(drawer.inspected_work.is_none());
+        }
 
         panel.toggle_popover(ActivePopover::DrawerAddTab);
         assert_eq!(panel.active_popup_scope(), Some("drawer-add-tab-menu"));
@@ -760,8 +800,11 @@ fn coplanar_top_bars_align_at_44px_and_expand_restore_clamps_under_900x640(
         assert_eq!(panel.active_popup_scope(), None);
 
         panel.reset_drawer(cx);
-        assert_eq!(panel.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
-        assert!(!panel.drawer_expanded);
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(drawer.drawer_deck.tabs(), &[DrawerTabId::Deliverables]);
+            assert!(!drawer.drawer_expanded);
+        }
     });
 
     drop(panel);
@@ -775,13 +818,16 @@ fn drawer_add_tab_trigger_anchors_to_plus_button_not_full_strip(
     let (panel, root, cx) = build_harness(cx, "add-tab-anchor", true);
     panel.update(cx, |panel, cx| {
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
-        panel.drawer_expanded = true;
-        panel.open_drawer_tab(DrawerTabId::Steps, cx);
-        panel.open_drawer_tab(
-            DrawerTabId::FilePreview(PathBuf::from("summary.md")),
-            cx,
-        );
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            drawer.drawer_expanded = true;
+            drawer.open_drawer_tab(DrawerTabId::Steps, cx);
+            drawer.open_drawer_tab(
+                DrawerTabId::FilePreview(PathBuf::from("summary.md")),
+                cx,
+            );
+            cx.notify();
+        });
         cx.notify();
     });
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
@@ -857,7 +903,9 @@ fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
     panel.update(cx, |panel, cx| {
         let sid = panel.agent.create_router_session().expect("session");
         panel.open_session(&sid, cx);
-        panel.drawer_open = true;
+        panel
+            .drawer
+            .update(cx, |drawer, _| drawer.drawer_open = true);
         panel.feed.update(cx, |feed, cx| {
             feed.sync_history(
                 Some(sid),
@@ -903,38 +951,47 @@ fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
                 cx,
             );
         });
-        let epoch_before_evict = panel.drawer_tab_epoch;
+        let epoch_before_evict = panel.drawer.read(cx).drawer_tab_epoch;
         panel.sync_drawer_files(cx);
-        assert_eq!(
-            panel.drawer_tab_epoch, epoch_before_evict,
-            "background eviction of a failed preview tab must not trigger a tab slide animation"
-        );
-        assert_eq!(panel.notice, Some("verify.card.failed"));
-        assert_eq!(
-            panel.drawer_deck.active(),
-            &DrawerTabId::FilePreview(file_a.clone()),
-            "evicting active FilePreview(B) must fall back to FilePreview(A)"
-        );
-        assert_eq!(
-            panel.preview_state.file.as_deref(),
-            Some(a_str.as_str()),
-            "fallback FilePreview(A) must immediately start loading"
-        );
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(
+                drawer.drawer_tab_epoch, epoch_before_evict,
+                "background eviction of a failed preview tab must not trigger a tab slide animation"
+            );
+            assert_eq!(panel.notice, Some("verify.card.failed"));
+            assert_eq!(
+                drawer.drawer_deck.active(),
+                &DrawerTabId::FilePreview(file_a.clone()),
+                "evicting active FilePreview(B) must fall back to FilePreview(A)"
+            );
+            assert_eq!(
+                drawer.preview_state.file.as_deref(),
+                Some(a_str.as_str()),
+                "fallback FilePreview(A) must immediately start loading"
+            );
+        }
     });
     cx.run_until_parked();
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(
             matches!(
-                panel.preview_state.body(),
+                drawer.preview_state.body(),
                 Some(PreviewBody::Markdown(_))
             ),
             "fallback FilePreview(A) must finish loading instead of stranding Loading: {:?}",
-            panel.preview_state.body()
+            drawer.preview_state.body()
         );
     });
 
     panel.update(cx, |panel, cx| {
-        panel.close_drawer_tab(&DrawerTabId::FilePreview(file_a.clone()), cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.close_drawer_tab(
+                &DrawerTabId::FilePreview(file_a.clone()),
+                cx,
+            );
+        });
         panel.open_work_inspector(
             InspectedWork::Session {
                 id: "child-fallback-1".into(),
@@ -943,16 +1000,19 @@ fn evicting_failed_file_preview_falls_back_and_loads_previous_preview(
             cx,
         );
         panel.set_preview_file(Some(a_str.clone()), cx);
-        assert!(panel.inspected_work.is_none());
+        assert!(panel.drawer.read(cx).inspected_work.is_none());
         panel.set_preview_file(None, cx);
-        assert_eq!(
-            panel.drawer_deck.active(),
-            &DrawerTabId::WorkInspector("child-fallback-1".into())
-        );
-        assert!(
-            panel.inspected_work.is_some(),
-            "set_preview_file(None) fallback to WorkInspector must restore inspected_work"
-        );
+        {
+            let drawer = panel.drawer.read(cx);
+            assert_eq!(
+                drawer.drawer_deck.active(),
+                &DrawerTabId::WorkInspector("child-fallback-1".into())
+            );
+            assert!(
+                drawer.inspected_work.is_some(),
+                "set_preview_file(None) fallback to WorkInspector must restore inspected_work"
+            );
+        }
     });
 
     drop(panel);
@@ -994,7 +1054,10 @@ fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
         let sid = panel.agent.create_router_session().expect("session");
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            cx.notify();
+        });
         panel.feed.update(cx, |feed, cx| {
             feed.sync_history(
                 Some(sid),
@@ -1032,15 +1095,18 @@ fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
     // Typing a live search query hides Quick Launcher and filters items; reset clears it.
     cx.update(|window, cx| {
         panel.update(cx, |panel, cx| {
-            panel.drawer_search.update(cx, |input, cx| {
-                input.set_value("alpha", window, cx);
+            panel.drawer.update(cx, |drawer, cx| {
+                drawer.drawer_search.update(cx, |input, cx| {
+                    input.set_value("alpha", window, cx);
+                });
+                cx.notify();
             });
             cx.notify();
         });
     });
     draw_settled(cx);
     panel.read_with(cx, |panel, cx| {
-        assert_eq!(panel.drawer_search_query(cx), "alpha");
+        assert_eq!(panel.drawer.read(cx).drawer_search_query(cx), "alpha");
     });
     assert!(
         cx.debug_bounds("drawer-hub-open-board").is_none(),
@@ -1048,18 +1114,22 @@ fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
     );
     cx.update(|window, cx| {
         panel.update(cx, |panel, cx| {
-            panel.clear_drawer_search(window, cx);
+            panel.drawer.update(cx, |drawer, cx| {
+                drawer.clear_drawer_search(window, cx);
+            });
         });
     });
     draw_settled(cx);
     panel.read_with(cx, |panel, cx| {
-        assert_eq!(panel.drawer_search_query(cx), "");
+        assert_eq!(panel.drawer.read(cx).drawer_search_query(cx), "");
     });
     assert!(cx.debug_bounds("drawer-hub-open-board").is_some());
 
     // Non-Hub tabs (`Steps`, `FilePreview`, `WorkInspector`) must NEVER render a duplicate Board button.
     panel.update(cx, |panel, cx| {
-        panel.open_drawer_tab(DrawerTabId::Steps, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.open_drawer_tab(DrawerTabId::Steps, cx);
+        });
     });
     draw_settled(cx);
     assert!(cx.debug_bounds("drawer-hub-open-board").is_none());
@@ -1085,16 +1155,27 @@ fn hub_live_search_filters_deliverables_and_works_with_single_board_entry(
     // Resetting drawer clears search cleanly (covers session change & sign-out).
     cx.update(|window, cx| {
         panel.update(cx, |panel, cx| {
-            panel.drawer_search.update(cx, |input, cx| {
-                input.set_value("stale-query", window, cx);
+            panel.drawer.update(cx, |drawer, cx| {
+                drawer.drawer_search.update(cx, |input, cx| {
+                    input.set_value("stale-query", window, cx);
+                });
             });
             panel.reset_drawer(cx);
-            assert_eq!(panel.drawer_search_query(cx), "");
+            assert_eq!(panel.drawer.read(cx).drawer_search_query(cx), "");
         });
     });
     draw_settled(cx);
     panel.read_with(cx, |panel, cx| {
-        assert_eq!(panel.drawer_search.read(cx).value().as_ref(), "");
+        assert_eq!(
+            panel
+                .drawer
+                .read(cx)
+                .drawer_search
+                .read(cx)
+                .value()
+                .as_ref(),
+            ""
+        );
     });
 
     drop(panel);
@@ -1165,9 +1246,9 @@ fn missing_or_moved_deliverable_reports_missing_blocks_external_open_keeps_revea
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let key = crate::ports::canonical_path_key(&pdf_str);
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
         assert_eq!(
-            panel.deliverable_statuses.get(&key).copied(),
+            panel.drawer.read(cx).deliverable_statuses.get(&key).copied(),
             Some(FileIndexStatus::MissingOrMoved),
             "background metadata probe must classify deleted file as MissingOrMoved"
         );
@@ -1202,17 +1283,20 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
         let sid = panel.agent.create_router_session().expect("session");
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
+        panel
+            .drawer
+            .update(cx, |drawer, _| drawer.drawer_open = true);
         panel.set_preview_file(Some(doc_str.clone()), cx);
     });
     cx.run_until_parked();
 
-    let fp_v1 = panel.read_with(cx, |panel, _| {
+    let fp_v1 = panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(matches!(
-            panel.preview_state.body(),
+            drawer.preview_state.body(),
             Some(PreviewBody::Markdown(text)) if text.contains("Initial content.")
         ));
-        panel
+        drawer
             .preview_state
             .fingerprint
             .expect("loaded preview must store (modified, len) fingerprint")
@@ -1222,18 +1306,22 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
     // Edit file on disk (different length guarantees distinct fingerprint).
     std::fs::write(&doc, "# V2\nUpdated content after agent edit.").unwrap();
     panel.update(cx, |panel, cx| {
-        panel.select_drawer_tab(&DrawerTabId::Deliverables, cx);
-        panel.select_drawer_tab(&DrawerTabId::FilePreview(doc.clone()), cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+            drawer
+                .select_drawer_tab(&DrawerTabId::FilePreview(doc.clone()), cx);
+        });
     });
     cx.run_until_parked();
 
-    let fp_v2 = panel.read_with(cx, |panel, _| {
+    let fp_v2 = panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(matches!(
-            panel.preview_state.body(),
+            drawer.preview_state.body(),
             Some(PreviewBody::Markdown(text))
                 if text.contains("Updated content after agent edit.")
         ));
-        panel
+        drawer
             .preview_state
             .fingerprint
             .expect("reloaded preview must update fingerprint")
@@ -1241,18 +1329,20 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
     assert_ne!(fp_v2.1, fp_v1.1);
 
     // Edit again and verify `sync_drawer_files` reloads without bumping `drawer_tab_epoch`.
-    let epoch_before =
-        cx.read_entity(&panel, |panel, _| panel.drawer_tab_epoch);
+    let epoch_before = cx.read_entity(&panel, |panel, cx| {
+        panel.drawer.read(cx).drawer_tab_epoch
+    });
     std::fs::write(&doc, "# V3\nLive background refresh reloaded cleanly!")
         .unwrap();
     panel.update(cx, |panel, cx| {
         panel.sync_drawer_files(cx);
     });
     cx.run_until_parked();
-    panel.read_with(cx, |panel, _| {
-        assert_eq!(panel.drawer_tab_epoch, epoch_before);
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert_eq!(drawer.drawer_tab_epoch, epoch_before);
         assert!(matches!(
-            panel.preview_state.body(),
+            drawer.preview_state.body(),
             Some(PreviewBody::Markdown(text))
                 if text.contains("Live background refresh reloaded cleanly!")
         ));
@@ -1264,12 +1354,13 @@ fn preview_fingerprint_reloads_on_disk_edit_and_detects_deletion(
         panel.sync_drawer_files(cx);
     });
     cx.run_until_parked();
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(matches!(
-            panel.preview_state.body(),
+            drawer.preview_state.body(),
             Some(PreviewBody::Notice("chat.preview_missing"))
         ));
-        assert!(panel.preview_state.fingerprint.is_none());
+        assert!(drawer.preview_state.fingerprint.is_none());
     });
 
     drop(panel);
@@ -1290,8 +1381,9 @@ impl gpui::Render for StepsCollapsibleHarness {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<'_, Self>,
     ) -> impl gpui::IntoElement {
-        let body = self.panel.update(cx, |panel, cx| {
-            panel.structured_steps_view(
+        let drawer = self.panel.read(cx).drawer.clone();
+        let body = drawer.update(cx, |drawer, cx| {
+            drawer.structured_steps_view(
                 &self.session_id,
                 &self.lines,
                 false,
@@ -1371,20 +1463,21 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     draw_settled(cx);
 
     // Historical turn 0 starts collapsed & settled -> strictly O(1) lazy skip.
-    panel.read_with(cx, |panel, _| {
-        assert!(!panel.should_mount_step_turn_body(
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(!drawer.should_mount_step_turn_body(
             &sid,
             0,
             false,
             flowy_ui::MotionPolicy::Full,
         ));
-        assert!(panel.should_mount_step_turn_body(
+        assert!(drawer.should_mount_step_turn_body(
             &sid,
             1,
             true,
             flowy_ui::MotionPolicy::Full,
         ));
-        assert!(!panel.should_mount_step_item_detail(
+        assert!(!drawer.should_mount_step_item_detail(
             "t1-s0",
             false,
             flowy_ui::MotionPolicy::Full,
@@ -1399,7 +1492,9 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
 
     // Expand nested tool step (level 2).
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_item("t1-s0".into(), cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_item("t1-s0".into(), cx);
+        });
     });
     draw_settled(cx);
     assert!(
@@ -1410,18 +1505,23 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     // Collapse nested tool step (level 2) -> arms smooth collapse guard, unmounts
     // when settled, and clears closing guard after settle so subsequent frames stay O(1).
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_item("t1-s0".into(), cx);
-        assert_eq!(panel.steps_drawer.closing_item.as_deref(), Some("t1-s0"));
-        assert!(panel.should_mount_step_item_detail(
-            "t1-s0",
-            false,
-            flowy_ui::MotionPolicy::Full,
-        ));
-        assert!(!panel.should_mount_step_item_detail(
-            "t1-s0",
-            false,
-            flowy_ui::MotionPolicy::Reduced,
-        ));
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_item("t1-s0".into(), cx);
+            assert_eq!(
+                drawer.steps_drawer.closing_item.as_deref(),
+                Some("t1-s0")
+            );
+            assert!(drawer.should_mount_step_item_detail(
+                "t1-s0",
+                false,
+                flowy_ui::MotionPolicy::Full,
+            ));
+            assert!(!drawer.should_mount_step_item_detail(
+                "t1-s0",
+                false,
+                flowy_ui::MotionPolicy::Reduced,
+            ));
+        });
     });
     draw_settled(cx);
     assert!(
@@ -1430,12 +1530,13 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     );
     cx.executor().advance_clock(crate::motion::SLOW * 3);
     cx.run_until_parked();
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(
-            panel.steps_drawer.closing_item.is_none(),
+            drawer.steps_drawer.closing_item.is_none(),
             "closing_step_item guard must auto-clear after collapse settles"
         );
-        assert!(!panel.should_mount_step_item_detail(
+        assert!(!drawer.should_mount_step_item_detail(
             "t1-s0",
             false,
             flowy_ui::MotionPolicy::Full,
@@ -1444,20 +1545,27 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
 
     // Re-expand level 2, then collapse outer turn card (level 1) -> entire subtree unmounts.
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_item("t1-s0".into(), cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_item("t1-s0".into(), cx);
+        });
     });
     draw_settled(cx);
     assert!(cx.debug_bounds("step-copy-t1-s0").is_some());
 
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_turn(&sid, 1, true, cx);
-        assert_eq!(panel.steps_drawer.closing_turn, Some((sid.clone(), 1)));
-        assert!(panel.should_mount_step_turn_body(
-            &sid,
-            1,
-            false,
-            flowy_ui::MotionPolicy::Full,
-        ));
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_turn(&sid, 1, true, cx);
+            assert_eq!(
+                drawer.steps_drawer.closing_turn,
+                Some((sid.clone(), 1))
+            );
+            assert!(drawer.should_mount_step_turn_body(
+                &sid,
+                1,
+                false,
+                flowy_ui::MotionPolicy::Full,
+            ));
+        });
     });
     draw_settled(cx);
     assert!(
@@ -1466,12 +1574,13 @@ fn nested_two_level_collapsible_reveal_expands_collapses_and_unmounts_when_settl
     );
     cx.executor().advance_clock(crate::motion::SLOW * 3);
     cx.run_until_parked();
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert!(
-            panel.steps_drawer.closing_turn.is_none(),
+            drawer.steps_drawer.closing_turn.is_none(),
             "closing_step_turn guard must auto-clear after collapse settles"
         );
-        assert!(!panel.should_mount_step_turn_body(
+        assert!(!drawer.should_mount_step_turn_body(
             &sid,
             1,
             false,
@@ -1522,12 +1631,13 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
     draw_settled(cx);
 
     // 19 collapsed historical turns stay O(1) unmounted; only turn 19 mounts.
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         let mounted = turns
             .iter()
             .filter(|turn| {
                 let is_latest = turn.turn_ix + 1 == turns.len();
-                panel.should_mount_step_turn_body(
+                drawer.should_mount_step_turn_body(
                     &sid,
                     turn.turn_ix,
                     is_latest,
@@ -1539,20 +1649,23 @@ fn twenty_historical_step_turns_render_lazily_and_reset_clears_closing_guards(
             mounted, 1,
             "19 collapsed historical turns must skip body mounting (O(1))"
         );
-        assert!(panel.steps_drawer.closing_turn.is_none());
-        assert!(panel.steps_drawer.closing_item.is_none());
+        assert!(drawer.steps_drawer.closing_turn.is_none());
+        assert!(drawer.steps_drawer.closing_item.is_none());
     });
 
     // Session reset cancels any armed closing guards immediately.
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_item("t19-s0".into(), cx);
-        panel.toggle_step_item("t19-s0".into(), cx);
-        panel.toggle_step_turn(&sid, 19, true, cx);
-        assert!(panel.steps_drawer.closing_item.is_some());
-        assert!(panel.steps_drawer.closing_turn.is_some());
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_item("t19-s0".into(), cx);
+            drawer.toggle_step_item("t19-s0".into(), cx);
+            drawer.toggle_step_turn(&sid, 19, true, cx);
+            assert!(drawer.steps_drawer.closing_item.is_some());
+            assert!(drawer.steps_drawer.closing_turn.is_some());
+        });
         panel.reset_drawer(cx);
-        assert!(panel.steps_drawer.closing_item.is_none());
-        assert!(panel.steps_drawer.closing_turn.is_none());
+        let drawer = panel.drawer.read(cx);
+        assert!(drawer.steps_drawer.closing_item.is_none());
+        assert!(drawer.steps_drawer.closing_turn.is_none());
     });
 
     drop(panel);
@@ -1638,8 +1751,8 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         0.0
     );
     assert_eq!(cx.update(gpui::Window::simulate_next_frame), 0);
-    panel.read_with(cx, |panel, _| {
-        assert!(!panel.should_mount_step_turn_body(
+    panel.read_with(cx, |panel, cx| {
+        assert!(!panel.drawer.read(cx).should_mount_step_turn_body(
             &sid,
             0,
             false,
@@ -1649,7 +1762,9 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
 
     // 1. Expanding collapsed historical turn 0 glides smoothly from 0 (0 < mid_h < settled_h).
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_turn(&sid, 0, false, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_turn(&sid, 0, false, cx);
+        });
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.executor().advance_clock(crate::motion::FAST / 4);
@@ -1687,7 +1802,9 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         0.0
     );
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_item("t1-s0".into(), cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_item("t1-s0".into(), cx);
+        });
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.executor().advance_clock(crate::motion::FAST / 4);
@@ -1717,15 +1834,18 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
     // 3. Collapse turn 0, wait past `SLOW * 2` so closing guard expires (lazy O(1)),
     //    then re-expand: spring state persists at 0.0 so re-expand STILL glides smoothly.
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_turn(&sid, 0, true, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_turn(&sid, 0, true, cx);
+        });
     });
     draw_settled(cx);
     cx.executor().advance_clock(crate::motion::SLOW * 3);
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    panel.read_with(cx, |panel, _| {
-        assert!(panel.steps_drawer.closing_turn.is_none());
-        assert!(!panel.should_mount_step_turn_body(
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(drawer.steps_drawer.closing_turn.is_none());
+        assert!(!drawer.should_mount_step_turn_body(
             &sid,
             0,
             false,
@@ -1734,7 +1854,9 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
     });
 
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_turn(&sid, 0, false, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_turn(&sid, 0, false, cx);
+        });
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.executor().advance_clock(crate::motion::FAST / 4);
@@ -1764,7 +1886,9 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
     // 4. Under MotionPolicy::Reduced, expanding snaps immediately on frame 1 with 0 pending frames.
     cx.update(|_, cx| cx.set_reduce_motion(true));
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_turn(&sid, 0, true, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_turn(&sid, 0, true, cx);
+        });
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
@@ -1777,7 +1901,9 @@ fn historical_turn_and_step_item_preserve_spring_glide_across_lazy_unmount(
         0.0
     );
     panel.update(cx, |panel, cx| {
-        panel.toggle_step_turn(&sid, 0, false, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_step_turn(&sid, 0, false, cx);
+        });
     });
     let reduced_pending = cx.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -1811,15 +1937,18 @@ fn drawer_tab_epoch_stays_invariant_across_three_sync_refreshes_and_reduced_moti
         let sid = panel.agent.create_router_session().expect("session");
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
-        panel.drawer_width = 360.0;
-        panel.open_drawer_tab(DrawerTabId::Steps, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            drawer.drawer_width = 360.0;
+            drawer.open_drawer_tab(DrawerTabId::Steps, cx);
+        });
     });
     cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(720.)));
     draw_settled(cx);
 
-    let initial_epoch =
-        cx.read_entity(&panel, |panel, _| panel.drawer_tab_epoch);
+    let initial_epoch = cx.read_entity(&panel, |panel, cx| {
+        panel.drawer.read(cx).drawer_tab_epoch
+    });
     assert_eq!(initial_epoch, 1, "one genuine tab switch sets epoch = 1");
 
     // Run 3 consecutive background `sync_drawer_files` calls: epoch stays invariant
@@ -1834,7 +1963,9 @@ fn drawer_tab_epoch_stays_invariant_across_three_sync_refreshes_and_reduced_moti
             window.simulate_next_frame(cx)
         });
         assert_eq!(
-            cx.read_entity(&panel, |panel, _| panel.drawer_tab_epoch),
+            cx.read_entity(&panel, |panel, cx| {
+                panel.drawer.read(cx).drawer_tab_epoch
+            }),
             initial_epoch,
             "background sync_drawer_files must not bump drawer_tab_epoch"
         );
@@ -1848,7 +1979,9 @@ fn drawer_tab_epoch_stays_invariant_across_three_sync_refreshes_and_reduced_moti
     // snaps to the exact target width on frame 1 with 0 spring callbacks.
     cx.update(|_, cx| cx.set_reduce_motion(true));
     panel.update(cx, |panel, cx| {
-        panel.toggle_drawer_expanded(cx);
+        panel
+            .drawer
+            .update(cx, WorkbenchDrawer::toggle_drawer_expanded);
     });
     let reduced_callbacks = cx.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -1897,7 +2030,10 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
             message: "upstream failed Bearer sk-live-diagsecret999".into(),
         };
         panel.refresh_board_snapshot(cx);
-        panel.drawer_open = true;
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            cx.notify();
+        });
         cx.notify();
         sid
     });
@@ -1915,11 +2051,12 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     );
     panel.read_with(cx, |panel, _| {
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "cached_diagnostics must stay None while on Hub tab"
         );
         assert!(
             panel
+                .diagnostics_cache
                 .cached_active_context_reports
                 .as_ref()
                 .is_some_and(|(s, list)| s == &sid && !list.is_empty()),
@@ -1952,12 +2089,19 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
         panel.status = TurnStatus::Error {
             message: "upstream failed Bearer sk-live-diagsecret999".into(),
         };
-        panel.set_diagnostics_sub_view(
-            crate::ports::DiagnosticsSubView::Calls,
-            cx,
-        );
         panel.trace_filter = crate::ports::TraceFilter::WarnAndError;
-        panel.copy_diagnostics_filtered_jsonl(cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_diagnostics_sub_view(
+                crate::ports::DiagnosticsSubView::Calls,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.copy_diagnostics_filtered_jsonl(cx);
+        });
     });
     let jsonl_clip = cx
         .read_from_clipboard()
@@ -1970,7 +2114,9 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     );
 
     panel.update(cx, |panel, cx| {
-        panel.copy_diagnostics_summary_bundle(cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.copy_diagnostics_summary_bundle(cx);
+        });
     });
     let summary_clip = cx
         .read_from_clipboard()
@@ -1983,11 +2129,14 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
     // Lazy single-row span copy looks up span by id without render-time allocation.
     panel.update(cx, |panel, cx| {
         let span_id = panel
+            .diagnostics_cache
             .cached_diagnostics
             .as_ref()
             .and_then(|(_, spans)| spans.first().map(|s| s.span_id.clone()))
             .expect("error span present");
-        panel.copy_diagnostics_span(span_id, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.copy_diagnostics_span(span_id, cx);
+        });
     });
     let row_clip = cx
         .read_from_clipboard()
@@ -1998,17 +2147,32 @@ fn diagnostics_tab_reuses_single_slot_clears_cache_when_closed_and_hub_renders_c
 
     // Switching back to Hub OR closing Diagnostics OR closing drawer clears cached_diagnostics.
     panel.update(cx, |panel, cx| {
-        assert!(panel.cached_diagnostics.is_some());
-        panel.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+        assert!(panel.diagnostics_cache.cached_diagnostics.is_some());
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.select_drawer_tab(&DrawerTabId::Deliverables, cx);
+        });
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "leaving Diagnostics tab must free cached_diagnostics"
         );
-        panel.select_drawer_tab(&DrawerTabId::Diagnostics, cx);
-        assert!(panel.cached_diagnostics.is_some());
-        panel.close_drawer_tab(&DrawerTabId::Diagnostics, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.select_drawer_tab(&DrawerTabId::Diagnostics, cx);
+        });
+    });
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        assert!(panel.diagnostics_cache.cached_diagnostics.is_some());
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.close_drawer_tab(&DrawerTabId::Diagnostics, cx);
+        });
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
         assert!(
-            panel.cached_diagnostics.is_none(),
+            panel.diagnostics_cache.cached_diagnostics.is_none(),
             "closing Diagnostics tab must free cached_diagnostics"
         );
     });
@@ -2252,7 +2416,9 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
         panel.refresh_board_snapshot(cx);
-        panel.drawer_open = true;
+        panel
+            .drawer
+            .update(cx, |drawer, _| drawer.drawer_open = true);
         panel.handle_inspect(
             crate::ports::InspectRequest::Diagnostics {
                 session_id: Some(sid.clone()),
@@ -2274,9 +2440,9 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
     // cleanly; provider-reported context flows directly from `AgentHandle`.
     panel.update(cx, |panel, cx| {
         panel.refresh_active_context_reports();
-        panel.cached_diagnostics = Some((
+        panel.diagnostics_cache.cached_diagnostics = Some((
             sid.clone(),
-            vec![InvocationSpan {
+            std::sync::Arc::new(vec![InvocationSpan {
                 span_id: "t1-llm-1".to_owned(),
                 parent_span_id: None,
                 turn_index: 0,
@@ -2308,9 +2474,11 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
                     cache_read_tokens: Some(48_000),
                     cache_write_tokens: Some(1_000),
                 }),
-            }],
+            }]),
         ));
-        panel.toggle_diagnostics_span("t1-llm-1".to_owned(), cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.toggle_diagnostics_span("t1-llm-1".to_owned(), cx);
+        });
         cx.notify();
     });
     draw_settled(cx);
@@ -2324,6 +2492,8 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
     // Context Explorer switches cleanly to ProviderReported + cache hit banner.
     panel.update(cx, |panel, cx| {
         let clip_summary = panel
+            .drawer
+            .read(cx)
             .active_context_clipboard_summary(&sid)
             .expect("context summary");
         assert!(
@@ -2333,13 +2503,16 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
             "ProviderReported summary must drop `~` and say measured: {clip_summary}"
         );
         let rep = panel
+            .diagnostics_cache
             .cached_active_context_reports
             .as_ref()
             .and_then(|(_, list)| list.first())
             .expect("cached report");
         assert_eq!(rep.accuracy, ContextAccuracy::ProviderReported);
         assert_eq!(rep.cache_read_tokens, Some(48_000));
-        panel.set_diagnostics_sub_view(DiagnosticsSubView::Context, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_diagnostics_sub_view(DiagnosticsSubView::Context, cx);
+        });
     });
     draw_settled(cx);
     assert!(
@@ -2792,7 +2965,9 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
         let sid = panel.agent.create_router_session().expect("session");
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
+        panel
+            .drawer
+            .update(cx, |drawer, _| drawer.drawer_open = true);
         panel.set_preview_file(
             Some(docx_path.to_string_lossy().into_owned()),
             cx,
@@ -2802,9 +2977,9 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     draw_settled(cx);
 
     // 1. DOCX renders with honest quick-preview hint and supports Source mode.
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
         assert!(matches!(
-            panel.preview_state.body(),
+            panel.drawer.read(cx).preview_state.body(),
             Some(PreviewBody::OfficeDocument { .. })
         ));
     });
@@ -2817,7 +2992,10 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
         "DOCX honest quick-preview hint must mount"
     );
     panel.update(cx, |panel, cx| {
-        panel.set_preview_state_mode(crate::drawer::PreviewMode::Source, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer
+                .set_preview_state_mode(crate::drawer::PreviewMode::Source, cx);
+        });
     });
     draw_settled(cx);
     assert!(
@@ -2834,10 +3012,11 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
         );
     });
     draw_settled(cx);
-    panel.read_with(cx, |panel, _| {
-        assert_eq!(panel.preview_state.active_sheet, 0);
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert_eq!(drawer.preview_state.active_sheet, 0);
         assert!(matches!(
-            panel.preview_state.body(),
+            drawer.preview_state.body(),
             Some(PreviewBody::Workbook { sheets, .. }) if sheets.len() == 2
         ));
     });
@@ -2855,17 +3034,18 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     cx.simulate_click(sheet_tab_2.center(), gpui::Modifiers::none());
     draw_settled(cx);
 
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert_eq!(
-            panel.preview_state.active_sheet, 1,
+            drawer.preview_state.active_sheet, 1,
             "Clicking sheet tab 2 must switch active_sheet to 1"
         );
-        let body = panel.preview_state.body().expect("Workbook body loaded");
+        let body = drawer.preview_state.body().expect("Workbook body loaded");
         assert_eq!(
             crate::drawer::file_preview::copyable_text(
                 body,
                 crate::drawer::PreviewMode::Rendered,
-                panel.preview_state.active_sheet,
+                drawer.preview_state.active_sheet,
             ),
             Some("Lead\tRole\nLin\tDesign")
         );
@@ -2873,7 +3053,7 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
             crate::drawer::file_preview::copyable_text(
                 body,
                 crate::drawer::PreviewMode::Source,
-                panel.preview_state.active_sheet,
+                drawer.preview_state.active_sheet,
             ),
             Some("Lead\tRole\nLin\tDesign")
         );
@@ -2887,7 +3067,10 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
         "Native grid table preview must render for active sheet 2"
     );
     panel.update(cx, |panel, cx| {
-        panel.set_preview_state_mode(crate::drawer::PreviewMode::Source, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer
+                .set_preview_state_mode(crate::drawer::PreviewMode::Source, cx);
+        });
     });
     draw_settled(cx);
     assert!(
@@ -2942,16 +3125,22 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
     std::fs::write(&xlsx_path, single_sheet_xlsx)
         .expect("overwrite 1-sheet xlsx");
     panel.update(cx, |panel, cx| {
-        panel.set_preview_state_mode(crate::drawer::PreviewMode::Rendered, cx);
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_preview_state_mode(
+                crate::drawer::PreviewMode::Rendered,
+                cx,
+            );
+        });
         panel.sync_drawer_files(cx);
     });
     draw_settled(cx);
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert_eq!(
-            panel.preview_state.active_sheet, 0,
+            drawer.preview_state.active_sheet, 0,
             "Refreshing to a 1-sheet workbook must clamp active_sheet back to 0"
         );
-        let body = panel.preview_state.body().expect("Reloaded Workbook body");
+        let body = drawer.preview_state.body().expect("Reloaded Workbook body");
         assert_eq!(
             crate::drawer::file_preview::copyable_text(
                 body,
@@ -3017,8 +3206,13 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
         );
     });
     draw_settled(cx);
-    panel.read_with(cx, |panel, _| {
-        let body = panel.preview_state.body().expect("Blank workbook loaded");
+    panel.read_with(cx, |panel, cx| {
+        let body = panel
+            .drawer
+            .read(cx)
+            .preview_state
+            .body()
+            .expect("Blank workbook loaded");
         assert_eq!(
             crate::drawer::file_preview::copyable_text(
                 body,
@@ -3040,13 +3234,14 @@ fn drawer_office_preview_renders_docx_switches_xlsx_sheets_and_launches_pptx_ful
         panel.set_preview_file(Some(pptx_str.clone()), cx);
     });
     draw_settled(cx);
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
         assert_eq!(
-            panel.preview_state.active_sheet, 0,
+            drawer.preview_state.active_sheet, 0,
             "Opening a new file must reset active_sheet to 0"
         );
         assert!(matches!(
-            panel.preview_state.body(),
+            drawer.preview_state.body(),
             Some(PreviewBody::PresentationOutline { slide_count: 2, .. })
         ));
     });
@@ -3081,7 +3276,7 @@ fn refresh_active_context_reports_succeeds_even_with_empty_board_snapshot(
         panel.surface = StudioSurface::Chat;
         // Simulate Chat context refresh before any global Board snapshot ran.
         panel.board_snapshot = crate::ports::WorkBoardSnapshot::default();
-        panel.cached_active_context_reports = None;
+        panel.diagnostics_cache.cached_active_context_reports = None;
         panel.refresh_active_context_reports();
         sid
     });
@@ -3177,7 +3372,7 @@ fn refresh_active_context_reports_ignores_stale_board_snapshot(
                 cache_read_tokens: None,
                 cache_write_tokens: None,
             });
-        panel.cached_active_context_reports = None;
+        panel.diagnostics_cache.cached_active_context_reports = None;
         panel.refresh_active_context_reports();
     });
     panel.read_with(vcx, |panel, _| {
@@ -3217,20 +3412,26 @@ fn drawer_image_preview_enforces_bounded_exif_decode_drops_gpu_textures_and_sync
         matches!(loaded, PreviewBody::Image { dims: (4, 2), .. }),
         "valid PNG must decode into bounded RenderImage with exact dims; got {loaded:?}"
     );
-    panel.update(cx, |panel, _| {
-        panel.preview_state.set_body(Some(loaded));
-        assert_eq!(panel.preview_state.pending_image_drop_count(), 0);
-        panel.preview_state.clear();
-        assert_eq!(
-            panel.preview_state.pending_image_drop_count(),
-            1,
-            "clearing PreviewBody::Image must queue evicted RenderImage for GPU release"
-        );
+    panel.update(cx, |panel, cx| {
+        panel.drawer.update(cx, |drawer, _| {
+            drawer.preview_state.set_body(Some(loaded));
+            assert_eq!(drawer.preview_state.pending_image_drop_count(), 0);
+            drawer.preview_state.clear();
+            assert_eq!(
+                drawer.preview_state.pending_image_drop_count(),
+                1,
+                "clearing PreviewBody::Image must queue evicted RenderImage for GPU release"
+            );
+        });
     });
     draw_settled(cx);
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
         assert_eq!(
-            panel.preview_state.pending_image_drop_count(),
+            panel
+                .drawer
+                .read(cx)
+                .preview_state
+                .pending_image_drop_count(),
             0,
             "StudioPanel::render must drain pending GPU RenderImage drops"
         );
@@ -3363,7 +3564,9 @@ fn drawer_image_preview_preserves_aspect_height_and_drains_when_studio_unmounted
         let sid = panel.agent.create_session().expect("create session");
         panel.open_session(&sid, cx);
         panel.surface = StudioSurface::Chat;
-        panel.drawer_open = true;
+        panel
+            .drawer
+            .update(cx, |drawer, _| drawer.drawer_open = true);
         panel.set_preview_file(Some(landscape.clone()), cx);
     });
     draw_settled(cx);
@@ -3412,13 +3615,15 @@ fn drawer_image_preview_preserves_aspect_height_and_drains_when_studio_unmounted
     );
 
     // Simulate sign-out / section switch: clear drawer image AND unmount StudioPanel before next frame.
-    panel.update(cx, |panel, _| {
-        panel.preview_state.clear();
-        assert_eq!(
-            panel.preview_state.pending_image_drop_count(),
-            1,
-            "clearing active image preview must queue GPU texture drop"
-        );
+    panel.update(cx, |panel, cx| {
+        panel.drawer.update(cx, |drawer, _| {
+            drawer.preview_state.clear();
+            assert_eq!(
+                drawer.preview_state.pending_image_drop_count(),
+                1,
+                "clearing active image preview must queue GPU texture drop"
+            );
+        });
     });
     host.update(cx, |host, cx| {
         host.mount_studio = false;
@@ -3426,9 +3631,13 @@ fn drawer_image_preview_preserves_aspect_height_and_drains_when_studio_unmounted
     });
     draw_settled(cx);
 
-    panel.read_with(cx, |panel, _| {
+    panel.read_with(cx, |panel, cx| {
         assert_eq!(
-            panel.preview_state.pending_image_drop_count(),
+            panel
+                .drawer
+                .read(cx)
+                .preview_state
+                .pending_image_drop_count(),
             0,
             "host shell root frame must drain pending GPU textures even when StudioPanel is unmounted"
         );

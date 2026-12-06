@@ -9,13 +9,13 @@ use crate::board::context_report::{
     ContextCategoryKind, context_category_color, context_pressure_color,
     format_tokens_with_accuracy, format_window_k,
 };
-use crate::panel::StudioPanel;
+use crate::drawer::workbench::WorkbenchDrawer;
 use crate::ports::{ContextAccuracy, DiagnosticsSubView};
 
-impl StudioPanel {
+impl WorkbenchDrawer {
     /// Quiet 1-line borderless Context summary row mounted on the Hub tab
     /// (reads strictly from dirty-cached `cached_active_context_reports`).
-    pub(in crate::drawer) fn hub_context_summary_row(
+    pub fn hub_context_summary_row(
         &self,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
@@ -67,16 +67,15 @@ impl StudioPanel {
                     .flex_none()
                     .text_color(self.theme.muted()),
             )
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.handle_inspect(
+            .on_click(cx.listener(|_drawer, _, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::Inspect(
                     crate::ports::InspectRequest::Diagnostics {
                         session_id: None,
                         sub_view: DiagnosticsSubView::Context,
                         filter: None,
                         focus: None,
                     },
-                    cx,
-                );
+                ));
             }))
             .into_any_element();
         };
@@ -171,27 +170,27 @@ impl StudioPanel {
                 .flex_none()
                 .text_color(self.theme.muted()),
         )
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.handle_inspect(
+        .on_click(cx.listener(|_drawer, _, _, cx| {
+            cx.emit(crate::drawer::DrawerEvent::Inspect(
                 crate::ports::InspectRequest::Diagnostics {
                     session_id: None,
                     sub_view: DiagnosticsSubView::Context,
                     filter: None,
                     focus: None,
                 },
-                cx,
-            );
+            ));
         }))
         .into_any_element()
     }
 
     /// Formats a compact 1-line context summary for diagnostic clipboard export.
     #[must_use]
-    pub(crate) fn active_context_clipboard_summary(
+    pub fn active_context_clipboard_summary(
         &self,
         session_id: &str,
     ) -> Option<String> {
         let report = self
+            .host
             .cached_active_context_reports
             .as_ref()
             .filter(|(sid, _)| sid == session_id)
@@ -228,7 +227,7 @@ impl StudioPanel {
     /// Default category used when popping `BoardModal::ContextDetail` from
     /// Diagnostics Context sub-view.
     #[must_use]
-    pub(crate) fn primary_context_focus_category(&self) -> ContextCategoryKind {
+    pub fn primary_context_focus_category(&self) -> ContextCategoryKind {
         for kind in [
             ContextCategoryKind::ConversationHistory,
             ContextCategoryKind::WorkSnapshots,

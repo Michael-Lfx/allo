@@ -27,7 +27,7 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
         panel.open_board(cx);
         assert_eq!(panel.board_state(cx).selected_session_id(), None);
         assert!(
-            panel.cached_trace.is_none(),
+            panel.diagnostics_cache.cached_trace.is_none(),
             "Global Board must not load trace cache eagerly"
         );
 
@@ -44,14 +44,18 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
             cx,
         );
         assert_eq!(
-            panel.cached_trace.as_ref().map(|(id, _)| id.as_str()),
+            panel
+                .diagnostics_cache
+                .cached_trace
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
             Some(sid.as_str()),
             "opening AgentTrace modal must populate cached_trace"
         );
 
         panel.close_board_drawer(cx);
         assert!(
-            panel.cached_trace.is_none(),
+            panel.diagnostics_cache.cached_trace.is_none(),
             "closing board modal/drawer must drop cached_trace"
         );
     });
@@ -185,14 +189,14 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
 
         panel.set_preview_file(Some(chat_failed_str.clone()), cx);
         assert_eq!(
-            panel.preview_state.file.as_deref(),
+            panel.drawer.read(cx).preview_state.file.as_deref(),
             Some(chat_failed_str.as_str()),
             "unrelated chat failure must not block previewing passed board deliverable"
         );
 
         panel.set_preview_file(Some(board_failed_str), cx);
         assert!(
-            panel.preview_state.file.is_none(),
+            panel.drawer.read(cx).preview_state.file.is_none(),
             "NeedsApproval deliverable on inspected board session must be blocked"
         );
         assert_eq!(panel.notice, Some("verify.card.failed"));
@@ -239,12 +243,14 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
             cx,
         );
         assert!(panel.board_state(cx).active_modal.is_some());
-        panel.preview_state.file = Some("/tmp/q.md".into());
+        panel.drawer.update(cx, |drawer, _| {
+            drawer.preview_state.file = Some("/tmp/q.md".into());
+        });
 
         panel.quote_file_to_composer("/tmp/q.md", None, cx);
         assert_ne!(panel.surface, StudioSurface::Board);
         assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.preview_state.file.is_none());
+        assert!(panel.drawer.read(cx).preview_state.file.is_none());
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
             Some(sid_a.as_str()),
@@ -447,7 +453,9 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     panel.update(vcx, |panel, cx| {
         panel.close_all_popovers();
         panel.popover_works.current_works.clear();
-        panel.drawer_open = true;
+        panel.drawer.update(cx, |drawer, _| {
+            drawer.drawer_open = true;
+        });
         panel.set_preview_file(
             Some(csv_path.to_string_lossy().into_owned()),
             cx,
@@ -484,7 +492,9 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     // 4. Automation welcome and manager (`automation-welcome`,
     // `automation-manager-scroll`)
     panel.update(vcx, |panel, cx| {
-        panel.drawer_open = false;
+        panel.drawer.update(cx, |drawer, _| {
+            drawer.drawer_open = false;
+        });
         panel.set_preview_file(None, cx);
         panel.set_surface(StudioSurface::Automation, cx);
     });
@@ -500,7 +510,7 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
     );
 
     panel.update(vcx, |panel, cx| {
-        panel.automation_page = Some(crate::AutomationPage::default());
+        panel.set_automation_page(Some(crate::AutomationPage::default()), cx);
         cx.notify();
     });
     vcx.update(|window, cx| window.draw(cx).clear(cx));
@@ -548,9 +558,10 @@ fn stage5_default_ui_copy_has_no_internal_roles_or_raw_keys_in_zh_and_en(
             );
         }
         let localized =
-            StudioPanel::localize_step_text_with("chat.status_error", &|k| {
-                panel.t(k)
-            });
+            crate::drawer::WorkbenchDrawer::localize_step_text_with(
+                "chat.status_error",
+                &|k| panel.t(k),
+            );
         assert!(!localized.starts_with("chat."));
     });
     drop(panel);

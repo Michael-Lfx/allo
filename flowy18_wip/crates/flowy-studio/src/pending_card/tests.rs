@@ -177,7 +177,9 @@ fn stopping_and_waiting_statuses_localize_and_cards_render(
                             .expanded_reason_keys
                             .clone(),
                         dismissing_attentions: panel
-                            .dismissing_attentions
+                            .work_actions
+                            .read(cx)
+                            .dismissing_attentions()
                             .clone(),
                         scroll_handle: panel.pending_cards_scroll.clone(),
                         i18n: panel.i18n.clone(),

@@ -1,31 +1,35 @@
 //! Studio workspace Entity: home / chat / automation.
 
 mod automation;
-mod automation_page;
-pub use automation_page::{
+mod automation_manager;
+pub use automation_manager::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
+mod board_projection;
 mod chat;
 mod composer_state;
 mod conversation_automations_popover;
+mod diagnostics_cache;
 mod drawer;
 mod feed;
 mod global_status;
 mod history;
 mod home;
 mod menus;
+mod model_popovers;
 mod motion;
 mod panel;
 mod pending_card;
+mod popover_layout;
 mod router_works;
 pub(crate) mod selectable;
 mod starter;
-mod studio;
 mod studio_top_bar;
 #[cfg(test)]
 mod test_support;
+mod types;
 mod work_action_runner;
-mod work_actions;
+mod workspace_availability;
 mod workspace_picker;
 
 use flowy_board as board;
@@ -37,6 +41,7 @@ pub use flowy_studio_ports as ports;
 pub use flowy_studio_ports::workspaces;
 use flowy_studio_ports::{credits, file_kind};
 
+pub use board_projection::open_safe_local_file;
 pub use flowy_composer::{
     KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
 };
@@ -47,7 +52,6 @@ pub use flowy_studio_ports::{
 pub use panel::{
     StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
 };
-pub use work_actions::open_safe_local_file;
 pub use workspaces::{RecentWorkspace, WorkspaceError};
 
 pub use credits::{

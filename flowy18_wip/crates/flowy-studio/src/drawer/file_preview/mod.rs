@@ -4,9 +4,6 @@
 //! and `(modified, len)` metadata fingerprinting so returning to an open tab
 //! or receiving background updates reloads changed files without redundant IO.
 
-mod office;
-mod render;
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
