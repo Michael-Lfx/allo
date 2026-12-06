@@ -20,7 +20,7 @@ use flowy_agent_core::{
 use serde_json::{Value, json};
 
 use super::{
-    AgentHandle, AgentWorkspace, CardAction, CardSelection, lock, next_stamp,
+    AgentHandle, AgentWorkspace, CardAction, CardSelection, next_stamp,
 };
 use crate::config::LlmConfig;
 
@@ -840,8 +840,11 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
     );
 
     // Trigger turn-scoped USER_DENIED: tool_search & custom read_only stay Allow, mutating tools fail closed.
-    lock(&handle.inner.state.denied_tool_turns)
-        .insert(sid, "user denied".into());
+    handle
+        .inner
+        .state
+        .approvals
+        .record_denied_turn(&sid, "user denied".into());
     assert_eq!(
         hook("test-call", TOOL_SEARCH_NAME, &json!({})),
         PreToolDecision::Allow

@@ -1,15 +1,19 @@
-//! Session listing, metadata updates (rename/pin/archive), and local full-text search.
+//! Session listing, creation, active selection, metadata updates (rename/pin/archive), workspace validation, and local full-text search.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
-use flowy_agent_core::{AcceptanceQueue, SessionRole};
+use flowy_agent_core::{
+    AcceptanceQueue, SessionOrigin, SessionRecord, SessionRole, WorkAccessMode,
+};
 
 use super::observer::{
     self, ensure_engine_session, extract_session_preview, persist_index,
 };
 use super::{
-    AgentHandle, AgentUpdate, ChatLine, SessionSearchHit, SessionSummary,
-    TITLE_MAX_CHARS, lock, log_storage_io_error, title,
+    AgentHandle, AgentUpdate, AgentWorkspace, ChatLine, SessionSearchHit,
+    SessionSummary, TITLE_MAX_CHARS, lock, log_storage_io_error, title,
 };
 
 impl AgentHandle {
@@ -712,4 +716,231 @@ fn extract_match_snippet(text: &str, needle_lower: &str) -> String {
         snippet = format!("{}\u{2026}", snippet.trim_end());
     }
     snippet
+}
+
+impl AgentHandle {
+    /// Set the workspace inherited by sessions created from this context.
+    /// Existing sessions retain the workspace saved with their own history.
+    pub fn set_workspace_for_new_sessions(
+        &self,
+        workspace: Option<AgentWorkspace>,
+    ) {
+        *lock(&self.inner.state.workspace_for_new_sessions) = workspace;
+        self.inner
+            .state
+            .context_generation
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Set the explicit origin used by sessions created through the host.
+    /// Legacy and restored sessions keep their persisted origin.
+    pub fn set_origin_for_new_sessions(&self, origin: SessionOrigin) {
+        *lock(&self.inner.state.origin_for_new_sessions) = origin;
+        self.inner
+            .state
+            .context_generation
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Create a new global-home legacy `Standard` session with an isolated,
+    /// durable workspace.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_home_session(&self) -> Result<String, &'static str> {
+        *lock(&self.inner.state.workspace_for_new_sessions) = None;
+        self.set_origin_for_new_sessions(SessionOrigin::Home);
+        self.create_session()
+    }
+
+    /// Create an explicit Home-origin [`SessionRole::Router`] root conversation.
+    pub fn create_router_session(&self) -> Result<String, &'static str> {
+        let id = self.inner.create_session_with_role_inner(
+            SessionOrigin::Home,
+            &mut None,
+            true,
+            SessionRole::Router,
+            None,
+            WorkAccessMode::ReadWrite,
+        )?;
+        *lock(&self.inner.state.workspace_for_new_sessions) = None;
+        *lock(&self.inner.state.origin_for_new_sessions) = SessionOrigin::Home;
+        Ok(id)
+    }
+
+    /// Create an explicit Project-origin [`SessionRole::Router`] root
+    /// conversation bound to `workspace` (Router itself never locks `workspace`;
+    /// spawned Workers inherit `workspace`).
+    pub fn create_router_project_session(
+        &self,
+        workspace: AgentWorkspace,
+    ) -> Result<String, &'static str> {
+        let origin = SessionOrigin::Project {
+            project_id: (!workspace.project_id.trim().is_empty())
+                .then(|| workspace.project_id.clone()),
+        };
+        let mut workspace = Some(workspace);
+        let id = self.inner.create_session_with_role_inner(
+            origin.clone(),
+            &mut workspace,
+            true,
+            SessionRole::Router,
+            None,
+            WorkAccessMode::ReadWrite,
+        )?;
+        *lock(&self.inner.state.workspace_for_new_sessions) = workspace;
+        *lock(&self.inner.state.origin_for_new_sessions) = origin;
+        Ok(id)
+    }
+
+    /// Create a legacy `Standard` session using the configured draft origin and
+    /// workspace.
+    ///
+    /// Exists solely for legacy `Standard` replay fixtures and single-session
+    /// engine unit tests; never callable from production builds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_session(&self) -> Result<String, &'static str> {
+        let workspace =
+            lock(&self.inner.state.workspace_for_new_sessions).clone();
+        let origin = lock(&self.inner.state.origin_for_new_sessions).clone();
+        self.inner.create_session_inner(origin, workspace, true)
+    }
+
+    pub fn select_session(&self, id: &str) -> Result<(), &'static str> {
+        let _dispatch = lock(&self.inner.state.dispatch);
+        self.select_session_locked(id)
+    }
+
+    pub fn select_session_if_active(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let _dispatch = lock(&self.inner.state.dispatch);
+        if lock(&self.inner.state.active).as_deref() != expected {
+            return Err("notice.agent_busy");
+        }
+        self.select_session_locked(id)
+    }
+
+    fn select_session_locked(&self, id: &str) -> Result<(), &'static str> {
+        if self.is_initializing() {
+            return Err("library.loading");
+        }
+        let workspace = lock(&self.inner.state.live)
+            .get(id)
+            .map(|session| session.workspace.clone())
+            .ok_or("notice.agent_failed")?;
+        let previous_active = lock(&self.inner.state.active).clone();
+        let previous_workspace =
+            lock(&self.inner.state.workspace_for_new_sessions).clone();
+        *lock(&self.inner.state.active) = Some(id.to_owned());
+        *lock(&self.inner.state.workspace_for_new_sessions) = workspace;
+        if persist_index(&self.inner.state).is_err() {
+            *lock(&self.inner.state.active) = previous_active;
+            *lock(&self.inner.state.workspace_for_new_sessions) =
+                previous_workspace;
+            self.inner.state.report_storage_error();
+            return Err("notice.session_storage_failed");
+        }
+        self.inner.state.push_update(AgentUpdate::Sessions);
+        self.inner
+            .state
+            .push_update(AgentUpdate::Session { id: id.to_owned() });
+        self.inner
+            .state
+            .context_generation
+            .fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    pub fn clear_active(&self) -> Result<(), &'static str> {
+        let _dispatch = lock(&self.inner.state.dispatch);
+        self.clear_active_locked()
+    }
+
+    fn clear_active_locked(&self) -> Result<(), &'static str> {
+        if self.is_initializing() {
+            return Err("library.loading");
+        }
+        let previous = lock(&self.inner.state.active).clone();
+        *lock(&self.inner.state.active) = None;
+        if let Err(error) = persist_index(&self.inner.state) {
+            *lock(&self.inner.state.active) = previous;
+            self.inner.state.report_storage_error();
+            return Err(error);
+        }
+        self.inner.state.push_update(AgentUpdate::Sessions);
+        self.inner
+            .state
+            .context_generation
+            .fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    pub fn begin_home_conversation_if_active(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let _dispatch = lock(&self.inner.state.dispatch);
+        if lock(&self.inner.state.active).as_deref() != expected {
+            return Err("notice.agent_busy");
+        }
+        self.clear_active_locked()?;
+        *lock(&self.inner.state.workspace_for_new_sessions) = None;
+        *lock(&self.inner.state.origin_for_new_sessions) = SessionOrigin::Home;
+        Ok(())
+    }
+}
+
+/// Validate a session's bound external workspace directory immediately before
+/// dispatch, staging, or revision.
+///
+/// - Any `Project` session (in either `record.origin` or `live_origin`) MUST
+///   have an existing, safe, readable local directory; missing workspace fails
+///   closed with `"project.folder_unavailable"`.
+/// - Any `SessionOrigin::Unknown` session carrying an explicit `record.workspace`
+///   or `bound_root` is validated identically (no origin-based bypass).
+/// - Managed `SessionOrigin::Home` sandboxes stay allowed unless an external
+///   `bound_root` is unexpectedly attached.
+pub(super) fn validate_session_bound_workspace(
+    record: &SessionRecord,
+    live_origin: Option<&SessionOrigin>,
+    bound_root: Option<&std::path::Path>,
+) -> Result<(), &'static str> {
+    let is_project = matches!(record.origin, SessionOrigin::Project { .. })
+        || live_origin
+            .is_some_and(|o| matches!(o, SessionOrigin::Project { .. }));
+    let is_home = matches!(record.origin, SessionOrigin::Home) && !is_project;
+    let external_root = if is_home {
+        bound_root
+    } else {
+        record
+            .workspace
+            .as_ref()
+            .map(|ws| ws.root.as_path())
+            .or(bound_root)
+    };
+    if let Some(root) = external_root {
+        validate_bound_workspace_dir(root)?;
+    } else if is_project {
+        return Err("project.folder_unavailable");
+    }
+    Ok(())
+}
+
+/// Validate that a bound external workspace directory resolves to a safe,
+/// readable local directory using the authoritative `local_path` semantics
+/// shared with `flowy-studio` (allowing Windows `OneDrive` cloud placeholders
+/// and bounded safe local ancestor junctions while strictly rejecting leaf
+/// symlinks/junctions, UNC/SMB shares, device namespaces, reserved Windows
+/// device names, and relative/drive-relative paths).
+pub(super) fn validate_bound_workspace_dir(
+    root: &std::path::Path,
+) -> Result<PathBuf, &'static str> {
+    let safe = crate::resolve_safe_local_dir(root)
+        .ok_or("project.folder_unavailable")?;
+    std::fs::read_dir(&safe).map_err(|_| "project.folder_unavailable")?;
+    Ok(safe)
 }

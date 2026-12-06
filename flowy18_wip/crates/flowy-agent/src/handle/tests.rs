@@ -2709,9 +2709,7 @@ mod guard_tests {
             super::TurnStatus::WaitingForUser
         );
         assert!(
-            lock(&handle.inner.state.approved_tool_calls)
-                .get(&sid)
-                .is_none_or(Vec::is_empty),
+            !handle.inner.state.approvals.has_grants(&sid),
             "failed ApproveTool resume must roll back approved_tool_calls grant"
         );
 
@@ -2731,7 +2729,12 @@ mod guard_tests {
             super::TurnStatus::WaitingForUser
         );
         assert!(
-            !lock(&handle.inner.state.denied_tool_turns).contains_key(&sid),
+            handle
+                .inner
+                .state
+                .approvals
+                .denied_turn_reason(&sid)
+                .is_none(),
             "failed DenyTool resume must roll back denied_tool_turns"
         );
 
@@ -2761,13 +2764,10 @@ mod guard_tests {
             state: Arc::clone(&state),
         };
         for event in 0..3 {
-            lock(&state.approved_tool_calls)
-                .entry(sid.clone())
-                .or_default()
-                .push(super::ApprovedToolGrant::host(
-                    "bash".into(),
-                    "f".repeat(64),
-                ));
+            state.approvals.grant_tool_call(
+                &sid,
+                super::ApprovedToolGrant::host("bash".into(), "f".repeat(64)),
+            );
             match event {
                 0 => observer
                     .finished(&sid, flowy_agent_core::LoopOutcome::Completed),
@@ -2789,15 +2789,16 @@ mod guard_tests {
                 ),
             }
             assert!(
-                !lock(&state.approved_tool_calls).contains_key(&sid),
+                !state.approvals.has_grants(&sid),
                 "approved_tool_calls must expire at turn boundary #{event}"
             );
         }
 
         // 2) Turn-scoped UserDenied uses a read-only allowlist so publish_file
         //    and any future mutating tool are blocked while read_file/verify_deck stay allowed.
-        lock(&state.denied_tool_turns)
-            .insert(sid.clone(), "user rejected delete".into());
+        state
+            .approvals
+            .record_denied_turn(&sid, "user rejected delete".into());
         let hook = super::build_pre_tool_hook(super::PreToolHookSpec {
             claim: None,
             submission_id: None,
