@@ -845,4 +845,36 @@ impl StudioPanel {
         self.quote_session = None;
         self.new_task(cx);
     }
+
+    /// Syncs whether the left dock sidebar is visible so the embedded top bar
+    /// and right drawer clamp adapt cleanly.
+    pub fn set_dock_visible(
+        &mut self,
+        visible: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.shell_nav.dock_visible != visible {
+            self.shell_nav.dock_visible = visible;
+            cx.notify();
+        }
+    }
+
+    /// Syncs shell navigation state (dock visibility + back/forward availability)
+    /// rendered by the embedded top bar when the left dock is collapsed.
+    pub fn sync_shell_nav(
+        &mut self,
+        state: flowy_ui::ShellNavState,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.shell_nav != state {
+            self.shell_nav = state;
+            cx.notify();
+        }
+    }
+
+    /// Controls whether the outer host mounts global status popovers (`Credits`
+    /// and `EnvStatus`) at the window root instead of inside `StudioPanel`.
+    pub const fn set_host_owns_global_popovers(&mut self, owned: bool) {
+        self.host_owns_global_popovers = owned;
+    }
 }
