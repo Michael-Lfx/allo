@@ -1,13 +1,15 @@
 //! Unit and headless GPUI tests for skill shelf loading, modals, and saved collections.
 
-use super::catalog::{
-    InstallPhase, InstallUi, SKILLS, ShelfCard, installed_skill_chips,
+use super::controller::{
+    InstallPhase, InstallUi, MySkillsTab, ShelfCard, SkillsController,
+    installed_skill_chips,
 };
-use super::shelf_dialog::{
-    LAST_SHELF_MODAL_TITLE, format_count, format_unix_date, shelf_page_url,
-};
-use super::shelf_loader::{
+use super::detail_views::SKILLS;
+use super::loader::{
     FollowProbe, ShelfKind, follow_ready, merge_shelf, shelf_kind,
+};
+use super::shelf_modal::{
+    LAST_SHELF_MODAL_TITLE, format_count, format_unix_date, shelf_page_url,
 };
 
 fn card(owner: &str, slug: &str, official: bool) -> ShelfCard {
@@ -223,7 +225,7 @@ fn skill_modals_center_with_24px_inset(cx: &mut gpui::TestAppContext) {
             app.ota.update(cx, |ota, _| ota.set_checked(true));
             let mut shelf = card("flowy", "excel", true);
             shelf.title = "Excel Automation Shelf".into();
-            app.skills.opened = Some(shelf);
+            app.skills.update(cx, |s, _| s.opened = Some(shelf));
             app.active_dialog = ActiveDialog::RemoteSkill;
             cx.notify();
             app.t("ui.close")
@@ -315,8 +317,10 @@ fn skill_modals_center_with_24px_inset(cx: &mut gpui::TestAppContext) {
 
     vcx.update(|_window, cx| {
         app.update(cx, |app, cx| {
-            app.skills.installed.push(installed);
-            app.skills.script_confirm = Some(confirm_id);
+            app.skills.update(cx, |s, _| {
+                s.installed.push(installed);
+                s.script_confirm = Some(confirm_id);
+            });
             app.active_dialog = ActiveDialog::SkillScriptConfirm;
             cx.notify();
         });
@@ -338,7 +342,6 @@ fn my_saved_cards_keep_actions_in_full_width_footer_without_clipping_in_3_col_gr
 ) {
     use crate::app::{
         Screen, Section,
-        state::MySkillsTab,
         test_support::{open_sized_app, settle_frames, test_root},
     };
     use gpui::px;
@@ -350,16 +353,18 @@ fn my_saved_cards_keep_actions_in_full_width_footer_without_clipping_in_3_col_gr
         app.screen = Screen::Main;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.section = Section::MySkills;
-        app.skills.mine_tab = MySkillsTab::Saved;
+        app.skills.update(cx, |s, _| {
+            s.mine_tab = MySkillsTab::Saved;
+            s.jobs.install = Some(InstallUi {
+                key: "community/very-long-skill-name-alpha".into(),
+                phase: InstallPhase::Failed("network".into()),
+            });
+        });
         app.prefs.skills = vec![
             "community/very-long-skill-name-alpha".into(),
             "community/second-saved-skill-beta".into(),
             "community/third-saved-skill-gamma".into(),
         ];
-        app.skills.install = Some(InstallUi {
-            key: "community/very-long-skill-name-alpha".into(),
-            phase: InstallPhase::Failed("network".into()),
-        });
         cx.notify();
         (app.t("skills.install"), app.t("skills.remove_saved"))
     });
@@ -429,10 +434,12 @@ fn watch_skill_shelf_recovers_from_worker_panic_and_spawn_failure(
 
     // 1. Worker panic resets loading and marks shelf unavailable.
     app.update(&mut vcx, |app, cx| {
-        app.watch_skill_shelf(cx, false, false, |_notes| {
-            panic!("simulated shelf panic");
+        app.skills.update(cx, |s, cx| {
+            s.watch_skill_shelf(cx, false, false, |_notes| {
+                panic!("simulated shelf panic");
+            });
+            assert!(s.shelf.loading);
         });
-        assert!(app.skills.loading);
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
@@ -440,24 +447,28 @@ fn watch_skill_shelf_recovers_from_worker_panic_and_spawn_failure(
         vcx.background_executor
             .advance_clock(Duration::from_millis(50));
         vcx.run_until_parked();
-        if app.read_with(&vcx, |app, _| !app.skills.loading) {
+        if app.read_with(&vcx, |app, cx| !app.skills.read(cx).shelf.loading) {
             break;
         }
     }
-    app.read_with(&vcx, |app, _| {
-        assert!(!app.skills.loading);
-        assert!(app.skills.unavailable);
+    app.read_with(&vcx, |app, cx| {
+        let s = app.skills.read(cx);
+        assert!(!s.shelf.loading);
+        assert!(s.shelf.unavailable);
     });
 
     // 2. OS thread spawn failure resolves synchronously with no dangling task.
     app.update(&mut vcx, |app, cx| {
         let _guard = background_worker::fail_next_thread_spawn();
-        app.watch_skill_shelf(cx, false, false, |_notes| {});
+        app.skills.update(cx, |s, cx| {
+            s.watch_skill_shelf(cx, false, false, |_notes| {});
+        });
     });
-    app.read_with(&vcx, |app, _| {
-        assert!(!app.skills.loading);
-        assert!(app.skills.unavailable);
-        assert!(app.skills.task.is_none());
+    app.read_with(&vcx, |app, cx| {
+        let s = app.skills.read(cx);
+        assert!(!s.shelf.loading);
+        assert!(s.shelf.unavailable);
+        assert!(s.shelf.task.is_none());
     });
 
     drop(app);
@@ -518,8 +529,10 @@ fn non_user_invocable_installed_skill_disables_try_out_in_shelf_and_detail_dialo
         app.studio.update(cx, |panel, cx| {
             panel.set_skill_catalog(vec![hidden_excel.clone()], cx);
         });
-        app.skills.installed = vec![hidden_excel.clone()];
-        app.skills.opened = Some(card("flowy", "excel", true));
+        app.skills.update(cx, |s, _| {
+            s.installed = vec![hidden_excel.clone()];
+            s.opened = Some(card("flowy", "excel", true));
+        });
         app.active_dialog = ActiveDialog::RemoteSkill;
         cx.notify();
         (app.t("skills.library_installed"), app.t("skills.try_out"))
@@ -568,9 +581,114 @@ fn non_user_invocable_installed_skill_disables_try_out_in_shelf_and_detail_dialo
 
     // Fail-closed: direct try_installed_skill call keeps dialog/section unchanged.
     app.update(&mut vcx, |app, cx| {
-        app.try_installed_skill(&hidden_excel, cx);
+        assert!(!app.skills.update(cx, |_, cx| {
+            SkillsController::try_installed_skill(&hidden_excel, cx)
+        }));
         assert_eq!(app.section, Section::Skills);
         assert_eq!(app.active_dialog, ActiveDialog::Skill("excel"));
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn install_shelf_skill_recovers_from_os_thread_spawn_failure(
+    cx: &gpui::TestAppContext,
+) {
+    use crate::app::runtime::background_worker;
+    use crate::app::test_support::{open_sized_app, test_root};
+
+    let root = test_root("skills-install-spawn-fail");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+    app.update(&mut vcx, |app, cx| {
+        let _guard = background_worker::fail_next_thread_spawn();
+        app.skills.update(cx, |s, cx| {
+            s.install_shelf_skill(
+                "acme",
+                "demo-skill",
+                "1.0.0",
+                "acme/demo-skill@1.0.0",
+                cx,
+            );
+        });
+    });
+    app.read_with(&vcx, |app, cx| {
+        let s = app.skills.read(cx);
+        assert!(s.jobs.install_task.is_none());
+        assert!(matches!(
+            s.jobs.install.as_ref().map(|u| &u.phase),
+            Some(InstallPhase::Failed(msg)) if msg.contains("spawn failed")
+        ));
+    });
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn sync_studio_skills_event_updates_agent_catalog_and_composer_chips(
+    cx: &gpui::TestAppContext,
+) {
+    use super::controller::SkillsEvent;
+    use crate::app::test_support::{open_sized_app, settle_frames, test_root};
+
+    let root = test_root("skills-sync-catalog");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        vcx.run_until_parked();
+        if app.read_with(&vcx, |app, cx| {
+            !app.studio.read(cx).agent.is_initializing()
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let custom = flowy_skills::InstalledSkill {
+        id: flowy_skills::SkillId {
+            owner_handle: "acme".into(),
+            slug: "release-notes".into(),
+            version: "1.2.0".into(),
+        },
+        name: "Release Notes".into(),
+        description: "Generate release notes.".into(),
+        argument_hint: None,
+        user_invocable: true,
+        disable_model_invocation: false,
+        root: root.clone(),
+        skill_path: root.join("SKILL.md"),
+        content: String::new(),
+        auto_invoke: true,
+        scripts_enabled: false,
+        origin: flowy_skills::InstallOrigin::Community,
+        latest_version: None,
+    };
+
+    app.update(&mut vcx, |app, cx| {
+        app.skills
+            .update(cx, |s, _| s.installed.push(custom.clone()));
+        app.on_skills_event(&SkillsEvent::SyncStudioSkills, cx);
+    });
+    settle_frames(&mut vcx);
+
+    app.read_with(&vcx, |app, cx| {
+        let studio_catalog = app.studio.read(cx).skill_catalog();
+        assert!(
+            studio_catalog.iter().any(|s| s.id == custom.id),
+            "SkillsEvent::SyncStudioSkills must push updated catalog into StudioPanel/AgentHandle"
+        );
+        assert!(
+            app.skills
+                .read(cx)
+                .installed()
+                .iter()
+                .any(|s| s.id == custom.id),
+            "deferred StudioEvent::SkillsChanged must not overwrite SkillsController back to stale catalog"
+        );
     });
 
     drop(app);

@@ -97,10 +97,17 @@ impl FlowyApp {
                         panel.sync_i18n(i18n, cx);
                     });
                     let i18n = app.i18n.clone();
+                    app.automation_view.update(cx, |view, cx| {
+                        view.sync_i18n(i18n, cx);
+                    });
+                    let i18n = app.i18n.clone();
                     app.library.update(cx, |panel, cx| {
                         panel.set_i18n(i18n, cx);
                     });
-                    app.sync_artifact_preview_locale(cx);
+                    let i18n = app.i18n.clone();
+                    app.artifact_library.update(cx, |coord, cx| {
+                        coord.sync_artifact_preview_locale(&i18n, cx);
+                    });
                     app.sync_studio_skills(cx);
                     cx.notify();
                 });

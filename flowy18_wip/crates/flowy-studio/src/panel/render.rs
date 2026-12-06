@@ -138,20 +138,6 @@ impl StudioPanel {
         Self::panel_arg_cb(cx, Self::handle_studio_top_bar_action)
     }
 
-    pub(crate) fn automation_top_bar(
-        &self,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
-        crate::studio_top_bar::AutomationTopBarView {
-            shell_nav: self.shell_nav,
-            env_needs_attention: self.env_needs_attention(),
-            credits_label: self.credits_label(),
-            ui: self.ui.clone(),
-            i18n: self.i18n.clone(),
-            on_action: Self::studio_top_bar_action_handler(cx),
-        }
-    }
-
     pub(crate) fn studio_top_bar(
         &self,
         _window: &mut Window,
@@ -477,41 +463,24 @@ impl StudioPanel {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let chrome = self.surface != StudioSurface::Automation;
-        let top_bar =
-            chrome.then(|| self.studio_top_bar(window, cx).into_any_element());
-        let notice_banner = chrome.then(|| {
-            self.render_notice_banner()
-                .map(IntoElement::into_any_element)
-        });
+        let top_bar = Some(self.studio_top_bar(window, cx).into_any_element());
+        let notice_banner = self
+            .render_notice_banner()
+            .map(IntoElement::into_any_element);
         let content = match self.surface {
             StudioSurface::Home => {
                 self.home_stage(window, cx).into_any_element()
             }
             StudioSurface::Chat => self.chat_canvas(cx).into_any_element(),
             StudioSurface::Board => self.board.clone().into_any_element(),
-            StudioSurface::Automation => {
-                let bar = self.automation_top_bar(cx).into_any_element();
-                let banner = self
-                    .render_notice_banner()
-                    .map(IntoElement::into_any_element);
-                self.automation
-                    .update(cx, |view, cx| view.render_surface(bar, banner, cx))
-            }
         };
         let drawer = (surface_supports_drawer(self.surface)
             && self.drawer.read(cx).is_open())
         .then(|| self.drawer.clone().into_any_element());
-        let popover = if chrome && !self.has_board_drawer() {
-            self.render_active_popover(window, self.i18n.locale().is_rtl(), cx)
-        } else if !chrome
-            && !self.has_board_drawer()
-            && !self.host_owns_global_popovers
-            && self.has_global_status_popover()
-        {
-            self.render_global_status_popover(window, cx)
-        } else {
+        let popover = if self.has_board_drawer() {
             None
+        } else {
+            self.render_active_popover(window, self.i18n.locale().is_rtl(), cx)
         };
         let resize_capture = self.drawer.read(cx).is_resizing().then(|| {
             flowy_ui::panel_resize_capture(
@@ -533,7 +502,7 @@ impl StudioPanel {
         render_studio_workspace_frame(
             StudioWorkspaceFrame {
                 top_bar,
-                notice_banner: notice_banner.flatten(),
+                notice_banner,
                 content,
                 drawer,
                 popover,

@@ -3,6 +3,7 @@
 mod auth;
 mod bootstrap;
 mod init;
+mod navigation;
 mod notifications;
 mod overlays;
 mod personalization;
@@ -23,10 +24,8 @@ use flowy_studio::StudioPanel;
 use gpui::{
     Context, Entity, Subscription, Task, Window, actions, prelude::*, px,
 };
-use gpui_kit::base::input::{
-    InputBaseState, InputModeKind, InputState, TextareaState,
-};
-use state::{PersonaState, SkillsState};
+use gpui_kit::base::input::InputState;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 actions!(
@@ -76,22 +75,18 @@ pub struct FlowyApp {
     storage_error: bool,
     auth: Entity<auth::AuthController>,
     pub studio: Entity<StudioPanel>,
+    automation_view: Entity<flowy_studio::AutomationManagerView>,
     library: Entity<LibraryPanel>,
-    library_generation: u64,
-    artifact_navigation_generation: u64,
-    send_to_composer_generation: u64,
-    send_to_composer_in_flight_key: Option<String>,
-    artifact_preview: shell::artifact_preview::ArtifactPreviewState,
-    session_menu: Option<shell::conversation_actions::SessionMenuState>,
-    archive_undo: shell::conversation_actions::ArchiveUndoController,
-    conversation_delete: shell::conversation_actions::SessionDeleteState,
-    conversation_rename: shell::conversation_actions::SessionRenameState,
+    artifact_library:
+        Entity<shell::artifact_library::ArtifactLibraryCoordinator>,
+    conversation_actions:
+        Entity<shell::conversation_actions::ConversationActionController>,
     quick_search: shell::quick_search::QuickSearchState,
-    skills: SkillsState,
+    skills: Entity<skills::SkillsController>,
     ota: Entity<runtime::ota::OtaController>,
     settings: Entity<settings::SettingsController>,
     pub(crate) tasks_open: bool,
-    pub(crate) persona: PersonaState,
+    personalization: Entity<personalization::PersonalizationController>,
     pub user_menu: bool,
     notifications: notifications::NotificationCenter,
     pub prefs: Preferences,
@@ -156,23 +151,30 @@ impl FlowyApp {
         self.dock_visible = true;
         self.nav_back.clear();
         self.nav_forward.clear();
-        self.persona.status = None;
+        self.automation_view
+            .update(cx, flowy_studio::AutomationManagerView::reset);
+        self.personalization.update(
+            cx,
+            personalization::PersonalizationController::reset_for_sign_out,
+        );
+        self.conversation_actions.update(
+            cx,
+            shell::conversation_actions::ConversationActionController::reset_for_sign_out,
+        );
+        self.artifact_library.update(
+            cx,
+            shell::artifact_library::ArtifactLibraryCoordinator::reset_for_sign_out,
+        );
+        self.quick_search.reset();
+        self.set_input_text(&self.quick_search.query, "", cx);
         self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
-        self.archive_undo.clear();
         self.notice = None;
         self.studio.update(cx, StudioPanel::reset_session);
         self.sync_studio_shell_nav(cx);
-        self.skills.category = None;
-        self.skills.cards.clear();
+        self.skills
+            .update(cx, skills::SkillsController::reset_for_sign_out);
         self.sync_studio_skills(cx);
-        self.skills.loading = false;
-        self.skills.unavailable = false;
-        self.skills.exhausted = false;
-        self.skills.generation = self.skills.generation.wrapping_add(1);
-        self.skills.task = None;
-        self.skills.search_task = None;
-        self.skills.opened = None;
         self.ota.update(cx, |ota, _| ota.reset());
         cx.notify();
     }
@@ -373,11 +375,17 @@ impl FlowyApp {
         self.studio.update(cx, |panel, cx| {
             panel.sync_i18n(i18n, cx);
         });
+        let i18n = self.i18n.clone();
+        self.automation_view
+            .update(cx, |view, cx| view.sync_i18n(i18n, cx));
         self.sync_studio_skills(cx);
         let i18n = self.i18n.clone();
         self.library
             .update(cx, |panel, cx| panel.set_i18n(i18n, cx));
-        self.sync_artifact_preview_locale(cx);
+        let i18n = self.i18n.clone();
+        self.artifact_library.update(cx, |coord, cx| {
+            coord.sync_artifact_preview_locale(&i18n, cx);
+        });
         self.settings
             .update(cx, settings::SettingsController::close_picker);
         self.prefs.save(self.store.root());
@@ -558,8 +566,20 @@ impl FlowyApp {
             E::RunsChanged => self.sync_automation_notifications(cx),
             E::PageUpdated(page) => {
                 let page = page.clone();
-                self.studio.update(cx, |panel, cx| {
-                    panel.set_automation_page(page, cx);
+                let session_titles: HashMap<String, String> = if page.is_some()
+                {
+                    self.studio
+                        .read(cx)
+                        .agent
+                        .list_sessions()
+                        .into_iter()
+                        .map(|session| (session.id, session.title))
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
+                self.automation_view.update(cx, |view, cx| {
+                    view.set_page(page, session_titles, cx);
                 });
             }
             E::ConversationAutomationsUpdated(items) => {
@@ -585,9 +605,170 @@ impl FlowyApp {
                 }
             }
             E::CloseEditor => {
-                self.studio.update(cx, StudioPanel::close_automation_editor);
+                self.automation_view.update(
+                    cx,
+                    flowy_studio::AutomationManagerView::close_editor,
+                );
             }
         }
+    }
+
+    pub(in crate::app) fn sync_studio_skills(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let chips = self.skills.read(cx).studio_skill_chips();
+        self.studio
+            .update(cx, |panel, cx| panel.set_installed_skills(chips, cx));
+    }
+
+    pub(in crate::app) fn on_skills_event(
+        &mut self,
+        event: &skills::SkillsEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use skills::SkillsEvent as E;
+        match event {
+            E::OpenDialog(dialog) => {
+                if self.screen == Screen::Main {
+                    self.activate_dialog(*dialog, cx);
+                }
+            }
+            E::CloseDialog => {
+                if matches!(
+                    self.active_dialog,
+                    state::ActiveDialog::RemoteSkill
+                        | state::ActiveDialog::Skill(_)
+                        | state::ActiveDialog::SkillUnlock(_)
+                        | state::ActiveDialog::SkillDocs(_)
+                        | state::ActiveDialog::SkillScriptConfirm
+                ) {
+                    self.active_dialog = state::ActiveDialog::None;
+                    cx.notify();
+                }
+            }
+            E::OpenSection(section) => {
+                if self.screen == Screen::Main {
+                    self.push_section(*section, cx);
+                }
+            }
+            E::ToggleCreateMenu => {
+                if self.screen != Screen::Main {
+                    return;
+                }
+                let next = !self.skills.read(cx).create_menu();
+                self.close_dock_popovers();
+                self.prepare_dock_popover_toggle(cx);
+                self.skills.update(cx, |s, cx| s.set_create_menu(next, cx));
+                cx.notify();
+            }
+            E::TryInstalledSkill(id) => {
+                if self.screen != Screen::Main {
+                    return;
+                }
+                self.active_dialog = state::ActiveDialog::None;
+                self.studio.update(cx, |panel, cx| {
+                    panel.new_task_with_installed_skill(id, cx);
+                });
+                self.push_section(Section::Studio, cx);
+            }
+            E::FillPromptKey(prompt) => {
+                if self.screen != Screen::Main {
+                    return;
+                }
+                self.active_dialog = state::ActiveDialog::None;
+                self.push_section(Section::Studio, cx);
+                self.fill_prompt_key(prompt, cx);
+            }
+            E::ToggleSaved(key) => {
+                if key.is_empty() {
+                    return;
+                }
+                if let Some(index) =
+                    self.prefs.skills.iter().position(|item| item == key)
+                {
+                    self.prefs.skills.remove(index);
+                } else {
+                    self.prefs.skills.push(key.clone());
+                }
+                let _ = self.prefs.save_checked(self.store.root());
+                cx.notify();
+            }
+            E::RemoveSaved(key) => {
+                let before = self.prefs.skills.len();
+                self.prefs.skills.retain(|item| item != key);
+                if self.prefs.skills.len() != before {
+                    let _ = self.prefs.save_checked(self.store.root());
+                    cx.notify();
+                }
+            }
+            E::SyncStudioSkills => {
+                let installed = self.skills.read(cx).installed().to_vec();
+                self.studio.update(cx, |panel, cx| {
+                    panel.set_skill_catalog(installed, cx);
+                });
+                self.sync_studio_skills(cx);
+            }
+            E::Notice(key) => self.note(key, cx),
+        }
+    }
+
+    pub(in crate::app) fn sync_studio_knowledge_catalog(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (entries, bodies) =
+            self.personalization.read(cx).knowledge_catalog_projection();
+        self.studio.update(cx, |panel, cx| {
+            panel.set_knowledge_catalog(entries, bodies, cx);
+        });
+    }
+
+    pub(in crate::app) fn on_personalization_event(
+        &mut self,
+        event: &personalization::PersonalizationEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use personalization::PersonalizationEvent as E;
+        match event {
+            E::OpenDialog(dialog) => {
+                if self.screen == Screen::Main {
+                    self.activate_dialog(*dialog, cx);
+                }
+            }
+            E::CloseDialog => {
+                if matches!(
+                    self.active_dialog,
+                    state::ActiveDialog::Import
+                        | state::ActiveDialog::Knowledge
+                ) {
+                    self.active_dialog = state::ActiveDialog::None;
+                    cx.notify();
+                }
+            }
+            E::KnowledgeCatalogUpdated { entries, bodies } => {
+                self.studio.update(cx, |panel, cx| {
+                    panel.set_knowledge_catalog(
+                        entries.clone(),
+                        bodies.clone(),
+                        cx,
+                    );
+                });
+            }
+            E::Notice(key) => self.note(key, cx),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn open_knowledge_dialog(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.personalization.update(
+            cx,
+            personalization::PersonalizationController::prepare_knowledge_dialog,
+        );
+        self.activate_dialog(state::ActiveDialog::Knowledge, cx);
     }
 }
 
@@ -596,24 +777,6 @@ fn input_field(
     cx: &mut Context<'_, FlowyApp>,
 ) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx))
-}
-
-/// Multi-line fields need their own state type; the kit keeps the single-line
-/// and multi-line engines separate.
-fn textarea_field(
-    window: &mut Window,
-    cx: &mut Context<'_, FlowyApp>,
-) -> Entity<TextareaState> {
-    cx.new(|cx| TextareaState::new(window, cx))
-}
-
-fn place<M: InputModeKind>(
-    window: &mut Window,
-    field: &Entity<InputBaseState<M>>,
-    text: &str,
-    cx: &mut Context<'_, FlowyApp>,
-) {
-    field.update(cx, |state, cx| state.set_value(text, window, cx));
 }
 
 pub(in crate::app) fn product_mark(size: f32) -> gpui::Img {

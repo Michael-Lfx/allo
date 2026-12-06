@@ -290,8 +290,8 @@ fn conversation_more_button_appears_only_while_its_row_is_hovered(
         cx.debug_bounds("task-actions").is_some(),
         "more button stays while its menu is open"
     );
-    cx.read_entity(&app, |app, _| {
-        assert!(app.session_menu.is_some());
+    cx.read_entity(&app, |app, cx| {
+        assert!(app.conversation_actions.read(cx).session_menu().is_some());
     });
 
     drop(app);
@@ -1026,7 +1026,12 @@ fn session_context_menu_supports_point_anchor_pin_rename_and_archive(
                 gpui::point(px(180.), px(240.)),
                 cx,
             );
-            let menu = app.session_menu.as_ref().expect("task menu open");
+            let menu = app
+                .conversation_actions
+                .read(cx)
+                .session_menu()
+                .cloned()
+                .expect("task menu open");
             assert_eq!(menu.session_id, "s-ctx");
             assert!(
                 app.ui
@@ -1046,7 +1051,8 @@ fn session_context_menu_supports_point_anchor_pin_rename_and_archive(
                 app.active_dialog,
                 state::ActiveDialog::ConversationRename
             );
-            let input = app.conversation_rename.input.clone();
+            let input =
+                app.conversation_actions.read(cx).rename_input().clone();
             app.set_input_text(&input, "Final Launch Plan", cx);
         });
         window.draw(cx).clear(cx);
@@ -1809,12 +1815,12 @@ fn activate_dialog_clears_skills_create_menu_and_library_popup(
         app.screen = Screen::Main;
         app.section = Section::Skills;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
-        app.skills.create_menu = true;
+        app.skills.update(cx, |s, cx| s.set_create_menu(true, cx));
         app
     });
     draw(cx);
     app.read_with(cx, |app, cx| {
-        assert!(app.skills.create_menu);
+        assert!(app.skills.read(cx).create_menu());
         assert_eq!(
             app.ui.overlays.read(cx).active_scope(),
             Some("skills-create-menu".into())
@@ -1826,7 +1832,7 @@ fn activate_dialog_clears_skills_create_menu_and_library_popup(
     });
     draw(cx);
     app.read_with(cx, |app, cx| {
-        assert!(!app.skills.create_menu);
+        assert!(!app.skills.read(cx).create_menu());
         assert_eq!(
             app.ui.overlays.read(cx).active_scope(),
             Some("quick-search".into())
@@ -1895,13 +1901,15 @@ fn personalization_remains_editable_with_local_notice_and_create_is_hidden(
 
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            let presentation = app.persona.nickname.read(cx).presentation();
+            let nickname = app.personalization.read(cx).nickname().clone();
+            let presentation = nickname.read(cx).presentation();
             assert!(!presentation.is_disabled());
             assert!(!presentation.is_readonly());
-            app.persona.nickname.update(cx, |state, cx| {
+            nickname.update(cx, |state, cx| {
                 state.set_value("Ada", window, cx);
             });
-            app.touch_profile(cx);
+            app.personalization
+                .update(cx, |ctrl, cx| ctrl.touch_profile(cx));
         });
     });
     assert_eq!(crate::persona::load(&root).nickname, "Ada");
@@ -2184,7 +2192,12 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         // Archive conv_b (1 enabled task + 1 unconfirmed) -> paused_automations == 1 in undo toast,
         // and retrying archived_task maps to "auto.archived_cannot_run".
         app.toggle_session_archived(&conv_b, true, cx);
-        assert_eq!(app.archive_undo.paused_automations(), Some(1));
+        assert_eq!(
+            app.conversation_actions
+                .read(cx)
+                .archive_undo_paused_automations(),
+            Some(1)
+        );
         app.handle_automation_action(
             &AutomationUiAction::Retry(archived_task_id),
             cx,

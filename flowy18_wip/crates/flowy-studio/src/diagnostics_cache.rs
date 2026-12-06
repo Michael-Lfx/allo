@@ -250,13 +250,6 @@ mod tests {
             resolve_active_trace_session_id(StudioSurface::Home, Some(&modal)),
             None
         );
-        assert_eq!(
-            resolve_active_trace_session_id(
-                StudioSurface::Automation,
-                Some(&modal)
-            ),
-            None
-        );
     }
 
     #[test]

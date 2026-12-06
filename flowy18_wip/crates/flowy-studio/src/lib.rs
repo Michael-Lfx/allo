@@ -1,9 +1,10 @@
-//! Studio workspace Entity: home / chat / automation.
+//! Studio workspace Entity: home / chat / board.
 
 mod automation;
 mod automation_manager;
 pub use automation_manager::{
-    AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
+    AutomationManagerView, AutomationPage, AutomationUiAction, AutomationView,
+    ConversationAutomation,
 };
 mod board_projection;
 mod chat;
@@ -52,6 +53,7 @@ pub use flowy_studio_ports::{
 pub use panel::{
     StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
 };
+pub use popover_layout::render_notice_banner;
 pub use workspaces::{RecentWorkspace, WorkspaceError};
 
 pub use credits::{

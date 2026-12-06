@@ -409,18 +409,6 @@ impl StudioPanel {
             cx.observe(&work_actions, |_panel, _runner, cx| {
                 cx.notify();
             });
-        let automation = cx.new(|_| {
-            crate::automation_manager::AutomationManagerView::new(i18n.clone())
-        });
-        let automation_sub = cx.subscribe(
-            &automation,
-            |_panel, _, action: &crate::AutomationUiAction, cx| {
-                cx.emit(StudioEvent::Automation(Box::new(action.clone())));
-            },
-        );
-        let automation_obs = cx.observe(&automation, |_panel, _view, cx| {
-            cx.notify();
-        });
         let drawer = cx.new(|cx| {
             WorkbenchDrawer::new(
                 agent.clone(),
@@ -444,8 +432,6 @@ impl StudioPanel {
             board_sub,
             work_actions_sub,
             work_actions_obs,
-            automation_sub,
-            automation_obs,
             drawer_sub,
             drawer_obs,
             feed_sub,
@@ -492,7 +478,6 @@ impl StudioPanel {
             overriding_reports: std::collections::HashSet::new(),
             pending_card_selected: std::collections::HashMap::new(),
             work_actions,
-            automation,
             drawer,
             pending_card_focus: None,
             pending_cards_scroll: gpui::ScrollHandle::new(),
@@ -634,8 +619,6 @@ impl StudioPanel {
             .update(cx, |composer, cx| composer.sync_i18n(i18n.clone(), cx));
         self.board
             .update(cx, |board, cx| board.sync_i18n(i18n.clone(), cx));
-        self.automation
-            .update(cx, |view, cx| view.sync_i18n(i18n.clone(), cx));
         self.drawer
             .update(cx, |drawer, cx| drawer.sync_i18n(i18n.clone(), cx));
         self.feed.update(cx, |feed, cx| feed.sync_i18n(i18n, cx));

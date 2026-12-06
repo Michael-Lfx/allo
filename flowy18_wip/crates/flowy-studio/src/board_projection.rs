@@ -251,7 +251,7 @@ pub fn reconcile_board_state_for_snapshot(
                 }
             }
         },
-        (StudioSurface::Home | StudioSurface::Automation, Some(_)) => true,
+        (StudioSurface::Home, _) => true,
     };
     if modal_stale {
         state.close_modal();

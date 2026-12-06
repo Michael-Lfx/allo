@@ -8,13 +8,11 @@ mod modal;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app) use appearance_view::{
-    render_accent_menu, render_activity_floater, render_density_menu,
-};
+pub(in crate::app) use appearance_view::render_activity_floater;
 pub(in crate::app) use controller::{
     Page, Picker, PrefToggle, SettingsController, SettingsEvent,
 };
 pub(in crate::app) use invite_view::render_invite_layer;
 pub(in crate::app) use modal::{
-    SettingsLayerProps, render_language_menu, render_settings_layer,
+    SettingsLayerProps, render_picker_menu, render_settings_layer,
 };

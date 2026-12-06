@@ -4,7 +4,7 @@
 
 ## 现行导航
 
-以下状态核对到 `origin/main@f2d802d54`（含 `#569`–`#575` 能力收口、`#625`–`#635` 模块目录化/测试隔离/活文档路径门禁、`#639` 存储 schema 与冷重建契约、`#641` 定时任务绑定对话 UI，以及 `#645` O(1) 批量看板快照与零 GPUI `ports/` 纯净门禁）。修改功能时以对应入口和回归测试为准。
+以下状态核对到 Stage 2B Wave 5/6 UI 架构收敛（在 `origin/main@f2d802d54` 基础上完成 `STUDIO_PANEL_LEGACY_ALLOWLIST` 与 `FLOWY_APP_LEGACY_ALLOWLIST` 双清零、`AutomationManagerView` 由 `FlowyApp` 直挂及壳层控制器模块化）。修改功能时以对应入口和回归测试为准。
 
 | 要改什么 | 先看什么 |
 | --- | --- |
@@ -15,7 +15,7 @@
 | 验核和资料库 | [验核实现](../../crates/flowy-agent/src/verify/mod.rs) · [交付门禁](../../crates/flowy-agent/src/delivery.rs) · [资料库视图](../../crates/flowy-library/src/view/mod.rs) · [资料库实施和待验收记录](../plans/conversation-artifact-library-execution.zh.md)。 |
 | Shell、目录隔离与取消 | [Shell 策略](agent-shell-strategy.md) · [沙箱能力和 Windows 可行性](flowy-v0/跨平台Shell沙箱与进程回收.md)。Linux 与 macOS 已接 OS 后端，Windows 产品仍上报 Degraded。 |
 | 唤醒队列与旧数据迁移 | [Wake 队列](../../crates/flowy-shell/src/wake.rs) · [启动监听](../../crates/flowy-app/src/app/bootstrap.rs) · [旧数据迁移](../../crates/flowy-desktop/src/migration.rs)。#571 将 `wake.request` 收口为启动期 `drain_legacy_wake_once` 一次性排空，250ms 轮询只扫 `wake/`；#569 支持 Windows 目录联接重定向旧数据安全迁移。 |
-| 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills/mod.rs) · [导入入口](../../crates/flowy-app/src/app/skills/jobs.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
+| 技能市场、安装与本地导入 | [市场实现](../../crates/flowy-skills/src/market.rs) · [安装状态机与审核门禁](../../crates/flowy-skills/src/install.rs) · [技能页](../../crates/flowy-app/src/app/skills/mod.rs) · [技能控制与导入](../../crates/flowy-app/src/app/skills/controller.rs)。#557 调整市场、安装与试用入口，#558 新增本地技能包导入和内置技能创建器。 |
 | 仍待补验的范围 | [BLOCKED](flowy-v0/BLOCKED.md) §§5–8。真实云端、前台物理键盘与 Windows AppContainer 生产接入各有验收边界；§5 已锁定 **V6 外发通道明确不做**，用户电脑为唯一执行与数据环境（不上云电脑和云任务），未来自研移动 App 定位为本机出站加密中转映射客户端。 |
 
 ## 按需追溯

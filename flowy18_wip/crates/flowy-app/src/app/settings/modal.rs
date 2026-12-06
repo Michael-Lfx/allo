@@ -531,3 +531,51 @@ pub(super) fn initial_mark(
         .font_weight(FontWeight::MEDIUM)
         .child(initial.to_string())
 }
+
+/// Renders the active settings picker dropdown menu (`language`, `accent`, or
+/// `density`), returning `(overlay_id, anchor_id, content)`.
+pub(in crate::app) fn render_picker_menu(
+    picker: Picker,
+    settings: &Entity<SettingsController>,
+    prefs: &Preferences,
+    i18n: &I18n,
+    theme: ResolvedTheme,
+    ui: &UiContext,
+    cx: &App,
+) -> Option<(&'static str, &'static str, AnyElement)> {
+    match picker {
+        Picker::Language => Some((
+            "language-menu",
+            "language-button",
+            render_language_menu(settings, i18n, theme, ui, cx)
+                .into_any_element(),
+        )),
+        Picker::Accent => Some((
+            "accent-menu",
+            "accent-button",
+            super::appearance_view::render_accent_menu(
+                settings,
+                prefs.accent,
+                i18n,
+                theme,
+                ui,
+                cx,
+            )
+            .into_any_element(),
+        )),
+        Picker::Density => Some((
+            "density-menu",
+            "density-button",
+            super::appearance_view::render_density_menu(
+                settings,
+                prefs.density,
+                i18n,
+                theme,
+                ui,
+                cx,
+            )
+            .into_any_element(),
+        )),
+        Picker::None => None,
+    }
+}

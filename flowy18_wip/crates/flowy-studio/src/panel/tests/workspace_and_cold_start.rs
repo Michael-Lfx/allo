@@ -250,7 +250,7 @@ fn background_session_updates_do_not_change_selected_surface(
             panel.fill_prompt("hello", cx);
             panel.send_prompt(cx);
             assert!(panel.submission_pending);
-            panel.set_surface(StudioSurface::Automation, cx);
+            panel.set_surface(StudioSurface::Board, cx);
         });
     });
     cx.run_until_parked();
@@ -258,13 +258,13 @@ fn background_session_updates_do_not_change_selected_surface(
         panel.update(cx, |panel, cx| {
             let updates = panel.agent.drain_updates();
             panel.process_agent_updates(updates, cx);
-            assert_eq!(panel.surface, StudioSurface::Automation);
+            assert_eq!(panel.surface, StudioSurface::Board);
             panel.process_agent_updates(
                 vec![flowy_agent::AgentUpdate::StorageError],
                 cx,
             );
             assert_eq!(panel.notice, Some("notice.session_storage_failed"));
-            assert_eq!(panel.surface, StudioSurface::Automation);
+            assert_eq!(panel.surface, StudioSurface::Board);
         });
     });
     cx.update(|cx| panel.update(cx, StudioPanel::new_task));

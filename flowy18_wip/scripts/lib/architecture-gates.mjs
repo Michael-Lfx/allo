@@ -47,6 +47,7 @@ export const FLOWY_APP_CORE_FILES = new Set([
   "flowy-app/src/app/bootstrap.rs",
   "flowy-app/src/app/init.rs",
   "flowy-app/src/app/mod.rs",
+  "flowy-app/src/app/navigation.rs",
   "flowy-app/src/app/overlays.rs",
   "flowy-app/src/app/render.rs",
   "flowy-app/src/app/studio_bridge.rs",
@@ -58,37 +59,14 @@ export const FLOWY_APP_CORE_FILES = new Set([
 export const STUDIO_PANEL_LEGACY_ALLOWLIST = new Set([]);
 
 // Shrink-only legacy ledger of files outside FLOWY_APP_CORE_FILES that still
-// carry inherent `impl FlowyApp` blocks. Never add new entries; remove each
-// entry in the same PR that finishes extracting it.
-export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([
-  "flowy-app/src/app/personalization/canvas.rs",
-  "flowy-app/src/app/personalization/memory.rs",
-  "flowy-app/src/app/personalization/mod.rs",
-  "flowy-app/src/app/personalization/profile.rs",
-  "flowy-app/src/app/personalization/tabs.rs",
-  "flowy-app/src/app/shell/account_menu.rs",
-  "flowy-app/src/app/shell/artifact_preview.rs",
-  "flowy-app/src/app/shell/conversation_actions.rs",
-  "flowy-app/src/app/shell/dock.rs",
-  "flowy-app/src/app/shell/library_actions.rs",
-  "flowy-app/src/app/shell/quick_search.rs",
-  "flowy-app/src/app/shell/top_bar.rs",
-  "flowy-app/src/app/skills/catalog.rs",
-  "flowy-app/src/app/skills/detail_dialogs.rs",
-  "flowy-app/src/app/skills/jobs.rs",
-  "flowy-app/src/app/skills/mine.rs",
-  "flowy-app/src/app/skills/shelf_dialog.rs",
-  "flowy-app/src/app/skills/shelf_loader.rs",
-  "flowy-app/src/app/skills/shelf_view.rs",
-]);
+// carry inherent `impl FlowyApp` blocks. Retired to 0 in Wave 6b; never add
+// new entries.
+export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([]);
 
 // Shrink-only legacy ledger of UI architecture production files exceeding
 // PROD_FILE_MAX_LINES (800 non-test lines). Values are exact baseline caps;
 // never raise a cap or add new files, and remove entries once <= 800 lines.
 export const PROD_FILE_LINE_ALLOWLIST = new Map([
-  ["flowy-app/src/app/shell/conversation_actions.rs", 952],
-  ["flowy-app/src/app/shell/dock.rs", 1298],
-  ["flowy-app/src/app/shell/quick_search.rs", 933],
   ["flowy-desktop/src/migration.rs", 1306],
   ["flowy-studio/src/feed/cards.rs", 946],
   ["flowy-studio/src/feed/mod.rs", 1336],
@@ -764,9 +742,8 @@ export function selfTestArchitectureGates(check) {
   for (const [path, src] of [
     ["flowy-studio/src/panel/render.rs", "impl StudioPanel {}"],
     ["flowy-app/src/app/render.rs", "impl FlowyApp {}"],
+    ["flowy-app/src/app/navigation.rs", "impl FlowyApp {}"],
     ["flowy-app/src/app/bootstrap.rs", "fn boot(app: &mut FlowyApp, cx: &mut Context<'_, FlowyApp>) {}"],
-    ["flowy-app/src/app/shell/dock.rs", "impl FlowyApp {}"],
-    ["flowy-app/src/app/personalization/memory.rs", "fn card(app: &FlowyApp, cx: &Context<'_, FlowyApp>) {}"],
     ["flowy-app/src/app/new_bridge.rs", "struct Holder { studio: Entity<StudioPanel> }\nfn bridge(apply: impl FnOnce(&mut StudioPanel, &mut Context<'_, StudioPanel>)) {}"],
     [
       "flowy-studio/src/new_feature.rs",
@@ -864,6 +841,8 @@ export function selfTestArchitectureGates(check) {
   );
   check(() => assert.equal(staleIssues.length, 5, "detects all 5 stale entries across 3 allowlists"));
   check(() => {
+    assert.equal(STUDIO_PANEL_LEGACY_ALLOWLIST.size, 0);
+    assert.equal(FLOWY_APP_LEGACY_ALLOWLIST.size, 0);
     for (const p of STUDIO_PANEL_LEGACY_ALLOWLIST) assert.equal(STUDIO_PANEL_CORE_FILES.has(p), false);
     for (const p of FLOWY_APP_LEGACY_ALLOWLIST) assert.equal(FLOWY_APP_CORE_FILES.has(p), false);
     assert.equal(PROD_FILE_LINE_ALLOWLIST.has("flowy-ui/src/icons/drawn.rs"), false);
