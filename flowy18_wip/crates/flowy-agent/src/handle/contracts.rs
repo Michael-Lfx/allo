@@ -1,0 +1,174 @@
+//! Public wire and host-boundary DTOs exported by `flowy_agent::handle`.
+//!
+//! Owns stable request/response/status contracts consumed by `flowy-studio` and
+//! `flowy-app`; contains no runtime state, storage access, or mutex logic.
+
+use std::path::PathBuf;
+
+use flowy_agent_core::{ReceiptState, RequiredDeliverable, SubmissionOutcome};
+
+#[derive(Clone, Debug)]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at: u64,
+    pub project_id: Option<String>,
+    /// External local folder explicitly bound to this session. Always `None`
+    /// for managed `SessionOrigin::Home` sandboxes.
+    pub workspace_root: Option<PathBuf>,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+/// One scored match returned by [`super::AgentHandle::search_sessions`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSearchHit {
+    pub session_id: String,
+    pub title: String,
+    pub project_id: Option<String>,
+    /// External local folder explicitly bound to this session, if any.
+    pub workspace_root: Option<PathBuf>,
+    pub updated_at: u64,
+    pub pinned: bool,
+    pub archived: bool,
+    pub snippet: Option<String>,
+    pub score: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum AgentUpdate {
+    Initialized,
+    Sessions,
+    Skills,
+    Artifacts,
+    Session {
+        id: String,
+    },
+    /// Lifecycle transition for one durable acceptance receipt.
+    Receipt {
+        id: String,
+        state: ReceiptState,
+    },
+    /// The session index could not be loaded or saved.
+    StorageError,
+    /// A conversation (or one of its Workers) settled with a completed turn.
+    SessionResultSettled {
+        session_id: String,
+    },
+}
+
+/// Explicit target for host-level task cancellation, decoupled from UI focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskTarget {
+    Session(String),
+    Receipt(String),
+}
+
+/// Outcome of requesting cancellation on a [`TaskTarget`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Cancelled,
+    AlreadySettled,
+    FinalizingNotCancellable,
+}
+
+/// User selection submitted to resolve a persisted [`flowy_agent_core::PendingCard`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardSelection {
+    Disambiguate { object_ids: Vec<String> },
+    ApproveTool { args_hash: String },
+    DenyTool { reason: Option<String> },
+}
+
+/// Structured card-level user actions executed exclusively by the host kernel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardAction {
+    OverrideDeliver {
+        session_id: String,
+        report_id: String,
+        artifact_path: String,
+    },
+    RetryDelivery {
+        session_id: String,
+        submission_id: Option<String>,
+    },
+    RetryDeadReceipt {
+        receipt_id: String,
+    },
+    ResolveCard {
+        session_id: String,
+        card_id: String,
+        selection: CardSelection,
+    },
+    DismissAttention {
+        session_id: String,
+        event_key: String,
+    },
+}
+
+/// Result of applying one [`CardAction`] inside the host kernel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardActionOutcome {
+    ArtifactDelivered { artifact_id: String },
+    DeliveryRetried,
+    ReceiptRequeued { receipt_id: String },
+    CardResolved { card_id: String, resumed: bool },
+    AttentionDismissed { event_key: String, changed: bool },
+}
+
+/// One accepted receipt claimed by `run_accepted_once`.
+#[derive(Clone, Debug)]
+pub struct AcceptedRun {
+    pub receipt_id: String,
+    pub attempt_id: String,
+    pub session_id: String,
+    pub submission: u128,
+}
+
+/// Cancellable foreground, background Worker, or queued task inside one conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopTarget {
+    pub target: TaskTarget,
+    pub label: String,
+    pub status_key: &'static str,
+    pub stopping: bool,
+    pub is_root: bool,
+}
+
+/// Unified host status for one work item (queried by `receipt_id` or
+/// `submission_id`), reconciling requirements, outcome, and visible artifacts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkStatus {
+    pub work_id: String,
+    pub session_id: Option<String>,
+    pub submission_id: Option<String>,
+    pub contract_revision: Option<u32>,
+    pub receipt_state: Option<ReceiptState>,
+    pub outcome: Option<SubmissionOutcome>,
+    pub required_items: Vec<RequiredDeliverable>,
+    pub delivered_artifact_ids: Vec<String>,
+    pub missing_items: Vec<String>,
+}
+
+/// Read-only in-memory projection of one tool invocation recorded in a
+/// session's message history, pairing raw model JSON arguments with its
+/// matching tool result (when settled).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInvocationRecord {
+    pub turn_index: usize,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub output: Option<String>,
+    pub is_error: bool,
+}
+
+/// Latest provider-reported prompt context usage for a single session
+/// (`OTel` inclusive `total_input_tokens` plus output and cache breakdown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportedContextUsage {
+    pub total_input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+}
