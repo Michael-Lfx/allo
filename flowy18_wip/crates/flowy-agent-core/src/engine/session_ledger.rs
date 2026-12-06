@@ -1,0 +1,520 @@
+//! Persistent session CRUD, child-session topology, submission metadata,
+//! and message ledger mutations for `Engine`.
+//!
+//! Does not manage run fences, cancellation, or Router/Worker coordination
+//! queues.
+
+use super::{ChildDeleteSummary, Engine};
+use crate::session::{
+    DeliveryCommit, SessionOrigin, SessionRecord, SessionRole,
+    SessionWorkspace, SubmissionOutcome, TrackedObject, TurnState,
+    WorkAccessMode, WorkContract,
+};
+use crate::types::Message;
+
+impl Engine {
+    pub fn set_active(&self, id: Option<String>) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        inner.index.active = id;
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
+    }
+
+    /// Create an empty session and persist its record.
+    pub fn create_session(&self, id: String, now: u64) -> std::io::Result<()> {
+        self.insert_session(SessionRecord {
+            id,
+            updated_at: now,
+            ..SessionRecord::default()
+        })
+    }
+
+    /// Create a session with explicit, durable origin/workspace metadata.
+    pub fn create_session_with_metadata(
+        &self,
+        id: String,
+        now: u64,
+        origin: SessionOrigin,
+        workspace: Option<SessionWorkspace>,
+    ) -> std::io::Result<()> {
+        self.insert_session(SessionRecord {
+            id,
+            updated_at: now,
+            origin,
+            workspace,
+            ..SessionRecord::default()
+        })
+    }
+
+    /// Create a session with explicit Router/Worker role, root binding, and
+    /// immutable workspace access mode.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit Router/Worker session constructor persists all immutable creation-time fields in one atomic write"
+    )]
+    pub fn create_session_with_role(
+        &self,
+        id: String,
+        now: u64,
+        origin: SessionOrigin,
+        workspace: Option<SessionWorkspace>,
+        role: SessionRole,
+        root_session_id: Option<String>,
+        access_mode: WorkAccessMode,
+    ) -> std::io::Result<()> {
+        self.insert_session(SessionRecord {
+            id,
+            updated_at: now,
+            origin,
+            workspace,
+            role,
+            root_session_id,
+            access_mode,
+            ..SessionRecord::default()
+        })
+    }
+
+    /// All durable Worker sessions owned by `root_id`, ordered by `updated_at`
+    /// descending (matching the underlying session index order).
+    #[must_use]
+    pub fn child_sessions(&self, root_id: &str) -> Vec<SessionRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .index
+            .sessions
+            .iter()
+            .filter(|rec| {
+                rec.role == SessionRole::Worker
+                    && rec.root_session_id.as_deref() == Some(root_id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Sorted IDs of all durable Worker sessions owned by `root_id`, avoiding
+    /// cloning full [`SessionRecord`] histories on hot projection paths.
+    #[must_use]
+    pub fn child_session_ids(&self, root_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .index
+            .sessions
+            .iter()
+            .filter(|rec| {
+                rec.role == SessionRole::Worker
+                    && rec.root_session_id.as_deref() == Some(root_id)
+            })
+            .map(|rec| rec.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Finds the first durable Worker session owned by `root_id` (in index
+    /// order) whose `WorkContract` tracks `object_id`, returning `(child_id,
+    /// tracked_object, confirmed_facts)` without cloning sibling `messages` or
+    /// histories.
+    #[must_use]
+    #[expect(
+        clippy::type_complexity,
+        reason = "preserves the explicit 3-tuple child object projection signature for callers"
+    )]
+    pub fn find_child_tracked_object(
+        &self,
+        root_id: &str,
+        object_id: &str,
+    ) -> Option<(String, TrackedObject, Vec<(String, String)>)> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = inner
+            .index
+            .sessions
+            .iter()
+            .filter(|rec| {
+                rec.role == SessionRole::Worker
+                    && rec.root_session_id.as_deref() == Some(root_id)
+            })
+            .find_map(|child| {
+                let wc = child.work_contract.as_ref()?;
+                let obj = wc.find_object(object_id)?;
+                let facts = wc
+                    .confirmed_facts_for(object_id)
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                Some((child.id.clone(), obj.clone(), facts))
+            });
+        drop(inner);
+        found
+    }
+
+    /// Returns lightweight deletion summaries for all durable Worker sessions
+    /// owned by `root_id` without cloning full `messages` or event vectors.
+    #[must_use]
+    pub fn child_delete_summaries(
+        &self,
+        root_id: &str,
+    ) -> Vec<ChildDeleteSummary> {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let summaries = inner
+            .index
+            .sessions
+            .iter()
+            .filter(|rec| {
+                rec.role == SessionRole::Worker
+                    && rec.root_session_id.as_deref() == Some(root_id)
+            })
+            .map(|child| {
+                let mut artifact_ids = Vec::new();
+                let mut submission_ids =
+                    Vec::with_capacity(child.delivery_commits.len());
+                for commit in &child.delivery_commits {
+                    artifact_ids.extend(commit.artifact_ids.iter().cloned());
+                    submission_ids.push(commit.submission_id.clone());
+                }
+                ChildDeleteSummary {
+                    id: child.id.clone(),
+                    is_busy: child.status.is_busy(),
+                    artifact_ids,
+                    submission_ids,
+                }
+            })
+            .collect();
+        drop(inner);
+        summaries
+    }
+
+    /// Persist origin/workspace metadata on an existing session.
+    pub fn set_session_origin_workspace(
+        &self,
+        id: &str,
+        origin: SessionOrigin,
+        workspace: Option<SessionWorkspace>,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        record.origin = origin;
+        record.workspace = workspace;
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
+    }
+
+    /// Persist the active versioned work contract for a session and optionally
+    /// record its revision for a specific submission.
+    pub fn set_session_work_contract(
+        &self,
+        id: &str,
+        contract: WorkContract,
+        submission_id: Option<&str>,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        if let Some(sub_id) = submission_id {
+            record
+                .submission_revisions
+                .insert(sub_id.to_owned(), contract.revision);
+        }
+        record.work_contract = Some(contract);
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
+    }
+
+    /// Record the contract revision for an auxiliary submission (such as an
+    /// explicit override delivery or conversation auto-import) without changing
+    /// the session's active `work_contract`.
+    pub fn record_submission_revision(
+        &self,
+        id: &str,
+        submission_id: &str,
+        revision: u32,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        record
+            .submission_revisions
+            .insert(submission_id.to_owned(), revision);
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
+    }
+
+    /// Persist a submission outcome directly (for example after an explicit
+    /// user override completes a previously partial work revision).
+    pub fn set_submission_outcome(
+        &self,
+        id: &str,
+        submission_id: &str,
+        outcome: SubmissionOutcome,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let record = inner.index.get_mut(id).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {id} not found"),
+            )
+        })?;
+        record
+            .submission_outcomes
+            .insert(submission_id.to_owned(), outcome);
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
+    }
+
+    /// Insert or replace one durable session record.
+    pub fn insert_session(&self, record: SessionRecord) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        inner.index.upsert(record);
+        let saved = self.persist_index_locked(&inner);
+        drop(inner);
+        saved
+    }
+
+    /// Update the durable title of one session.
+    ///
+    /// Titles are UI-facing metadata but live in the structured history too, so
+    /// an index rebuild can restore the model-generated title instead of a
+    /// fallback.
+    pub fn set_session_title(
+        &self,
+        id: &str,
+        title: String,
+        titled: bool,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let (prev_title, prev_titled, prev_snapshots) = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            let prev_title = record.title.clone();
+            let prev_titled = record.titled;
+            let prev_snapshots: Vec<String> = record
+                .delivery_commits
+                .iter()
+                .map(|commit| commit.origin_title_snapshot.clone())
+                .collect();
+            for commit in &mut record.delivery_commits {
+                commit.origin_title_snapshot.clone_from(&title);
+            }
+            record.title = title;
+            record.titled = titled;
+            (prev_title, prev_titled, prev_snapshots)
+        };
+        let saved = self.persist_index_locked(&inner);
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.title = prev_title;
+                record.titled = prev_titled;
+                for (commit, prev) in
+                    record.delivery_commits.iter_mut().zip(prev_snapshots)
+                {
+                    commit.origin_title_snapshot = prev;
+                }
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Persist the user-pinned flag for one session without altering its
+    /// activity timestamp (`updated_at`), rolling back in-memory state if disk
+    /// persistence fails.
+    pub fn set_session_pinned(
+        &self,
+        id: &str,
+        pinned: bool,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let prev = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            let prev = record.pinned;
+            record.pinned = pinned;
+            prev
+        };
+        let saved = self.persist_index_locked(&inner);
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.pinned = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Persist the user-archived flag for one session without altering its
+    /// activity timestamp (`updated_at`), rolling back in-memory state if disk
+    /// persistence fails.
+    pub fn set_session_archived(
+        &self,
+        id: &str,
+        archived: bool,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let prev = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            let prev = record.archived;
+            record.archived = archived;
+            prev
+        };
+        let saved = self.persist_index_locked(&inner);
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.archived = prev;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Persist one host-derived delivery commit. Repeated calls with the same
+    /// commit are idempotent; a different commit for the same submission
+    /// replaces the previous receipt set.
+    pub fn record_delivery_commit(
+        &self,
+        commit: &DeliveryCommit,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let previous = inner
+            .index
+            .get(&commit.session_id)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {} not found", commit.session_id),
+                )
+            })?
+            .delivery_commits
+            .clone();
+        let saved = {
+            let record = inner
+                .index
+                .get_mut(&commit.session_id)
+                .expect("session still exists under the engine lock");
+            if record
+                .delivery_commits
+                .iter()
+                .any(|existing| existing == commit)
+            {
+                return Ok(());
+            }
+            record.delivery_commits.retain(|existing| {
+                existing.submission_id != commit.submission_id
+            });
+            record.delivery_commits.push(commit.clone());
+            self.persist_index_locked(&inner)
+        };
+        if let Err(error) = saved {
+            if let Some(record) = inner.index.get_mut(&commit.session_id) {
+                record.delivery_commits = previous;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
+    /// Appends one message to a session's model history without running a
+    /// turn. A message whose id is already present is not added twice
+    /// (`Ok(false)`). While the session is running a turn it is refused with
+    /// `WouldBlock`, so the message never lands inside a reply being written.
+    /// The append is rolled back if the index cannot be saved.
+    pub fn append_message(
+        &self,
+        session_id: &str,
+        message: Message,
+    ) -> std::io::Result<bool> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(session_id) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("session {session_id} not found"),
+            ));
+        };
+        if record.status == TurnState::Running {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "session is running a turn",
+            ));
+        }
+        if record
+            .messages
+            .iter()
+            .any(|existing| existing.id == message.id)
+        {
+            return Ok(false);
+        }
+        record.messages.push(message);
+        if let Err(error) = self.persist_index_locked(&inner) {
+            if let Some(record) = inner.index.get_mut(session_id) {
+                record.messages.pop();
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(true)
+    }
+
+    pub fn remove_session(&self, id: &str) -> std::io::Result<bool> {
+        let mut inner = self.lock_inner();
+        if inner.finalizing.contains(id) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "delivery is being finalized",
+            ));
+        }
+        let before = inner.index.clone();
+        let removed = inner.index.remove(id).is_some();
+        if removed && let Err(error) = self.persist_index_locked(&inner) {
+            // A failed delete is not a source-deletion confirmation, and a
+            // later unrelated save must not silently complete it.
+            inner.index = before;
+            return Err(error);
+        }
+        if let Some(fence) = inner.fences.remove(id) {
+            fence.cancel_active();
+        }
+        drop(inner);
+        Ok(removed)
+    }
+}
