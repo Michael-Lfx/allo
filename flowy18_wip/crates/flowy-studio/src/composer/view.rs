@@ -502,8 +502,7 @@ impl ComposerView {
             card.into_any_element()
         };
 
-        let caret_popup =
-            popup_open.then(|| self.caret_completion_popover(window, cx));
+        let caret_popup = popup_open.then(|| self.caret_completion_popover(cx));
         let snippet_popup = (!popup_open)
             .then(|| {
                 self.active_snippet_preview.as_ref().map(|snippet| {

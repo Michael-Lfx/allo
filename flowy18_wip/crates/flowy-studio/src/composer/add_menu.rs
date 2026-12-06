@@ -3,9 +3,8 @@
 
 use flowy_agent::{MAX_SKILL_INVOCATIONS, SkillInvocationRef};
 use flowy_ui as theme;
-use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, FontWeight, Hsla, IntoElement,
+    AnyElement, ClickEvent, Context, ElementId, FontWeight, IntoElement, Rgba,
     Window, div, prelude::*, px,
 };
 
@@ -15,8 +14,8 @@ const ADD_MENU_WIDTH_PX: f32 = 256.0;
 
 struct AddMenuRowSpec {
     id: ElementId,
-    glyph: StrokeGlyph,
-    glyph_color: Hsla,
+    icon: theme::icons::Icon,
+    icon_color: Rgba,
     title: String,
     subtitle: Option<String>,
     a11y_label: Option<String>,
@@ -28,15 +27,12 @@ impl StudioPanel {
     pub(crate) fn composer_add_menu(
         &self,
         max_height_px: f32,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement + use<> {
         let body = match self.add_menu_page {
-            AddMenuPage::Root => {
-                self.add_menu_root_page(window, cx).into_any_element()
-            }
+            AddMenuPage::Root => self.add_menu_root_page(cx).into_any_element(),
             AddMenuPage::Skills => self
-                .add_menu_skills_page(max_height_px, window, cx)
+                .add_menu_skills_page(max_height_px, cx)
                 .into_any_element(),
         };
         self.popover_card(
@@ -52,23 +48,20 @@ impl StudioPanel {
 
     fn add_menu_root_page(
         &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement + use<> {
         let pad = self.theme.space(6.0);
         let files_row = self.add_menu_choice_row(
             AddMenuRowSpec {
                 id: "composer-add-local-files".into(),
-                glyph: StrokeGlyph::Paperclip,
-                glyph_color: self.theme.muted().into(),
+                icon: theme::icons::paperclip(),
+                icon_color: self.theme.muted(),
                 title: self.t("composer.add_local_files"),
                 subtitle: None,
                 a11y_label: None,
                 selected: false,
                 trailing: None,
             },
-            window,
-            cx,
             cx.listener(|panel, _, _, cx| {
                 panel.close_all_popovers();
                 panel.pick_composer_local_files(cx);
@@ -77,16 +70,14 @@ impl StudioPanel {
         let mention_row = self.add_menu_choice_row(
             AddMenuRowSpec {
                 id: "composer-add-mention-context".into(),
-                glyph: StrokeGlyph::FileText,
-                glyph_color: self.theme.muted().into(),
+                icon: theme::icons::file_text(),
+                icon_color: self.theme.muted(),
                 title: self.t("composer.add_mention_context"),
                 subtitle: None,
                 a11y_label: None,
                 selected: false,
                 trailing: Some(self.add_menu_key_hint("@").into_any_element()),
             },
-            window,
-            cx,
             cx.listener(|panel, _, window, cx| {
                 panel.open_composer_mention_trigger(window, cx);
             }),
@@ -119,11 +110,11 @@ impl StudioPanel {
         let skills_row = self.add_menu_choice_row(
             AddMenuRowSpec {
                 id: "composer-add-skills-entry".into(),
-                glyph: StrokeGlyph::Sparkles,
-                glyph_color: if mounted_count > 0 {
-                    self.theme.status_active().into()
+                icon: theme::icons::sparkles(),
+                icon_color: if mounted_count > 0 {
+                    self.theme.status_active()
                 } else {
-                    self.theme.muted().into()
+                    self.theme.muted()
                 },
                 title: self.t("composer.add_skills_entry"),
                 subtitle: None,
@@ -131,16 +122,14 @@ impl StudioPanel {
                 selected: false,
                 trailing: Some(skills_trailing),
             },
-            window,
-            cx,
             cx.listener(|panel, _, _, cx| {
                 panel.add_menu_page = AddMenuPage::Skills;
                 cx.notify();
             }),
         );
 
-        let connectors_row = self.connectors_placeholder_row(window, cx);
-        let verify_row = self.semantic_verify_row(window, cx);
+        let connectors_row = self.connectors_placeholder_row();
+        let verify_row = self.semantic_verify_row(cx);
 
         div()
             .id("composer-add-menu-root")
@@ -161,8 +150,7 @@ impl StudioPanel {
     fn add_menu_skills_page(
         &self,
         max_height_px: f32,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement + use<> {
         let pad = self.theme.space(6.0);
         let mounted_ids = self.composer.read(cx).mounted_skill_ids(cx);
@@ -249,11 +237,11 @@ impl StudioPanel {
                 let row = self.add_menu_choice_row(
                     AddMenuRowSpec {
                         id: ("skill-opt-item", idx as u64).into(),
-                        glyph: StrokeGlyph::Sparkles,
-                        glyph_color: if selected {
-                            self.theme.status_active().into()
+                        icon: theme::icons::sparkles(),
+                        icon_color: if selected {
+                            self.theme.status_active()
                         } else {
-                            self.theme.muted().into()
+                            self.theme.muted()
                         },
                         title: skill.title.clone(),
                         subtitle: Some(skill.summary.clone()),
@@ -261,8 +249,6 @@ impl StudioPanel {
                         selected,
                         trailing: None,
                     },
-                    window,
-                    cx,
                     cx.listener(move |panel, _, window, cx| {
                         panel.mount_composer_skill(
                             skill_ref.clone(),
@@ -318,8 +304,6 @@ impl StudioPanel {
     >(
         &self,
         spec: AddMenuRowSpec,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
         on_click: T,
     ) -> impl IntoElement + use<T> {
         let subtitle = spec.subtitle.filter(|s| !s.is_empty());
@@ -330,17 +314,11 @@ impl StudioPanel {
                     Some(sub) => format!("{} \u{00b7} {sub}", spec.title),
                     None => spec.title.clone(),
                 });
-        let policy = self.theme.motion_policy();
-        let icon_id: ElementId = (spec.id.clone(), "icon").into();
-        let check_id: ElementId = (spec.id.clone(), "check").into();
-        let icon_ctrl =
-            DrawnIconController::use_for(icon_id.clone(), window, cx);
-        let hover_ctrl = icon_ctrl.clone();
-        let icon = DrawnIcon::new(icon_id, spec.glyph)
+        let icon = spec
+            .icon
             .size(px(13.))
-            .color(spec.glyph_color)
-            .policy(policy)
-            .controller(icon_ctrl);
+            .flex_none()
+            .text_color(spec.icon_color);
 
         theme::interactive(spec.id, a11y_label, &self.theme)
             .w_full()
@@ -349,9 +327,6 @@ impl StudioPanel {
             .rounded(self.theme.radius_control())
             .cursor_pointer()
             .hover(|style| style.bg(self.theme.soft()))
-            .on_hover(move |hovered, _, cx| {
-                hover_ctrl.set_hovered(*hovered, cx);
-            })
             .flex()
             .items_center()
             .justify_between()
@@ -400,36 +375,22 @@ impl StudioPanel {
             .when_some(spec.trailing, gpui::ParentElement::child)
             .when(spec.selected, |row| {
                 row.child(
-                    DrawnIcon::new(check_id, StrokeGlyph::Check)
+                    theme::icons::check()
                         .size(px(13.))
-                        .color(self.theme.status_active())
-                        .policy(policy),
+                        .flex_none()
+                        .text_color(self.theme.status_active()),
                 )
             })
             .on_click(on_click)
     }
 
-    fn connectors_placeholder_row(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement + use<> {
-        let policy = self.theme.motion_policy();
-        let icon_ctrl = DrawnIconController::use_for(
-            "composer-add-connectors-icon",
-            window,
-            cx,
-        );
-        let hover_ctrl = icon_ctrl.clone();
+    fn connectors_placeholder_row(&self) -> impl IntoElement + use<> {
         div()
             .id("composer-add-connectors-row")
             .w_full()
             .px(self.theme.space(8.))
             .py(px(6.))
             .rounded(self.theme.radius_control())
-            .on_hover(move |hovered, _, cx| {
-                hover_ctrl.set_hovered(*hovered, cx);
-            })
             .flex()
             .items_center()
             .justify_between()
@@ -443,14 +404,10 @@ impl StudioPanel {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        DrawnIcon::new(
-                            "composer-add-connectors-icon",
-                            StrokeGlyph::Plug,
-                        )
-                        .size(px(13.))
-                        .color(self.theme.muted())
-                        .policy(policy)
-                        .controller(icon_ctrl),
+                        theme::icons::plug()
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(self.theme.muted()),
                     )
                     .child(crate::selectable::label(
                         self.t("composer.add_connectors_heading"),
@@ -471,11 +428,7 @@ impl StudioPanel {
             )
     }
 
-    fn semantic_verify_row(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
+    fn semantic_verify_row(&self, cx: &Context<'_, Self>) -> AnyElement {
         let verify_on = self.agent.semantic_verify_enabled();
         let verify_label = self.t("env.toggle_l3_label");
         let verify_state = if verify_on {
@@ -484,7 +437,6 @@ impl StudioPanel {
             self.t("env.state_off")
         };
         let a11y_label = format!("{verify_label} \u{00b7} {verify_state}");
-        let policy = self.theme.motion_policy();
         let status_pill = div()
             .flex_none()
             .px(px(8.))
@@ -514,13 +466,10 @@ impl StudioPanel {
             })
             .when(verify_on, |pill| {
                 pill.child(
-                    DrawnIcon::new(
-                        "composer-add-verify-check",
-                        StrokeGlyph::Check,
-                    )
-                    .size(px(10.))
-                    .color(self.theme.status_verified())
-                    .policy(policy),
+                    theme::icons::check()
+                        .size(px(10.))
+                        .flex_none()
+                        .text_color(self.theme.status_verified()),
                 )
             })
             .child(verify_state)
@@ -529,11 +478,11 @@ impl StudioPanel {
         self.add_menu_choice_row(
             AddMenuRowSpec {
                 id: "composer-add-verify-toggle".into(),
-                glyph: StrokeGlyph::ShieldCheck,
-                glyph_color: if verify_on {
-                    self.theme.status_verified().into()
+                icon: theme::icons::shield_check(),
+                icon_color: if verify_on {
+                    self.theme.status_verified()
                 } else {
-                    self.theme.muted().into()
+                    self.theme.muted()
                 },
                 a11y_label: Some(a11y_label),
                 title: verify_label,
@@ -541,8 +490,6 @@ impl StudioPanel {
                 selected: false,
                 trailing: Some(status_pill),
             },
-            window,
-            cx,
             cx.listener(|panel, _, _, cx| {
                 panel.toggle_semantic_verify(cx);
             }),

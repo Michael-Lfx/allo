@@ -1,5 +1,4 @@
 use flowy_ui as theme;
-use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
 
 use crate::panel::ActivePopover;
@@ -124,7 +123,7 @@ impl crate::panel::StudioPanel {
                         320.0,
                         cx,
                     );
-                    let menu = self.model_menu(max_h, window, cx);
+                    let menu = self.model_menu(max_h, cx);
                     workspace =
                         workspace.child(self.composer_trigger_popover_above(
                             "model-list",
@@ -141,7 +140,7 @@ impl crate::panel::StudioPanel {
                         320.0,
                         cx,
                     );
-                    let menu = self.composer_add_menu(max_h, window, cx);
+                    let menu = self.composer_add_menu(max_h, cx);
                     workspace =
                         workspace.child(self.composer_trigger_popover_above(
                             "composer-add-menu",
@@ -158,7 +157,7 @@ impl crate::panel::StudioPanel {
                         300.0,
                         cx,
                     );
-                    let menu = self.workspace_picker_menu(max_h, window, cx);
+                    let menu = self.workspace_picker_menu(max_h, cx);
                     workspace =
                         workspace.child(self.composer_trigger_popover_above(
                             "composer-workspace-picker",
@@ -538,8 +537,7 @@ impl crate::panel::StudioPanel {
     fn model_menu(
         &self,
         max_height_px: f32,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement + use<> {
         let outer = theme::menu(
             "model-list-content",
@@ -555,7 +553,6 @@ impl crate::panel::StudioPanel {
 
         let pad = self.theme.space(8.);
         let gap = self.theme.space(4.);
-        let policy = self.theme.motion_policy();
         let mut menu = theme::scroll_area("model-menu-scroll", &self.theme)
             .a11y_label(self.t("a11y.scroll_model_menu"))
             .debug_selector(|| "model-menu-scroll".to_owned())
@@ -578,29 +575,19 @@ impl crate::panel::StudioPanel {
                 self.t(tier.detail_key())
             };
             let row_id = SharedString::from(format!("tier-{}", tier_key(tier)));
-            let icon_id =
-                SharedString::from(format!("tier-{}-icon", tier_key(tier)));
-            let check_id =
-                SharedString::from(format!("tier-{}-check", tier_key(tier)));
-            let icon_ctrl =
-                DrawnIconController::use_for(icon_id.clone(), window, cx);
-            let hover_ctrl = icon_ctrl.clone();
             let title = div()
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
                 .child(
-                    DrawnIcon::new(icon_id, StrokeGlyph::Sliders)
+                    theme::icons::sliders_horizontal()
                         .size(px(13.))
-                        .color(if locked {
-                            self.theme.muted()
-                        } else if selected {
+                        .flex_none()
+                        .text_color(if !locked && selected {
                             self.theme.status_active()
                         } else {
                             self.theme.muted()
-                        })
-                        .policy(policy)
-                        .controller(icon_ctrl),
+                        }),
                 )
                 .child(
                     div()
@@ -637,10 +624,10 @@ impl crate::panel::StudioPanel {
                 .child(title)
                 .when(selected, |row| {
                     row.child(
-                        DrawnIcon::new(check_id, StrokeGlyph::Check)
+                        theme::icons::check()
                             .size(px(13.))
-                            .color(self.theme.status_active())
-                            .policy(policy),
+                            .flex_none()
+                            .text_color(self.theme.status_active()),
                     )
                 });
             menu = menu.child(
@@ -659,9 +646,6 @@ impl crate::panel::StudioPanel {
                     .when(!locked, |row| {
                         row.cursor_pointer()
                             .hover(|row| row.bg(self.theme.soft()))
-                            .on_hover(move |hovered, _, cx| {
-                                hover_ctrl.set_hovered(*hovered, cx);
-                            })
                     })
                     .child(title_row)
                     .child(

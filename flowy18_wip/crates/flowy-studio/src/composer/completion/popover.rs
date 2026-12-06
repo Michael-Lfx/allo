@@ -1,13 +1,12 @@
 //! Non-focus-stealing `@`/`/`/`$` caret completion popover, keybindings,
-//! sliding highlight bar, and hover-animated `DrawnIcon` candidate rows.
+//! sliding highlight bar, and candidate rows.
 
 use flowy_agent::ContextReference;
 use flowy_ui as theme;
-use flowy_ui::drawn_icon::{DrawnIcon, DrawnIconController, StrokeGlyph};
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Context,
-    EntityInputHandler as _, FontWeight, Global, Hsla, KeyBinding, Window,
-    anchored, deferred, div, point, prelude::*, px,
+    EntityInputHandler as _, FontWeight, Global, KeyBinding, Window, anchored,
+    deferred, div, point, prelude::*, px,
 };
 
 use crate::composer::completion::mention_search::{
@@ -224,8 +223,7 @@ impl ComposerView {
 
     pub(in crate::composer) fn caret_completion_popover(
         &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> AnyElement {
         let caret_pos =
             theme::TextareaCaretAnchor::from_state_caret(&self.prompt, cx)
@@ -273,7 +271,6 @@ impl ComposerView {
                 idx,
                 item,
                 idx == selected_idx,
-                window,
                 cx,
             ));
         }
@@ -301,8 +298,7 @@ impl ComposerView {
                 .viewport_style(|s| s.p(px(6.)).flex().flex_col().gap(px(4.)));
 
         if show_guide {
-            scroll_body =
-                scroll_body.child(self.bind_workspace_guide_row(window, cx));
+            scroll_body = scroll_body.child(self.bind_workspace_guide_row(cx));
         }
 
         scroll_body = scroll_body.child(list_content);
@@ -426,18 +422,10 @@ impl ComposerView {
 
     fn bind_workspace_guide_row(
         &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let guide_label = self.t("composer.mention_bind_workspace_guide");
         let hover_bg = self.theme.soft();
-        let policy = self.theme.motion_policy();
-        let icon_ctrl = DrawnIconController::use_for(
-            "composer-mention-bind-guide-icon",
-            window,
-            cx,
-        );
-        let hover_ctrl = icon_ctrl.clone();
         div()
             .id("composer-mention-bind-workspace-guide")
             .debug_selector(|| {
@@ -450,21 +438,14 @@ impl ComposerView {
             .bg(self.theme.status_active_bg())
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .on_hover(move |hovered, _, cx| {
-                hover_ctrl.set_hovered(*hovered, cx);
-            })
             .flex()
             .items_center()
             .gap(px(6.))
             .child(
-                DrawnIcon::new(
-                    "composer-mention-bind-guide-icon",
-                    StrokeGlyph::FolderOpen,
-                )
-                .size(px(13.))
-                .color(self.theme.status_active())
-                .policy(policy)
-                .controller(icon_ctrl),
+                theme::icons::folder_open()
+                    .size(px(13.))
+                    .flex_none()
+                    .text_color(self.theme.status_active()),
             )
             .child(
                 div()
@@ -495,35 +476,9 @@ impl ComposerView {
         index: usize,
         item: &MentionCandidate,
         selected: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        let policy = self.theme.motion_policy();
-        let (leading_icon, hover_ctrl) = if let Some((glyph, icon_color)) =
-            self.candidate_glyph(item)
-        {
-            let icon_id = ("composer-popup-row-icon", index as u64);
-            let icon_ctrl = DrawnIconController::use_for(icon_id, window, cx);
-            let hover_ctrl = icon_ctrl.clone();
-            (
-                DrawnIcon::new(icon_id, glyph)
-                    .size(px(13.))
-                    .color(icon_color)
-                    .policy(policy)
-                    .controller(icon_ctrl)
-                    .into_any_element(),
-                Some(hover_ctrl),
-            )
-        } else {
-            (
-                theme::icons::book()
-                    .size(px(13.))
-                    .flex_none()
-                    .text_color(self.theme.status_active())
-                    .into_any_element(),
-                None,
-            )
-        };
+        let leading_icon = self.candidate_icon(item);
         let subtitle = if selected
             && self.host.active_trigger_kind().is_some_and(|kind| {
                 drillable_directory_text(kind, item).is_some()
@@ -605,9 +560,6 @@ impl ComposerView {
                     }),
             )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if let Some(ctrl) = &hover_ctrl {
-                    ctrl.set_hovered(*hovered, cx);
-                }
                 if *hovered {
                     let prev = this.current_highlight_top();
                     this.host.select_popup_index(index);
@@ -624,54 +576,53 @@ impl ComposerView {
             )
     }
 
-    fn candidate_glyph(
-        &self,
-        item: &MentionCandidate,
-    ) -> Option<(StrokeGlyph, Hsla)> {
+    fn candidate_icon(&self, item: &MentionCandidate) -> theme::icons::Icon {
         let is_sheet = matches!(
             file_kind::from_path(&item.title),
             Some(FileKind::Spreadsheet)
         );
-        match item.token_kind {
+        let (icon, color) = match item.token_kind {
             ContextChipKind::Skill => {
-                Some((StrokeGlyph::Sparkles, self.theme.status_active().into()))
+                (theme::icons::sparkles(), self.theme.status_active())
             }
             ContextChipKind::WorkspaceFile => {
                 let is_dir = matches!(
                     item.reference,
                     Some(ContextReference::WorkspaceFile { is_dir: true, .. })
                 );
-                let glyph = if is_dir {
-                    StrokeGlyph::FolderOpen
+                let icon = if is_dir {
+                    theme::icons::folder_open()
                 } else if is_sheet {
-                    StrokeGlyph::Table
+                    theme::icons::table()
                 } else {
-                    StrokeGlyph::FileText
+                    theme::icons::file_text()
                 };
-                Some((glyph, self.theme.status_active().into()))
+                (icon, self.theme.status_active())
             }
-            ContextChipKind::DeliverableArtifact => Some((
+            ContextChipKind::DeliverableArtifact => (
                 if is_sheet {
-                    StrokeGlyph::Table
+                    theme::icons::table()
                 } else {
-                    StrokeGlyph::FileText
+                    theme::icons::file_text()
                 },
-                self.theme.status_verified().into(),
-            )),
+                self.theme.status_verified(),
+            ),
             ContextChipKind::ConversationThread => {
-                Some((StrokeGlyph::MessageSquare, self.theme.muted().into()))
+                (theme::icons::message_square(), self.theme.muted())
             }
             ContextChipKind::ExternalUrl => {
-                Some((StrokeGlyph::Link2, self.theme.status_active().into()))
+                (theme::icons::link_2(), self.theme.status_active())
             }
-            ContextChipKind::PastedSnippet => Some((
-                StrokeGlyph::FileText,
-                self.theme.status_attention().into(),
-            )),
+            ContextChipKind::PastedSnippet => {
+                (theme::icons::file_text(), self.theme.status_attention())
+            }
             ContextChipKind::ConnectorResource => {
-                Some((StrokeGlyph::Plug, self.theme.muted().into()))
+                (theme::icons::plug(), self.theme.muted())
             }
-            ContextChipKind::KnowledgeEntry => None,
-        }
+            ContextChipKind::KnowledgeEntry => {
+                (theme::icons::book(), self.theme.status_active())
+            }
+        };
+        icon.size(px(13.)).flex_none().text_color(color)
     }
 }
