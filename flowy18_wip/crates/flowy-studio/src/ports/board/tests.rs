@@ -1973,3 +1973,361 @@ fn batched_board_snapshot_and_single_session_group_match_on_multi_session_router
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn format_board_bench_stats(label: &str, samples: &mut [std::time::Duration]) {
+    samples.sort_unstable();
+    let percentile = |percent: usize| {
+        let index = (samples.len() * percent).div_ceil(100) - 1;
+        samples[index].as_secs_f64() * 1000.0
+    };
+    println!(
+        "{label}: n={} p50={:.3}ms p95={:.3}ms max={:.3}ms",
+        samples.len(),
+        percentile(50),
+        percentile(95),
+        samples.last().expect("nonempty samples").as_secs_f64() * 1000.0,
+    );
+}
+
+fn write_board_bench_fixture(
+    root: &std::path::Path,
+    scale: usize,
+) -> (String, usize, usize, usize, usize) {
+    let sessions_dir = root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+
+    let worker_count = scale / 5;
+    let root_count = scale - worker_count;
+    let router_count = (worker_count / 2).max(1);
+    let now_ms = super::now_epoch_ms();
+
+    let mut history_sessions = Vec::with_capacity(scale);
+    let mut index_sessions = Vec::with_capacity(scale);
+    let mut router_ids = Vec::with_capacity(router_count);
+    let mut archived_roots = 0_usize;
+
+    let build_lines = |session_id: &str, idx: usize| {
+        let mut lines = Vec::with_capacity(25);
+        for step in 0..6_usize {
+            let file_name = format!("report-{idx:03}-part-{step}.xlsx");
+            lines.push(serde_json::json!({
+                "kind": "user",
+                "text": format!("Prepare deliverable {file_name} for {session_id}"),
+                "message_id": format!("u-{session_id}-{step}")
+            }));
+            lines.push(serde_json::json!({
+                "kind": "tool_call",
+                "name": if step.is_multiple_of(2) { "read_file" } else { "write_file" },
+                "target": format!("outputs/{file_name}"),
+                "call_id": format!("c-{session_id}-{step}"),
+                "running": false
+            }));
+            lines.push(serde_json::json!({
+                "kind": "tool_result",
+                "text": format!("processed 120 rows for {file_name} with zero formula errors"),
+                "is_error": false
+            }));
+            lines.push(serde_json::json!({
+                "kind": "assistant",
+                "text": format!("Completed section {step} of {file_name} and validated figures."),
+                "message_id": format!("a-{session_id}-{step}")
+            }));
+        }
+        lines.push(serde_json::json!({
+            "kind": "verification",
+            "report_id": format!("rep-{session_id}"),
+            "artifact_path": format!("outputs/final-{idx:03}.xlsx"),
+            "artifact_hash": format!("{idx:016x}aabbccdd"),
+            "ok": !idx.is_multiple_of(7),
+            "issues": if idx.is_multiple_of(7) {
+                serde_json::json!([{ "code": "FORMULA_ERR", "field": "Sheet1!B4" }])
+            } else {
+                serde_json::json!([])
+            }
+        }));
+        lines
+    };
+
+    let build_messages = |session_id: &str| {
+        serde_json::json!([
+            {
+                "id": format!("msg-{session_id}-u0"),
+                "role": "user",
+                "content": [{ "type": "text", "text": format!("Prepare deliverables for {session_id}") }],
+                "source": { "kind": "user" },
+                "turn_id": format!("turn-{session_id}-0")
+            },
+            {
+                "id": format!("msg-{session_id}-a0"),
+                "role": "assistant",
+                "content": [{ "type": "text", "text": format!("Completed analysis and verification for {session_id}.") }],
+                "source": { "kind": "model", "provider": "openai", "model": "deepseek-v4" }
+            }
+        ])
+    };
+
+    for idx in 0..root_count {
+        let is_router = idx < router_count;
+        let id = if is_router {
+            format!("board-router-{idx:03}")
+        } else {
+            format!("board-direct-{idx:03}")
+        };
+        if is_router {
+            router_ids.push(id.clone());
+        }
+        let archived = (idx + 1).is_multiple_of(5);
+        if archived {
+            archived_roots += 1;
+        }
+        let pinned = idx == 0;
+        let role = if is_router { "router" } else { "standard" };
+        let updated_at = now_ms.saturating_sub(((idx % 10) as u64) * 3_600_000);
+        let title = if is_router {
+            format!("Quarterly Board Router #{idx:03}")
+        } else {
+            format!("Direct Deliverable Session #{idx:03}")
+        };
+
+        history_sessions.push(serde_json::json!({
+            "id": id,
+            "title": title,
+            "titled": true,
+            "pinned": pinned,
+            "archived": archived,
+            "role": role,
+            "updated_at": updated_at,
+            "status": { "kind": "completed" },
+            "origin": { "kind": "home" },
+            "messages": build_messages(&id),
+            "telemetry": [
+                {
+                    "kind": "llm_call",
+                    "status": "ok",
+                    "turn_index": 0,
+                    "model_id": "deepseek-v4",
+                    "input_tokens": 16_000 + (idx as u64) * 120,
+                    "output_tokens": 420,
+                    "cache_read_tokens": 7_500
+                }
+            ]
+        }));
+        index_sessions.push(serde_json::json!({
+            "id": id,
+            "title": title,
+            "titled": true,
+            "pinned": pinned,
+            "archived": archived,
+            "role": role,
+            "updated_at": updated_at,
+            "status": { "kind": "completed" },
+            "origin": { "kind": "home" },
+            "lines": build_lines(&id, idx)
+        }));
+    }
+
+    for worker_idx in 0..worker_count {
+        let parent_id = &router_ids[worker_idx % router_ids.len()];
+        let id = format!("board-worker-{worker_idx:03}");
+        let archived = (root_count + worker_idx + 1).is_multiple_of(5);
+        let updated_at =
+            now_ms.saturating_sub(((worker_idx % 5) as u64) * 1_800_000);
+        let access_mode = if worker_idx.is_multiple_of(2) {
+            "read_only"
+        } else {
+            "read_write"
+        };
+        let title = format!("Worker Audit Branch #{worker_idx:03}");
+
+        history_sessions.push(serde_json::json!({
+            "id": id,
+            "title": title,
+            "titled": true,
+            "archived": archived,
+            "role": "worker",
+            "root_session_id": parent_id,
+            "access_mode": access_mode,
+            "updated_at": updated_at,
+            "status": { "kind": "completed" },
+            "origin": { "kind": "home" },
+            "messages": build_messages(&id),
+            "telemetry": [
+                {
+                    "kind": "llm_call",
+                    "status": "ok",
+                    "turn_index": 0,
+                    "model_id": "deepseek-v4",
+                    "input_tokens": 8_200 + (worker_idx as u64) * 90,
+                    "output_tokens": 260,
+                    "cache_read_tokens": 3_100
+                }
+            ]
+        }));
+        index_sessions.push(serde_json::json!({
+            "id": id,
+            "title": title,
+            "titled": true,
+            "archived": archived,
+            "role": "worker",
+            "root_session_id": parent_id,
+            "access_mode": access_mode,
+            "updated_at": updated_at,
+            "status": { "kind": "completed" },
+            "origin": { "kind": "home" },
+            "lines": build_lines(&id, root_count + worker_idx)
+        }));
+    }
+
+    let sample_root_id = router_ids[0].clone();
+    let expected_router_workers = (0..worker_count)
+        .filter(|worker_idx| {
+            router_ids[*worker_idx % router_ids.len()] == sample_root_id
+        })
+        .count();
+
+    std::fs::write(
+        sessions_dir.join("history.json"),
+        serde_json::json!({
+            "schema_version": 1,
+            "min_reader_version": 1,
+            "active": sample_root_id,
+            "sessions": history_sessions
+        })
+        .to_string(),
+    )
+    .expect("write history.json");
+    std::fs::write(
+        sessions_dir.join("index.json"),
+        serde_json::json!({
+            "schema_version": 1,
+            "min_reader_version": 1,
+            "active": sample_root_id,
+            "sessions": index_sessions
+        })
+        .to_string(),
+    )
+    .expect("write index.json");
+
+    (
+        sample_root_id,
+        root_count,
+        worker_count,
+        expected_router_workers,
+        archived_roots,
+    )
+}
+
+#[test]
+#[ignore = "manual offline 100-session board projection baseline"]
+fn bench_100_session_board_and_single_session_projection() {
+    const SAMPLES: usize = 20;
+
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!(
+        "offline 100-session board projection baseline; profile={profile}, OS={}, arch={}, samples={SAMPLES}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+
+    for scale in [10_usize, 50, 100] {
+        let root = temp_board_root(&format!("bench-{scale}"));
+        let (
+            sample_root_id,
+            root_count,
+            worker_count,
+            expected_router_workers,
+            archived_roots,
+        ) = write_board_bench_fixture(&root, scale);
+
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            flowy_agent::LlmConfig::default(),
+        );
+        let localize = |key: &str| key.to_owned();
+
+        // Warm-up calls before timed iterations.
+        let warmup_snap = handle.build_board_snapshot(
+            &[],
+            "Default space",
+            "Background tasks",
+            1,
+            &localize,
+        );
+        assert_eq!(warmup_snap.sessions.len(), root_count);
+        let warmup_single = handle
+            .build_session_board_group(
+                &sample_root_id,
+                &[],
+                "Default space",
+                &localize,
+            )
+            .expect("router group present");
+        let full_router = warmup_snap
+            .sessions
+            .iter()
+            .find(|group| group.session_id == sample_root_id)
+            .expect("router group in full snapshot");
+        assert_eq!(warmup_single.branches, full_router.branches);
+        assert_eq!(warmup_single.child_workers, full_router.child_workers);
+
+        let mut full_times = Vec::with_capacity(SAMPLES);
+        for iter in 0..SAMPLES {
+            let start = std::time::Instant::now();
+            let snap = handle.build_board_snapshot(
+                &[],
+                "Default space",
+                "Background tasks",
+                (iter + 2) as u64,
+                &localize,
+            );
+            full_times.push(start.elapsed());
+            assert_eq!(snap.sessions.len(), root_count);
+            let total_workers: usize = snap
+                .sessions
+                .iter()
+                .map(|group| group.child_workers.len())
+                .sum();
+            assert_eq!(total_workers, worker_count);
+            let actual_archived =
+                snap.sessions.iter().filter(|group| group.archived).count();
+            assert_eq!(actual_archived, archived_roots);
+            std::hint::black_box(snap);
+        }
+
+        let mut single_times = Vec::with_capacity(SAMPLES);
+        for _ in 0..SAMPLES {
+            let start = std::time::Instant::now();
+            let group = handle
+                .build_session_board_group(
+                    &sample_root_id,
+                    &[],
+                    "Default space",
+                    &localize,
+                )
+                .expect("router group projected");
+            single_times.push(start.elapsed());
+            assert_eq!(group.session_id, sample_root_id);
+            assert_eq!(group.child_workers.len(), expected_router_workers);
+            std::hint::black_box(group);
+        }
+
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+
+        println!(
+            "\n=== board scale={scale} (roots={root_count}, workers={worker_count}, archived_roots={archived_roots}) profile={profile} ==="
+        );
+        format_board_bench_stats(
+            &format!("scale={scale} build_board_snapshot (all)"),
+            &mut full_times,
+        );
+        format_board_bench_stats(
+            &format!("scale={scale} build_session_board_group (1 router)"),
+            &mut single_times,
+        );
+    }
+}
