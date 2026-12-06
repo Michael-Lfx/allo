@@ -769,15 +769,12 @@ impl UiObserver {
         staged_status: Option<TurnStatus>,
         clear_denials: bool,
     ) {
-        if clear_denials {
-            lock(&self.state.denied_tool_turns).remove(session);
-            if !matches!(staged_status, Some(TurnStatus::WaitingForUser)) {
-                lock(&self.state.pending_provider_approvals)
-                    .retain(|(sid, _), _| sid != session);
-            }
-        }
+        self.state.approvals.clear_on_turn_boundary(
+            session,
+            clear_denials,
+            matches!(staged_status, Some(TurnStatus::WaitingForUser)),
+        );
         self.state.clear_live_telemetry(session);
-        lock(&self.state.approved_tool_calls).remove(session);
         lock(&self.state.tool_args)
             .retain(|key, _| !key.starts_with(&format!("{session}\u{1}")));
         // Persist index.json with the target status BEFORE flipping `live.status`

@@ -10,6 +10,7 @@ use flowy_agent_core::{
     TrackedObjectKind, WorkContract, WorkDependencySpec,
 };
 
+use super::approval_gate::DenialRollback;
 use super::guards::{
     PreStagedWorkerProviders, merge_staged_providers, normalize_cwd_key,
     stage_tool_providers,
@@ -31,11 +32,6 @@ use super::{
 use crate::artifact_store::PublicationState;
 
 type ReapTarget = (Arc<Engine>, String);
-
-enum DenialRollback {
-    Unchanged,
-    Restore(Option<String>),
-}
 
 struct CardResumeSpec<'a> {
     engine: &'a Engine,
@@ -1264,10 +1260,10 @@ impl AgentHandle {
                         tool_name.clone(),
                         args_hash.clone(),
                     );
-                    lock(&self.inner.state.approved_tool_calls)
-                        .entry(session_id.to_owned())
-                        .or_default()
-                        .push(grant.clone());
+                    self.inner
+                        .state
+                        .approvals
+                        .grant_tool_call(session_id, grant.clone());
                     let resume_prompt = format!(
                         "[ToolApproved] 用户已批准执行 `{tool_name}`（命令预览：`{command_preview}`）。请使用与上次完全一致的参数继续完成该操作。"
                     );
@@ -1321,9 +1317,11 @@ impl AgentHandle {
                         "notice.session_storage_failed"
                     })?
                     .ok_or("notice.card_not_found")?;
-                let removed_pending =
-                    lock(&self.inner.state.pending_provider_approvals)
-                        .remove(&(session_id.to_owned(), args_hash.clone()));
+                let removed_pending = self
+                    .inner
+                    .state
+                    .approvals
+                    .take_pending_provider_approval(session_id, &args_hash);
 
                 match binding_check {
                     Ok(binding) => {
@@ -1332,10 +1330,10 @@ impl AgentHandle {
                             args_hash.clone(),
                             binding.clone(),
                         );
-                        lock(&self.inner.state.approved_tool_calls)
-                            .entry(session_id.to_owned())
-                            .or_default()
-                            .push(grant.clone());
+                        self.inner
+                            .state
+                            .approvals
+                            .grant_tool_call(session_id, grant.clone());
                         let resume_prompt = format!(
                             "[ToolApproved] 用户已批准执行 `{tool_name}`（命令预览：`{command_preview}`）。请使用与上次完全一致的参数继续完成该操作。"
                         );
@@ -1440,13 +1438,18 @@ impl AgentHandle {
                         "notice.session_storage_failed"
                     })?
                     .ok_or("notice.card_not_found")?;
-                let removed_pending =
-                    lock(&self.inner.state.pending_provider_approvals)
-                        .remove(&(session_id.to_owned(), args_hash.clone()));
+                let removed_pending = self
+                    .inner
+                    .state
+                    .approvals
+                    .take_pending_provider_approval(session_id, &args_hash);
                 let restored_pending_binding = removed_pending
                     .map(|b| (session_id.to_owned(), args_hash, b));
-                let previous_denial = lock(&self.inner.state.denied_tool_turns)
-                    .insert(session_id.to_owned(), deny_reason.clone());
+                let previous_denial = self
+                    .inner
+                    .state
+                    .approvals
+                    .record_denied_turn(session_id, deny_reason.clone());
                 let deny_prompt = format!(
                     "[UserDenied] 用户已拒绝执行 `{tool_name}`（`{command_preview}`；原因：{deny_reason}）。严禁使用任何等价写命令或替代工具绕过此拒绝，请直接向用户确认已停止该操作。"
                 );
@@ -1541,9 +1544,11 @@ impl AgentHandle {
         {
             return Err("session no longer permits write providers");
         }
-        let binding = lock(&self.inner.state.pending_provider_approvals)
-            .get(&(session_id.to_owned(), args_hash.to_owned()))
-            .cloned()
+        let binding = self
+            .inner
+            .state
+            .approvals
+            .pending_provider_approval(session_id, args_hash)
             .ok_or("provider approval missing or runtime restarted")?;
         let providers = self.inner.tool_providers();
         if !providers.iter().any(|entry| {
@@ -1850,29 +1855,12 @@ impl AgentRuntime {
                 removed_card,
                 previous_contract,
             );
-            if let Some(grant) = approval_grant {
-                let mut grants = lock(&self.state.approved_tool_calls);
-                if let Some(list) = grants.get_mut(session_id) {
-                    if let Some(pos) = list.iter().rposition(|g| *g == grant) {
-                        list.remove(pos);
-                    }
-                    if list.is_empty() {
-                        grants.remove(session_id);
-                    }
-                }
-            }
-            if let Some((sid, hash, binding)) = restored_pending_binding {
-                lock(&self.state.pending_provider_approvals)
-                    .insert((sid, hash), binding);
-            }
-            if let DenialRollback::Restore(prev) = denial_rollback {
-                let mut denials = lock(&self.state.denied_tool_turns);
-                if let Some(old) = prev {
-                    denials.insert(session_id.to_owned(), old);
-                } else {
-                    denials.remove(session_id);
-                }
-            }
+            self.state.approvals.rollback_card_resume(
+                session_id,
+                approval_grant.as_ref(),
+                restored_pending_binding,
+                denial_rollback,
+            );
             {
                 let mut live = lock(&self.state.live);
                 if let Some(session) = live.get_mut(session_id) {

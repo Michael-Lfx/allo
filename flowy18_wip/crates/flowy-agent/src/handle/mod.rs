@@ -57,6 +57,7 @@ const ACCEPTED_MAX_ATTEMPTS: u32 = 10;
 /// across independent workspaces.
 const DEFAULT_MAX_CONCURRENT_WORKS: usize = 3;
 
+mod approval_gate;
 mod artifacts;
 mod attention;
 mod automation;
@@ -81,6 +82,10 @@ mod tests;
 mod work;
 mod work_events;
 mod workspace_lock;
+
+use self::approval_gate::{
+    ApprovalGate, ApprovedToolGrant, ProviderApprovalBinding,
+};
 
 pub use self::attention::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
@@ -320,48 +325,10 @@ impl Default for ResumedSubmission {
 }
 
 #[derive(Clone)]
-pub struct RegisteredProvider {
-    pub(super) registration_id: u64,
-    pub(super) provider: Arc<dyn ToolProvider>,
-    pub(super) cached_router_hint: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProviderApprovalBinding {
-    pub(super) provider_id: String,
-    pub(super) registration_id: u64,
-    pub(super) tool_name: String,
-    pub(super) tool_fingerprint: String,
-    pub(super) cwd_key: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApprovedToolGrant {
-    pub(super) tool_name: String,
-    pub(super) args_hash: String,
-    pub(super) provider_binding: Option<ProviderApprovalBinding>,
-}
-
-impl ApprovedToolGrant {
-    pub(super) const fn host(tool_name: String, args_hash: String) -> Self {
-        Self {
-            tool_name,
-            args_hash,
-            provider_binding: None,
-        }
-    }
-
-    pub(super) const fn provider(
-        tool_name: String,
-        args_hash: String,
-        binding: ProviderApprovalBinding,
-    ) -> Self {
-        Self {
-            tool_name,
-            args_hash,
-            provider_binding: Some(binding),
-        }
-    }
+struct RegisteredProvider {
+    registration_id: u64,
+    provider: Arc<dyn ToolProvider>,
+    cached_router_hint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -400,17 +367,9 @@ struct HostState {
     /// Monotonic counter bumped whenever any telemetry record is pushed live,
     /// allowing UI diagnostics caches to detect updates without locking.
     telemetry_revision: AtomicU64,
-    /// One-shot pre-tool approval grants pinned to exact invocation + live
-    /// provider identity per session, consumed upon execution.
-    approved_tool_calls: Mutex<HashMap<String, Vec<ApprovedToolGrant>>>,
-    /// In-memory live binding recorded when a provider `PreToolDecision::Ask`
-    /// parks `PendingCard::ToolApproval`, keyed by `(session_id, args_hash)`.
-    /// Cleared on provider swap/unregister, turn settle, and process restart.
-    pending_provider_approvals:
-        Mutex<HashMap<(String, String), ProviderApprovalBinding>>,
-    /// Turn-scoped `UserDenied` anti-bypass guard per session; cleared once the
-    /// resumed denial turn completes or a brand-new user turn starts.
-    denied_tool_turns: Mutex<HashMap<String, String>>,
+    /// Owned approval sub-state encapsulating the three leaf approval mutexes
+    /// (`approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`).
+    approvals: ApprovalGate,
     active: Mutex<Option<String>>,
     /// Active acceptance receipt claims keyed by `receipt_id`.
     active_claims: Mutex<HashMap<String, AcceptedClaim>>,
@@ -578,9 +537,7 @@ impl HostState {
             tool_started_at: Mutex::new(HashMap::new()),
             live_telemetry: Mutex::new(HashMap::new()),
             telemetry_revision: AtomicU64::new(0),
-            approved_tool_calls: Mutex::new(HashMap::new()),
-            pending_provider_approvals: Mutex::new(HashMap::new()),
-            denied_tool_turns: Mutex::new(HashMap::new()),
+            approvals: ApprovalGate::new(),
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
@@ -784,7 +741,7 @@ impl Drop for RuntimeOwner {
 /// `accept_drain` -> `dispatch` -> `engine` (clone & release) ->
 /// `index_write` -> `live` -> leaf locks (`active`, `active_claims`,
 /// `workspace_locks`, `router_inboxes`, `updates`, `tool_args`,
-/// `approved_tool_calls`, `pending_provider_approvals`, `denied_tool_turns`,
+/// `approvals.{approved_tool_calls, pending_provider_approvals, denied_tool_turns}`,
 /// `notified_quarantined`, `providers`).
 ///
 /// `providers` is strictly a leaf lock: callers must clone the `Vec` snapshot
@@ -2925,8 +2882,9 @@ impl AgentRuntime {
             }
         };
         if let Some(old_id) = replaced_reg_id {
-            lock(&self.state.pending_provider_approvals)
-                .retain(|_, binding| binding.registration_id != old_id);
+            self.state
+                .approvals
+                .invalidate_provider_registration(old_id);
         }
     }
 
@@ -2950,9 +2908,9 @@ impl AgentRuntime {
         if removed_ids.is_empty() {
             return false;
         }
-        lock(&self.state.pending_provider_approvals).retain(|_, binding| {
-            !removed_ids.contains(&binding.registration_id)
-        });
+        self.state
+            .approvals
+            .invalidate_provider_registrations(&removed_ids);
         true
     }
 

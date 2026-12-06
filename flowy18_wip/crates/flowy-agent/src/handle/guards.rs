@@ -402,27 +402,20 @@ fn consume_or_request_approval(
         Some(binding) => provider_approval_hash(process_nonce, binding, args),
         None => canonical_tool_args_hash(tool_name, args),
     };
-    let consumed_grant = {
-        let mut grants = lock(&state.approved_tool_calls);
-        if let Some(list) = grants.get_mut(session_id)
-            && let Some(pos) = list.iter().position(|grant| {
-                grant.tool_name == tool_name
-                    && grant.args_hash == args_hash
-                    && grant.provider_binding == provider_binding
-            })
-        {
-            list.remove(pos);
-            true
-        } else {
-            false
-        }
-    };
-    if consumed_grant {
+    if state.approvals.consume_matching_grant(
+        session_id,
+        tool_name,
+        &args_hash,
+        provider_binding.as_ref(),
+    ) {
         return flowy_agent_core::PreToolDecision::Allow;
     }
     if let Some(binding) = provider_binding {
-        lock(&state.pending_provider_approvals)
-            .insert((session_id.to_owned(), args_hash.clone()), binding);
+        state.approvals.record_pending_provider_approval(
+            session_id,
+            args_hash.clone(),
+            binding,
+        );
     }
     flowy_agent_core::PreToolDecision::Ask {
         target_summary,
@@ -529,8 +522,7 @@ pub(super) fn build_pre_tool_hook(
             }
         };
         if !is_read_only {
-            let denied =
-                lock(&state.denied_tool_turns).get(&session_id).cloned();
+            let denied = state.approvals.denied_turn_reason(&session_id);
             if let Some(reason) = denied {
                 return flowy_agent_core::PreToolDecision::Deny {
                     reason: format!(

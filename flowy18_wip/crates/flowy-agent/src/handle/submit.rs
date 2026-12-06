@@ -1,6 +1,6 @@
 //! Turn submission, tool/skill prompt assembly, and streaming execution dispatch.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -678,16 +678,12 @@ impl AgentRuntime {
         let _ = is_resumed;
         let cwd = self.resolve_session_cwd(&id, &core_session);
         let cwd_key = normalize_cwd_key(&cwd);
-        if !preserve_turn_denial {
-            lock(&state.denied_tool_turns).remove(&id);
-        }
-        if !preserve_tool_approval {
-            lock(&state.approved_tool_calls).remove(&id);
-            if !is_card_resume && core_session.pending_cards.is_empty() {
-                lock(&state.pending_provider_approvals)
-                    .retain(|(sid, _), _| sid != &id);
-            }
-        }
+        state.approvals.prepare_for_turn_start(
+            &id,
+            preserve_turn_denial,
+            preserve_tool_approval,
+            !is_card_resume && core_session.pending_cards.is_empty(),
+        );
         let mut effective_dep_ctx = pending_claim
             .as_ref()
             .and_then(|claim| claim.dependency_context.clone());
@@ -1018,34 +1014,27 @@ impl AgentRuntime {
                 }
             }
             if preserve_tool_approval {
-                let mut grants_guard = lock(&state.approved_tool_calls);
-                if let Some(grants) = grants_guard.get_mut(&id) {
-                    grants.retain(|grant| match &grant.provider_binding {
-                        None => true,
-                        Some(binding) => {
-                            binding.cwd_key == cwd_key
-                                && mounted
-                                    .provenance
-                                    .get(&grant.tool_name)
-                                    .is_some_and(|prov| {
-                                        prov.provider_id == binding.provider_id
-                                            && prov.registration_id
-                                                == binding.registration_id
-                                            && prov.tool_fingerprint
-                                                == binding.tool_fingerprint
-                                    })
+                run_config.pre_activated_tools = state
+                    .approvals
+                    .retain_verified_grants_and_preactivate(&id, |grant| {
+                        match &grant.provider_binding {
+                            None => true,
+                            Some(binding) => {
+                                binding.cwd_key == cwd_key
+                                    && mounted
+                                        .provenance
+                                        .get(&grant.tool_name)
+                                        .is_some_and(|prov| {
+                                            prov.provider_id
+                                                == binding.provider_id
+                                                && prov.registration_id
+                                                    == binding.registration_id
+                                                && prov.tool_fingerprint
+                                                    == binding.tool_fingerprint
+                                        })
+                            }
                         }
                     });
-                    let pre_activated: BTreeSet<String> = grants
-                        .iter()
-                        .map(|grant| grant.tool_name.clone())
-                        .collect();
-                    run_config.pre_activated_tools =
-                        pre_activated.into_iter().collect();
-                    if grants.is_empty() {
-                        grants_guard.remove(&id);
-                    }
-                }
             }
             if let Some(ref target_lock) = scoped_target_lock {
                 run_config.registry.add_guard(
