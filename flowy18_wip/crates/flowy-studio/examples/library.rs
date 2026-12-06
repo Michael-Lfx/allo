@@ -1,7 +1,7 @@
 //! Standalone Library demo; its fixture is never imported by the product.
 //! cargo run -p flowy-studio --example library
 use flowy_i18n::{I18n, Locale};
-use flowy_studio::library::{
+use flowy_library::{
     ArtifactAvailability, Category, LibraryEvent, LibraryItem, LibraryPanel,
 };
 use flowy_ui::{ThemeMode, ThemeOptions, UiContext};

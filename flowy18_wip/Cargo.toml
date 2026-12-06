@@ -7,6 +7,8 @@ members = [
     "crates/flowy-desktop",
     "crates/flowy-ui",
     "crates/flowy-shell",
+    "crates/flowy-studio-ports",
+    "crates/flowy-library",
     "crates/flowy-studio",
     "crates/flowy-agent",
     "crates/flowy-agent-core",
@@ -25,6 +27,8 @@ default-members = [
     "crates/flowy-desktop",
     "crates/flowy-ui",
     "crates/flowy-shell",
+    "crates/flowy-studio-ports",
+    "crates/flowy-library",
     "crates/flowy-studio",
     "crates/flowy-agent",
     "crates/flowy-agent-core",
@@ -73,6 +77,8 @@ rpi-tools = { version = "0.36.1" }
 flowy-i18n = { path = "crates/flowy-i18n" }
 flowy-ui = { path = "crates/flowy-ui" }
 flowy-shell = { path = "crates/flowy-shell" }
+flowy-studio-ports = { path = "crates/flowy-studio-ports" }
+flowy-library = { path = "crates/flowy-library" }
 flowy-studio = { path = "crates/flowy-studio" }
 flowy-net = { path = "crates/flowy-net" }
 flowy-ota = { path = "crates/flowy-ota" }

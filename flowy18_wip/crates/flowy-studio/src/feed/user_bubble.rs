@@ -457,7 +457,11 @@ impl ChatFeed {
                             .text_color(t.status_active())
                             .into_any_element()
                     },
-                    |k| k.icon().size(px(12.)).into_any_element(),
+                    |k| {
+                        flowy_library::file_kind_icon(k)
+                            .size(px(12.))
+                            .into_any_element()
+                    },
                 );
                 pill_btn(
                     ("chat-user-att", row_id * 64 + idx as u64),

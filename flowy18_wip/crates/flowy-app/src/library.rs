@@ -3,7 +3,7 @@
 
 use chrono::{Local, TimeZone};
 use flowy_agent::{ArtifactRecord, SessionSummary};
-use flowy_studio::library::{ArtifactAvailability, Category, LibraryItem};
+use flowy_library::{ArtifactAvailability, Category, LibraryItem};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn original_basename_remains_searchable_after_display_rename() {
         let projected = items(vec![record()], &[], &HashSet::new());
-        let model = flowy_studio::library::LibraryModel::new(projected);
+        let model = flowy_library::LibraryModel::new(projected);
         assert_eq!(model.filtered("source-report").len(), 1);
         assert_eq!(model.filtered("missing").len(), 0);
     }

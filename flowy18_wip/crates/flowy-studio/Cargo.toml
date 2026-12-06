@@ -10,20 +10,17 @@ publish = false
 
 [dependencies]
 chrono = { workspace = true }
-hayro = { workspace = true }
-oxml-opc = { workspace = true }
-rpptx = { workspace = true }
 image = { workspace = true }
-fontdb = { workspace = true }
 flowy-agent = { workspace = true }
 flowy-automation = { workspace = true }
 flowy-core = { workspace = true }
 flowy-i18n = { workspace = true }
+flowy-library = { workspace = true }
+flowy-studio-ports = { workspace = true }
 flowy-ui = { workspace = true }
 gpui = { workspace = true }
 gpui-kit = { workspace = true }
 open = { workspace = true }
-pulldown-cmark = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

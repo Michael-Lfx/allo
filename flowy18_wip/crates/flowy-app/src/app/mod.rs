@@ -18,8 +18,8 @@ use crate::i18n::I18n;
 use crate::prefs::Preferences;
 use crate::session::SessionStore;
 pub use bootstrap::run;
+use flowy_library::LibraryPanel;
 use flowy_studio::StudioPanel;
-use flowy_studio::library::LibraryPanel;
 use gpui::{
     Context, Entity, SharedString, Subscription, Task, Window, actions,
     prelude::*, px,

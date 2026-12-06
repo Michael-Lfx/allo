@@ -549,7 +549,7 @@ impl FlowyApp {
     }
 
     fn library_hit_row(
-        item: &flowy_studio::library::LibraryItem,
+        item: &flowy_library::LibraryItem,
         score: u32,
     ) -> QuickSearchRow {
         let ext = item.extension.trim_start_matches('.');

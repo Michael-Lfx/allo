@@ -20,6 +20,7 @@ flowy-shell = { workspace = true }
 # monitors UI workspace crates for live hot-patching (all are already
 # transitive dependencies of `flowy-app`).
 flowy-i18n = { workspace = true }
+flowy-library = { workspace = true }
 flowy-studio = { workspace = true }
 flowy-ui = { workspace = true }
 gpui = { workspace = true }

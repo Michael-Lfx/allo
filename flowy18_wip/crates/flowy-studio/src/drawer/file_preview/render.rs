@@ -564,7 +564,11 @@ impl StudioPanel {
                     .text_color(self.theme.muted())
                     .into_any_element()
             },
-            |fk| fk.icon().size(px(32.)).into_any_element(),
+            |fk| {
+                flowy_library::file_kind_icon(fk)
+                    .size(px(32.))
+                    .into_any_element()
+            },
         );
         div()
             .w_full()

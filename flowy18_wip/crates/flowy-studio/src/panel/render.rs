@@ -82,7 +82,7 @@ impl StudioPanel {
     }
 
     pub fn credits_label(&self) -> String {
-        self.credits.label(&self.i18n)
+        self.credits.format_label(|key| self.i18n.t(key))
     }
 
     /// Label for the selected tier. Model ids stay inside the routing layer;

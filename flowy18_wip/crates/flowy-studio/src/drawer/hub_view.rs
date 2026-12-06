@@ -815,7 +815,11 @@ impl StudioPanel {
                     .text_color(self.theme.muted())
                     .into_any_element()
             },
-            |kind| kind.icon().size(px(18.)).into_any_element(),
+            |kind| {
+                flowy_library::file_kind_icon(kind)
+                    .size(px(18.))
+                    .into_any_element()
+            },
         );
         let kind_label = self.t(crate::file_kind::kind_label_key(&file.path));
         let size_label =

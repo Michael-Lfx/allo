@@ -47,7 +47,11 @@ impl ChatFeed {
                     .text_color(self.theme.muted())
                     .into_any_element()
             },
-            |file_kind| file_kind.icon().size(px(20.)).into_any_element(),
+            |file_kind| {
+                flowy_library::file_kind_icon(file_kind)
+                    .size(px(20.))
+                    .into_any_element()
+            },
         );
         let kind_label = self.t(crate::file_kind::kind_label_key(path));
         let target = path.to_owned();

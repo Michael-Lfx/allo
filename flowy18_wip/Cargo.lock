@@ -2431,6 +2431,7 @@ dependencies = [
  "flowy-automation",
  "flowy-core",
  "flowy-i18n",
+ "flowy-library",
  "flowy-obs",
  "flowy-ota",
  "flowy-shell",
@@ -2487,6 +2488,7 @@ dependencies = [
  "flowy-app",
  "flowy-core",
  "flowy-i18n",
+ "flowy-library",
  "flowy-obs",
  "flowy-shell",
  "flowy-studio",
@@ -2504,6 +2506,29 @@ name = "flowy-i18n"
 version = "1.8.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "flowy-library"
+version = "1.8.0"
+dependencies = [
+ "flowy-agent",
+ "flowy-i18n",
+ "flowy-studio-ports",
+ "flowy-ui",
+ "fontdb",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "hayro",
+ "image",
+ "oxml-opc",
+ "pulldown-cmark",
+ "rpptx",
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -2602,21 +2627,29 @@ dependencies = [
  "flowy-automation",
  "flowy-core",
  "flowy-i18n",
+ "flowy-library",
+ "flowy-studio-ports",
  "flowy-ui",
- "fontdb",
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-platform",
- "hayro",
  "image",
  "open",
- "oxml-opc",
- "pulldown-cmark",
- "rpptx",
  "serde",
  "serde_json",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "flowy-studio-ports"
+version = "1.8.0"
+dependencies = [
+ "chrono",
+ "flowy-agent",
+ "flowy-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

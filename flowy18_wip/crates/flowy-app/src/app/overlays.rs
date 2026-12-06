@@ -19,7 +19,7 @@ impl FlowyApp {
             cx.notify();
         });
         self.library
-            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
+            .update(cx, flowy_library::LibraryPanel::close_popup);
         self.session_menu = None;
         self.skills.create_menu = false;
         self.ui
@@ -36,7 +36,7 @@ impl FlowyApp {
         self.session_menu = None;
         self.skills.create_menu = false;
         self.library
-            .update(cx, flowy_studio::library::LibraryPanel::close_popup);
+            .update(cx, flowy_library::LibraryPanel::close_popup);
         self.studio.update(cx, |panel, cx| {
             panel.close_all_popovers();
             cx.notify();

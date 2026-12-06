@@ -166,7 +166,7 @@ flowchart TD
 | `flowy-agent` | [handle/guards.rs](../../crates/flowy-agent/src/handle/guards.rs#L21-L646) | `RESERVED_HOST_TOOLS`、`stage_tool_providers`、`merge_staged_providers`、`mount_tool_providers`、绑定式 `consume_or_request_approval` 与防绕过 `build_pre_tool_hook` | **同事勿改** |
 | `flowy-agent` | [handle/router.rs](../../crates/flowy-agent/src/handle/router.rs#L581-L624) & [L1846-L1978](../../crates/flowy-agent/src/handle/router.rs#L1846-L1978) | `router_tool_registry`、`dispatch_work` schema、`append_worker_capabilities_section` 只读 `cached_router_hint` 汇总 `[WorkerCapabilities]` | **同事勿改**（实现 `router_capability_hint` 即生效） |
 | `flowy-agent` | [handle/boot.rs](../../crates/flowy-agent/src/handle/boot.rs)、[sessions.rs](../../crates/flowy-agent/src/handle/sessions.rs)、[queue.rs](../../crates/flowy-agent/src/handle/queue.rs#L576-L973)、[work.rs](../../crates/flowy-agent/src/handle/work.rs#L1011-L1459)、[work_events.rs](../../crates/flowy-agent/src/handle/work_events.rs)、[workspace_lock.rs](../../crates/flowy-agent/src/handle/workspace_lock.rs)、[observer.rs](../../crates/flowy-agent/src/handle/observer.rs)、[artifacts.rs](../../crates/flowy-agent/src/handle/artifacts.rs) | 启动恢复、会话列表、`spawn_blocking` `AcceptanceQueue`、锁外审批恢复与 `verify_provider_approval_binding`、Router 合批、`WorkspaceLockTable`、终态清理、资料库 | **同事勿改** |
-| `flowy-studio` | [panel/mod.rs](../../crates/flowy-studio/src/panel/mod.rs)、[panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs)、[automation_page.rs](../../crates/flowy-studio/src/automation_page.rs)、[automation.rs](../../crates/flowy-studio/src/automation.rs)、[work_actions.rs](../../crates/flowy-studio/src/work_actions.rs)、[ports/board/mod.rs](../../crates/flowy-studio/src/ports/board/mod.rs)、[ports/router_projection.rs](../../crates/flowy-studio/src/ports/router_projection.rs) | 主聊天、`StudioSurface::Automation` 管理页与空态引导、卡片动作、看板投影 | A 类定时管理已接入 `flowy-automation` + `automation_page.rs`；B 类工具 **无需改 UI** |
+| `flowy-studio` | [panel/mod.rs](../../crates/flowy-studio/src/panel/mod.rs)、[panel/submit.rs](../../crates/flowy-studio/src/panel/submit.rs)、[automation_page.rs](../../crates/flowy-studio/src/automation_page.rs)、[automation.rs](../../crates/flowy-studio/src/automation.rs)、[work_actions.rs](../../crates/flowy-studio/src/work_actions.rs)、[board/mod.rs](../../crates/flowy-studio-ports/src/board/mod.rs)、[router_projection.rs](../../crates/flowy-studio-ports/src/router_projection.rs) | 主聊天、`StudioSurface::Automation` 管理页与空态引导、卡片动作、看板投影 | A 类定时管理已接入 `flowy-automation` + `automation_page.rs`；B 类工具 **无需改 UI** |
 
 ### 3.2 运行时交互时序图（派发、按需发现、审批挂起预激活恢复与定时触发）
 
@@ -356,7 +356,7 @@ impl ToolProvider for AutomationToolProvider {
   - **相同错误熔断 (`same_error_circuit_breaker`)**：对同一目标返回相同签名错误达到阈值会立即熔断整轮任务；工具错误码/文案应明确区分可恢复提示与终态失败，避免模型原参死循环重试。
 - **UI 自动渲染零改动约定**：
   - [guards.rs::tool_target](../../crates/flowy-agent/src/handle/guards.rs#L987-L1002) 会依次从参数对象读取 `"description"`、`"path"`、`"file_path"`、`"command"`、`"query"`、`"pattern"`、`"target"` 作为折叠行摘要。**新自动化 Tool 的 Schema 建议优先提供 `"description"`（或 `"target"`）字段**，即可自动在聊天气泡和心跳中正确展示目标。
-  - [branches.rs::infer_skill_label](../../crates/flowy-studio/src/ports/board/branches.rs) 对未知工具名默认回退到 `SkillLabel::Literal(other)`，看板泳道不会崩溃或丢失。
+  - [branches.rs::infer_skill_label](../../crates/flowy-studio-ports/src/board/branches.rs) 对未知工具名默认回退到 `SkillLabel::Literal(other)`，看板泳道不会崩溃或丢失。
 
 ---
 

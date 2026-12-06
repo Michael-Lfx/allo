@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use flowy_studio::library::{LibraryEvent, LibraryPanel};
+use flowy_library::{LibraryEvent, LibraryPanel};
 use flowy_studio::{StudioEvent, StudioPanel};
 use gpui::{Context, Window, prelude::*};
 use gpui_kit::base::input::InputEvent;
@@ -185,10 +185,8 @@ impl FlowyApp {
                     app.close_dock_popovers();
                     app.session_menu = None;
                     app.skills.create_menu = false;
-                    app.library.update(
-                        cx,
-                        flowy_studio::library::LibraryPanel::close_popup,
-                    );
+                    app.library
+                        .update(cx, flowy_library::LibraryPanel::close_popup);
                 }
                 cx.notify();
             }),

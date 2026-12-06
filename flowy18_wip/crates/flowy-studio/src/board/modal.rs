@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use crate::board::context_report::{
-    ContextCategoryKind, cache_hit_pct, context_pressure_color,
-    format_tokens_with_accuracy, format_window_k,
+    ContextCategoryKind, cache_hit_pct, context_category_color,
+    context_pressure_color, format_tokens_with_accuracy, format_window_k,
 };
 use crate::board::persona_role_label_key;
 use crate::board::state::{BoardModal, ROUTER_AGENT_ID};
@@ -270,7 +270,7 @@ impl StudioPanel {
 
             for cat in ordered_cats {
                 let is_focused = cat.kind == focus_category;
-                let cat_color = cat.kind.color(self.theme);
+                let cat_color = context_category_color(cat.kind, self.theme);
                 let cat_name = self.t(cat.kind.label_key());
                 let share =
                     ((cat.tokens as f32) / total_used_f).clamp(0.03, 1.0);

@@ -198,11 +198,11 @@ function inspect(path, source, prepared) {
       }
     }
 
-    if (path !== "flowy-studio/src/markdown.rs") {
+    if (path !== "flowy-library/src/markdown/blocks.rs") {
       for (const match of code.matchAll(/\.\s*border_l_2\s*\(/g)) {
         add(
           match.index,
-          ".border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-studio/src/markdown.rs)",
+          ".border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-library/src/markdown/blocks.rs)",
         );
       }
     }
@@ -293,17 +293,22 @@ function inspectUnwraps(path, source, prepared) {
   }, prepared);
 }
 
-/** Guard `flowy-studio/src/ports/` read models against GPUI, UI, or i18n imports. */
+/** Guard `flowy-studio-ports/src/` (and legacy `flowy-studio/src/ports/`) read models against GPUI, UI, or i18n imports. */
 function inspectPortsPurity(path, source, prepared) {
   const normalizedPath = path.replaceAll("\\", "/");
-  if (!normalizedPath.startsWith("flowy-studio/src/ports/")) return [];
+  if (
+    !normalizedPath.startsWith("flowy-studio-ports/src/") &&
+    !normalizedPath.startsWith("flowy-studio/src/ports/")
+  ) {
+    return [];
+  }
   return scanProduction(normalizedPath, source, (_production, code, add) => {
     for (const match of code.matchAll(
       /\b(?:gpui|gpui_kit|flowy_ui|flowy_i18n)\b/g,
     )) {
       add(
         match.index,
-        "flowy-studio/src/ports/ must stay zero-GPUI pure read models (forbidden gpui/gpui_kit/flowy_ui/flowy_i18n reference)",
+        "flowy-studio-ports/src/ must stay zero-GPUI pure read models (forbidden gpui/gpui_kit/flowy_ui/flowy_i18n reference)",
       );
     }
   }, prepared);
@@ -826,10 +831,10 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim_over_blur()); }"), ["flowy-studio/src/example.rs:1: direct .scrim_over_blur() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/modal_shell.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
 
-  // .border_l_2() forbidden outside flowy-studio/src/markdown.rs
-  check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "fn q() { div().border_l_2(); }"), ["flowy-studio/src/feed/bubbles.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-studio/src/markdown.rs)"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn q() { div().border_l_2(); }"), ["flowy-app/src/example.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-studio/src/markdown.rs)"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn blockquote() { div().border_l_2(); }"), []));
+  // .border_l_2() forbidden outside flowy-library/src/markdown/blocks.rs
+  check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "fn q() { div().border_l_2(); }"), ["flowy-studio/src/feed/bubbles.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-library/src/markdown/blocks.rs)"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn q() { div().border_l_2(); }"), ["flowy-app/src/example.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-library/src/markdown/blocks.rs)"]));
+  check(() => assert.deepEqual(inspect("flowy-library/src/markdown/blocks.rs", "fn blockquote() { div().border_l_2(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "#[cfg(test)]\nfn test_q() { div().border_l_2(); }"), []));
 
   // Non-test window.viewport_size() shrink-only allowlist (flowy-ui/src/components/overlays/popover.rs: 1)
@@ -1036,15 +1041,15 @@ function selfTest() {
     "commented-out macro entry does not hide an orphan SVG",
   ));
 
-  // Zero-GPUI purity gate for flowy-studio/src/ports/
-  const portsPurityMsg = "flowy-studio/src/ports/ must stay zero-GPUI pure read models (forbidden gpui/gpui_kit/flowy_ui/flowy_i18n reference)";
+  // Zero-GPUI purity gate for flowy-studio-ports/src/ (and legacy flowy-studio/src/ports/)
+  const portsPurityMsg = "flowy-studio-ports/src/ must stay zero-GPUI pure read models (forbidden gpui/gpui_kit/flowy_ui/flowy_i18n reference)";
   check(() => assert.deepEqual(
     inspectPortsPurity(
-      "flowy-studio/src/ports/context_report.rs",
+      "flowy-studio-ports/src/context_report.rs",
       "// Never import gpui::Rgba, gpui_kit, flowy_ui, or flowy_i18n here.\npub fn pure_label() -> &'static str { \"gpui::div gpui_kit flowy_ui flowy_i18n\" }\n#[cfg(test)]\nmod tests { use gpui::px; fn t() { let _ = px(4.); } }",
     ),
     [],
-    "clean ports/ file with comments, strings, and #[cfg(test)] passes",
+    "clean ports file with comments, strings, and #[cfg(test)] passes",
   ));
   check(() => assert.deepEqual(
     inspectPortsPurity(
@@ -1052,11 +1057,11 @@ function selfTest() {
       "use gpui::Rgba; use gpui_kit::div; use flowy_ui as theme; use flowy_i18n::I18n;",
     ),
     [],
-    "non-ports/ file may use gpui, gpui_kit, flowy_ui, and flowy_i18n",
+    "non-ports file may use gpui, gpui_kit, flowy_ui, and flowy_i18n",
   ));
   check(() => assert.deepEqual(
     inspectPortsPurity(
-      "flowy-studio/src/ports/bad.rs",
+      "flowy-studio-ports/src/bad.rs",
       [
         "use gpui;",
         "extern crate gpui;",
@@ -1069,16 +1074,24 @@ function selfTest() {
       ].join("\n"),
     ),
     [
-      `flowy-studio/src/ports/bad.rs:1: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:2: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:3: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:4: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:5: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:6: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:7: ${portsPurityMsg}`,
-      `flowy-studio/src/ports/bad.rs:8: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:1: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:2: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:3: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:4: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:5: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:6: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:7: ${portsPurityMsg}`,
+      `flowy-studio-ports/src/bad.rs:8: ${portsPurityMsg}`,
     ],
-    "ports/ violations for bare use/extern/braced gpui, gpui::, gpui_kit, flowy_ui, and flowy_i18n are rejected",
+    "ports violations for bare use/extern/braced gpui, gpui::, gpui_kit, flowy_ui, and flowy_i18n are rejected",
+  ));
+  check(() => assert.deepEqual(
+    inspectPortsPurity(
+      "flowy-studio-ports\\src\\nested\\win_bad.rs",
+      "use gpui_kit::div;",
+    ),
+    [`flowy-studio-ports/src/nested/win_bad.rs:1: ${portsPurityMsg}`],
+    "Windows backslash ports crate path cannot bypass purity check",
   ));
   check(() => assert.deepEqual(
     inspectPortsPurity(
@@ -1086,7 +1099,7 @@ function selfTest() {
       "use gpui_kit::div;",
     ),
     [`flowy-studio/src/ports/nested/win_bad.rs:1: ${portsPurityMsg}`],
-    "Windows backslash ports path cannot bypass purity check",
+    "legacy flowy-studio/src/ports/ path stays guarded against regression",
   ));
 
   selfTestModuleNaming(check);
@@ -1095,7 +1108,7 @@ function selfTest() {
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
 
-const uiCrates = new Set(["flowy-ui", "flowy-app", "flowy-studio"]);
+const uiCrates = new Set(["flowy-ui", "flowy-library", "flowy-app", "flowy-studio"]);
 
 function loadWorkspaceProductionSources() {
   const cratesRoot = join(root, "crates");

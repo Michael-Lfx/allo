@@ -43,26 +43,7 @@ pub struct TierView {
     pub selected: bool,
 }
 
-/// Structured request to open a local file in the modal Lightbox preview.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocalFilePreviewRequest {
-    pub path: String,
-    pub display_name: Option<String>,
-    /// True when opened from a sent bubble or drawer preview (safe to send
-    /// into composer); false when opened from the composer attachment tray.
-    pub allow_send_to_composer: bool,
-}
-
-impl LocalFilePreviewRequest {
-    #[must_use]
-    pub fn new(path: impl Into<String>) -> Self {
-        Self {
-            path: path.into(),
-            display_name: None,
-            allow_send_to_composer: true,
-        }
-    }
-}
+pub use flowy_studio_ports::LocalFilePreviewRequest;
 
 #[derive(Clone, Debug)]
 pub enum StudioEvent {

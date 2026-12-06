@@ -80,7 +80,7 @@ pub fn render_thumbnail_tile(
             .object_fit(ObjectFit::Cover)
             .into_any_element()
     } else {
-        let img_ic = crate::file_kind::FileKind::Image.icon().size(px(16.));
+        let img_ic = theme::icons::jpg_file().size(px(16.));
         let (bg, pad, icon, cap) = match spec.state {
             ThumbnailState::Loading => (
                 t.soft(),

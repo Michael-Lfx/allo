@@ -483,7 +483,8 @@ impl StudioPanel {
                 })
             }
             BillingMode::FlowyApiKey => {
-                let bal_text = self.board_credits.balance.label(&self.i18n);
+                let bal_text =
+                    self.board_credits.balance.format_label(|k| self.i18n.t(k));
                 let is_status_value = !matches!(
                     self.board_credits.balance,
                     CreditsViewState::Ready { .. }

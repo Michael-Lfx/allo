@@ -591,8 +591,8 @@ M0 必须分别列出：
 | [feed.rs](../../crates/flowy-studio/src/feed.rs) | UI 行 ID 与 ListState 虚拟滚动能力 |
 | [panel.rs](../../crates/flowy-studio/src/panel.rs) 的 open_session | 来源会话恢复与刷新接入点 |
 | [library_actions.rs](../../crates/flowy-app/src/app/shell/library_actions.rs) | 生产本地导入、默认打开与当前后台 Catalog |
-| [model.rs](../../crates/flowy-studio/src/library/model.rs) | 条目缺少来源；favorites 内存状态 |
-| [view.rs](../../crates/flowy-studio/src/library/view/mod.rs) | 本地导入按钮、未接线下载/定位菜单、空态 |
+| [model.rs](../../crates/flowy-library/src/model.rs) | 条目缺少来源；favorites 内存状态 |
+| [view.rs](../../crates/flowy-library/src/view/mod.rs) | 本地导入按钮、未接线下载/定位菜单、空态 |
 | [top_bar.rs](../../crates/flowy-app/src/app/shell/top_bar.rs) | section 导航历史与 Back |
 | [DESIGN.md](../../DESIGN.md) | 原生模态、裁切、主题与控件契约 |
 

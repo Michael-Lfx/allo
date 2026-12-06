@@ -1,6 +1,6 @@
 //! Programmatic input text queueing, prompt helpers, and Studio event routing.
 
-use flowy_studio::library::LibraryEvent;
+use flowy_library::LibraryEvent;
 use flowy_studio::{StudioEvent, StudioSurface};
 use gpui::{Context, Entity, Focusable, SharedString, Window};
 use gpui_kit::base::input::{InputState, TextareaState};
