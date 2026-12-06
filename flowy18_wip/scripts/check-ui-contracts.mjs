@@ -1108,7 +1108,7 @@ function selfTest() {
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
 
-const uiCrates = new Set(["flowy-ui", "flowy-library", "flowy-app", "flowy-studio"]);
+const uiCrates = new Set(["flowy-ui", "flowy-library", "flowy-composer", "flowy-app", "flowy-studio"]);
 
 function loadWorkspaceProductionSources() {
   const cratesRoot = join(root, "crates");

@@ -19,6 +19,7 @@ flowy-shell = { workspace = true }
 # Direct dependencies so `dx 0.7.10`'s 1-hop `local_dependencies` watcher
 # monitors UI workspace crates for live hot-patching (all are already
 # transitive dependencies of `flowy-app`).
+flowy-composer = { workspace = true }
 flowy-i18n = { workspace = true }
 flowy-library = { workspace = true }
 flowy-studio = { workspace = true }

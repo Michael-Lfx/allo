@@ -7,18 +7,14 @@ pub use automation_page::{
 };
 mod board;
 mod chat;
-mod composer;
-mod context_chips;
 mod drawer;
 mod feed;
 mod history;
 mod home;
-mod media;
 mod menus;
 mod motion;
 mod panel;
 mod pending_card;
-mod quote;
 mod router_works;
 pub(crate) mod selectable;
 mod starter;
@@ -29,13 +25,15 @@ mod test_support;
 mod work_actions;
 mod workspace_picker;
 
+use flowy_composer as composer;
+use flowy_composer::{context_chips, media, quote};
 use flowy_library as library;
 use flowy_library::markdown;
 pub use flowy_studio_ports as ports;
 pub use flowy_studio_ports::workspaces;
 use flowy_studio_ports::{credits, file_kind};
 
-pub use composer::{
+pub use flowy_composer::{
     KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
 };
 pub use flowy_studio_ports::{

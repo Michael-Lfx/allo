@@ -149,13 +149,7 @@ enum PendingComposerInput {
     },
 }
 
-/// Sub-page displayed inside the unified `+` composer popover.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AddMenuPage {
-    #[default]
-    Root,
-    Skills,
-}
+pub use flowy_composer::AddMenuPage;
 
 /// Mutually exclusive transient popover open on [`StudioPanel`].
 ///

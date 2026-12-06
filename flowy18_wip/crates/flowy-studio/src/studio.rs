@@ -141,7 +141,52 @@ impl crate::panel::StudioPanel {
                         320.0,
                         cx,
                     );
-                    let menu = self.composer_add_menu(max_h, cx);
+                    let mounted_skill_ids =
+                        self.composer.read(cx).mounted_skill_ids(cx);
+                    let panel_handle = cx.entity().downgrade();
+                    let on_action: flowy_composer::AddMenuActionHandler =
+                        std::sync::Arc::new(move |action, window, cx| {
+                            let _ = panel_handle.update(cx, |panel, cx| match action
+                        {
+                            flowy_composer::AddMenuAction::PickLocalFiles => {
+                                panel.close_all_popovers();
+                                panel.pick_composer_local_files(cx);
+                            }
+                            flowy_composer::AddMenuAction::OpenMentionContext => {
+                                panel.open_composer_mention_trigger(window, cx);
+                            }
+                            flowy_composer::AddMenuAction::OpenSkillsPage => {
+                                panel.add_menu_page =
+                                    crate::panel::AddMenuPage::Skills;
+                                cx.notify();
+                            }
+                            flowy_composer::AddMenuAction::BackToRoot => {
+                                panel.add_menu_page =
+                                    crate::panel::AddMenuPage::Root;
+                                cx.notify();
+                            }
+                            flowy_composer::AddMenuAction::MountSkill(
+                                skill_ref,
+                            ) => {
+                                panel.mount_composer_skill(
+                                    skill_ref, window, cx,
+                                );
+                                cx.notify();
+                            }
+                            flowy_composer::AddMenuAction::ToggleSemanticVerify => {
+                                panel.toggle_semantic_verify(cx);
+                            }
+                        });
+                        });
+                    let menu = flowy_composer::AddMenuPopover::new(
+                        self.add_menu_page,
+                        max_h,
+                        self.i18n.clone(),
+                        self.installed_skills.clone(),
+                        mounted_skill_ids,
+                        self.agent.semantic_verify_enabled(),
+                        on_action,
+                    );
                     workspace =
                         workspace.child(self.composer_trigger_popover_above(
                             "composer-add-menu",
