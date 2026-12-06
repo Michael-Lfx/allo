@@ -243,3 +243,75 @@ pub fn format_heartbeat_line_localized(
         (None, action) => action,
     }
 }
+
+/// Whether `text` starts with a known Studio/Board/Chat i18n key prefix.
+#[must_use]
+pub fn is_known_i18n_key(text: &str) -> bool {
+    text.starts_with("chat.")
+        || text.starts_with("notice.")
+        || text.starts_with("board.")
+}
+
+fn sanitize_line_if_key(
+    line: &str,
+    t: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let lt = line.trim();
+    if let Some(fname) = lt.strip_prefix("chat.full_text_truncated_open_file:")
+    {
+        Some(
+            t("chat.full_text_truncated_open_file")
+                .replace("{name}", fname.trim()),
+        )
+    } else if is_known_i18n_key(lt) && lt.split_whitespace().count() == 1 {
+        Some(t(lt))
+    } else {
+        None
+    }
+}
+
+/// Sanitize default user-facing assistant bubbles by localizing leaked i18n keys
+/// or suspension control tokens and stripping internal runtime jargon/IDs.
+#[must_use]
+pub fn sanitize_user_facing_bubble(
+    text: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("USER_CHOICE_REQUIRED:") {
+        return t("chat.status_waiting_for_user");
+    }
+    if trimmed.starts_with("TOOL_APPROVAL_REQUIRED:") {
+        return t("board.state_needs_approval");
+    }
+    if let Some(single) = sanitize_line_if_key(trimmed, t) {
+        return single;
+    }
+    if text.lines().any(|l| sanitize_line_if_key(l, t).is_some()) {
+        return text
+            .lines()
+            .map(|l| {
+                sanitize_line_if_key(l, t).unwrap_or_else(|| {
+                    flowy_agent::sanitize_user_facing_text(l)
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    flowy_agent::sanitize_user_facing_text(text)
+}
+
+/// Sanitize and redact user-facing summary/preview text.
+///
+/// Strips leaked i18n keys, suspension tokens, raw Markdown markers, runtime
+/// jargon, and secrets before rendering in Board cards, Notification Center
+/// rows, or Dock previews.
+#[must_use]
+pub fn sanitize_user_facing_summary(
+    raw: &str,
+    t: &dyn Fn(&str) -> String,
+) -> String {
+    let bubble = sanitize_user_facing_bubble(raw, t);
+    let plain = flowy_agent::strip_markdown_inline(&bubble);
+    crate::redact_trace_text(&plain)
+}

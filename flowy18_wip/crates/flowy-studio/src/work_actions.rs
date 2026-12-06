@@ -115,8 +115,11 @@ impl StudioPanel {
         self.retrying_delivery = None;
         self.revision_target = None;
         self.close_all_popovers();
-        self.board_state.reset_for_sign_out();
-        self.reset_drawer();
+        self.update_board_state(
+            cx,
+            flowy_board::BoardState::reset_for_sign_out,
+        );
+        self.reset_drawer(cx);
         self.cached_trace = None;
         // Apply disconnected config first so autonomous drain cannot claim new
         // receipts while we synchronously cancel in-flight work.
@@ -142,7 +145,7 @@ impl StudioPanel {
         }
         self.sync_receipts();
         self.refresh_local_env();
-        self.refresh_board_snapshot();
+        self.refresh_board_snapshot(cx);
         cx.notify();
     }
 
@@ -167,8 +170,8 @@ impl StudioPanel {
         };
         self.invalidate_submission(cx);
         self.revision_target = None;
-        self.board_state.close_modal();
-        self.reset_drawer();
+        self.close_board_modal_state(cx);
+        self.reset_drawer(cx);
         self.apply_draft_workspace(None);
         if self.surface == StudioSurface::Chat {
             self.surface = StudioSurface::Home;
@@ -184,12 +187,15 @@ impl StudioPanel {
     /// Resolves whichever session (or synthetic unassigned bucket) is currently
     /// displaying the window-root Trace modal across Progress Board or Chat.
     #[must_use]
-    pub(crate) fn active_trace_session_id(&self) -> Option<String> {
+    pub(crate) fn active_trace_session_id(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
         if matches!(self.surface, StudioSurface::Board | StudioSurface::Chat)
             && let Some(crate::board::state::BoardModal::AgentTrace {
                 session_id,
                 ..
-            }) = &self.board_state.active_modal
+            }) = &self.board_state(cx).active_modal
         {
             return Some(session_id.clone());
         }
@@ -200,8 +206,11 @@ impl StudioPanel {
     /// `BoardModal::AgentTrace` modal or the drawer `DrawerTabId::Diagnostics`
     /// tab. Returns `None` when neither is open so `cached_diagnostics` is freed.
     #[must_use]
-    pub(crate) fn active_diagnostics_session_id(&self) -> Option<String> {
-        if let Some(modal_sid) = self.active_trace_session_id() {
+    pub(crate) fn active_diagnostics_session_id(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        if let Some(modal_sid) = self.active_trace_session_id(cx) {
             return Some(modal_sid);
         }
         if matches!(self.surface, StudioSurface::Home | StudioSurface::Chat)
@@ -247,13 +256,18 @@ impl StudioPanel {
     /// Recomputes or clears `cached_diagnostics` according to the strict memory
     /// invariant (`None` whenever neither Diagnostics tab nor `AgentTrace` modal
     /// is open).
-    pub(crate) fn refresh_diagnostics_cache(&mut self) {
-        let Some(session_id) = self.active_diagnostics_session_id() else {
+    pub(crate) fn refresh_diagnostics_cache(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(session_id) = self.active_diagnostics_session_id(cx) else {
             self.cached_diagnostics = None;
             self.diagnostics_drawer.sync_stamp = None;
+            self.sync_board_view(cx);
             return;
         };
         self.refresh_diagnostics_cache_for(&session_id);
+        self.sync_board_view(cx);
     }
 
     /// Returns the cached Router (or primary) context report for `active_sid`
@@ -322,12 +336,13 @@ impl StudioPanel {
 
     /// Recomputes the dirty-cached redacted Trace rows for the open Trace modal
     /// and keeps `cached_diagnostics` synchronized (never called inside `Render::render`).
-    pub(crate) fn refresh_trace_cache(&mut self) {
-        if let Some(session_id) = self.active_trace_session_id() {
+    pub(crate) fn refresh_trace_cache(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(session_id) = self.active_trace_session_id(cx) {
             self.refresh_trace_cache_for(&session_id);
+            self.sync_board_view(cx);
         } else {
             self.cached_trace = None;
-            self.refresh_diagnostics_cache();
+            self.refresh_diagnostics_cache(cx);
         }
     }
 
@@ -339,11 +354,29 @@ impl StudioPanel {
 
     /// Overlay scope identifier of the active window-root Board/Chat modal, if any.
     #[must_use]
-    pub fn active_board_modal_scope(&self) -> Option<&'static str> {
-        let modal = self.board_state.active_modal.as_ref()?;
+    pub fn active_board_modal_scope(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<&'static str> {
         let allowed =
             matches!(self.surface, StudioSurface::Board | StudioSurface::Chat);
-        allowed.then(|| modal.scope())
+        allowed
+            .then(|| self.board.read(cx).active_modal_scope())
+            .flatten()
+    }
+
+    /// Renders the active window-root Board/Chat modal layer, syncing the latest
+    /// host snapshot quietly first so window-root mounts never render stale data.
+    #[must_use]
+    pub fn board_modal_layer(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !matches!(self.surface, StudioSurface::Board | StudioSurface::Chat) {
+            return None;
+        }
+        self.sync_board_view_quiet(cx);
+        self.board.read(cx).render_modal_layer(&self.board, cx)
     }
 
     /// Opens the window-root `BoardModal::ContextDetail` modal (560px fixed
@@ -444,16 +477,19 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
-        self.board_state
-            .trace_modal_scroll_handle
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
-        self.board_state.open_agent_trace(
-            agent_id,
-            session_id.clone(),
-            agent_title,
-            role,
-        );
+        self.update_board_state(cx, |state| {
+            state
+                .trace_modal_scroll_handle
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+            state.open_agent_trace(
+                agent_id,
+                session_id.clone(),
+                agent_title,
+                role,
+            );
+        });
         self.refresh_trace_cache_for(&session_id);
+        self.sync_board_view(cx);
         cx.notify();
     }
 
@@ -466,18 +502,19 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
-        self.board_state.open_context_detail(
-            agent_id,
-            session_id,
-            focus_category,
-        );
+        self.update_board_state(cx, |state| {
+            state.open_context_detail(agent_id, session_id, focus_category);
+        });
+        self.sync_board_view(cx);
         cx.notify();
     }
 
     /// Closes any active window-root Progress Board modal cleanly.
     pub fn close_board_modal(&mut self, cx: &mut Context<'_, Self>) {
-        if self.board_state.active_modal.take().is_some() {
-            self.refresh_trace_cache();
+        if self
+            .update_board_state(cx, |state| state.active_modal.take().is_some())
+        {
+            self.refresh_trace_cache(cx);
             cx.notify();
         }
     }
@@ -500,7 +537,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) -> bool {
         if matches!(scope, "board-agent-trace" | "board-context-detail") {
-            if self.active_board_modal_scope() == Some(scope) {
+            if self.active_board_modal_scope(cx) == Some(scope) {
                 self.close_board_modal(cx);
                 return true;
             }
@@ -641,7 +678,7 @@ impl StudioPanel {
                     ) => {
                         panel.sync_receipts();
                         panel.refresh_chat(cx);
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                     }
                     Ok(CancelOutcome::FinalizingNotCancellable) => {
                         panel.emit_notice(Some("notice.cancel_finalizing"), cx);
@@ -713,7 +750,7 @@ impl StudioPanel {
                             panel.sync_receipts();
                         }
                         panel.refresh_chat(cx);
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                     }
                     Err(error) => {
                         panel.emit_notice(Some(error), cx);
@@ -866,7 +903,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_all_popovers();
-        self.board_state.close_action_drawer();
+        self.close_board_drawer_state(cx);
         self.stale_attention_notice = None;
         let resolution = self.agent.lookup_attention_target(
             &target.root_session_id,
@@ -899,7 +936,7 @@ impl StudioPanel {
                         cx,
                     );
                 }
-                self.reset_drawer();
+                self.reset_drawer(cx);
                 self.surface = StudioSurface::Chat;
                 // Strictly refuse to fall back to card #1 when target card disappeared.
                 self.pending_card_focus = None;
@@ -930,7 +967,7 @@ impl StudioPanel {
                         cx,
                     );
                 }
-                self.reset_drawer();
+                self.reset_drawer(cx);
                 if self.agent.has_messages()
                     || !self
                         .agent
@@ -1029,7 +1066,7 @@ impl StudioPanel {
                         panel.expanded_reason_keys.remove(&event_key);
                         panel.sync_receipts();
                         panel.refresh_chat(cx);
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                         cx.emit(crate::panel::StudioEvent::SessionsChanged);
                     }
                     Err(err) => {
@@ -1124,12 +1161,12 @@ impl StudioPanel {
                 match result {
                     Ok(CardActionOutcome::ReceiptRequeued { .. }) => {
                         panel.sync_receipts();
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                         panel.emit_notice(None, cx);
                     }
                     Ok(_) => {
                         panel.sync_receipts();
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                     }
                     Err(error) => panel.emit_notice(Some(error), cx),
                 }
@@ -1141,14 +1178,17 @@ impl StudioPanel {
 
     /// Forces an immediate board snapshot rebuild and notifies observers.
     pub fn refresh_board_now(&mut self, cx: &mut Context<'_, Self>) {
-        self.refresh_board_snapshot();
+        self.refresh_board_snapshot(cx);
         cx.notify();
     }
 
     /// Rebuilds the cached Visual Board snapshot from `AgentHandle`.
     /// Called strictly on structural `AgentUpdate`, project changes, or opening
     /// the Board — never per-token or inside `Render::render`.
-    pub(crate) fn refresh_board_snapshot(&mut self) {
+    pub(crate) fn refresh_board_snapshot(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
         use crate::ports::BoardDataSource as _;
         let observed_telemetry_rev = self.agent.telemetry_revision();
         self.board_generation = self.board_generation.wrapping_add(1);
@@ -1165,7 +1205,11 @@ impl StudioPanel {
         self.all_attentions_map =
             self.board_snapshot.session_attentions.clone();
         let mut board_scope_vanished = false;
-        if let Some(selected_sid) = self.board_state.selected_session_id() {
+        let selected_sid = self
+            .board_state(cx)
+            .selected_session_id()
+            .map(str::to_owned);
+        if let Some(selected_sid) = selected_sid {
             match self
                 .board_snapshot
                 .sessions
@@ -1173,38 +1217,42 @@ impl StudioPanel {
                 .find(|group| group.session_id == selected_sid)
             {
                 None => {
-                    let saved_modal = (self.surface == StudioSurface::Chat)
-                        .then(|| self.board_state.active_modal.take())
-                        .flatten();
-                    self.board_state.enter_global();
-                    self.board_state.active_modal = saved_modal;
+                    let keep_modal = self.surface == StudioSurface::Chat;
+                    self.update_board_state(cx, |state| {
+                        let saved_modal = keep_modal
+                            .then(|| state.active_modal.take())
+                            .flatten();
+                        state.enter_global();
+                        state.active_modal = saved_modal;
+                    });
                     board_scope_vanished = true;
                 }
                 Some(group) => {
                     let selected_agent =
-                        self.board_state.selected_agent_id.as_str();
+                        self.board_state(cx).selected_agent_id.clone();
                     if selected_agent != crate::board::state::ROUTER_AGENT_ID
                         && !group
                             .child_workers
                             .iter()
                             .any(|w| w.session_id == selected_agent)
                     {
-                        self.board_state.select_agent(
-                            crate::board::state::ROUTER_AGENT_ID.to_owned(),
-                        );
+                        self.update_board_state(cx, |state| {
+                            state.select_agent(
+                                crate::board::state::ROUTER_AGENT_ID.to_owned(),
+                            );
+                        });
                     }
                 }
             }
         }
-        let modal_stale = match (
-            self.surface,
-            self.board_state.active_modal.as_ref(),
-        ) {
+        let active_modal = self.board_state(cx).active_modal.clone();
+        let modal_stale = match (self.surface, active_modal.as_ref()) {
             (_, None) => false,
             (StudioSurface::Board, Some(modal)) => {
                 if board_scope_vanished {
                     true
-                } else if let Some(group) = self.active_board_session_group() {
+                } else if let Some(group) = self.active_board_session_group(cx)
+                {
                     match modal {
                         crate::board::state::BoardModal::AgentTrace {
                             agent_id,
@@ -1250,58 +1298,54 @@ impl StudioPanel {
                             .iter()
                             .find(|group| group.session_id == root_sid);
                         match group_opt {
-                                None => true,
-                                Some(group) if group.archived => true,
-                                Some(group) => match modal {
-                                    crate::board::state::BoardModal::AgentTrace {
-                                        agent_id,
-                                        session_id,
-                                        ..
-                                    } => {
-                                        if agent_id
-                                            == crate::board::state::ROUTER_AGENT_ID
-                                        {
-                                            session_id != &group.session_id
-                                        } else {
-                                            !group.child_workers.iter().any(
-                                                |w| {
-                                                    w.session_id == *agent_id
-                                                        && w.session_id
-                                                            == *session_id
-                                                },
-                                            )
-                                        }
-                                    }
-                                    crate::board::state::BoardModal::ContextDetail {
-                                        agent_id,
-                                        session_id,
-                                        ..
-                                    } => {
+                            None => true,
+                            Some(group) if group.archived => true,
+                            Some(group) => match modal {
+                                crate::board::state::BoardModal::AgentTrace {
+                                    agent_id,
+                                    session_id,
+                                    ..
+                                } => {
+                                    if agent_id
+                                        == crate::board::state::ROUTER_AGENT_ID
+                                    {
                                         session_id != &group.session_id
-                                            || (agent_id
-                                                != crate::board::state::ROUTER_AGENT_ID
-                                                && !group
-                                                    .child_workers
-                                                    .iter()
-                                                    .any(|w| {
-                                                        w.session_id
-                                                            == *agent_id
-                                                    }))
+                                    } else {
+                                        !group.child_workers.iter().any(|w| {
+                                            w.session_id == *agent_id
+                                                && w.session_id == *session_id
+                                        })
                                     }
-                                },
-                            }
+                                }
+                                crate::board::state::BoardModal::ContextDetail {
+                                    agent_id,
+                                    session_id,
+                                    ..
+                                } => {
+                                    session_id != &group.session_id
+                                        || (agent_id
+                                            != crate::board::state::ROUTER_AGENT_ID
+                                            && !group
+                                                .child_workers
+                                                .iter()
+                                                .any(|w| {
+                                                    w.session_id == *agent_id
+                                                }))
+                                }
+                            },
+                        }
                     }
                 }
             }
             (StudioSurface::Home | StudioSurface::Automation, Some(_)) => true,
         };
         if modal_stale {
-            self.board_state.close_modal();
+            self.close_board_modal_state(cx);
         }
         self.refresh_popover_snapshot();
         self.last_context_telemetry_revision = observed_telemetry_rev;
         self.sync_active_context_reports_from_board_snapshot();
-        self.refresh_trace_cache();
+        self.refresh_trace_cache(cx);
         self.last_board_refresh = Some(std::time::Instant::now());
     }
 
@@ -1324,57 +1368,6 @@ impl StudioPanel {
     pub fn refresh_env_status(&mut self, cx: &mut Context<'_, Self>) {
         self.refresh_local_env();
         cx.notify();
-    }
-
-    /// Opens the Global Visual Board (`StudioSurface::Board`).
-    pub fn open_board(&mut self, cx: &mut Context<'_, Self>) {
-        self.board_state.close_action_drawer();
-        self.preview_state.clear();
-        self.reset_drawer();
-        self.close_all_popovers();
-        if self.surface != StudioSurface::Board {
-            self.board_state.close_modal();
-            self.board_state.view_transition_epoch = 0;
-        }
-        self.surface = StudioSurface::Board;
-        self.refresh_board_snapshot();
-        self.board_state.scroll_to_top();
-        self.refresh_trace_cache();
-        cx.notify();
-    }
-
-    /// Opens the Progress Board focused directly on the current conversation's
-    /// single-session view (the sole Progress Board jump entry from the drawer).
-    pub(crate) fn open_board_for_current_session(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let target_sid = self
-            .agent
-            .active_session_id()
-            .map(|id| self.agent.root_session_id(&id));
-        self.open_board(cx);
-        if let Some(sid) = target_sid {
-            self.enter_board_session(sid, cx);
-        }
-    }
-
-    /// Closes any active Board modal or transient override acknowledgement cleanly.
-    pub fn close_board_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        if self.board_state.active_modal.is_some()
-            || self.board_state.override_ack_key.is_some()
-        {
-            self.board_state.close_action_drawer();
-            self.refresh_trace_cache();
-            cx.notify();
-        }
-    }
-
-    /// The refactored Progress Board routes in-place and never mounts a
-    /// canvas-replacing modal slide drawer.
-    #[must_use]
-    pub const fn has_board_drawer(&self) -> bool {
-        false
     }
 
     /// Retries a failed durable delivery commit for `session_id` on a
@@ -1415,7 +1408,7 @@ impl StudioPanel {
                     panel.emit_notice(Some(error), cx);
                 }
                 panel.refresh_chat(cx);
-                panel.refresh_board_snapshot();
+                panel.refresh_board_snapshot(cx);
                 panel.refresh_working(cx);
                 cx.notify();
             });

@@ -35,7 +35,7 @@ impl StudioPanel {
             && self.feed.read(cx).failed_verifications().is_empty()
             && self.feed.read(cx).session_artifacts().is_empty())
         .then(|| filtered[0].path.clone());
-        self.reset_drawer();
+        self.reset_drawer(cx);
         self.drawer_open = true;
         self.deliverables =
             Some(crate::drawer::DeliverablesSource::TurnSnapshot(filtered));
@@ -67,7 +67,7 @@ impl StudioPanel {
                 feed.all_deliverable_items().is_some_and(|v| !v.is_empty()),
             )
         };
-        self.reset_drawer();
+        self.reset_drawer(cx);
         self.drawer_open = true;
         if let Some(files) = latest_files {
             self.deliverables =
@@ -156,10 +156,10 @@ impl StudioPanel {
         if self.surface != StudioSurface::Board {
             return;
         }
-        self.board_state.close_action_drawer();
+        self.close_board_drawer_state(cx);
         self.preview_state.clear();
         let board_sid = self
-            .board_state
+            .board_state(cx)
             .selected_session_id()
             .filter(|id| *id != crate::ports::UNASSIGNED_QUEUE_SESSION_ID)
             .map(str::to_owned);
@@ -368,7 +368,7 @@ impl StudioPanel {
             self.check_active_preview_freshness(cx);
         } else if self.drawer_open
             && self.drawer_deck.active() == &DrawerTabId::Diagnostics
-            && let Some(diag_sid) = self.active_diagnostics_session_id()
+            && let Some(diag_sid) = self.active_diagnostics_session_id(cx)
         {
             // Gate diagnostics refresh on structural changes so streaming text
             // deltas never acquire the agent engine mutex per token.
@@ -387,7 +387,7 @@ impl StudioPanel {
                 || self.diagnostics_drawer.sync_stamp.as_ref() != Some(&stamp)
             {
                 self.diagnostics_drawer.sync_stamp = Some(stamp);
-                self.refresh_diagnostics_cache();
+                self.refresh_diagnostics_cache(cx);
             }
         }
         if evicted_failed_preview {

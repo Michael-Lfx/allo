@@ -395,6 +395,15 @@ impl StudioPanel {
                     }
                 }
             });
+        let board = cx.new(|cx| {
+            flowy_board::BoardView::new(ui.clone(), i18n.clone(), cx)
+        });
+        let board_sub = cx.subscribe(
+            &board,
+            |panel, _, event: &flowy_board::BoardEvent, cx| {
+                panel.handle_board_event(event.clone(), cx);
+            },
+        );
         let home_recovery_available =
             composer.read(cx).recoverable_home_draft_excerpt().is_some();
         let status = agent.turn_status();
@@ -415,6 +424,7 @@ impl StudioPanel {
             theme,
             feed,
             composer,
+            board,
             thumbnails,
             pending_receipts,
             visible_receipts,
@@ -434,6 +444,7 @@ impl StudioPanel {
             stale_attention_notice: None,
             expanded_reason_keys: std::collections::HashSet::new(),
             _composer_sub: composer_sub,
+            _board_sub: board_sub,
             _feed_sub: feed_sub,
             _open_attention_sub: open_attention_sub,
             _reveal_sub: reveal_sub,
@@ -484,7 +495,6 @@ impl StudioPanel {
             cached_sent_prompts: std::sync::Arc::from([]),
             cached_sent_prompts_key: None,
             cached_queued_followups: std::sync::Arc::from([]),
-            board_state: crate::board::BoardState::default(),
             trace_filter: crate::board::TraceFilter::All,
             cached_trace: None,
             cached_diagnostics: None,
@@ -567,7 +577,7 @@ impl StudioPanel {
         panel.start_pump(cx);
         panel.refresh_chat(cx);
         panel.refresh_mention_threads();
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         panel.refresh_local_env();
         // A persisted failed status must be visible on the first frame too.
         panel.refresh_working(cx);

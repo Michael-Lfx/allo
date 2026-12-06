@@ -840,7 +840,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
         }
         panel.open_session("r-ux06", cx);
         panel.refresh_popover_works();
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         cx.notify();
     });
     draw(vcx);
@@ -907,7 +907,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
     // Entry 3: open Progress Board on another surface, click chip -> switch + mount + scroll + focus.
     panel.update(vcx, |panel, cx| {
         panel.set_surface(StudioSurface::Board, cx);
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         cx.notify();
     });
     draw(vcx);
@@ -1200,7 +1200,7 @@ fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_c
         }
         panel.open_session("r-dual-router", cx);
         panel.refresh_popover_works();
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         cx.notify();
     });
     draw(&mut vcx);
@@ -1345,7 +1345,7 @@ fn router_dual_cards_surface_per_card_counts_distinct_labels_and_target_second_c
         panel.pending_cards_scroll.scroll_to_item(0);
         panel.pending_card_focus = Some("card-r1".into());
         panel.set_surface(StudioSurface::Board, cx);
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         cx.notify();
     });
     draw(&mut vcx);

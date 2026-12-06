@@ -275,6 +275,7 @@ impl StudioPanel {
                 }
                 self.open_drawer_tab(DrawerTabId::Diagnostics, cx);
                 self.apply_diagnostics_focus(focus);
+                self.sync_board_view(cx);
                 cx.notify();
             }
         }
@@ -300,7 +301,7 @@ impl StudioPanel {
         if sub_view == DiagnosticsSubView::Context {
             self.refresh_active_context_reports();
         } else {
-            self.refresh_diagnostics_cache();
+            self.refresh_diagnostics_cache(cx);
         }
         cx.notify();
     }
@@ -310,7 +311,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(sid) = self
-            .active_diagnostics_session_id()
+            .active_diagnostics_session_id(cx)
             .or_else(|| self.agent.active_session_id())
         else {
             return;
@@ -347,11 +348,13 @@ impl StudioPanel {
                             .diagnostics_drawer
                             .clear_closing_turn_if(turn_ix)
                         {
+                            panel.sync_board_view(cx);
                             cx.notify();
                         }
                     });
                 }));
         }
+        self.sync_board_view(cx);
         cx.notify();
     }
 
@@ -373,11 +376,13 @@ impl StudioPanel {
                             .diagnostics_drawer
                             .clear_closing_span_if(&closing_id)
                         {
+                            panel.sync_board_view(cx);
                             cx.notify();
                         }
                     });
                 }));
         }
+        self.sync_board_view(cx);
         cx.notify();
     }
 
@@ -416,10 +421,12 @@ impl StudioPanel {
                     .await;
                 let _ = weak.update(cx, |panel, cx| {
                     if panel.diagnostics_drawer.clear_copy_if(&key, epoch) {
+                        panel.sync_board_view(cx);
                         cx.notify();
                     }
                 });
             }));
+        self.sync_board_view(cx);
         cx.notify();
     }
 
@@ -442,7 +449,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let sid = self
-            .active_diagnostics_session_id()
+            .active_diagnostics_session_id(cx)
             .or_else(|| self.agent.active_session_id())
             .unwrap_or_default();
         let ctx_line = self.active_context_clipboard_summary(&sid);

@@ -5,7 +5,6 @@ mod automation_page;
 pub use automation_page::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
-mod board;
 mod chat;
 mod drawer;
 mod feed;
@@ -25,6 +24,7 @@ mod test_support;
 mod work_actions;
 mod workspace_picker;
 
+use flowy_board as board;
 use flowy_composer as composer;
 use flowy_composer::{context_chips, media, quote};
 use flowy_library as library;

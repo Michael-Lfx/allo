@@ -177,7 +177,7 @@ function collectFiles(directory, extension) {
 export function runChecks(root = defaultRoot) {
   const issues = [];
   const cratesRoot = join(root, "crates");
-  for (const crate of ["flowy-ui", "flowy-library", "flowy-composer", "flowy-app", "flowy-studio"]) {
+  for (const crate of ["flowy-ui", "flowy-library", "flowy-composer", "flowy-board", "flowy-app", "flowy-studio"]) {
     for (const { relPath, source } of collectCrateProductionSources(cratesRoot, crate)) {
       issues.push(...inspectScrollUsage(relPath, source));
     }

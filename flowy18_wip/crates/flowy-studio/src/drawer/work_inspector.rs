@@ -340,7 +340,9 @@ impl StudioPanel {
                             .child(status_badge),
                     )
                     .when_some(work_progress.as_ref(), |card, progress| {
-                        card.child(self.contract_progress_checklist(progress))
+                        card.child(flowy_board::contract_progress_checklist(
+                            self.theme, &self.i18n, progress,
+                        ))
                     })
                     .child(
                         div()
@@ -707,7 +709,8 @@ impl StudioPanel {
             .iter()
             .find(|(item, _)| item.id == receipt.id)
             .map_or(ReceiptState::Queued, |(_, state)| *state);
-        let (state_fg, state_label, _) = self.receipt_state_visual(state);
+        let (state_fg, state_label, _) =
+            flowy_board::receipt_state_visual(self.theme, &self.i18n, state);
         let work_progress = self
             .board_snapshot
             .sessions
@@ -799,7 +802,9 @@ impl StudioPanel {
                             )),
                     )
                     .when_some(work_progress.as_ref(), |card, progress| {
-                        card.child(self.contract_progress_checklist(progress))
+                        card.child(flowy_board::contract_progress_checklist(
+                            self.theme, &self.i18n, progress,
+                        ))
                     })
                     .child(
                         div()

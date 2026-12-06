@@ -9,11 +9,15 @@
 //! - Persisted `DrawerCollapsibleReveal` shells with `O(1)` lazy unmounted
 //!   collapsed turns and spans (preserving smooth `0 -> 1` expand glide).
 
-mod calls_pane;
 mod context_pane;
 mod context_summary;
-mod telemetry_detail;
 
+use std::sync::Arc;
+
+use flowy_board::{
+    CallsTimelineAction, CallsTimelineActionHandler, CallsTimelineProps,
+    render_calls_timeline,
+};
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
@@ -22,35 +26,6 @@ use crate::panel::{ActivePopover, StudioPanel};
 use crate::ports::{DiagnosticsSubView, InvocationSpan};
 
 impl StudioPanel {
-    /// Whether turn `turn_ix` inside the Diagnostics timeline should build its
-    /// span rows (true only while expanded or actively playing collapse glide).
-    #[must_use]
-    pub(in crate::drawer) fn should_mount_diag_turn_body(
-        &self,
-        turn_ix: usize,
-        expanded: bool,
-        policy: theme::MotionPolicy,
-    ) -> bool {
-        expanded
-            || (crate::motion::travel_scale(policy) > 0.0
-                && self.diagnostics_drawer.closing_turn == Some(turn_ix))
-    }
-
-    /// Whether span `span_id` inside the Diagnostics timeline should build its
-    /// detail payload box (true only while expanded or actively closing).
-    #[must_use]
-    pub(in crate::drawer) fn should_mount_diag_span_detail(
-        &self,
-        span_id: &str,
-        expanded: bool,
-        policy: theme::MotionPolicy,
-    ) -> bool {
-        expanded
-            || (crate::motion::travel_scale(policy) > 0.0
-                && self.diagnostics_drawer.closing_span.as_deref()
-                    == Some(span_id))
-    }
-
     /// Single-slot Diagnostics tab view inside the right-hand drawer.
     pub(in crate::drawer) fn diagnostics_tab_view(
         &self,
@@ -58,7 +33,7 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let session_id = self
-            .active_diagnostics_session_id()
+            .active_diagnostics_session_id(cx)
             .or_else(|| self.agent.active_session_id())
             .unwrap_or_default();
         let sub_view = self.diagnostics_drawer.sub_view;
@@ -139,7 +114,7 @@ impl StudioPanel {
                     .child(popout_trigger),
             );
 
-        let studio = cx.entity();
+        let weak_studio = cx.entity().downgrade();
         let body = match sub_view {
             DiagnosticsSubView::Calls => {
                 let spans: &[InvocationSpan] = self
@@ -147,13 +122,59 @@ impl StudioPanel {
                     .as_ref()
                     .filter(|(sid, _)| sid == &session_id)
                     .map_or(&[], |(_, rows)| rows.as_slice());
-                self.render_diagnostics_calls_pane(
-                    &session_id,
+                let on_action: CallsTimelineActionHandler =
+                    Arc::new(move |action, cx| {
+                        let _ =
+                            weak_studio.update(cx, |panel, cx| match action {
+                                CallsTimelineAction::SetFilter(target) => {
+                                    panel.trace_filter = target;
+                                    panel.sync_board_view(cx);
+                                    cx.notify();
+                                }
+                                CallsTimelineAction::ToggleTurn {
+                                    turn_ix,
+                                    currently_expanded,
+                                } => {
+                                    panel.toggle_diagnostics_turn(
+                                        turn_ix,
+                                        currently_expanded,
+                                        cx,
+                                    );
+                                }
+                                CallsTimelineAction::ToggleSpan(span_id) => {
+                                    panel.toggle_diagnostics_span(span_id, cx);
+                                }
+                                CallsTimelineAction::CopySpan(span_id) => {
+                                    panel.copy_diagnostics_span(span_id, cx);
+                                }
+                            });
+                    });
+                let props = CallsTimelineProps {
+                    theme: self.theme,
+                    i18n: &self.i18n,
+                    session_id: &session_id,
                     spans,
-                    false,
-                    &studio,
-                    cx,
-                )
+                    in_modal: false,
+                    trace_filter: self.trace_filter,
+                    expanded_turns: &self.diagnostics_drawer.expanded_turns,
+                    closing_turn: self.diagnostics_drawer.closing_turn,
+                    expanded_spans: &self.diagnostics_drawer.expanded_spans,
+                    closing_span: self
+                        .diagnostics_drawer
+                        .closing_span
+                        .as_deref(),
+                    focused_span_id: self
+                        .diagnostics_drawer
+                        .focused_span_id
+                        .as_deref(),
+                    copied_span_id: self
+                        .diagnostics_drawer
+                        .copied_key
+                        .as_ref()
+                        .map(|(k, _)| k.as_str()),
+                    on_action,
+                };
+                render_calls_timeline(&props, cx)
             }
             DiagnosticsSubView::Context => {
                 self.render_diagnostics_context_pane(&session_id, cx)

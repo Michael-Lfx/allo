@@ -18,7 +18,7 @@ use crate::drawer::DrawerTabId;
 use gpui::{App, Context, Window};
 
 impl StudioPanel {
-    pub(crate) fn reset_drawer(&mut self) {
+    pub(crate) fn reset_drawer(&mut self, cx: &mut Context<'_, Self>) {
         self.drawer_open = false;
         self.drawer_expanded = false;
         self.drawer_resize = None;
@@ -46,7 +46,7 @@ impl StudioPanel {
             self.drawer_meta_generation.wrapping_add(1);
         self.drawer_meta_task = None;
         self.deliverable_statuses.clear();
-        self.refresh_trace_cache();
+        self.refresh_trace_cache(cx);
     }
 
     fn record_drawer_tab_transition(
@@ -195,7 +195,7 @@ impl StudioPanel {
                     self.inspected_work_cache.get(&work_id).cloned();
             }
         }
-        self.refresh_trace_cache();
+        self.refresh_trace_cache(cx);
         cx.notify();
     }
 
@@ -283,14 +283,14 @@ impl StudioPanel {
             .open_or_focus(DrawerTabId::WorkInspector(work_id));
         self.record_drawer_tab_transition(was_open, prev_ix, &prev_tab);
         self.close_all_popovers();
-        self.refresh_trace_cache();
+        self.refresh_trace_cache(cx);
         cx.notify();
     }
 
     /// Closes whichever right-hand sheet is open immediately without reflowing
     /// widths back to zero.
     pub(crate) fn close_drawer(&mut self, cx: &mut Context<'_, Self>) {
-        self.reset_drawer();
+        self.reset_drawer(cx);
         cx.notify();
     }
 

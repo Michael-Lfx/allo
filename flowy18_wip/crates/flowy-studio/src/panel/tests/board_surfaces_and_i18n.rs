@@ -25,14 +25,17 @@ fn board_lines_cache_skips_cloning_outside_timeline_tab(
     panel.update(cx, |panel, cx| {
         let sid = panel.agent.create_session().expect("create session");
         panel.open_board(cx);
-        assert_eq!(panel.board_state.selected_session_id(), None);
+        assert_eq!(panel.board_state(cx).selected_session_id(), None);
         assert!(
             panel.cached_trace.is_none(),
             "Global Board must not load trace cache eagerly"
         );
 
         panel.enter_board_session(sid.clone(), cx);
-        assert_eq!(panel.board_state.selected_session_id(), Some(sid.as_str()));
+        assert_eq!(
+            panel.board_state(cx).selected_session_id(),
+            Some(sid.as_str())
+        );
         panel.open_board_agent_trace(
             crate::board::state::ROUTER_AGENT_ID.into(),
             sid.clone(),
@@ -178,7 +181,7 @@ fn board_preview_failed_gate_uses_inspected_board_session_not_chat_feed(
                 group_kpi: crate::ports::BoardKpiSummary::default(),
                 ..crate::ports::SessionBoardGroup::default()
             }];
-        panel.board_state.enter_session("s-board".into());
+        panel.update_board_state(cx, |s| { s.enter_session("s-board".into()); });
 
         panel.set_preview_file(Some(chat_failed_str.clone()), cx);
         assert_eq!(
@@ -227,7 +230,7 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
         );
 
         panel.open_board(cx);
-        panel.board_state.enter_session(sid_a.clone());
+        panel.update_board_state(cx, |s| { s.enter_session(sid_a.clone()); });
         panel.open_board_agent_trace(
             crate::board::state::ROUTER_AGENT_ID.into(),
             sid_a.clone(),
@@ -235,12 +238,12 @@ fn quote_file_from_board_opens_inspected_session_and_attaches_quote(
             crate::ports::AgentPersonaRole::Lead,
             cx,
         );
-        assert!(panel.board_state.active_modal.is_some());
+        assert!(panel.board_state(cx).active_modal.is_some());
         panel.preview_state.file = Some("/tmp/q.md".into());
 
         panel.quote_file_to_composer("/tmp/q.md", None, cx);
         assert_ne!(panel.surface, StudioSurface::Board);
-        assert!(panel.board_state.active_modal.is_none());
+        assert!(panel.board_state(cx).active_modal.is_none());
         assert!(panel.preview_state.file.is_none());
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
@@ -769,8 +772,8 @@ fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
         }
         panel.open_session("r-board-leak", cx);
         panel.set_surface(StudioSurface::Board, cx);
-        panel.board_state.board_width_px = 1200.0;
-        panel.refresh_board_snapshot();
+        panel.update_board_state(cx, |s| s.board_width_px = 1200.0);
+        panel.refresh_board_snapshot(cx);
         let group = panel
             .board_snapshot
             .sessions
@@ -784,7 +787,7 @@ fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
         panel.enter_board_session("r-board-leak".to_owned(), cx);
         assert_eq!(
             panel
-                .active_board_session_group()
+                .active_board_session_group(cx)
                 .map(|g| g.session_id.as_str()),
             Some("r-board-leak")
         );
@@ -806,9 +809,9 @@ fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
             let mut next = I18n::embedded("Flowy");
             next.set_locale(locale);
             panel.sync_i18n(next, cx);
-            panel.board_state.board_width_px = 1200.0;
+            panel.update_board_state(cx, |s| s.board_width_px = 1200.0);
             panel.enter_board_global(cx);
-            panel.refresh_board_snapshot();
+            panel.refresh_board_snapshot(cx);
             cx.notify();
         });
         draw(&mut vcx);
@@ -849,7 +852,7 @@ fn s2_t4a_board_global_and_speech_localize_keys_in_zh_and_en(
         // 2. Single-Session topology router speech must sanitize live_excerpt without raw key leak.
         panel.update(&mut vcx, |panel, cx| {
             panel.enter_board_session("r-board-leak".to_owned(), cx);
-            panel.refresh_board_snapshot();
+            panel.refresh_board_snapshot(cx);
             cx.notify();
         });
         draw(&mut vcx);

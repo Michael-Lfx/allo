@@ -223,7 +223,7 @@ impl StudioPanel {
         let telemetry_changed = self.agent.telemetry_revision()
             != self.last_context_telemetry_revision;
         if structural_update || status_changed || telemetry_changed {
-            self.refresh_board_snapshot();
+            self.refresh_board_snapshot(cx);
             if structural_update || status_changed {
                 self.refresh_mention_threads();
             }
@@ -249,15 +249,17 @@ impl StudioPanel {
                 cx.notify();
             }
             let board_throttle = if self.surface == StudioSurface::Board
-                && self.board_state.selected_session_id().is_some_and(|sid| {
-                    self.active_board_session_group()
-                        .is_some_and(|group| group.is_running)
-                        || self
-                            .agent
-                            .busy_session_ids()
-                            .iter()
-                            .any(|b| b == sid)
-                }) {
+                && self.board_state(cx).selected_session_id().is_some_and(
+                    |sid| {
+                        self.active_board_session_group(cx)
+                            .is_some_and(|group| group.is_running)
+                            || self
+                                .agent
+                                .busy_session_ids()
+                                .iter()
+                                .any(|b| b == sid)
+                    },
+                ) {
                 Duration::from_millis(400)
             } else {
                 Duration::from_millis(1200)
@@ -270,9 +272,9 @@ impl StudioPanel {
                 // While streaming deltas, refresh an active single-session
                 // board every 400ms (and global board every 1.2s) to stay
                 // responsive without per-token rebuilds; idle sessions do 0.
-                self.refresh_board_snapshot();
+                self.refresh_board_snapshot(cx);
                 self.last_trace_refresh = Some(std::time::Instant::now());
-            } else if let Some(trace_sid) = self.active_trace_session_id()
+            } else if let Some(trace_sid) = self.active_trace_session_id(cx)
                 && updates.iter().any(|update| {
                     matches!(
                         update,
@@ -284,7 +286,7 @@ impl StudioPanel {
                     last.elapsed() >= Duration::from_millis(300)
                 })
             {
-                self.refresh_trace_cache();
+                self.refresh_trace_cache(cx);
                 self.last_trace_refresh = Some(std::time::Instant::now());
                 cx.notify();
             }
@@ -519,7 +521,7 @@ impl StudioPanel {
             let was_busy = self.status.is_busy();
             self.status = status;
             self.refresh_working(cx);
-            self.refresh_diagnostics_cache();
+            self.refresh_diagnostics_cache(cx);
             cx.notify();
             if was_busy && !self.status.is_busy() {
                 if self.agent.autonomous_drain() {

@@ -444,7 +444,7 @@ impl StudioPanel {
                             panel.pending_card_focus = None;
                         }
                         panel.refresh_chat(cx);
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                     }
                     Err(notice) => {
                         tracing::warn!(

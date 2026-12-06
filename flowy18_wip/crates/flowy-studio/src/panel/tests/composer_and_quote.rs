@@ -243,12 +243,12 @@ fn active_popover_enforces_mutual_exclusion_and_overlay_dismissal(
 
         // Opening a missing session falls back cleanly to Global scope without ghost drawer.
         panel.enter_board_session("s-missing".into(), cx);
-        assert_eq!(panel.board_state.selected_session_id(), None);
+        assert_eq!(panel.board_state(cx).selected_session_id(), None);
         assert!(!panel.has_board_drawer());
 
         // A resolvable session enters single-session scope cleanly and scope menu dismisses via overlay scope.
         panel.surface = StudioSurface::Board;
-        panel.board_state.board_width_px = 680.0;
+        panel.update_board_state(cx, |s| s.board_width_px = 680.0);
         panel
             .board_snapshot
             .sessions
@@ -290,7 +290,7 @@ fn active_popover_enforces_mutual_exclusion_and_overlay_dismissal(
                 ..crate::ports::SessionBoardGroup::default()
             });
         panel.enter_board_session("s-demo".into(), cx);
-        assert_eq!(panel.board_state.selected_session_id(), Some("s-demo"));
+        assert_eq!(panel.board_state(cx).selected_session_id(), Some("s-demo"));
         assert!(!panel.has_board_drawer());
         panel.toggle_popover(ActivePopover::BoardScope);
         assert_eq!(panel.active_popup_scope(), Some("board-scope-menu"));
@@ -661,7 +661,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             .expect("create router session");
         panel.open_session(&empty_sid, cx);
         panel.set_surface(StudioSurface::Chat, cx);
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         assert!(!panel.agent.has_messages());
     });
     vcx.refresh().expect("render empty chat");
@@ -681,7 +681,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     vcx.run_until_parked();
     panel.update(&mut vcx, |panel, cx| {
         panel.refresh_chat(cx);
-        panel.refresh_board_snapshot();
+        panel.refresh_board_snapshot(cx);
         assert_eq!(panel.surface, StudioSurface::Chat);
         assert!(panel.agent.has_messages());
         assert!(!panel.drawer_open);

@@ -19,16 +19,16 @@ impl StudioPanel {
             }
             self.invalidate_submission(cx);
             self.close_all_popovers();
-            self.board_state.close_modal();
+            self.close_board_modal_state(cx);
             self.surface = surface;
             if matches!(surface, StudioSurface::Chat) {
                 self.refresh_active_workspace_availability();
             }
             self.refresh_popover_works();
             if matches!(surface, StudioSurface::Board) {
-                self.refresh_board_snapshot();
+                self.refresh_board_snapshot(cx);
             }
-            self.refresh_trace_cache();
+            self.refresh_trace_cache(cx);
             cx.notify();
         }
     }
@@ -41,8 +41,8 @@ impl StudioPanel {
         self.quote_session = None;
         self.invalidate_submission(cx);
         self.close_all_popovers();
-        self.board_state.close_action_drawer();
-        self.reset_drawer();
+        self.close_board_drawer_state(cx);
+        self.reset_drawer(cx);
         let _ = self.agent.clear_active();
         self.apply_draft_workspace(None);
         self.surface = StudioSurface::Home;
@@ -54,7 +54,7 @@ impl StudioPanel {
             );
         });
         self.refresh_chat(cx);
-        self.refresh_board_snapshot();
+        self.refresh_board_snapshot(cx);
         self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
@@ -89,8 +89,8 @@ impl StudioPanel {
             Ok(()) => {
                 self.invalidate_submission(cx);
                 self.close_all_popovers();
-                self.board_state.close_action_drawer();
-                self.reset_drawer();
+                self.close_board_drawer_state(cx);
+                self.reset_drawer(cx);
                 self.apply_draft_workspace(None);
                 self.surface = StudioSurface::Home;
                 self.composer.update(cx, |composer, _| {
@@ -101,7 +101,7 @@ impl StudioPanel {
                     );
                 });
                 self.refresh_chat(cx);
-                self.refresh_board_snapshot();
+                self.refresh_board_snapshot(cx);
                 self.refresh_mention_threads();
                 self.emit_notice(None, cx);
                 self.starter_confirm = None;
@@ -150,11 +150,11 @@ impl StudioPanel {
             self.invalidate_submission(cx);
             self.revision_target = None;
             self.cached_queued_followups = std::sync::Arc::from([]);
-            self.board_state.close_modal();
-            self.reset_drawer();
+            self.close_board_modal_state(cx);
+            self.reset_drawer(cx);
         }
         self.apply_draft_workspace(Some(entry.root.clone()));
-        self.board_state.close_modal();
+        self.close_board_modal_state(cx);
         self.surface = StudioSurface::Home;
         self.refresh_local_env();
         self.emit_notice(None, cx);
@@ -233,8 +233,8 @@ impl StudioPanel {
     pub fn show_new_home(&mut self, cx: &mut Context<'_, Self>) {
         self.invalidate_submission(cx);
         self.close_all_popovers();
-        self.board_state.close_action_drawer();
-        self.reset_drawer();
+        self.close_board_drawer_state(cx);
+        self.reset_drawer(cx);
         self.draft_workspace = None;
         self.submission = None;
         self.surface = StudioSurface::Home;
@@ -247,7 +247,7 @@ impl StudioPanel {
         });
         self.set_prompt_text("", cx);
         self.refresh_chat(cx);
-        self.refresh_board_snapshot();
+        self.refresh_board_snapshot(cx);
         self.refresh_mention_threads();
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionsChanged);
@@ -348,11 +348,11 @@ impl StudioPanel {
         if active_is_live && self.agent.has_messages() {
             self.session_opened_by_user = true;
             if self.surface != StudioSurface::Chat {
-                self.board_state.close_modal();
+                self.close_board_modal_state(cx);
             }
             self.surface = StudioSurface::Chat;
             self.refresh_chat(cx);
-            self.refresh_trace_cache();
+            self.refresh_trace_cache(cx);
             self.refresh_popover_works();
             if let Some(active_id) = self.agent.active_session_id() {
                 cx.emit(StudioEvent::SessionOpened(
@@ -378,7 +378,7 @@ impl StudioPanel {
         self.refresh_local_env();
         if self.agent.autonomous_drain() {
             self.sync_receipts();
-            self.refresh_board_snapshot();
+            self.refresh_board_snapshot(cx);
             cx.notify();
         } else if self.initialized {
             self.refresh_active_context_reports();
@@ -500,10 +500,10 @@ impl StudioPanel {
             Ok(()) => {
                 self.invalidate_submission(cx);
                 if self.surface == StudioSurface::Board {
-                    self.board_state.close_action_drawer();
+                    self.close_board_drawer_state(cx);
                     self.preview_state.clear();
                 } else if !same {
-                    self.board_state.close_modal();
+                    self.close_board_modal_state(cx);
                 }
                 if !same {
                     self.close_all_popovers();
@@ -538,7 +538,7 @@ impl StudioPanel {
                             self.drafts.get(id).cloned().unwrap_or_default();
                         self.fill_prompt(&draft, cx);
                     }
-                    self.reset_drawer();
+                    self.reset_drawer(cx);
                 }
                 // The journal is global, but re-read it on every open so the
                 // strip can never show a state older than the click that
@@ -552,7 +552,7 @@ impl StudioPanel {
                 {
                     StudioSurface::Chat
                 } else {
-                    self.board_state.close_modal();
+                    self.close_board_modal_state(cx);
                     StudioSurface::Home
                 };
                 if self.surface != StudioSurface::Home
@@ -576,7 +576,7 @@ impl StudioPanel {
                 self.refresh_active_workspace_availability();
                 self.refresh_chat(cx);
                 self.refresh_active_context_reports();
-                self.refresh_trace_cache();
+                self.refresh_trace_cache(cx);
                 self.refresh_mention_threads();
                 self.emit_notice(
                     bound_root
@@ -651,9 +651,9 @@ impl StudioPanel {
                 panel.process_agent_updates(updates, cx);
                 match result {
                     Ok(_) => {
-                        panel.board_state.override_ack_key = None;
+                        panel.clear_board_override_ack(cx);
                         panel.refresh_chat(cx);
-                        panel.refresh_board_snapshot();
+                        panel.refresh_board_snapshot(cx);
                         panel.emit_notice(None, cx);
                         cx.emit(StudioEvent::ArtifactsChanged);
                     }
@@ -699,8 +699,8 @@ impl StudioPanel {
             self.active_quote = None;
             self.quote_session = None;
             self.invalidate_submission(cx);
-            self.board_state.close_modal();
-            self.reset_drawer();
+            self.close_board_modal_state(cx);
+            self.reset_drawer(cx);
             self.surface = StudioSurface::Home;
             self.apply_draft_workspace(None);
             self.composer.update(cx, |composer, _| {
@@ -746,11 +746,11 @@ impl StudioPanel {
                 );
             }
             if active_inspected_dead {
-                self.reset_drawer();
+                self.reset_drawer(cx);
             }
         }
         self.refresh_chat(cx);
-        self.refresh_board_snapshot();
+        self.refresh_board_snapshot(cx);
         cx.emit(StudioEvent::SessionsChanged);
         cx.notify();
     }
@@ -788,10 +788,10 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
-        self.board_state.close_action_drawer();
-        self.reset_drawer();
+        self.close_board_drawer_state(cx);
+        self.reset_drawer(cx);
         self.refresh_active_context_reports();
-        self.refresh_trace_cache();
+        self.refresh_trace_cache(cx);
         self.emit_notice(None, cx);
         cx.emit(StudioEvent::SessionOpened(target_root));
         cx.emit(StudioEvent::SessionsChanged);
@@ -816,10 +816,10 @@ impl StudioPanel {
         self.session_opened_by_user = true;
         self.surface = StudioSurface::Chat;
         self.refresh_active_workspace_availability();
-        self.board_state.close_action_drawer();
-        self.reset_drawer();
+        self.close_board_drawer_state(cx);
+        self.reset_drawer(cx);
         self.refresh_active_context_reports();
-        self.refresh_trace_cache();
+        self.refresh_trace_cache(cx);
         self.emit_notice(None, cx);
         if let Some(active_id) = self.agent.active_session_id() {
             cx.emit(StudioEvent::SessionOpened(
