@@ -3,6 +3,7 @@
 
 use flowy_agent::ReceiptState;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use crate::panel::StudioPanel;
@@ -222,9 +223,8 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Secondary)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     if panel
                                         .board_state
                                         .override_ack_key
@@ -238,8 +238,8 @@ impl StudioPanel {
                                             Some(ack_toggle.clone());
                                     }
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
                             theme::Button::new(
@@ -250,17 +250,16 @@ impl StudioPanel {
                             .size(theme::ControlSize::Small)
                             .disabled(!acked)
                             .loading(overriding)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.confirm_override_for_session(
                                         &owner_confirm,
                                         &rid_confirm,
                                         &apath_confirm,
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         );
                 }
                 BranchPhase::NeedsApproval { .. } => {
@@ -275,17 +274,16 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Primary)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.open_child_work_in_parent(
                                         &root_chat,
                                         &wid_chat,
                                         title_chat.clone(),
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         );
                     } else if !group.is_synthetic() {
                         let sid_chat = group.session_id.clone();
@@ -296,12 +294,11 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Primary)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.open_session(&sid_chat, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         );
                     }
                 }
@@ -317,14 +314,13 @@ impl StudioPanel {
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
                         .loading(retrying)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 panel.retry_delivery_for_session(
                                     &retry_sid, None, cx,
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 BranchPhase::Queued {
@@ -341,12 +337,11 @@ impl StudioPanel {
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
                         .loading(retrying)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 panel.retry_dead_receipt(&rid_retry, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 _ => {}

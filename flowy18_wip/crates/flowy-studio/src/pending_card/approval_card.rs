@@ -2,6 +2,7 @@
 
 use flowy_agent::CardSelection;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use super::{clamp_chars, stable_card_hash};
@@ -110,7 +111,7 @@ impl StudioPanel {
                 .child(crate::selectable::label(preview)),
             )
         })
-        .child(theme::h_divider(&self.theme))
+        .child(theme::h_divider())
         .child(
             div()
                 .w_full()
@@ -127,21 +128,18 @@ impl StudioPanel {
                     .size(theme::ControlSize::Small)
                     .min_width(px(72.))
                     .disabled(resolving)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            if panel.is_session_resolving(&sid_no) {
-                                return;
-                            }
-                            panel.resolve_pending_card(
-                                sid_no.clone(),
-                                root_no.clone(),
-                                cid_no.clone(),
-                                CardSelection::DenyTool { reason: None },
-                                cx,
-                            );
-                        }),
-                    ),
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        if panel.is_session_resolving(&sid_no) {
+                            return;
+                        }
+                        panel.resolve_pending_card(
+                            sid_no.clone(),
+                            root_no.clone(),
+                            cid_no.clone(),
+                            CardSelection::DenyTool { reason: None },
+                            cx,
+                        );
+                    })),
                 )
                 .child(
                     theme::Button::new(
@@ -153,47 +151,44 @@ impl StudioPanel {
                     .min_width(px(72.))
                     .disabled(resolving)
                     .loading(resolving)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            if panel.is_session_resolving(&sid_ok) {
-                                tracing::debug!(
-                                    target: "flowy.studio.pending_card",
-                                    session_id = %sid_ok,
-                                    card_id = %cid_ok,
-                                    "tool_approval_approve skipped: session resolving"
-                                );
-                                return;
-                            }
-                            let args_hash = panel
-                                .tool_approval_args_hash(&sid_ok, &cid_ok)
-                                .unwrap_or_else(|| hash_ok.clone());
-                            if args_hash.is_empty() {
-                                tracing::warn!(
-                                    target: "flowy.studio.pending_card",
-                                    session_id = %sid_ok,
-                                    card_id = %cid_ok,
-                                    "tool_approval_approve: no pending approval card"
-                                );
-                                panel.emit_notice(Some("notice.card_not_found"), cx);
-                                return;
-                            }
-                            tracing::info!(
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        if panel.is_session_resolving(&sid_ok) {
+                            tracing::debug!(
                                 target: "flowy.studio.pending_card",
                                 session_id = %sid_ok,
-                                root_session_id = %root_ok,
                                 card_id = %cid_ok,
-                                "tool_approval_approve_click"
+                                "tool_approval_approve skipped: session resolving"
                             );
-                            panel.resolve_pending_card(
-                                sid_ok.clone(),
-                                root_ok.clone(),
-                                cid_ok.clone(),
-                                CardSelection::ApproveTool { args_hash },
-                                cx,
+                            return;
+                        }
+                        let args_hash = panel
+                            .tool_approval_args_hash(&sid_ok, &cid_ok)
+                            .unwrap_or_else(|| hash_ok.clone());
+                        if args_hash.is_empty() {
+                            tracing::warn!(
+                                target: "flowy.studio.pending_card",
+                                session_id = %sid_ok,
+                                card_id = %cid_ok,
+                                "tool_approval_approve: no pending approval card"
                             );
-                        }),
-                    ),
+                            panel.emit_notice(Some("notice.card_not_found"), cx);
+                            return;
+                        }
+                        tracing::info!(
+                            target: "flowy.studio.pending_card",
+                            session_id = %sid_ok,
+                            root_session_id = %root_ok,
+                            card_id = %cid_ok,
+                            "tool_approval_approve_click"
+                        );
+                        panel.resolve_pending_card(
+                            sid_ok.clone(),
+                            root_ok.clone(),
+                            cid_ok.clone(),
+                            CardSelection::ApproveTool { args_hash },
+                            cx,
+                        );
+                    })),
                 ),
         )
         .into_any_element()

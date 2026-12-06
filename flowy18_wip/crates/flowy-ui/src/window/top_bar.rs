@@ -1,8 +1,9 @@
 //! Unified 44px top-bar chrome, tab strips, badges, and shell navigation controls.
 
+use crate::prelude::*;
 use crate::{
-    ControlVariant, Density, IconButton, ResolvedTheme, TextRole, UiContext,
-    anchor_trigger, h_divider, icons, interactive, scroll_area, ui_font,
+    Density, IconButton, ResolvedTheme, TextRole, UiContext, anchor_trigger,
+    h_divider, icons, interactive, scroll_area, ui_font,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
@@ -225,7 +226,9 @@ impl TopBar {
             .text_color(theme.ink())
             .font(ui_font())
             .child(row)
-            .when(self.bottom_divider, |bar| bar.child(h_divider(theme)))
+            .when(self.bottom_divider, |bar| {
+                bar.child(h_divider().theme(*theme))
+            })
     }
 }
 
@@ -457,18 +460,17 @@ impl TopBarTab {
                 close_label,
                 icons::x().size(px(12.)),
             )
-            .variant(ControlVariant::Ghost)
             .extent(px(18.))
-            .render_interactive(&theme, move |event, window, cx| {
-                cx.stop_propagation();
-                on_close(event, window, cx);
-            })
             .rounded(px(5.))
             .text_color(fg)
-            .occlude();
+            .occlude()
+            .theme(theme)
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_close(event, window, cx);
+            });
             #[cfg(test)]
-            let close_btn =
-                close_btn.debug_selector(|| "top-bar-tab-close".to_owned());
+            let close_btn = close_btn.debug_selector("top-bar-tab-close");
             tab = tab.child(close_btn);
         }
 
@@ -606,9 +608,9 @@ impl TopBarTabStrip {
             let anchor_wrap_id: ElementId = (add_id.clone(), "anchor").into();
             let add_btn =
                 IconButton::new(add_id, add_label, icons::plus().size(px(14.)))
-                    .variant(ControlVariant::Ghost)
                     .extent(top_bar_control_height(theme))
-                    .render(theme, on_add);
+                    .theme(*theme)
+                    .on_click(on_add);
             if let Some((anchor_id, ui)) = self.add_anchor {
                 row = row.child(anchor_trigger(
                     div().id(anchor_wrap_id).flex_none().child(add_btn),
@@ -682,7 +684,7 @@ fn shell_nav_button(
     extent: Pixels,
     theme: ResolvedTheme,
     on_command: impl Fn(ShellNavCommand, &mut Window, &mut App) + 'static,
-) -> gpui::AnyElement {
+) -> IconButton {
     let command = spec.command;
     let mut btn = IconButton::new(
         spec.id,
@@ -693,13 +695,12 @@ fn shell_nav_button(
             theme.toolbar_icon()
         }),
     )
-    .variant(ControlVariant::Ghost)
     .extent(extent)
     .disabled(spec.disabled);
     if let Some(width) = width {
         btn = btn.width(width);
     }
-    btn.render(&theme, move |_, window, cx| {
+    btn.theme(theme).on_click(move |_, window, cx| {
         on_command(command, window, cx);
     })
 }
@@ -714,10 +715,8 @@ fn shell_nav_split_groups_with_extent(
 ) -> (Div, Div) {
     let width = compact_width.then(|| px(SPLIT_NAV_COMPACT_WIDTH));
 
-    let leading = div()
-        .flex()
+    let leading = h_flex()
         .flex_none()
-        .items_center()
         .gap(px(2.))
         .occlude()
         .child(shell_nav_button(
@@ -749,10 +748,8 @@ fn shell_nav_split_groups_with_extent(
             on_command.clone(),
         ));
 
-    let trailing = div()
-        .flex()
+    let trailing = h_flex()
         .flex_none()
-        .items_center()
         .gap(px(2.))
         .occlude()
         .child(shell_nav_button(

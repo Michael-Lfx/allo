@@ -551,8 +551,7 @@ impl Render for LibraryPanel {
                                     gpui::Empty.into_any_element()
                                 }),
                             )
-                            .child(self.content(cx))
-                            .render(window),
+                            .child(self.content(cx)),
                     ),
             );
         if self.preview.is_none()

@@ -249,7 +249,7 @@ impl StudioPanel {
 
                 for (t_i, tid) in idx.tracked_turn_ids.iter().enumerate() {
                     if t_i > 0 {
-                        table = table.child(theme::h_divider(&self.theme));
+                        table = table.child(theme::h_divider());
                     }
                     let row_open =
                         self.board_state.expanded_turn_ids.contains(tid);
@@ -433,7 +433,7 @@ impl StudioPanel {
                 }
 
                 if idx.untracked_turn_count > 0 {
-                    table = table.child(theme::h_divider(&self.theme)).child(
+                    table = table.child(theme::h_divider()).child(
                         div()
                             .w_full()
                             .px(px(8.))

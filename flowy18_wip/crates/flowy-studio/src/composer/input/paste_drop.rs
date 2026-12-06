@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use flowy_agent::{AttachmentReference, ContextReference};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Anchor, AnyElement, ClipboardEntry, ClipboardItem, Context,
     EntityInputHandler as _, FontWeight, SharedString, Window, anchored,
@@ -475,16 +476,15 @@ impl ComposerView {
                         )
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |_, _, _, cx| {
                                 cx.write_to_clipboard(
                                     ClipboardItem::new_string(
                                         copy_body.clone(),
                                     ),
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
                         theme::Button::new(
@@ -493,16 +493,15 @@ impl ComposerView {
                         )
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.remove_pasted_snippet_token(
                                     &staging_id,
                                     window,
                                     cx,
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             );
 

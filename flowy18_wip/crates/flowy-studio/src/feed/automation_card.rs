@@ -2,6 +2,7 @@
 
 use flowy_agent::{AutomationResultMetadata, AutomationRunOutcome};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
 use super::{ChatFeed, RetryAutomation, sanitize_user_facing_bubble};
@@ -220,14 +221,13 @@ impl ChatFeed {
                             .size(theme::ControlSize::Small)
                             .variant(theme::ControlVariant::Secondary)
                             .icon(theme::icons::refresh_cw().size(px(12.)))
-                            .render(
-                                &self.theme,
-                                cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
                                     cx.emit(RetryAutomation(
                                         automation_id.clone(),
                                     ));
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
             });
@@ -309,7 +309,7 @@ impl ChatFeed {
                 .flex()
                 .flex_col()
                 .gap(self.theme.space(10.))
-                .child(theme::h_divider(&self.theme))
+                .child(theme::h_divider())
                 .child(body_view)
                 .child(
                     div().w_full().flex().items_center().justify_end().child(
@@ -324,8 +324,7 @@ impl ChatFeed {
                                 .size(theme::ControlSize::Small)
                                 .variant(theme::ControlVariant::Ghost)
                                 .icon(copy_icon)
-                                .render(
-                                    &self.theme,
+                                .on_click(
                                     cx.listener(move |feed, _, _, cx| {
                                         feed.copy_row(
                                             row_id,

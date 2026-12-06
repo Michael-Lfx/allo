@@ -1,9 +1,11 @@
 //! Layout patterns shared by settings and forms. Content is supplied by the caller.
+use crate::prelude::*;
 use crate::{InteractiveDiv, ResolvedTheme, Text, TextRole, Title, TitleLevel};
 use gpui::StatefulInteractiveElement;
 use gpui::{
-    AnyElement, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, Stateful, Styled, div, linear, prelude::*,
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, Styled, Window,
+    div, linear, prelude::*,
 };
 use gpui_kit::component::{Icon, Sizable, Size, spinner::Spinner};
 
@@ -134,11 +136,13 @@ pub fn notice(
         })
         .child(message.into())
 }
+#[derive(IntoElement)]
 #[must_use]
 pub struct EmptyState {
     title: SharedString,
     description: SharedString,
     icon: Option<AnyElement>,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl EmptyState {
@@ -150,6 +154,7 @@ impl EmptyState {
             title: title.into(),
             description: description.into(),
             icon: None,
+            theme_override: None,
         }
     }
 
@@ -158,22 +163,24 @@ impl EmptyState {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme) -> Div {
-        let mut state = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6();
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for EmptyState {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let mut state = v_flex().items_center().justify_center().gap_3().p_6();
         if let Some(icon) = self.icon {
             state = state.child(div().text_color(theme.muted()).child(icon));
         }
         state
-            .child(Title::new(TitleLevel::Section, self.title).render(theme))
+            .child(Title::new(TitleLevel::Section, self.title).theme(theme))
             .child(
                 Text::new(TextRole::Body, self.description)
-                    .render(theme)
+                    .theme(theme)
                     .whitespace_normal(),
             )
     }
@@ -187,14 +194,6 @@ impl std::fmt::Debug for EmptyState {
             .field("description", &self.description)
             .finish_non_exhaustive()
     }
-}
-
-pub fn empty_state(
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    theme: &ResolvedTheme,
-) -> Div {
-    EmptyState::new(title, description).render(theme)
 }
 
 /// Compact rounded status pill shared across boards, drawers, popovers, and modals.

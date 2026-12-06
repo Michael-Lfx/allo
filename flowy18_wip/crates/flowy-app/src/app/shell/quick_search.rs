@@ -872,7 +872,6 @@ impl FlowyApp {
         )
         .placeholder(self.t("search.placeholder"))
         .quiet()
-        .render(&self.theme, cx)
         .on_action(cx.listener(
             |app, _: &flowy_studio::SubmitComposer, _, cx| {
                 app.confirm_quick_search(cx);
@@ -898,7 +897,7 @@ impl FlowyApp {
             .flex()
             .flex_col()
             .child(scope_bar)
-            .child(ui::h_divider(&self.theme))
+            .child(ui::h_divider())
             .child(list);
 
         ui::ModalShell::new("quick-search-card", self.t("titlebar.search"))

@@ -8,6 +8,7 @@
 
 use flowy_agent::{ChatLine, TurnStatus};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
@@ -405,7 +406,7 @@ impl StudioPanel {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(theme::h_divider(&self.theme))
+                .child(theme::h_divider())
                 .child(body_items)
                 .into_any_element()
         } else {
@@ -939,17 +940,16 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Secondary)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, window, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, window, cx| {
                                     panel.request_fix_in_chat(
                                         fix_summary.clone(),
                                         fix_path.clone(),
                                         Some(window),
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
                             theme::Button::new(
@@ -960,17 +960,16 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Ghost)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, window, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, window, cx| {
                                     panel.locate_verification_card(
                                         &locate_id,
                                         &locate_path,
                                         Some(window),
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         );
                 } else if !open_path.trim().is_empty() {
                     actions = actions.child(
@@ -982,14 +981,13 @@ impl StudioPanel {
                         )
                         .variant(theme::ControlVariant::Ghost)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 panel.open_step_file_in_deliverables(
                                     &open_path, cx,
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 card.child(actions).into_any_element()
@@ -1190,7 +1188,7 @@ impl StudioPanel {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .child(theme::h_divider(&self.theme))
+                        .child(theme::h_divider())
                         .child(
                             div()
                                 .w_full()
@@ -1255,24 +1253,18 @@ impl StudioPanel {
                                                     } else {
                                                         theme::icons::copy()
                                                     })
-                                                    .render(
-                                                        &self.theme,
-                                                        cx.listener(
-                                                            move |panel,
-                                                                  _,
-                                                                  _,
-                                                                  cx| {
-                                                                panel
-                                                                    .copy_drawer_step_text(
-                                                                        copy_id
-                                                                            .clone(),
-                                                                        copy_payload
-                                                                            .clone(),
-                                                                        cx,
-                                                                    );
-                                                            },
-                                                        ),
-                                                    ),
+                                                    .on_click(cx.listener(
+                                                        move |panel, _, _, cx| {
+                                                            panel
+                                                                .copy_drawer_step_text(
+                                                                    copy_id
+                                                                        .clone(),
+                                                                    copy_payload
+                                                                        .clone(),
+                                                                    cx,
+                                                                );
+                                                        },
+                                                    )),
                                                 ),
                                         );
                                     if let Some((fix_summary, fix_path)) =
@@ -1289,25 +1281,16 @@ impl StudioPanel {
                                                 theme::ControlVariant::Secondary,
                                             )
                                             .size(theme::ControlSize::Small)
-                                            .render(
-                                                &self.theme,
-                                                cx.listener(
-                                                    move |panel,
-                                                          _,
-                                                          window,
-                                                          cx| {
-                                                        panel
-                                                            .request_fix_in_chat(
-                                                                fix_summary
-                                                                    .clone(),
-                                                                fix_path
-                                                                    .clone(),
-                                                                Some(window),
-                                                                cx,
-                                                            );
-                                                    },
-                                                ),
-                                            ),
+                                            .on_click(cx.listener(
+                                                move |panel, _, window, cx| {
+                                                    panel.request_fix_in_chat(
+                                                        fix_summary.clone(),
+                                                        fix_path.clone(),
+                                                        Some(window),
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
                                         );
                                     }
                                     bar

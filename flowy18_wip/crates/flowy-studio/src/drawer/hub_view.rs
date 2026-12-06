@@ -5,6 +5,7 @@
 
 use flowy_agent::ChildWorkSummary;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use flowy_ui::status_pill;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
@@ -182,8 +183,7 @@ impl StudioPanel {
                 panel.clear_drawer_search(window, cx);
             }),
         )
-        .render(&self.theme, cx)
-        .debug_selector(|| "drawer-hub-search".to_owned());
+        .debug_selector("drawer-hub-search");
 
         let mut root = div()
             .id("drawer-hub-root")
@@ -540,17 +540,16 @@ impl StudioPanel {
                                 )
                                 .variant(theme::ControlVariant::Primary)
                                 .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, window, cx| {
+                                .on_click(cx.listener(
+                                    move |panel, _, window, cx| {
                                         panel.request_fix_in_chat(
                                             fix_summary.clone(),
                                             Some(fix_path.clone()),
                                             Some(window),
                                             cx,
                                         );
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
                             .child(
                                 theme::Button::new(
@@ -561,17 +560,16 @@ impl StudioPanel {
                                 )
                                 .variant(theme::ControlVariant::Secondary)
                                 .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, window, cx| {
+                                .on_click(cx.listener(
+                                    move |panel, _, window, cx| {
                                         panel.locate_verification_card(
                                             &locate_report_id,
                                             &locate_path,
                                             Some(window),
                                             cx,
                                         );
-                                    }),
-                                ),
+                                    },
+                                )),
                             )
                             .child(
                                 theme::Button::new(
@@ -591,16 +589,13 @@ impl StudioPanel {
                                 } else {
                                     theme::icons::copy().size(px(12.))
                                 })
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, _, cx| {
-                                        panel.copy_diagnostics_text(
-                                            copy_key.clone(),
-                                            copy_payload.clone(),
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.copy_diagnostics_text(
+                                        copy_key.clone(),
+                                        copy_payload.clone(),
+                                        cx,
+                                    );
+                                })),
                             )
                             .when_some(trace_sid, |row, sid| {
                                 row.child(
@@ -612,9 +607,8 @@ impl StudioPanel {
                                     )
                                     .variant(theme::ControlVariant::Ghost)
                                     .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel.handle_inspect(
                                                 crate::ports::InspectRequest::Diagnostics {
                                                     session_id: Some(sid.clone()),
@@ -630,8 +624,8 @@ impl StudioPanel {
                                                 },
                                                 cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             }),
                     ),
@@ -705,7 +699,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(
                 div()
                     .w_full()
@@ -871,13 +865,10 @@ impl StudioPanel {
         )
         .variant(theme::ControlVariant::Ghost)
         .size(theme::ControlSize::Small)
-        .render_interactive(
-            &self.theme,
-            cx.listener(move |panel, _, window, cx| {
-                cx.stop_propagation();
-                panel.quote_file_to_composer(&path_quote, Some(window), cx);
-            }),
-        );
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            cx.stop_propagation();
+            panel.quote_file_to_composer(&path_quote, Some(window), cx);
+        }));
 
         let reveal_btn = theme::IconButton::new(
             ("deliverable-reveal", index as u64),
@@ -886,14 +877,11 @@ impl StudioPanel {
         )
         .variant(theme::ControlVariant::Ghost)
         .size(theme::ControlSize::Small)
-        .render_interactive(
-            &self.theme,
-            cx.listener(move |panel, _, _, cx| {
-                cx.stop_propagation();
-                panel.reveal_file(&path_reveal, cx);
-            }),
-        )
-        .debug_selector(move || format!("deliverable-reveal-{index}"));
+        .on_click(cx.listener(move |panel, _, _, cx| {
+            cx.stop_propagation();
+            panel.reveal_file(&path_reveal, cx);
+        }))
+        .debug_selector(format!("deliverable-reveal-{index}"));
 
         let ext_btn = allow_ext.then(|| {
             theme::IconButton::new(
@@ -903,14 +891,11 @@ impl StudioPanel {
             )
             .variant(theme::ControlVariant::Ghost)
             .size(theme::ControlSize::Small)
-            .render_interactive(
-                &self.theme,
-                cx.listener(move |panel, _, _, cx| {
-                    cx.stop_propagation();
-                    panel.open_file_externally(&path_ext, cx);
-                }),
-            )
-            .debug_selector(move || format!("deliverable-external-{index}"))
+            .on_click(cx.listener(move |panel, _, _, cx| {
+                cx.stop_propagation();
+                panel.open_file_externally(&path_ext, cx);
+            }))
+            .debug_selector(format!("deliverable-external-{index}"))
         });
 
         let row_group = SharedString::from(format!("drawer-deliv-row-{index}"));
@@ -1017,7 +1002,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(
                 div()
                     .pt(self.theme.space(6.))
@@ -1064,13 +1049,10 @@ impl StudioPanel {
                 )
                 .variant(theme::ControlVariant::Ghost)
                 .size(theme::ControlSize::Small)
-                .render_interactive(
-                    &self.theme,
-                    cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(StudioEvent::SaveArtifact(id_save.clone()));
-                    }),
-                );
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(StudioEvent::SaveArtifact(id_save.clone()));
+                }));
                 div()
                     .absolute()
                     .right(px(4.))
@@ -1167,7 +1149,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(
                 div()
                     .w_full()

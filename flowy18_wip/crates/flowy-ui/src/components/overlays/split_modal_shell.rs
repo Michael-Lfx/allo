@@ -330,7 +330,7 @@ impl SplitModalShell {
                 .flex()
                 .flex_row()
                 .child(rail)
-                .child(crate::v_divider(theme))
+                .child(crate::v_divider().theme(*theme))
                 .child(right_pane);
         if let Some(key) = self.debug_selector {
             panel = panel.debug_selector(move || key.to_string());

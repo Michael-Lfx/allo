@@ -1,5 +1,6 @@
 use crate::app::{FlowyApp, Section, state::ActiveDialog};
 use flowy_ui as ui;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, ParentElement,
     Pixels, Point, Task, TextRun, Window, div, prelude::*, px,
@@ -330,7 +331,7 @@ impl FlowyApp {
                 cx.notify();
             },
         ))
-        .child(div().my(px(2.)).w_full().child(ui::h_divider(&self.theme)))
+        .child(div().my(px(2.)).w_full().child(ui::h_divider()))
         .child(self.context_menu_row(
             "delete-conversation",
             ui::icons::trash(),
@@ -618,13 +619,12 @@ impl FlowyApp {
                                 ui::icons::x().size(px(13.)),
                             )
                             .size(ui::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(|app, _, _, cx| {
+                            .on_click(cx.listener(
+                                |app, _, _, cx| {
                                     app.archive_undo.clear();
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
                 .into_any_element(),
@@ -744,32 +744,26 @@ impl FlowyApp {
                 "cancel-conversation-rename",
                 self.t("library.cancel"),
             )
-            .variant(ui::ControlVariant::Secondary)
+            .secondary()
             .min_width(px(72.))
-            .render(
-                &self.theme,
-                cx.listener(|app, _, _, cx| {
-                    app.conversation_rename.id = None;
-                    app.conversation_rename.error = None;
-                    app.active_dialog = ActiveDialog::None;
-                    cx.notify();
-                }),
-            ),
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.conversation_rename.id = None;
+                app.conversation_rename.error = None;
+                app.active_dialog = ActiveDialog::None;
+                cx.notify();
+            })),
         )
         .footer(
             ui::Button::new(
                 "confirm-conversation-rename",
                 self.t("library.save"),
             )
-            .variant(ui::ControlVariant::Primary)
+            .primary()
             .min_width(px(72.))
             .disabled(!can_save)
-            .render(
-                &self.theme,
-                cx.listener(|app, _, _, cx| {
-                    app.confirm_conversation_rename(cx);
-                }),
-            ),
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.confirm_conversation_rename(cx);
+            })),
         );
         #[cfg(test)]
         let shell = shell.debug_selector("conversation-rename-card-bounds");
@@ -868,33 +862,27 @@ impl FlowyApp {
                 "cancel-conversation-delete",
                 self.t("library.cancel"),
             )
-            .variant(ui::ControlVariant::Secondary)
+            .secondary()
             .min_width(px(72.))
             .disabled(self.conversation_delete.busy)
-            .render(
-                &self.theme,
-                cx.listener(|app, _, _, cx| {
-                    if !app.conversation_delete.busy {
-                        app.active_dialog = ActiveDialog::None;
-                        cx.notify();
-                    }
-                }),
-            ),
+            .on_click(cx.listener(|app, _, _, cx| {
+                if !app.conversation_delete.busy {
+                    app.active_dialog = ActiveDialog::None;
+                    cx.notify();
+                }
+            })),
         )
         .footer(
             ui::Button::new(
                 "confirm-conversation-delete",
                 self.t("chat.delete"),
             )
-            .variant(ui::ControlVariant::Danger)
+            .danger()
             .min_width(px(72.))
             .loading(self.conversation_delete.busy)
-            .render(
-                &self.theme,
-                cx.listener(|app, _, _, cx| {
-                    app.confirm_conversation_delete(cx);
-                }),
-            ),
+            .on_click(cx.listener(|app, _, _, cx| {
+                app.confirm_conversation_delete(cx);
+            })),
         );
         if !self.conversation_delete.busy {
             shell = shell.close_button(

@@ -249,18 +249,35 @@ function inspect(path, source, prepared) {
   }, prepared);
 }
 
+/** Check if a private `use` target only globs an approved prelude (`gpui`, `flowy_ui`, or `flowy-ui`'s `crate::prelude::*`). */
+function isAllowedPreludeGlob(normalizedPath, normalizedTarget) {
+  const allowedRoots = normalizedPath.startsWith("flowy-ui/")
+    ? ["gpui", "flowy_ui", "crate"]
+    : ["gpui", "flowy_ui"];
+  for (const root of allowedRoots) {
+    if (normalizedTarget === `${root}::prelude::*`) return true;
+    const prefix = `${root}::{`;
+    if (normalizedTarget.startsWith(prefix) && normalizedTarget.endsWith("}")) {
+      const inner = normalizedTarget.slice(prefix.length, -1);
+      const items = splitTopLevel(inner);
+      if (items.every(item => item === "prelude::*" || !item.includes("*"))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Guard all active crates' production `src/` against unapproved wildcard imports. */
 function inspectWildcards(path, source, prepared) {
-  return scanProduction(path, source, (_production, code, add) => {
+  const normalizedPath = path.replaceAll("\\", "/");
+  return scanProduction(normalizedPath, source, (_production, code, add) => {
     for (const match of code.matchAll(/\b(?:(pub(?:\s*\([^)]*\))?)\s+)?use\s+([^;]+);/g)) {
       const [, pubVis, target] = match;
       if (!/\*/.test(target)) continue;
       const normalized = target.replace(/\s+/g, "");
-      const isGpuiPreludeOnly =
-        normalized === "gpui::prelude::*" ||
-        (normalized.startsWith("gpui::{") && !/\*/.test(normalized.replace(/(^|[{,])prelude::\*(?=[,}])/g, "$1")));
-      if (isGpuiPreludeOnly) continue;
-      if (pubVis === "pub" && wildcardBarrelFiles.has(path)) continue;
+      if (!pubVis && isAllowedPreludeGlob(normalizedPath, normalized)) continue;
+      if (pubVis === "pub" && wildcardBarrelFiles.has(normalizedPath)) continue;
       add(match.index, `avoid wildcard glob imports (${target.trim()}) in production modules`);
     }
   }, prepared);
@@ -759,7 +776,15 @@ function selfTest() {
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/handle/mod.rs", "use gpui::{div, *};"), ["flowy-agent/src/handle/mod.rs:1: avoid wildcard glob imports (gpui::{div, *}) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-app/src/lib.rs", "pub(crate) use crate::brand::*;"), ["flowy-app/src/lib.rs:1: avoid wildcard glob imports (crate::brand::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-studio/src/automation_page.rs", "use gpui::prelude::*;"), []));
+  check(() => assert.deepEqual(inspectWildcards("flowy-studio/src/automation_page.rs", "use flowy_ui::prelude::*;"), []));
+  check(() => assert.deepEqual(inspectWildcards("flowy-ui/src/components/button.rs", "use crate::prelude::*;"), []));
+  check(() => assert.deepEqual(inspectWildcards("flowy-app/src/app/mod.rs", "use flowy_ui::{Button, prelude::*};"), []));
   check(() => assert.deepEqual(inspectWildcards("flowy-app/src/app/mod.rs", "use gpui::{Context, div, prelude::*, px};"), []));
+  check(() => assert.deepEqual(inspectWildcards("flowy-app/src/foo.rs", "use flowy_ui::{Button, *};"), ["flowy-app/src/foo.rs:1: avoid wildcard glob imports (flowy_ui::{Button, *}) in production modules"]));
+  check(() => assert.deepEqual(inspectWildcards("flowy-app/src/foo.rs", "use crate::foo::*;"), ["flowy-app/src/foo.rs:1: avoid wildcard glob imports (crate::foo::*) in production modules"]));
+  check(() => assert.deepEqual(inspectWildcards("flowy-app/src/foo.rs", "use crate::prelude::*;"), ["flowy-app/src/foo.rs:1: avoid wildcard glob imports (crate::prelude::*) in production modules"]));
+  check(() => assert.deepEqual(inspectWildcards("flowy-app/src/foo.rs", "use flowy_ui::{components::{prelude::*}};"), ["flowy-app/src/foo.rs:1: avoid wildcard glob imports (flowy_ui::{components::{prelude::*}}) in production modules"]));
+  check(() => assert.deepEqual(inspectWildcards("flowy-app/src/foo.rs", "pub use flowy_ui::prelude::*;"), ["flowy-app/src/foo.rs:1: avoid wildcard glob imports (flowy_ui::prelude::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-ui/src/lib.rs", "pub use tokens::context::*;"), []));
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests;\nuse super::*;"), ["flowy-agent/src/foo.rs:3: avoid wildcard glob imports (super::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests {\n    use super::*;\n}"), []));

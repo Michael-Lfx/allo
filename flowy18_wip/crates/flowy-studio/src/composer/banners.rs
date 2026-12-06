@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use flowy_i18n::I18n;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, FontWeight, IntoElement, SharedString, Window, div,
     prelude::*, px,
@@ -98,7 +99,7 @@ pub fn legacy_handoff_banner(
                     )
                     .variant(theme::ControlVariant::Primary)
                     .size(theme::ControlSize::Small)
-                    .render(&theme, on_continue),
+                    .on_click(on_continue),
                 ),
         )
         .into_any_element()
@@ -389,7 +390,7 @@ pub fn home_draft_recovery_banner(
                     )
                     .variant(theme::ControlVariant::Secondary)
                     .size(theme::ControlSize::Small)
-                    .render(&theme, on_restore),
+                    .on_click(on_restore),
                 )
                 .child(
                     theme::interactive(
@@ -473,112 +474,108 @@ pub fn queued_followups_banner(
         } else {
             format!("#{}", idx + 1)
         };
-        let row = div()
-            .id(("composer-queued-row", idx as u64))
-            .debug_selector(move || format!("composer-queued-row-{idx}"))
-            .w_full()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(theme.space(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space(8.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(theme.radius_pill())
-                            .border_1()
-                            .border_color(theme.hairline())
-                            .bg(theme.card())
-                            .font(theme::ui_font())
-                            .text_size(theme.caption_size())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted())
-                            .child(badge_label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .font(theme::ui_font())
-                            .text_size(theme.helper_size())
-                            .text_color(theme.ink())
-                            .child(crate::selectable::label(
-                                item.preview.clone(),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .debug_selector(move || {
-                                format!("composer-queued-edit-{idx}")
-                            })
-                            .child(
-                                theme::IconButton::new(
-                                    SharedString::from(format!(
-                                        "composer-queued-edit-{idx}"
-                                    )),
-                                    edit_a11y,
-                                    theme::icons::square_pen().size(px(12.)),
-                                )
-                                .extent(px(22.))
-                                .disabled(!can_pull_back)
-                                .render(
-                                    &theme,
-                                    move |_event, window, cx| {
+        let row =
+            div()
+                .id(("composer-queued-row", idx as u64))
+                .debug_selector(move || format!("composer-queued-row-{idx}"))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(theme.space(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(theme.space(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(theme.radius_pill())
+                                .border_1()
+                                .border_color(theme.hairline())
+                                .bg(theme.card())
+                                .font(theme::ui_font())
+                                .text_size(theme.caption_size())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted())
+                                .child(badge_label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .font(theme::ui_font())
+                                .text_size(theme.helper_size())
+                                .text_color(theme.ink())
+                                .child(crate::selectable::label(
+                                    item.preview.clone(),
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("composer-queued-edit-{idx}")
+                                })
+                                .child(
+                                    theme::IconButton::new(
+                                        SharedString::from(format!(
+                                            "composer-queued-edit-{idx}"
+                                        )),
+                                        edit_a11y,
+                                        theme::icons::square_pen()
+                                            .size(px(12.)),
+                                    )
+                                    .extent(px(22.))
+                                    .disabled(!can_pull_back)
+                                    .on_click(move |_event, window, cx| {
                                         on_pull_back_cb(
                                             &sub_id_edit,
                                             window,
                                             cx,
                                         );
-                                    },
+                                    }),
                                 ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || {
-                                format!("composer-queued-cancel-{idx}")
-                            })
-                            .child(
-                                theme::IconButton::new(
-                                    SharedString::from(format!(
-                                        "composer-queued-cancel-{idx}"
-                                    )),
-                                    cancel_a11y,
-                                    theme::icons::x().size(px(12.)),
-                                )
-                                .extent(px(22.))
-                                .render(
-                                    &theme,
-                                    move |_event, window, cx| {
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("composer-queued-cancel-{idx}")
+                                })
+                                .child(
+                                    theme::IconButton::new(
+                                        SharedString::from(format!(
+                                            "composer-queued-cancel-{idx}"
+                                        )),
+                                        cancel_a11y,
+                                        theme::icons::x().size(px(12.)),
+                                    )
+                                    .extent(px(22.))
+                                    .on_click(move |_event, window, cx| {
                                         on_cancel_cb(
                                             &sub_id_cancel,
                                             window,
                                             cx,
                                         );
-                                    },
+                                    }),
                                 ),
-                            ),
-                    ),
-            );
+                        ),
+                );
         card = card.child(row);
     }
 

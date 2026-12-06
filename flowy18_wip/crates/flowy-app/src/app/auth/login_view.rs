@@ -2,6 +2,7 @@ use crate::app::state::{ActiveDialog, LegalDoc, LoginPhase, LoginStep};
 use crate::app::{FlowyApp, Screen, SignIn, product_mark};
 use flowy_auth::{EMAIL_OTP_LENGTH, valid_email};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use flowy_ui::text_input;
 use gpui::{Context, FontWeight, Window, div, prelude::*, px};
 
@@ -293,16 +294,13 @@ impl FlowyApp {
             .body(body)
             .footer(
                 theme::Button::new("legal-confirm", self.t("model.got_it"))
-                    .variant(theme::ControlVariant::Primary)
+                    .primary()
                     .size(theme::ControlSize::Medium)
                     .min_width(px(88.))
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _event, _window, cx| {
-                            cx.stop_propagation();
-                            app.close_legal(cx);
-                        }),
-                    ),
+                    .on_click(cx.listener(|app, _event, _window, cx| {
+                        cx.stop_propagation();
+                        app.close_legal(cx);
+                    })),
             )
             .render(&self.theme, &self.ui, cx)
     }
@@ -346,12 +344,7 @@ impl FlowyApp {
                 &self.t("login.step_email"),
                 true,
             ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(20.))
-                    .child(theme::h_divider(&self.theme)),
-            )
+            .child(div().flex_1().min_w(px(20.)).child(theme::h_divider()))
             .child(progress_step(
                 &self.theme,
                 StepMark::Number("2"),
@@ -441,15 +434,12 @@ impl FlowyApp {
         );
         div().mt(px(20.)).flex().child(
             theme::Button::new("sign-in", label)
-                .variant(theme::ControlVariant::Primary)
+                .primary()
                 .size(theme::ControlSize::Large)
                 .full_width()
                 .disabled(!enabled && !loading)
                 .loading(loading)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _, _, cx| app.submit_login(cx)),
-                ),
+                .on_click(cx.listener(|app, _, _, cx| app.submit_login(cx))),
         )
     }
 
@@ -470,14 +460,11 @@ impl FlowyApp {
         div().mt(px(20.)).flex().child(
             theme::Button::new("resend-code", label)
                 .a11y_label(self.t("login.resend_code"))
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Large)
                 .full_width()
                 .disabled(!can_resend)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _, _, cx| app.send_login_code(cx)),
-                ),
+                .on_click(cx.listener(|app, _, _, cx| app.send_login_code(cx))),
         )
     }
 
@@ -488,11 +475,10 @@ impl FlowyApp {
     ) -> impl IntoElement {
         div().mt(px(24.)).flex().child(
             theme::Button::new("network-diagnose", self.t("login.diagnose"))
-                .variant(theme::ControlVariant::Ghost)
+                .ghost()
                 .size(theme::ControlSize::Small)
                 .disabled(busy)
-                .render(
-                    &self.theme,
+                .on_click(
                     cx.listener(|app, _, _, cx| app.run_login_diagnose(cx)),
                 ),
         )
@@ -504,13 +490,10 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         theme::Button::new("change-email", self.t("login.change_email"))
-            .variant(theme::ControlVariant::Ghost)
+            .ghost()
             .size(theme::ControlSize::Small)
             .disabled(busy)
-            .render(
-                &self.theme,
-                cx.listener(|app, _, _, cx| app.reset_login_to_email(cx)),
-            )
+            .on_click(cx.listener(|app, _, _, cx| app.reset_login_to_email(cx)))
     }
 
     fn email_field(

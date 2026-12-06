@@ -23,6 +23,7 @@ mod trace_panel;
 mod tests;
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, App, Context, ElementId, FontWeight, Rgba, Window, div,
     prelude::*, px,
@@ -455,7 +456,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .child(header)
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(scrollable_body);
 
         theme::PrepaintBounds::new(root, move |bounds, cx| {
@@ -589,12 +590,11 @@ impl StudioPanel {
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
                         .icon(theme::icons::arrow_left().size(px(13.)))
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            |panel, _, _, cx| {
                                 panel.enter_board_global(cx);
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(scope_trigger)
                     .child(
@@ -681,12 +681,11 @@ impl StudioPanel {
                         )
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            |panel, _, _, cx| {
                                 panel.new_task(cx);
-                            }),
-                        ),
+                            },
+                        )),
                     )
             }
             Some(group) => {
@@ -705,12 +704,11 @@ impl StudioPanel {
                             .trailing_icon(
                                 theme::icons::arrow_up_right().size(px(13.)),
                             )
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.open_session(&sid_open, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     },
                 )
@@ -802,8 +800,7 @@ impl StudioPanel {
             .filter(|g| !g.archived)
             .collect();
         if !sessions.is_empty() {
-            list = list
-                .child(div().py(px(3.)).child(theme::h_divider(&self.theme)));
+            list = list.child(div().py(px(3.)).child(theme::h_divider()));
         }
 
         for (idx, group) in sessions.iter().enumerate() {

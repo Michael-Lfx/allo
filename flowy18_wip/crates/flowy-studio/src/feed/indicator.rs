@@ -1,6 +1,7 @@
 //! Bottom elapsed-time working indicator, delivery retry prompt, and
 //! error copy / diagnostics inspect actions.
 
+use flowy_ui::prelude::*;
 use flowy_ui::{self as theme, ResolvedTheme, UiContext};
 use gpui::{Context, Render, Subscription, Window, div, prelude::*, px};
 
@@ -216,14 +217,11 @@ impl Render for WorkingIndicator {
                                     } else {
                                         theme::icons::copy().size(px(12.))
                                     })
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(
-                                                WorkingIndicatorEvent::CopyError,
-                                            );
-                                        }),
-                                    ),
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(
+                                            WorkingIndicatorEvent::CopyError,
+                                        );
+                                    })),
                                 ),
                         )
                         .child(
@@ -239,14 +237,11 @@ impl Render for WorkingIndicator {
                                     )
                                     .size(theme::ControlSize::Small)
                                     .variant(theme::ControlVariant::Ghost)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(
-                                                WorkingIndicatorEvent::InspectError,
-                                            );
-                                        }),
-                                    ),
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(
+                                            WorkingIndicatorEvent::InspectError,
+                                        );
+                                    })),
                                 ),
                         )
                     })
@@ -258,14 +253,13 @@ impl Render for WorkingIndicator {
                             )
                             .size(theme::ControlSize::Small)
                             .variant(theme::ControlVariant::Secondary)
-                            .render(
-                                &self.theme,
-                                cx.listener(|_, _, _, cx| {
+                            .on_click(cx.listener(
+                                |_, _, _, cx| {
                                     cx.emit(
                                         WorkingIndicatorEvent::RetryDelivery,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     })
             },

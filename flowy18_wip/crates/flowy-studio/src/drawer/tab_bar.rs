@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, IntoElement, SharedString,
     Window, div, prelude::*, px,
@@ -334,7 +335,7 @@ impl StudioPanel {
         } else {
             theme::icons::maximize().size(px(14.))
         };
-        let expand_btn = theme::IconButton::new(
+        let expand_trigger = theme::IconButton::new(
             "drawer-expand-toggle",
             expand_label.clone(),
             expand_icon,
@@ -345,19 +346,13 @@ impl StudioPanel {
             theme::ControlVariant::Ghost
         })
         .extent(extent)
-        .render_interactive(
-            &self.theme,
-            cx.listener(|panel, _, _, cx| {
-                panel.toggle_drawer_expanded(cx);
-            }),
-        );
-        let expand_trigger = theme::tooltip_trigger(
+        .on_click(cx.listener(|panel, _, _, cx| {
+            panel.toggle_drawer_expanded(cx);
+        }))
+        .tooltip(
             "drawer-expand-toggle-tip",
-            expand_btn,
             expand_label,
             &self.ui,
-            window,
-            cx,
             rtl,
         );
 

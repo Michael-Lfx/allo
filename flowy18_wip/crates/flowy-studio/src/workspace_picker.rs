@@ -170,7 +170,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(
                 div()
                     .px(self.theme.space(8.))

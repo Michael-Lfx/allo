@@ -2,6 +2,7 @@
 //! animated Bezier `OrchestrationEdgeColumn`, and stage legend.
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, FontWeight, Rgba, Role, div,
     prelude::*, px,
@@ -49,19 +50,16 @@ impl StudioPanel {
             .framed()
             .extent(px(24.))
             .variant(theme::ControlVariant::Ghost)
-            .render(
-                &self.theme,
-                cx.listener(move |panel, _, _, cx| {
-                    panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
-                    panel.open_board_agent_trace(
-                        ROUTER_AGENT_ID.to_owned(),
-                        trace_sid.clone(),
-                        trace_title.clone(),
-                        AgentPersonaRole::Lead,
-                        cx,
-                    );
-                }),
-            );
+            .on_click(cx.listener(move |panel, _, _, cx| {
+                panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
+                panel.open_board_agent_trace(
+                    ROUTER_AGENT_ID.to_owned(),
+                    trace_sid.clone(),
+                    trace_title.clone(),
+                    AgentPersonaRole::Lead,
+                    cx,
+                );
+            }));
 
             let direct_body = theme::interactive(
                 "topo-node-router-direct",
@@ -256,19 +254,16 @@ impl StudioPanel {
         .framed()
         .extent(px(22.))
         .variant(theme::ControlVariant::Ghost)
-        .render(
-            &self.theme,
-            cx.listener(move |panel, _, _, cx| {
-                panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
-                panel.open_board_agent_trace(
-                    ROUTER_AGENT_ID.to_owned(),
-                    router_trace_sid.clone(),
-                    router_trace_title.clone(),
-                    AgentPersonaRole::Lead,
-                    cx,
-                );
-            }),
-        );
+        .on_click(cx.listener(move |panel, _, _, cx| {
+            panel.board_state.select_agent(ROUTER_AGENT_ID.to_owned());
+            panel.open_board_agent_trace(
+                ROUTER_AGENT_ID.to_owned(),
+                router_trace_sid.clone(),
+                router_trace_title.clone(),
+                AgentPersonaRole::Lead,
+                cx,
+            );
+        }));
 
         let router_body = theme::interactive(
             "topo-node-router",
@@ -492,14 +487,13 @@ impl StudioPanel {
                             })
                             .size(px(12.)),
                         )
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            |panel, _, _, cx| {
                                 panel.board_state.finished_works_expanded =
                                     !panel.board_state.finished_works_expanded;
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .into_any_element(),
             )

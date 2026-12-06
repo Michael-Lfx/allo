@@ -244,7 +244,7 @@ impl Render for AllModesFieldHarness {
                 )
                 .placeholder("Search")
                 .width(px(240.))
-                .render(&self.theme, cx),
+                .theme(self.theme),
             )
             .child(
                 SelectField::new("select-field", "Select field", "English")
@@ -608,7 +608,7 @@ impl Render for ClipAndFocusHarness {
                 .placeholder(LONG_HINT)
                 .width(px(96.))
                 .placeholder_debug_selector("narrow-search-hint")
-                .render(&self.theme, cx)
+                .theme(self.theme)
                 .children(attach_probe(self.with_clip_probe)),
             )
     }
@@ -872,7 +872,7 @@ fn clicking_search_field_outer_shell_focuses_the_input(
         fn render(
             &mut self,
             _: &mut Window,
-            cx: &mut Context<'_, Self>,
+            _cx: &mut Context<'_, Self>,
         ) -> impl IntoElement {
             div().size_full().p_4().child(
                 SearchField::new(
@@ -882,7 +882,7 @@ fn clicking_search_field_outer_shell_focuses_the_input(
                 )
                 .placeholder("Filter items")
                 .width(px(240.))
-                .render(&self.theme, cx),
+                .theme(self.theme),
             )
         }
     }

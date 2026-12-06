@@ -520,7 +520,7 @@ impl StudioPanel {
                     .flex()
                     .flex_col()
                     .gap(px(5.))
-                    .child(theme::h_divider(&self.theme))
+                    .child(theme::h_divider())
                     .child(
                         div()
                             .w_full()

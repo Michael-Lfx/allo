@@ -4,6 +4,7 @@
 
 use flowy_agent::ChatLine;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, SharedString, div, prelude::*, px};
 
 use super::process_blocks::tool_result_display_label;
@@ -425,12 +426,9 @@ impl ChatFeed {
                     ("chat-task-receipt", self.row_ids[index]),
                     self.i18n.tf("chat.task_receipt", &[("goal", goal)]),
                 )
-                .render(
-                    &self.theme,
-                    cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenTask(id.clone()));
-                    }),
-                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(OpenTask(id.clone()));
+                }))
                 .into_any_element()
             }
             ChatLine::FileChange {

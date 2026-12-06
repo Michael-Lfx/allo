@@ -1,6 +1,7 @@
 //! File-change summaries, artifact preview cards, and verification cards with explicit override gating.
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
 use super::{ArtifactAction, ChatFeed, OpenDeliverables, RevealFile};
@@ -267,13 +268,11 @@ impl ChatFeed {
                         .gap(self.theme.space(3.))
                         .child(
                             theme::Title::new(theme::TitleLevel::Item, title)
-                                .truncate()
-                                .render(&self.theme),
+                                .truncate(),
                         )
                         .child(
                             theme::Text::new(theme::TextRole::Meta, details)
-                                .truncate()
-                                .render(&self.theme),
+                                .truncate(),
                         ),
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
@@ -288,12 +287,9 @@ impl ChatFeed {
                     theme::icons::download(),
                 )
                 .disabled(unavailable)
-                .render(
-                    &self.theme,
-                    cx.listener(move |_, _, _, cx| {
-                        cx.emit(ArtifactAction::SaveAs(save_id.clone()));
-                    }),
-                ),
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ArtifactAction::SaveAs(save_id.clone()));
+                })),
             ))
             .when_some(source, |card, session_id| {
                 let artifact_id = artifact_id.to_owned();
@@ -303,15 +299,14 @@ impl ChatFeed {
                         self.t("library.locate_task"),
                         theme::icons::external_link(),
                     )
-                    .render(
-                        &self.theme,
-                        cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(
+                        move |_, _, _, cx| {
                             cx.emit(ArtifactAction::LocateSource {
                                 session_id: session_id.clone(),
                                 artifact_id: artifact_id.clone(),
                             });
-                        }),
-                    ),
+                        },
+                    )),
                 )
             })
     }
@@ -483,13 +478,10 @@ impl ChatFeed {
                 )
                 .variant(theme::ControlVariant::Ghost)
                 .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(OpenDeliverables(files.clone()));
-                    }),
-                );
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(OpenDeliverables(files.clone()));
+                }));
                 toggle = toggle.child(
                     div()
                         .id(("verify-open-deliverables-wrap", row_id))
@@ -541,7 +533,7 @@ impl ChatFeed {
             {
                 let hint_label =
                     self.tf("verify.semantic.hint", &[("hint", hint)]);
-                card = card.child(theme::h_divider(&self.theme)).child(
+                card = card.child(theme::h_divider()).child(
                     div()
                         .id(("verify-semantic-hint", row_id))
                         .debug_selector(|| {
@@ -570,7 +562,7 @@ impl ChatFeed {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
-                card = card.child(theme::h_divider(&self.theme)).child(
+                card = card.child(theme::h_divider()).child(
                     div()
                         .id(("verify-provenance-warn", row_id))
                         .role(gpui::Role::Status)
@@ -668,7 +660,7 @@ impl ChatFeed {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(theme::h_divider(&self.theme))
+                    .child(theme::h_divider())
                     .child(details);
                 card = card.child(self.reveal_collapsible(
                     ("verify-detail-reveal", row_id),
@@ -775,7 +767,7 @@ impl ChatFeed {
             .flex()
             .flex_col()
             .child(header)
-            .child(theme::h_divider(&self.theme));
+            .child(theme::h_divider());
 
         let mut body = div()
             .w_full()
@@ -911,18 +903,15 @@ impl ChatFeed {
         .variant(theme::ControlVariant::Secondary)
         .size(theme::ControlSize::Small)
         .disabled(!checked)
-        .render(
-            &self.theme,
-            cx.listener(move |_, _, _, cx| {
-                cx.emit(ArtifactAction::OverrideDeliver {
-                    session_id: action_owner.clone(),
-                    report_id: action_report.clone(),
-                    artifact_path: action_path.clone(),
-                });
-            }),
-        );
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(ArtifactAction::OverrideDeliver {
+                session_id: action_owner.clone(),
+                report_id: action_report.clone(),
+                artifact_path: action_path.clone(),
+            });
+        }));
 
-        card = card.child(theme::h_divider(&self.theme)).child(
+        card = card.child(theme::h_divider()).child(
             div()
                 .w_full()
                 .rounded_b(self.theme.radius_card())

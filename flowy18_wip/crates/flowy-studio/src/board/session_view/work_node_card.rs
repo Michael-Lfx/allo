@@ -4,6 +4,7 @@
 
 use flowy_agent::WorkAccessMode;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use super::AgentVisualState;
@@ -51,19 +52,16 @@ impl StudioPanel {
         .framed()
         .extent(px(22.))
         .variant(theme::ControlVariant::Ghost)
-        .render(
-            &self.theme,
-            cx.listener(move |panel, _, _, cx| {
-                panel.board_state.select_agent(trace_wid.clone());
-                panel.open_board_agent_trace(
-                    trace_wid.clone(),
-                    trace_wid.clone(),
-                    trace_title.clone(),
-                    role,
-                    cx,
-                );
-            }),
-        );
+        .on_click(cx.listener(move |panel, _, _, cx| {
+            panel.board_state.select_agent(trace_wid.clone());
+            panel.open_board_agent_trace(
+                trace_wid.clone(),
+                trace_wid.clone(),
+                trace_title.clone(),
+                role,
+                cx,
+            );
+        }));
 
         let mode_label = match worker.access_mode {
             WorkAccessMode::ReadOnly => self.t("board.badge_readonly"),

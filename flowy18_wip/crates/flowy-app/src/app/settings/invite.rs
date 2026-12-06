@@ -1,5 +1,6 @@
 use crate::app::FlowyApp;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{ClipboardItem, Context, SharedString, div, prelude::*, px, rgb};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -227,7 +228,7 @@ impl FlowyApp {
         }
         for (index, email) in self.invite.emails.iter().enumerate() {
             if index > 0 {
-                column = column.child(theme::h_divider(&self.theme));
+                column = column.child(theme::h_divider());
             }
             column = column.child(
                 div()
@@ -262,13 +263,12 @@ impl FlowyApp {
                 )
                 .variant(theme::ControlVariant::Ghost)
                 .size(theme::ControlSize::Medium)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
+                .on_click(cx.listener(
+                    |app, _event, _window, cx| {
                         cx.stop_propagation();
                         app.share_invite(cx);
-                    }),
-                ),
+                    },
+                )),
             );
         }
         row
@@ -324,20 +324,16 @@ impl FlowyApp {
         key: &'static str,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
-        // `Button::render` is opaque, so the row share lives on this shell and
-        // the control itself fills it.
+        // The row share lives on this shell and the button fills it.
         div().flex_1().min_w_0().child(
             theme::Button::new(id, self.t(key))
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Medium)
                 .full_width()
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.share_invite(cx);
-                    }),
-                ),
+                .on_click(cx.listener(|app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.share_invite(cx);
+                })),
         )
     }
 
@@ -360,17 +356,14 @@ impl FlowyApp {
         } else {
             button.min_width(px(72.))
         };
-        button.render(
-            &self.theme,
-            cx.listener(move |app, _event, _window, cx| {
-                cx.stop_propagation();
-                if copy {
-                    app.copy_invite(cx);
-                } else {
-                    app.send_invite(cx);
-                }
-            }),
-        )
+        button.on_click(cx.listener(move |app, _event, _window, cx| {
+            cx.stop_propagation();
+            if copy {
+                app.copy_invite(cx);
+            } else {
+                app.send_invite(cx);
+            }
+        }))
     }
 
     fn text_button(
@@ -381,15 +374,12 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         theme::Button::new(id, self.t(key))
-            .variant(theme::ControlVariant::Ghost)
+            .ghost()
             .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(move |app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    app.show_panel(panel, cx);
-                }),
-            )
+            .on_click(cx.listener(move |app, _event, _window, cx| {
+                cx.stop_propagation();
+                app.show_panel(panel, cx);
+            }))
     }
 
     fn invite_copy(&self, key: &str) -> impl IntoElement {

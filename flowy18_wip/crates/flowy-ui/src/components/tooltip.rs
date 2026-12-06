@@ -156,18 +156,12 @@ mod tests {
             self.ui
                 .overlays
                 .update(cx, |host, _| host.begin_frame(window));
-            let theme = self.ui.snapshot(cx);
-            // `AnyElement` carries no `Styled` in gpui-pre, so the absolute
-            // placement wraps the trigger instead of being chained onto it.
             let trigger = div()
                 .id("help-anchor")
                 .absolute()
                 .left(gpui::px(80.))
                 .top(gpui::px(80.))
-                .child(
-                    crate::Button::new("help", "Help")
-                        .render(&theme, |_, _, _| {}),
-                );
+                .child(crate::Button::new("help", "Help"));
             div()
                 .id("root")
                 .size_full()
@@ -269,15 +263,14 @@ mod tests {
                 self.ui
                     .overlays
                     .update(cx, |host, _| host.begin_frame(window));
-                let theme = self.ui.snapshot(cx);
+                use crate::prelude::*;
                 let clicks = self.clicks.clone();
                 let trigger = div()
                     .id("help-anchor")
                     .absolute()
                     .left(gpui::px(80.))
                     .top(gpui::px(80.))
-                    .child(crate::Button::new("help", "Help").render(
-                        &theme,
+                    .child(crate::Button::new("help", "Help").on_click(
                         move |_, _, _| {
                             clicks.set(clicks.get() + 1);
                         },

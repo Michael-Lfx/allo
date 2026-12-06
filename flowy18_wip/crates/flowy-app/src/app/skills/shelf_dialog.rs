@@ -3,6 +3,7 @@
 use super::catalog::{InstallPhase, SKILLS, ShelfCard};
 use crate::app::FlowyApp;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, Window, div, prelude::*, px};
 
 impl FlowyApp {
@@ -31,13 +32,12 @@ impl FlowyApp {
                 theme::icons::arrow_up_right(),
             )
             .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(move |_app, _event, _window, cx| {
+            .on_click(cx.listener(
+                move |_app, _event, _window, cx| {
                     cx.stop_propagation();
                     cx.open_url(&page);
-                }),
-            )
+                },
+            ))
         });
         let (footer_leading, footer_primary) =
             self.shelf_dialog_footer(&skill, cx);
@@ -51,7 +51,7 @@ impl FlowyApp {
             })
             .child(self.shelf_dialog_meta(&skill))
             .when(has_body, |col| {
-                col.child(theme::h_divider(&self.theme)).child(
+                col.child(theme::h_divider()).child(
                     div()
                         .font(theme::ui_font())
                         .text_size(self.theme.body_size())
@@ -144,16 +144,15 @@ impl FlowyApp {
         let owner = skill.owner.clone();
         let install_key = saved_key.clone();
         let mut primary = theme::Button::new("skill-shelf-add", install_label)
-            .variant(theme::ControlVariant::Primary)
+            .primary()
             .size(theme::ControlSize::Medium)
             .loading(loading)
             .disabled((busy && !loading) || installed_non_invocable);
         if (installed.is_none() || needs_update) && !loading && !failed {
             primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
-        let primary_el = primary.render(
-            &self.theme,
-            cx.listener(move |app, _event, _window, cx| {
+        let primary_el =
+            primary.on_click(cx.listener(move |app, _event, _window, cx| {
                 cx.stop_propagation();
                 if needs_update {
                     app.install_shelf_skill(
@@ -176,8 +175,7 @@ impl FlowyApp {
                         cx,
                     );
                 }
-            }),
-        );
+            }));
         let save_label = if self.shelf_is_saved(&saved_key) {
             self.t("skills.saved")
         } else {
@@ -186,16 +184,13 @@ impl FlowyApp {
         let save_key = saved_key;
         let mut secondary = div().flex().items_center().gap_2().child(
             theme::Button::new("skill-shelf-save", save_label)
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Medium)
                 .icon(theme::icons::book().size(px(14.)))
-                .render(
-                    &self.theme,
-                    cx.listener(move |app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.toggle_saved_skill(save_key.clone(), cx);
-                    }),
-                ),
+                .on_click(cx.listener(move |app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.toggle_saved_skill(save_key.clone(), cx);
+                })),
         );
         if static_id.is_some() || page.is_some() {
             secondary = secondary.child(
@@ -203,20 +198,19 @@ impl FlowyApp {
                     "skill-shelf-details",
                     self.t("skills.details"),
                 )
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Medium)
                 .icon(theme::icons::book().size(px(14.)))
-                .render(
-                    &self.theme,
-                    cx.listener(move |app, _event, _window, cx| {
+                .on_click(cx.listener(
+                    move |app, _event, _window, cx| {
                         cx.stop_propagation();
                         if let Some(id) = static_id {
                             app.open_skill_details(id, cx);
                         } else if let Some(page) = page.clone() {
                             cx.open_url(&page);
                         }
-                    }),
-                ),
+                    },
+                )),
             );
         }
         (secondary, primary_el)

@@ -5,6 +5,7 @@ use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
 };
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
 };
@@ -212,7 +213,7 @@ impl StudioPanel {
                                     .child(total.to_string()),
                             ),
                     )
-                    .child(theme::h_divider(&self.theme)),
+                    .child(theme::h_divider()),
             );
 
         let cur_count = snap.current_count();
@@ -457,15 +458,14 @@ impl StudioPanel {
                                 )
                                 .variant(theme::ControlVariant::Secondary)
                                 .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
+                                .on_click(
                                     cx.listener(|panel, _, _, cx| {
                                         panel.stop_all_conversation_tasks(cx);
                                     }),
                                 ),
                             ),
                     )
-                    .child(theme::h_divider(&self.theme)),
+                    .child(theme::h_divider()),
             );
 
         let prepared: Vec<(String, String, String, flowy_agent::StopTarget)> =
@@ -542,12 +542,9 @@ impl StudioPanel {
                             .variant(theme::ControlVariant::Ghost)
                             .size(theme::ControlSize::Small)
                             .disabled(target_stop.stopping)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
-                                    panel.stop_single_target(&target_stop, cx);
-                                }),
-                            ),
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.stop_single_target(&target_stop, cx);
+                            })),
                     ),
             );
         }

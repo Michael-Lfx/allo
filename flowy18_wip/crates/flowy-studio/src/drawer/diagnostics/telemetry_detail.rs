@@ -1,6 +1,7 @@
 //! Invocation telemetry key-value block and expanded span detail payload box.
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Entity, FontWeight, SharedString, div, prelude::*, px};
 
 use crate::board::context_report::{
@@ -378,7 +379,7 @@ impl StudioPanel {
                 } else {
                     theme::icons::copy().size(px(12.))
                 })
-                .render(&self.theme, move |_, _, cx| {
+                .on_click(move |_, _, cx| {
                     let _ = weak_copy.update(cx, |panel, cx| {
                         panel.copy_diagnostics_span(copy_id.clone(), cx);
                     });

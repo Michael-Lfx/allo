@@ -1,24 +1,59 @@
 //! Structural dividers, flat setting rows, and object cards.
-use crate::{InteractiveDiv, ResolvedTheme, interactive, selectable, ui_font};
+use crate::prelude::*;
+use crate::{ResolvedTheme, interactive, selectable, ui_font};
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, IntoElement,
-    ParentElement, Rgba, SharedString, Styled, Window, div, prelude::*, px,
+    ParentElement, Refineable as _, RenderOnce, Rgba, SharedString,
+    StyleRefinement, Styled, Window, div, prelude::*, px,
 };
 
-/// Single-pixel horizontal structural hairline divider.
+type CardClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Single-pixel structural hairline divider (`RenderOnce`).
+#[derive(Clone, Copy, Debug, IntoElement)]
 #[must_use]
-pub fn h_divider(theme: &ResolvedTheme) -> Div {
-    div().w_full().h(px(1.)).flex_none().bg(theme.hairline())
+pub struct Divider {
+    vertical: bool,
+    theme_override: Option<ResolvedTheme>,
+}
+
+impl Divider {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for Divider {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        if self.vertical {
+            div().w(px(1.)).h_full().flex_none().bg(theme.hairline())
+        } else {
+            div().w_full().h(px(1.)).flex_none().bg(theme.hairline())
+        }
+    }
+}
+
+/// Single-pixel horizontal structural hairline divider.
+pub const fn h_divider() -> Divider {
+    Divider {
+        vertical: false,
+        theme_override: None,
+    }
 }
 
 /// Single-pixel vertical structural hairline divider.
-#[must_use]
-pub fn v_divider(theme: &ResolvedTheme) -> Div {
-    div().w(px(1.)).h_full().flex_none().bg(theme.hairline())
+pub const fn v_divider() -> Divider {
+    Divider {
+        vertical: true,
+        theme_override: None,
+    }
 }
 
 /// Flat setting row: left title + optional muted helper copy, right vertically
 /// centered control slot, with zero nested card chrome.
+#[derive(IntoElement)]
 #[must_use]
 pub struct SettingRow {
     title_id: ElementId,
@@ -27,6 +62,7 @@ pub struct SettingRow {
     description: Option<SharedString>,
     control: AnyElement,
     top_divider: bool,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl SettingRow {
@@ -45,6 +81,7 @@ impl SettingRow {
             description: None,
             control: control.into_any_element(),
             top_divider: false,
+            theme_override: None,
         }
     }
 
@@ -66,25 +103,27 @@ impl SettingRow {
         self
     }
 
-    #[must_use]
-    pub fn render(self, theme: &ResolvedTheme) -> Div {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for SettingRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let helper_size = theme.helper_size();
         let description = self.description;
         let description_id =
             self.description_id.unwrap_or_else(|| self.title_id.clone());
-        let row = div()
+        let row = h_flex()
             .w_full()
-            .flex()
-            .items_center()
             .justify_between()
             .gap(px(24.))
             .py(px(12.))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
+                v_flex()
+                    .flex_fill()
                     .gap(px(2.))
                     .child(
                         div()
@@ -108,15 +147,10 @@ impl SettingRow {
                         )
                     }),
             )
-            .child(div().flex_none().flex().items_center().child(self.control));
+            .child(h_flex().flex_none().child(self.control));
 
         if self.top_divider {
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(h_divider(theme))
-                .child(row)
+            v_flex().w_full().child(h_divider().theme(theme)).child(row)
         } else {
             row
         }
@@ -135,6 +169,7 @@ impl std::fmt::Debug for SettingRow {
 
 /// Flat setting section grouping [`SettingRow`] items under a section title
 /// separated by 1px [`h_divider`] rules rather than nested cards.
+#[derive(IntoElement)]
 #[must_use]
 pub struct SettingSection {
     title_id: ElementId,
@@ -144,6 +179,7 @@ pub struct SettingSection {
     top_divider: bool,
     divided_rows: bool,
     rows: Vec<AnyElement>,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl SettingSection {
@@ -160,6 +196,7 @@ impl SettingSection {
             top_divider: false,
             divided_rows: true,
             rows: Vec::new(),
+            theme_override: None,
         }
     }
 
@@ -185,27 +222,26 @@ impl SettingSection {
         self
     }
 
-    pub fn child(mut self, row: impl IntoElement) -> Self {
-        self.rows.push(row.into_any_element());
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
         self
     }
+}
 
-    pub fn children(
-        mut self,
-        rows: impl IntoIterator<Item = impl IntoElement>,
-    ) -> Self {
-        self.rows
-            .extend(rows.into_iter().map(IntoElement::into_any_element));
-        self
+impl ParentElement for SettingSection {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.rows.extend(elements);
     }
+}
 
-    #[must_use]
-    pub fn render(self, theme: &ResolvedTheme) -> Div {
+impl RenderOnce for SettingSection {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let helper_size = theme.helper_size();
-        let mut body = div().w_full().flex().flex_col();
+        let mut body = v_flex().w_full();
         for (index, row) in self.rows.into_iter().enumerate() {
             if self.divided_rows && index > 0 {
-                body = body.child(h_divider(theme));
+                body = body.child(h_divider().theme(theme));
             }
             body = body.child(row);
         }
@@ -215,17 +251,13 @@ impl SettingSection {
         let description = self.description;
         let description_id =
             self.description_id.unwrap_or_else(|| title_id.clone());
-        let section = div()
+        let section = v_flex()
             .w_full()
-            .flex()
-            .flex_col()
             .py(px(16.))
             .when(!title.is_empty() || description.is_some(), |s| {
                 s.child(
-                    div()
+                    v_flex()
                         .w_full()
-                        .flex()
-                        .flex_col()
                         .gap(px(2.))
                         .pb(px(8.))
                         .when(!title.is_empty(), |hdr| {
@@ -262,11 +294,9 @@ impl SettingSection {
             .child(body);
 
         if self.top_divider {
-            div()
+            v_flex()
                 .w_full()
-                .flex()
-                .flex_col()
-                .child(h_divider(theme))
+                .child(h_divider().theme(theme))
                 .child(section)
         } else {
             section
@@ -290,9 +320,15 @@ impl std::fmt::Debug for SettingSection {
 ///
 /// Uses `12px` radius, `1px` hairline border, `12px` padding, a `36x36`
 /// `radius_tile()` icon badge, title + 2-line clamped description, and an
-/// optional trailing status/action slot.
+/// optional trailing status/action slot. Attach [`Clickable::on_click`] (plus
+/// [`Self::id`] / [`Self::a11y_label`]) for an interactive clickable card.
+#[derive(IntoElement)]
 #[must_use]
 pub struct ObjectCard {
+    id: Option<ElementId>,
+    a11y_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
+    debug_selector: Option<SharedString>,
     title_id: ElementId,
     description_id: Option<ElementId>,
     title: SharedString,
@@ -301,6 +337,9 @@ pub struct ObjectCard {
     icon_bg: Option<Rgba>,
     trailing: Option<AnyElement>,
     footer: Option<AnyElement>,
+    style: StyleRefinement,
+    theme_override: Option<ResolvedTheme>,
+    on_click: Option<CardClick>,
 }
 
 impl ObjectCard {
@@ -310,6 +349,10 @@ impl ObjectCard {
         let title: SharedString = title.into();
         let caller = ElementId::CodeLocation(*std::panic::Location::caller());
         Self {
+            id: None,
+            a11y_label: None,
+            aria_description: None,
+            debug_selector: None,
             title_id: (caller, title.clone()).into(),
             description_id: None,
             title,
@@ -318,7 +361,30 @@ impl ObjectCard {
             icon_bg: None,
             trailing: None,
             footer: None,
+            style: StyleRefinement::default(),
+            theme_override: None,
+            on_click: None,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+
+    pub fn aria_description(mut self, desc: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(desc.into());
+        self
+    }
+
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
     }
 
     /// Sets the two-line clamped description. Selection id defaults to this
@@ -352,6 +418,11 @@ impl ObjectCard {
         self
     }
 
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+
     fn build_inner(self, theme: ResolvedTheme) -> Div {
         let helper_size = theme.helper_size();
         let desc_lh = helper_size * 1.5;
@@ -360,31 +431,24 @@ impl ObjectCard {
         let description_id =
             self.description_id.unwrap_or_else(|| self.title_id.clone());
 
-        let main_row = div()
+        let main_row = h_flex()
             .w_full()
-            .flex()
-            .items_center()
             .gap(px(12.))
             .when_some(self.icon, |row, icon| {
                 row.child(
-                    div()
+                    h_flex()
                         .size(px(36.))
                         .flex_none()
                         .rounded(theme.radius_tile())
                         .bg(badge_bg)
                         .text_color(theme.ink())
-                        .flex()
-                        .items_center()
                         .justify_center()
                         .child(icon),
                 )
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
+                v_flex()
+                    .flex_fill()
                     .gap(px(2.))
                     .child(
                         div()
@@ -413,61 +477,113 @@ impl ObjectCard {
                     }),
             )
             .when_some(self.trailing, |row, trailing| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(trailing),
-                )
+                row.child(h_flex().flex_none().gap(px(8.)).child(trailing))
             });
 
-        div()
+        v_flex()
             .w_full()
-            .flex()
-            .flex_col()
             .gap(px(8.))
             .child(main_row)
             .when_some(self.footer, ParentElement::child)
     }
+}
 
-    /// Renders a static object card shell (for cards whose trailing slot holds
-    /// the interactive actions).
-    #[must_use]
-    pub fn render(self, theme: &ResolvedTheme) -> Div {
-        div()
-            .w_full()
-            .rounded(theme.radius_card())
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.card())
-            .p(px(12.))
-            .overflow_hidden()
-            .child(self.build_inner(*theme))
+impl Styled for ObjectCard {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
+}
 
-    /// Renders a clickable object card surface with focus ring and hover feedback.
-    pub fn render_interactive(
-        self,
-        id: impl Into<ElementId>,
-        a11y_label: impl Into<SharedString>,
-        theme: &ResolvedTheme,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> InteractiveDiv {
-        let hover_border = theme.control_border_hover();
-        let hover_bg = theme.soft();
-        interactive(id, a11y_label, theme)
-            .w_full()
-            .rounded(theme.radius_card())
-            .border_1()
-            .border_color(theme.hairline())
-            .bg(theme.card())
-            .p(px(12.))
-            .overflow_hidden()
-            .hover(move |style| style.border_color(hover_border).bg(hover_bg))
-            .on_click(on_click)
-            .child(self.build_inner(*theme))
+impl Clickable for ObjectCard {
+    fn on_click(
+        mut self,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(listener));
+        self
+    }
+}
+
+fn finish_card<
+    E: Styled + gpui::InteractiveElement + ParentElement + IntoElement,
+>(
+    card: E,
+    theme: ResolvedTheme,
+    inner: Div,
+    style: &StyleRefinement,
+    debug_selector: Option<SharedString>,
+) -> AnyElement {
+    let mut card = card
+        .w_full()
+        .rounded(theme.radius_card())
+        .border_1()
+        .border_color(theme.hairline())
+        .bg(theme.card())
+        .p(px(12.))
+        .overflow_hidden()
+        .child(inner);
+    card.style().refine(style);
+    if let Some(key) = debug_selector {
+        card = card.debug_selector(move || key.to_string());
+    }
+    card.into_any_element()
+}
+
+impl RenderOnce for ObjectCard {
+    fn render(
+        mut self,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let style = std::mem::take(&mut self.style);
+        let debug_selector = self.debug_selector.take();
+        let aria_description = self.aria_description.take();
+        let fallback_id: ElementId = (self.title_id.clone(), "card").into();
+        if let Some(on_click) = self.on_click.take() {
+            let id = self.id.take().unwrap_or(fallback_id);
+            let a11y_label =
+                self.a11y_label.take().unwrap_or_else(|| self.title.clone());
+            let hover_border = theme.control_border_hover();
+            let hover_bg = theme.soft();
+            let mut card = interactive(id, a11y_label, &theme)
+                .hover(move |s| s.border_color(hover_border).bg(hover_bg))
+                .on_click(on_click);
+            if let Some(desc) = aria_description {
+                card = card.aria_description(desc);
+            }
+            finish_card(
+                card,
+                theme,
+                self.build_inner(theme),
+                &style,
+                debug_selector,
+            )
+        } else if let Some(id) = self
+            .id
+            .take()
+            .or_else(|| aria_description.is_some().then_some(fallback_id))
+        {
+            let mut card = div().id(id);
+            if let Some(desc) = aria_description {
+                card = card.aria_description(desc);
+            }
+            finish_card(
+                card,
+                theme,
+                self.build_inner(theme),
+                &style,
+                debug_selector,
+            )
+        } else {
+            finish_card(
+                div(),
+                theme,
+                self.build_inner(theme),
+                &style,
+                debug_selector,
+            )
+        }
     }
 }
 

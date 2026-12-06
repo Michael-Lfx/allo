@@ -5,6 +5,7 @@ use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
 };
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, div, prelude::*, px,
 };
@@ -134,12 +135,9 @@ impl StudioPanel {
                         .a11y_label(action_a11y)
                         .variant(theme::ControlVariant::Ghost)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.cancel_receipt(&cancel_receipt_id, cx);
-                            }),
-                        ),
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.cancel_receipt(&cancel_receipt_id, cx);
+                        })),
                 )
             })
             .into_any_element()
@@ -398,24 +396,18 @@ impl StudioPanel {
                         .a11y_label(reason_a11y)
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                if let Some(target) = &attention_target {
-                                    panel.open_attention_target(
-                                        target.clone(),
-                                        cx,
-                                    );
-                                } else {
-                                    panel.open_child_work_in_parent(
-                                        &root_reason,
-                                        &wid_reason,
-                                        title_reason.clone(),
-                                        cx,
-                                    );
-                                }
-                            }),
-                        ),
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            if let Some(target) = &attention_target {
+                                panel.open_attention_target(target.clone(), cx);
+                            } else {
+                                panel.open_child_work_in_parent(
+                                    &root_reason,
+                                    &wid_reason,
+                                    title_reason.clone(),
+                                    cx,
+                                );
+                            }
+                        })),
                 )
             })
             .when(can_revise, |row| {
@@ -424,17 +416,14 @@ impl StudioPanel {
                         .a11y_label(revise_a11y)
                         .variant(theme::ControlVariant::Ghost)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.begin_work_revision(
-                                    &root_rev,
-                                    &wid_rev,
-                                    title_rev.clone(),
-                                    cx,
-                                );
-                            }),
-                        ),
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.begin_work_revision(
+                                &root_rev,
+                                &wid_rev,
+                                title_rev.clone(),
+                                cx,
+                            );
+                        })),
                 )
             })
             .when_some(dismiss_target, |row, (sid, key)| {
@@ -443,16 +432,13 @@ impl StudioPanel {
                         .a11y_label(dismiss_a11y)
                         .variant(theme::ControlVariant::Ghost)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.dismiss_attention(
-                                    sid.clone(),
-                                    key.clone(),
-                                    cx,
-                                );
-                            }),
-                        ),
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.dismiss_attention(
+                                sid.clone(),
+                                key.clone(),
+                                cx,
+                            );
+                        })),
                 )
             })
             .when(cancellable, |row| {
@@ -466,9 +452,8 @@ impl StudioPanel {
                                 .a11y_label(action_a11y)
                                 .variant(theme::ControlVariant::Ghost)
                                 .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, _, cx| {
+                                .on_click(cx.listener(
+                                    move |panel, _, _, cx| {
                                         if root_stop == wid_stop {
                                             panel.stop_session_turn(
                                                 &wid_stop, cx,
@@ -478,8 +463,8 @@ impl StudioPanel {
                                                 &root_stop, &wid_stop, cx,
                                             );
                                         }
-                                    }),
-                                ),
+                                    },
+                                )),
                         ),
                 )
             })
@@ -488,12 +473,9 @@ impl StudioPanel {
                     theme::Button::new(retry_btn_id, retry_text)
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
-                                panel.retry_dead_receipt(&rid, cx);
-                            }),
-                        ),
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.retry_dead_receipt(&rid, cx);
+                        })),
                 )
             })
             .into_any_element()

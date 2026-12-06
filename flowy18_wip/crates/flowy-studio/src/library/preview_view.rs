@@ -1,5 +1,6 @@
 use super::{ArtifactAvailability, LibraryItem, preview};
 use flowy_i18n::I18n;
+use flowy_ui::prelude::*;
 use flowy_ui::{self as ui, UiContext};
 use gpui::{
     Context, Entity, EventEmitter, Focusable, Render, RenderImage, Task,
@@ -445,12 +446,9 @@ impl PreviewPanel {
             )
             .size(ui::ControlSize::Small)
             .disabled(self.page == 0)
-            .render(
-                &t,
-                cx.listener(|this, _, _, cx| {
-                    this.go(this.page.saturating_sub(1), cx);
-                }),
-            ),
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.go(this.page.saturating_sub(1), cx);
+            })),
         );
         let next = super::test_control(
             "preview-next",
@@ -461,10 +459,7 @@ impl PreviewPanel {
             )
             .size(ui::ControlSize::Small)
             .disabled(self.page + 1 >= count)
-            .render(
-                &t,
-                cx.listener(|this, _, _, cx| this.go(this.page + 1, cx)),
-            ),
+            .on_click(cx.listener(|this, _, _, cx| this.go(this.page + 1, cx))),
         );
         let page = div()
             .w(px(60.))
@@ -484,14 +479,14 @@ impl PreviewPanel {
             ));
         let go = ui::Button::new("preview-go", self.t("library.preview.go"))
             .size(ui::ControlSize::Small)
-            .render(&t, cx.listener(|this, _, _, cx| this.go_input(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.go_input(cx)));
         let out = ui::IconButton::new(
             "preview-zoom-out",
             self.t("library.preview.zoom_out"),
             ui::icons::minus(),
         )
         .size(ui::ControlSize::Small)
-        .render(&t, cx.listener(|this, _, _, cx| this.change_zoom(0.8, cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.change_zoom(0.8, cx)));
         let zoom_in = super::test_control(
             "preview-zoom-in",
             ui::IconButton::new(
@@ -500,18 +495,14 @@ impl PreviewPanel {
                 ui::icons::plus(),
             )
             .size(ui::ControlSize::Small)
-            .render(
-                &t,
-                cx.listener(|this, _, _, cx| this.change_zoom(1.25, cx)),
-            ),
+            .on_click(cx.listener(|this, _, _, cx| this.change_zoom(1.25, cx))),
         );
         let fit = super::test_control(
             "preview-fit",
             ui::Button::new("preview-fit", self.t("library.preview.fit"))
                 .size(ui::ControlSize::Small)
                 .variant(ui::ControlVariant::Ghost)
-                .render(
-                    &t,
+                .on_click(
                     cx.listener(|this, _, _, cx| this.set_zoom(None, cx)),
                 ),
         );
@@ -519,8 +510,7 @@ impl PreviewPanel {
             ui::Button::new("preview-actual", self.t("library.preview.actual"))
                 .size(ui::ControlSize::Small)
                 .variant(ui::ControlVariant::Ghost)
-                .render(
-                    &t,
+                .on_click(
                     cx.listener(|this, _, _, cx| this.set_zoom(Some(1.), cx)),
                 );
         let leading = div()
@@ -615,8 +605,7 @@ impl Render for PreviewPanel {
             .size(ui::ControlSize::Small)
             .icon(ui::icons::external_link())
             .disabled(!open_is_primary)
-            .render(
-                &t,
+            .on_click(
                 cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::OpenDefault)),
             ),
         );
@@ -634,12 +623,9 @@ impl Render for PreviewPanel {
                 )
                 .size(ui::ControlSize::Small)
                 .disabled(save_unavailable)
-                .render(
-                    &t,
-                    cx.listener(|this, _, _, cx| {
-                        cx.emit(PreviewEvent::SaveAs(this.item.id.clone()));
-                    }),
-                ),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.emit(PreviewEvent::SaveAs(this.item.id.clone()));
+                })),
             )
             .into_any_element()
         } else {
@@ -650,12 +636,9 @@ impl Render for PreviewPanel {
                     .variant(ui::ControlVariant::Primary)
                     .icon(ui::icons::download())
                     .disabled(save_unavailable)
-                    .render(
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            cx.emit(PreviewEvent::SaveAs(this.item.id.clone()));
-                        }),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.emit(PreviewEvent::SaveAs(this.item.id.clone()));
+                    })),
             )
             .into_any_element()
         };
@@ -689,12 +672,9 @@ impl Render for PreviewPanel {
                     ui::icons::square_pen(),
                 )
                 .size(ui::ControlSize::Small)
-                .render(
-                    &t,
-                    cx.listener(|_, _, _, cx| {
-                        cx.emit(PreviewEvent::SendToComposer);
-                    }),
-                ),
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PreviewEvent::SendToComposer);
+                })),
             ));
         }
         if !self.item.source_deleted
@@ -708,15 +688,12 @@ impl Render for PreviewPanel {
                     ui::icons::external_link(),
                 )
                 .size(ui::ControlSize::Small)
-                .render(
-                    &t,
-                    cx.listener(|this, _, _, cx| {
-                        cx.emit(PreviewEvent::LocateSource {
-                            session_id: this.item.source_session_id.clone(),
-                            artifact_id: this.item.id.clone(),
-                        });
-                    }),
-                ),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.emit(PreviewEvent::LocateSource {
+                        session_id: this.item.source_session_id.clone(),
+                        artifact_id: this.item.id.clone(),
+                    });
+                })),
             );
         }
         if !self.item.id.is_empty() {
@@ -752,7 +729,6 @@ impl Render for PreviewPanel {
                     )
                     .child(
                         ui::Text::new(ui::TextRole::Body, self.t(error))
-                            .render(&t)
                             .whitespace_normal(),
                     )
                     .when(
@@ -767,8 +743,7 @@ impl Render for PreviewPanel {
                                     self.t("library.preview.retry"),
                                 )
                                 .icon(ui::icons::refresh_cw())
-                                .render(
-                                    &t,
+                                .on_click(
                                     cx.listener(|_, _, _, cx| {
                                         cx.emit(PreviewEvent::Retry);
                                     }),
@@ -897,13 +872,10 @@ impl Render for PreviewPanel {
                             .rounded_full()
                             .bg(t.hairline()),
                     )
-                    .child(
-                        ui::Text::new(
-                            ui::TextRole::Body,
-                            self.t("library.preview.loading"),
-                        )
-                        .render(&t),
-                    ),
+                    .child(ui::Text::new(
+                        ui::TextRole::Body,
+                        self.t("library.preview.loading"),
+                    )),
             );
         }
         let weak_panel = cx.entity().downgrade();
@@ -960,15 +932,10 @@ impl Render for PreviewPanel {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(
-                ui::Text::new(ui::TextRole::Meta, meta_line)
-                    .truncate()
-                    .render(&t),
-            )
+            .child(ui::Text::new(ui::TextRole::Meta, meta_line).truncate())
             .when_some(self.status, |col, key| {
                 col.child(
                     ui::Text::new(ui::TextRole::Body, self.t(key))
-                        .render(&t)
                         .whitespace_normal(),
                 )
             })
@@ -984,7 +951,6 @@ impl Render for PreviewPanel {
                                 ui::TextRole::Meta,
                                 self.t("library.preview.approximate"),
                             )
-                            .render(&t)
                             .whitespace_normal(),
                         ),
                 )

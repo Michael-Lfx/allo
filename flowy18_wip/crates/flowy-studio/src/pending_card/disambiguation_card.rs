@@ -2,6 +2,7 @@
 
 use flowy_agent::{CardSelection, DisambiguationOption};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, div, prelude::*, px,
 };
@@ -244,7 +245,7 @@ impl StudioPanel {
         })
         .child(option_list)
         .when(!options.is_empty(), |card| {
-            card.child(theme::h_divider(&self.theme)).child(
+            card.child(theme::h_divider()).child(
                 div()
                     .w_full()
                     .flex()
@@ -260,9 +261,8 @@ impl StudioPanel {
                         .size(theme::ControlSize::Small)
                         .min_width(px(72.))
                         .disabled(resolving)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 if panel.is_session_resolving(&sid_deny) {
                                     return;
                                 }
@@ -273,8 +273,8 @@ impl StudioPanel {
                                     CardSelection::DenyTool { reason: None },
                                     cx,
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .when(allow_multi, |row| {
                         row.child(
@@ -287,9 +287,8 @@ impl StudioPanel {
                             .min_width(px(72.))
                             .disabled(confirm_ids.is_empty())
                             .loading(resolving)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     if panel.is_session_resolving(&sid_confirm)
                                         || confirm_ids.is_empty()
                                     {
@@ -304,8 +303,8 @@ impl StudioPanel {
                                         },
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     }),
             )

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use flowy_agent::FileEntry;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnimationExt, AnyElement, App, Context, ElementId, IntoElement,
     SpringAnimation, Window, div, prelude::*, px,
@@ -154,18 +155,18 @@ impl StudioPanel {
         icon: theme::icons::Icon,
         variant: theme::ControlVariant,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<'_, Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _window: &mut Window,
+        cx: &Context<'_, Self>,
     ) -> AnyElement {
         let rtl = self.i18n.locale().is_rtl();
         let handler = cx.listener(move |panel, _event, window, cx| {
             on_click(panel, window, cx);
         });
-        let button = theme::IconButton::new(id, label.clone(), icon)
+        theme::IconButton::new(id, label.clone(), icon)
             .variant(variant)
             .size(theme::ControlSize::Small)
-            .render_interactive(&self.theme, handler);
-        theme::tooltip_trigger(tip_id, button, label, &self.ui, window, cx, rtl)
+            .on_click(handler)
+            .tooltip(tip_id, label, &self.ui, rtl)
             .into_any_element()
     }
 
@@ -288,7 +289,7 @@ impl StudioPanel {
                     }
                 }),
             ))
-            .child(theme::v_divider(&self.theme))
+            .child(theme::v_divider())
             .child(
                 div()
                     .flex_1()

@@ -1,10 +1,16 @@
 //! Interactive primitives. IDs preserve GPUI focus state across frames.
-use crate::{ControlSize, ControlVariant, InteractiveDiv, ResolvedTheme};
+use crate::prelude::*;
+use crate::{
+    ControlSize, ControlVariant, InteractiveDiv, ResolvedTheme, UiContext,
+};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Role, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement,
+    Refineable as _, RenderOnce, Role, SharedString, StyleRefinement, Styled,
+    Window, div, prelude::*, px,
 };
 use gpui_kit::base::TestSupportExt as _;
+
+type ButtonClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// The unobserved interaction surface shared by [`interactive`] and [`button`].
 // The theme is taken by reference on purpose: every control receives the same
@@ -67,6 +73,7 @@ pub fn button(
 }
 
 /// Standard visual and behavior recipe for buttons. Loading retains the tab stop.
+#[derive(IntoElement)]
 #[must_use]
 pub struct Button {
     id: ElementId,
@@ -83,7 +90,9 @@ pub struct Button {
     full_width: bool,
     min_width: Option<gpui::Pixels>,
     height: Option<gpui::Pixels>,
-    toggled: Option<bool>,
+    toggled: bool,
+    theme_override: Option<ResolvedTheme>,
+    on_click: Option<ButtonClick>,
 }
 impl Button {
     pub fn new(
@@ -105,17 +114,33 @@ impl Button {
             full_width: false,
             min_width: None,
             height: None,
-            toggled: None,
+            toggled: false,
+            theme_override: None,
+            on_click: None,
         }
+    }
+    pub const fn primary(mut self) -> Self {
+        self.variant = ControlVariant::Primary;
+        self
+    }
+    pub const fn secondary(mut self) -> Self {
+        self.variant = ControlVariant::Secondary;
+        self
+    }
+    pub const fn ghost(mut self) -> Self {
+        self.variant = ControlVariant::Ghost;
+        self
+    }
+    pub const fn danger(mut self) -> Self {
+        self.variant = ControlVariant::Danger;
+        self
+    }
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
     }
     pub fn a11y_label(mut self, value: impl Into<SharedString>) -> Self {
         self.a11y_label = Some(value.into());
-        self
-    }
-    /// Exposes the button as a toggle whose pressed state assistive
-    /// technology can read.
-    pub const fn toggled(mut self, value: bool) -> Self {
-        self.toggled = Some(value);
         self
     }
     pub const fn variant(mut self, value: ControlVariant) -> Self {
@@ -124,10 +149,6 @@ impl Button {
     }
     pub const fn size(mut self, value: ControlSize) -> Self {
         self.size = value;
-        self
-    }
-    pub const fn disabled(mut self, value: bool) -> Self {
-        self.disabled = value;
         self
     }
     pub const fn loading(mut self, value: bool) -> Self {
@@ -152,24 +173,16 @@ impl Button {
         self.pill = value;
         self
     }
-    pub const fn full_width(mut self) -> Self {
-        self.full_width = true;
-        self
-    }
-    /// Sets a minimum button width (e.g. `px(72.)` to align sibling actions).
-    pub const fn min_width(mut self, value: gpui::Pixels) -> Self {
-        self.min_width = Some(value);
-        self
-    }
     /// Pins a fixed button height (e.g. `top_bar_control_height` inside a 44px top bar).
     pub const fn height(mut self, value: gpui::Pixels) -> Self {
         self.height = Some(value);
         self
     }
-    pub fn render(
+
+    fn build_element(
         self,
-        theme: &ResolvedTheme,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        theme: ResolvedTheme,
+        on_click: ButtonClick,
     ) -> AnyElement {
         let loading_id: ElementId = (self.id.clone(), "loading").into();
         let icon_id: ElementId = (self.id.clone(), "icon").into();
@@ -212,7 +225,7 @@ impl Button {
             self.id,
             aria_label,
             self.disabled,
-            theme,
+            &theme,
             move |event, window, cx| {
                 if !loading {
                     on_click(event, window, cx);
@@ -220,7 +233,13 @@ impl Button {
             },
         )
         .border_1()
-        .border_color(colors.border)
+        .border_color(
+            if self.toggled && self.variant == ControlVariant::Ghost {
+                theme.control_border()
+            } else {
+                colors.border
+            },
+        )
         .h(self
             .height
             .unwrap_or_else(|| theme.control_height(self.size)))
@@ -233,12 +252,16 @@ impl Button {
         .justify_center()
         .gap(px(6.))
         .whitespace_nowrap()
-        .bg(colors.background)
+        .bg(if self.toggled && self.variant == ControlVariant::Ghost {
+            theme.soft()
+        } else {
+            colors.background
+        })
         .text_color(colors.foreground)
         .text_size(theme.control_text_size(self.size))
         .line_height(theme.control_line_height_for(self.size))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .when(self.framed, |el| toolbar_frame(el, *theme))
+        .when(self.framed, |el| toolbar_frame(el, theme))
         .when(self.disabled, |el| el.opacity(0.5))
         .when(!self.disabled && !loading, move |el| {
             el.hover(move |s| s.bg(hover).border_color(hover_border))
@@ -254,9 +277,58 @@ impl Button {
         crate::A11yElement::new(element.into_element())
             .busy(loading)
             .disabled(self.disabled)
-            .toggled(self.toggled)
             .into_any_element()
-            .into_any_element()
+    }
+}
+
+impl Clickable for Button {
+    fn on_click(
+        mut self,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(listener));
+        self
+    }
+}
+
+impl Disableable for Button {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl Toggleable for Button {
+    fn toggled(mut self, toggled: bool) -> Self {
+        self.toggled = toggled;
+        self
+    }
+}
+
+impl FixedWidth for Button {
+    fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
+    fn min_width(mut self, width: gpui::Pixels) -> Self {
+        self.min_width = Some(width);
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(
+        mut self,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let on_click = self
+            .on_click
+            .take()
+            .unwrap_or_else(|| Box::new(|_, _, _| {}));
+        self.build_element(theme, on_click)
     }
 }
 
@@ -283,6 +355,14 @@ impl std::fmt::Debug for Button {
     }
 }
 
+struct IconButtonTooltip {
+    id: SharedString,
+    text: SharedString,
+    ui: UiContext,
+    rtl: bool,
+}
+
+#[derive(IntoElement)]
 #[must_use]
 pub struct IconButton {
     button: Button,
@@ -291,6 +371,11 @@ pub struct IconButton {
     extent: Option<gpui::Pixels>,
     width: Option<gpui::Pixels>,
     badge_count: usize,
+    occlude: bool,
+    debug_selector: Option<SharedString>,
+    style: StyleRefinement,
+    anchor: Option<(SharedString, UiContext)>,
+    tooltip: Option<IconButtonTooltip>,
 }
 impl IconButton {
     pub fn new(
@@ -305,6 +390,11 @@ impl IconButton {
             extent: None,
             width: None,
             badge_count: 0,
+            occlude: false,
+            debug_selector: None,
+            style: StyleRefinement::default(),
+            anchor: None,
+            tooltip: None,
         }
     }
     /// Pins both axes of the hit target.
@@ -342,26 +432,58 @@ impl IconButton {
         self.button = self.button.loading(value);
         self
     }
-    pub fn disabled(mut self, value: bool) -> Self {
-        self.button = self.button.disabled(value);
+    /// Stops pointer events from falling through to parent interactive containers.
+    pub const fn occlude(mut self) -> Self {
+        self.occlude = true;
         self
     }
-    /// Renders the underlying interactive button element directly, suitable for
-    /// wrapping with [`crate::tooltip_trigger`] or [`crate::anchor_trigger`]
-    /// without introducing an extra focus wrapper / double tab stop.
-    pub fn render_interactive(
-        self,
-        theme: &ResolvedTheme,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> InteractiveDiv {
-        self.build_interactive(*theme, on_click).0
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
+    }
+    pub fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.button = self.button.theme(theme);
+        self
+    }
+    /// Measures this button's prepaint bounds under `anchor_id` directly on the
+    /// interactive control (zero extra focus wrapper or double tab stop).
+    pub fn anchor(
+        mut self,
+        anchor_id: impl Into<SharedString>,
+        ui: &UiContext,
+    ) -> Self {
+        self.anchor = Some((anchor_id.into(), ui.clone()));
+        self
+    }
+    /// Wraps this button in [`crate::tooltip_trigger`] directly on the
+    /// interactive control (zero extra focus wrapper or double tab stop).
+    pub fn tooltip(
+        mut self,
+        id: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        ui: &UiContext,
+        rtl: bool,
+    ) -> Self {
+        self.tooltip = Some(IconButtonTooltip {
+            id: id.into(),
+            text: text.into(),
+            ui: ui.clone(),
+            rtl,
+        });
+        self
     }
 
     fn build_interactive(
         self,
         theme: ResolvedTheme,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> (InteractiveDiv, bool, bool) {
+        on_click: ButtonClick,
+    ) -> (
+        InteractiveDiv,
+        bool,
+        bool,
+        Option<(SharedString, UiContext)>,
+        Option<IconButtonTooltip>,
+    ) {
         let side = self
             .extent
             .unwrap_or_else(|| theme.control_height(self.button.size));
@@ -395,7 +517,7 @@ impl IconButton {
             self.icon
         };
         let width = self.width.unwrap_or(side);
-        let element = button(
+        let mut element = button(
             self.button.id,
             label,
             disabled,
@@ -459,21 +581,71 @@ impl IconButton {
             let badge = badge.debug_selector(|| "icon-button-badge".to_owned());
             element.child(badge)
         });
-        (element, loading, disabled)
+        element.style().refine(&self.style);
+        if self.occlude {
+            element = element.occlude();
+        }
+        if let Some(key) = self.debug_selector {
+            element = element.debug_selector(move || key.to_string());
+        }
+        (element, loading, disabled, self.anchor, self.tooltip)
     }
+}
 
-    pub fn render(
-        self,
-        theme: &ResolvedTheme,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> AnyElement {
-        let (element, loading, disabled) =
-            self.build_interactive(*theme, on_click);
-        crate::A11yElement::new(element.into_element())
+impl Styled for IconButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl Clickable for IconButton {
+    fn on_click(
+        mut self,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.button = self.button.on_click(listener);
+        self
+    }
+}
+
+impl Disableable for IconButton {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.button = self.button.disabled(disabled);
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.button.theme_override.unwrap_or_else(|| cx.theme());
+        let on_click = self
+            .button
+            .on_click
+            .take()
+            .unwrap_or_else(|| Box::new(|_, _, _| {}));
+        let (element, loading, disabled, anchor, tooltip) =
+            self.build_interactive(theme, on_click);
+        let a11y = crate::A11yElement::new(element.into_element())
             .busy(loading)
-            .disabled(disabled)
-            .into_any_element()
-            .into_any_element()
+            .disabled(disabled);
+        match (anchor, tooltip) {
+            (None, None) => a11y.into_any_element(),
+            (Some((anchor_id, ui)), None) => {
+                crate::anchor_trigger(a11y, anchor_id, &ui).into_any_element()
+            }
+            (None, Some(tip)) => crate::tooltip_trigger(
+                tip.id, a11y, tip.text, &tip.ui, window, cx, tip.rtl,
+            )
+            .into_any_element(),
+            (Some((anchor_id, anchor_ui)), Some(tip)) => {
+                let anchored =
+                    crate::anchor_trigger(a11y, anchor_id, &anchor_ui);
+                crate::tooltip_trigger(
+                    tip.id, anchored, tip.text, &tip.ui, window, cx, tip.rtl,
+                )
+                .into_any_element()
+            }
+        }
     }
 }
 impl std::fmt::Debug for IconButton {
@@ -620,12 +792,9 @@ mod tests {
                         .child(
                             Button::new("loading", "Loading")
                                 .loading(true)
-                                .render(
-                                    &crate::ResolvedTheme::default(),
-                                    cx.listener(|this, _, _, _| {
-                                        this.clicks.push("loading");
-                                    }),
-                                ),
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.clicks.push("loading");
+                                })),
                         ),
                 )
                 .child(
@@ -641,12 +810,11 @@ mod tests {
                                 crate::icons::check(),
                             )
                             .variant(ControlVariant::Primary)
-                            .render(
-                                &crate::ResolvedTheme::default(),
-                                cx.listener(|this, _, _, _| {
+                            .on_click(cx.listener(
+                                |this, _, _, _| {
                                     this.clicks.push("icon");
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
                 .child(
@@ -662,12 +830,11 @@ mod tests {
                                 crate::icons::x(),
                             )
                             .disabled(true)
-                            .render(
-                                &crate::ResolvedTheme::default(),
-                                cx.listener(|this, _, _, _| {
+                            .on_click(cx.listener(
+                                |this, _, _, _| {
                                     this.clicks.push("disabled-icon");
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
                 .child(
@@ -683,12 +850,11 @@ mod tests {
                                 crate::icons::refresh_cw(),
                             )
                             .loading(true)
-                            .render(
-                                &crate::ResolvedTheme::default(),
-                                cx.listener(|this, _, _, _| {
+                            .on_click(cx.listener(
+                                |this, _, _, _| {
                                     this.clicks.push("loading-icon");
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
         }
@@ -872,7 +1038,6 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<'_, Self>,
             ) -> impl IntoElement {
-                let theme = crate::ResolvedTheme::default();
                 div()
                     .id("badge-root")
                     .w(px(200.))
@@ -886,7 +1051,7 @@ mod tests {
                         )
                         .extent(px(32.))
                         .badge_count(self.count)
-                        .render(&theme, |_, _, _| {}),
+                        .on_click(|_, _, _| {}),
                     )
             }
         }

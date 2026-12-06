@@ -4,6 +4,7 @@ use crate::persona::{
     limited, read_patch, save,
 };
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     ClipboardItem, Context, Entity, FontWeight, Window, div, prelude::*, px,
 };
@@ -61,14 +62,11 @@ impl FlowyApp {
         let mut pane = div().flex().flex_col().gap(px(12.)).child(
             div().flex().justify_end().child(
                 theme::Button::new("open-add-knowledge", self.t("more.add"))
-                    .variant(theme::ControlVariant::Primary)
+                    .primary()
                     .icon(theme::icons::plus())
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _event, _window, cx| {
-                            app.open_knowledge_dialog(cx);
-                        }),
-                    ),
+                    .on_click(cx.listener(|app, _event, _window, cx| {
+                        app.open_knowledge_dialog(cx);
+                    })),
             ),
         );
         if self.persona.knowledge.is_empty() {
@@ -125,15 +123,14 @@ impl FlowyApp {
                             format!("knowledge-remove-{index}"),
                             self.t("more.remove"),
                         )
-                        .variant(theme::ControlVariant::Danger)
+                        .danger()
                         .size(theme::ControlSize::Small)
                         .min_width(px(72.))
-                        .render(
-                            &self.theme,
-                            cx.listener(move |app, _event, _window, cx| {
+                        .on_click(cx.listener(
+                            move |app, _event, _window, cx| {
                                 app.remove_knowledge(index, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
             .when(!item.usage.is_empty(), |row| {
@@ -361,16 +358,13 @@ impl FlowyApp {
 
     fn copy_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         theme::Button::new("copy-import-prompt", self.t("more.copy"))
-            .variant(theme::ControlVariant::Secondary)
+            .secondary()
             .size(theme::ControlSize::Small)
             .min_width(px(72.))
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    app.copy_import_prompt(cx);
-                }),
-            )
+            .on_click(cx.listener(|app, _event, _window, cx| {
+                cx.stop_propagation();
+                app.copy_import_prompt(cx);
+            }))
     }
 
     fn cancel_button(
@@ -379,15 +373,12 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         theme::Button::new(id, self.t("more.cancel"))
-            .variant(theme::ControlVariant::Secondary)
+            .secondary()
             .min_width(px(72.))
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    app.close_more_dialog(cx);
-                }),
-            )
+            .on_click(cx.listener(|app, _event, _window, cx| {
+                cx.stop_propagation();
+                app.close_more_dialog(cx);
+            }))
     }
 
     fn confirm_button(
@@ -398,20 +389,17 @@ impl FlowyApp {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         theme::Button::new(id, self.t(key))
-            .variant(theme::ControlVariant::Primary)
+            .primary()
             .min_width(px(72.))
             .disabled(!ready)
-            .render(
-                &self.theme,
-                cx.listener(move |app, _, _, cx| {
-                    cx.stop_propagation();
-                    if key == "more.save" {
-                        app.commit_knowledge(cx);
-                    } else {
-                        app.apply_import(cx);
-                    }
-                }),
-            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                if key == "more.save" {
+                    app.commit_knowledge(cx);
+                } else {
+                    app.apply_import(cx);
+                }
+            }))
     }
 
     fn open_import(&mut self, cx: &mut Context<'_, Self>) {

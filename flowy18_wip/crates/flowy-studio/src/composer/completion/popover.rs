@@ -316,7 +316,7 @@ impl ComposerView {
             .bg(self.theme.card())
             .shadow(self.composer_card_shadow(true))
             .when_some(category_bar, |card, bar| {
-                card.child(bar).child(theme::h_divider(&self.theme))
+                card.child(bar).child(theme::h_divider())
             })
             .child(scroll_body);
 

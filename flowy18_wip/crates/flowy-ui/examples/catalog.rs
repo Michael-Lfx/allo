@@ -1,9 +1,9 @@
 //! Isolated component catalogue. Run `cargo run -p flowy-ui --example catalog`.
 //! All demonstration values live here, outside production application state.
 use flowy_ui::{
-    Accent, Button, Choice, ControlVariant, Density, IconButton, InputMode,
+    Accent, Button, Choice, Density, GlobalTheme, IconButton, InputMode,
     RadioGroup, ResolvedTheme, Switch, Tabs, TextField, ThemeMode,
-    ThemeOptions,
+    ThemeOptions, prelude::*,
 };
 use gpui::{
     Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
@@ -54,82 +54,48 @@ impl Render for Catalogue {
             .flex_col()
             .gap_4()
             .child(div().text_2xl().child("Flowy UI / Component catalogue"))
+            .child(Button::new("toggle-theme", "Light / Dark").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.theme = ResolvedTheme::resolve(
+                        ThemeOptions {
+                            mode: if this.theme.dark {
+                                ThemeMode::Light
+                            } else {
+                                ThemeMode::Dark
+                            },
+                            ..this.theme.options
+                        },
+                        false,
+                    );
+                    GlobalTheme::set_static(this.theme, cx);
+                    cx.notify();
+                }),
+            ))
             .child(
-                Button::new("toggle-theme", "Light / Dark")
-                    .variant(ControlVariant::Secondary)
-                    .render(
-                        &t,
-                        cx.listener(|this, _, _, cx| {
-                            this.theme = ResolvedTheme::resolve(
-                                ThemeOptions {
-                                    mode: if this.theme.dark {
-                                        ThemeMode::Light
-                                    } else {
-                                        ThemeMode::Dark
-                                    },
-                                    ..this.theme.options
-                                },
-                                false,
-                            );
-                            cx.notify();
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
+                h_flex()
                     .gap_3()
                     .child(
                         Button::new("primary", "Primary")
-                            .variant(ControlVariant::Primary)
-                            .icon(flowy_ui::icons::check())
-                            .render(&t, |_, _, _| {}),
+                            .primary()
+                            .icon(flowy_ui::icons::check()),
                     )
-                    .child(
-                        Button::new("secondary", "Secondary")
-                            .variant(ControlVariant::Secondary)
-                            .render(&t, |_, _, _| {}),
-                    )
-                    .child(
-                        Button::new("ghost", "Ghost")
-                            .variant(ControlVariant::Ghost)
-                            .render(&t, |_, _, _| {}),
-                    )
-                    .child(
-                        IconButton::new("close", "Close", flowy_ui::icons::x())
-                            .render(&t, |_, _, _| {}),
-                    )
-                    .child(
-                        Button::new("loading", "Loading")
-                            .loading(true)
-                            .render(&t, |_, _, _| {}),
-                    )
-                    .child(
-                        Button::new("disabled", "Disabled")
-                            .disabled(true)
-                            .render(&t, |_, _, _| {}),
-                    )
-                    .child(
-                        Button::new("danger", "Danger")
-                            .variant(ControlVariant::Danger)
-                            .render(&t, |_, _, _| {}),
-                    ),
+                    .child(Button::new("secondary", "Secondary"))
+                    .child(Button::new("ghost", "Ghost").ghost())
+                    .child(IconButton::new(
+                        "close",
+                        "Close",
+                        flowy_ui::icons::x(),
+                    ))
+                    .child(Button::new("loading", "Loading").loading(true))
+                    .child(Button::new("disabled", "Disabled").disabled(true))
+                    .child(Button::new("danger", "Danger").danger()),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        Button::new("cancel", "Cancel")
-                            .render(&t, |_, _, _| {}),
-                    )
-                    .child(
-                        Button::new("confirm", "Confirm")
-                            .variant(ControlVariant::Primary)
-                            .render(&t, |_, _, _| {}),
-                    ),
+                    .child(Button::new("cancel", "Cancel"))
+                    .child(Button::new("confirm", "Confirm").primary()),
             )
             .child(
                 TextField::new(
@@ -226,16 +192,18 @@ fn main() {
                 readonly.update(cx, |state, cx| {
                     state.set_value("Read-only preview", window, cx);
                 });
+                let initial_theme = ResolvedTheme::resolve(
+                    ThemeOptions {
+                        mode: ThemeMode::Light,
+                        accent: Accent::Default,
+                        density: Density::Regular,
+                        font_size: 14,
+                    },
+                    false,
+                );
+                GlobalTheme::set_static(initial_theme, cx);
                 cx.new(|_| Catalogue {
-                    theme: ResolvedTheme::resolve(
-                        ThemeOptions {
-                            mode: ThemeMode::Light,
-                            accent: Accent::Default,
-                            density: Density::Regular,
-                            font_size: 14,
-                        },
-                        false,
-                    ),
+                    theme: initial_theme,
                     input,
                     readonly,
                     enabled: true,

@@ -3,6 +3,7 @@
 //! - [`BoardModal::ContextDetail`] (`ModalSize::Medium`, scrollable full 5-category context breakdown)
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, Entity, FontWeight, div, prelude::*, px,
 };
@@ -419,7 +420,7 @@ impl StudioPanel {
                         .flex()
                         .flex_col()
                         .child(head)
-                        .child(theme::h_divider(&self.theme))
+                        .child(theme::h_divider())
                         .child(items_box),
                 );
             }
@@ -446,7 +447,7 @@ impl StudioPanel {
             theme::Button::new("board-modal-close-context", self.t("ui.close"))
                 .variant(theme::ControlVariant::Secondary)
                 .size(theme::ControlSize::Small)
-                .render(&self.theme, move |_, _, cx| {
+                .on_click(move |_, _, cx| {
                     let _ = weak_close_footer.update(cx, |panel, cx| {
                         panel.close_board_modal(cx);
                     });
@@ -611,7 +612,7 @@ impl StudioPanel {
         .variant(theme::ControlVariant::Secondary)
         .size(theme::ControlSize::Small)
         .icon(theme::icons::copy().size(px(13.)))
-        .render(&self.theme, move |_, _, cx| {
+        .on_click(move |_, _, cx| {
             let _ = weak_copy.update(cx, |panel, cx| {
                 let jsonl = panel
                     .cached_diagnostics
@@ -662,7 +663,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .child(filter_bar)
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(scroll_list);
 
         let weak_close = studio.downgrade();
