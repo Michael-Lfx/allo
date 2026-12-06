@@ -631,10 +631,6 @@ impl StudioPanel {
         self.pending_card_selected.clear();
         self.work_actions
             .update(cx, crate::work_action_runner::WorkActionRunner::reset);
-        self.automation.update(
-            cx,
-            crate::automation_manager::AutomationManagerView::reset,
-        );
         self.pending_card_focus = None;
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;

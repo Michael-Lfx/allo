@@ -74,9 +74,6 @@ pub struct StudioPanel {
     /// Dedicated async runner entity executing background pending-card / work actions.
     pub(crate) work_actions:
         Entity<crate::work_action_runner::WorkActionRunner>,
-    /// Standalone Automation Manager surface entity (list / detail / editor / run).
-    pub(crate) automation:
-        Entity<crate::automation_manager::AutomationManagerView>,
     /// Standalone right-hand workbench drawer entity (Hub / Preview / Steps / Diagnostics / Inspector).
     pub(crate) drawer: Entity<WorkbenchDrawer>,
     /// Card ID focused from a status pill, board, or background-task click.
@@ -263,36 +260,6 @@ impl StudioPanel {
         cx: &mut gpui::Context<'_, Self>,
     ) {
         self.emit_notice(Some(key), cx);
-    }
-
-    /// Pushes the Automation Manager page state and current session titles into
-    /// the standalone [`crate::AutomationManagerView`] entity.
-    pub fn set_automation_page(
-        &mut self,
-        page: Option<crate::AutomationPage>,
-        cx: &mut gpui::Context<'_, Self>,
-    ) {
-        let session_titles = if page.is_some() {
-            self.agent
-                .list_sessions()
-                .into_iter()
-                .map(|session| (session.id, session.title))
-                .collect()
-        } else {
-            std::collections::HashMap::new()
-        };
-        self.automation.update(cx, |view, cx| {
-            view.set_page(page, session_titles, cx);
-        });
-    }
-
-    pub fn close_automation_editor(
-        &mut self,
-        cx: &mut gpui::Context<'_, Self>,
-    ) {
-        self.automation.update(cx, |view, cx| {
-            view.close_editor(cx);
-        });
     }
 
     /// The host pushes the open conversation's scheduled tasks here. The

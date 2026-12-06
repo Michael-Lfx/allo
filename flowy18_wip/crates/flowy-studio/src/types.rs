@@ -12,7 +12,6 @@ pub enum StudioSurface {
     Home,
     Chat,
     Board,
-    Automation,
 }
 
 /// One rendered tier row.

@@ -39,7 +39,7 @@ const authoredColors = new Map([
   ["flowy-app/src/app/settings/invite_view.rs", new Set(["envelope"])],
   // Fixed skill hero artwork; action controls and marks in the same file must
   // still use theme tokens and shared interaction primitives.
-  ["flowy-app/src/app/skills/detail_dialogs.rs", new Set(["skill_hero"])],
+  ["flowy-app/src/app/skills/detail_views.rs", new Set(["skill_hero"])],
 ]);
 
 // Shrink-only allowlist of legacy inline Duration::from_*/new calls inside
@@ -728,13 +728,13 @@ function selfTest() {
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `// theme::install(false)\nfn a() { let x = r#"rgb(0); div().on_click(c)"#; }`).length, 0));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn a() { rgb(0xffffff); }`).length, 1));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", `fn wire_card() { rgb(0xffffff); }`), ["flowy-app/src/app/auth/login_view.rs:1: raw UI color outside an explicitly named illustration/media function"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_hero() { rgb(tint); rgba(tint); }`), [], "skill_hero retains authored artwork colors"));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_mark() { rgb(0xffffff); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_mark color exception stays closed"));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_cover() { rgb(tint); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_cover artwork exception stays closed"));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_views.rs", `fn skill_hero() { rgb(tint); rgba(tint); }`), [], "skill_hero retains authored artwork colors"));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_views.rs", `fn skill_mark() { rgb(0xffffff); }`), ["flowy-app/src/app/skills/detail_views.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_mark color exception stays closed"));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_views.rs", `fn skill_cover() { rgb(tint); }`), ["flowy-app/src/app/skills/detail_views.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired skill_cover artwork exception stays closed"));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/settings/invite_view.rs", `fn social_row() { rgb(tint); }`), ["flowy-app/src/app/settings/invite_view.rs:1: raw UI color outside an explicitly named illustration/media function"], "retired invite social_row color exception stays closed"));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_hero() { rgb(tint); } fn skills_create_button() { rgb(0xffffff); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: raw UI color outside an explicitly named illustration/media function"], "ordinary Skills controls still require theme tokens"));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_views.rs", `fn skill_hero() { rgb(tint); } fn skills_create_button() { rgb(0xffffff); }`), ["flowy-app/src/app/skills/detail_views.rs:1: raw UI color outside an explicitly named illustration/media function"], "ordinary Skills controls still require theme tokens"));
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", `fn skill_hero() { rgb(tint); }`), ["flowy-app/src/example.rs:1: raw UI color outside an explicitly named illustration/media function"], "artwork color exceptions are scoped to the exact source file"));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_dialogs.rs", `fn skill_hero() { div().bg(rgb(tint)).on_click(callback); }`), ["flowy-app/src/app/skills/detail_dialogs.rs:1: operation controls must use flowy_ui primitives (raw div id=dynamic/absent)"], "artwork color exceptions do not exempt raw operation controls"));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/skills/detail_views.rs", `fn skill_hero() { div().bg(rgb(tint)).on_click(callback); }`), ["flowy-app/src/app/skills/detail_views.rs:1: operation controls must use flowy_ui primitives (raw div id=dynamic/absent)"], "artwork color exceptions do not exempt raw operation controls"));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn a() { theme::canvas(); }`).length, 1));
   check(() => assert.equal(inspect("flowy-studio/src/panel.rs", `fn a() { State { credits: 2500 } }`).length, 1));
   check(() => assert.equal(inspect("flowy-ui/src/tokens/theme.rs", `static DARK: AtomicBool = AtomicBool::new(false);`).length, 3));

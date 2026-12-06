@@ -3265,12 +3265,6 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
         assert!(panel.board_state(cx).active_modal.is_none());
         assert!(panel.diagnostics_cache.cached_trace.is_none());
 
-        panel.surface = StudioSurface::Chat;
-        panel.open_session_trace_modal(sid1.clone(), cx);
-        panel.set_surface(StudioSurface::Automation, cx);
-        assert!(panel.board_state(cx).active_modal.is_none());
-        assert!(panel.diagnostics_cache.cached_trace.is_none());
-
         // Close Path 6b: open_board from Chat closes Chat-opened AgentTrace modal.
         panel.surface = StudioSurface::Chat;
         panel.open_session_trace_modal(sid1.clone(), cx);
@@ -3471,16 +3465,6 @@ fn chat_context_detail_modal_locks_560px_and_closes_across_all_seven_paths(
             cx,
         );
         panel.set_surface(StudioSurface::Home, cx);
-        assert!(panel.board_state(cx).active_modal.is_none());
-
-        panel.surface = StudioSurface::Chat;
-        panel.open_session_context_modal(
-            sid1.clone(),
-            ROUTER_AGENT_ID.into(),
-            ContextCategoryKind::SystemPrompt,
-            cx,
-        );
-        panel.set_surface(StudioSurface::Automation, cx);
         assert!(panel.board_state(cx).active_modal.is_none());
 
         panel.surface = StudioSurface::Chat;

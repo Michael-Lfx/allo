@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use flowy_library::{LibraryEvent, LibraryPanel};
 use flowy_studio::{StudioEvent, StudioPanel};
-use gpui::{Context, Window, prelude::*};
+use gpui::{Context, Window, prelude::*, px};
 use gpui_kit::base::input::InputEvent;
 
-use super::state::{PendingInputQueue, PersonaState, SkillsState};
+use super::state::PendingInputQueue;
 use super::{
     FlowyApp, Screen, Section, auth, input_field, notifications,
-    personalization, place, runtime, settings, shell, state, textarea_field,
+    personalization, runtime, settings, shell, skills, state,
 };
 use crate::i18n::I18n;
 use crate::prefs::Preferences;
@@ -99,49 +99,26 @@ impl FlowyApp {
                 runtime::automation_runtime::AutomationRuntime::new(root)
             })
         };
-        let saved = crate::persona::load(store.root());
-        let nickname = input_field(window, cx);
-        let occupation = input_field(window, cx);
-        let about = textarea_field(window, cx);
-        let instructions = textarea_field(window, cx);
-        let import_paste = textarea_field(window, cx);
-        let knowledge_name = input_field(window, cx);
-        let knowledge_usage = input_field(window, cx);
-        let knowledge_body = textarea_field(window, cx);
-        let skills_query = input_field(window, cx);
         let quick_search_query = input_field(window, cx);
-        let conversation_rename_input = input_field(window, cx);
-        let mine_skills_query = input_field(window, cx);
-        place(window, &nickname, &saved.nickname, cx);
-        place(window, &occupation, &saved.occupation, cx);
-        place(window, &about, &saved.about, cx);
-        place(window, &instructions, &saved.instructions, cx);
         tracing::debug!(
             target: "flowy.boot",
             stage = "FlowyApp::new",
             "→ StudioPanel::new"
         );
         let studio = {
-            let product = crate::brand::product();
-            let i18n = i18n.clone();
-            let model = prefs.model;
-            let plan = prefs.plan;
-            let model_info_version = prefs.model_info_version.clone();
-            let llm = Self::disconnected_config();
-            let drawer_width = prefs.drawer_width;
+            let config = flowy_studio::StudioConfig {
+                product: crate::brand::product(),
+                i18n: i18n.clone(),
+                model: prefs.model,
+                plan: prefs.plan,
+                model_info_version: prefs.model_info_version.clone(),
+                model_info_open,
+                store_root: store_root.clone(),
+                llm: Self::disconnected_config(),
+                drawer_width: prefs.drawer_width,
+            };
             let ui = ui.clone();
-            cx.new(move |cx| {
-                let config = flowy_studio::StudioConfig {
-                    product,
-                    i18n,
-                    model,
-                    plan,
-                    model_info_version,
-                    model_info_open,
-                    store_root,
-                    llm,
-                    drawer_width,
-                };
+            cx.new(|cx| {
                 let mut panel = if cfg!(test) {
                     StudioPanel::new(config, ui, window, cx)
                 } else {
@@ -164,6 +141,51 @@ impl FlowyApp {
                 panel.set_host_top_bar(true);
                 panel.set_loading(true, cx);
                 panel
+            })
+        };
+        let automation_view = {
+            let i18n = i18n.clone();
+            cx.new(|_| flowy_studio::AutomationManagerView::new(i18n))
+        };
+        let agent = studio.read(cx).agent.clone();
+        let initial_installed_skills = studio.read(cx).skill_catalog();
+        let skills_entity = {
+            let root = store_root.clone();
+            let pending = pending_inputs.clone();
+            cx.new(|cx| {
+                skills::SkillsController::new(
+                    root,
+                    initial_installed_skills,
+                    pending,
+                    window,
+                    cx,
+                )
+            })
+        };
+        let personalization_entity = {
+            let root = store_root.clone();
+            let pending = pending_inputs.clone();
+            cx.new(|cx| {
+                personalization::PersonalizationController::new(
+                    root, pending, window, cx,
+                )
+            })
+        };
+        let conversation_actions = {
+            let agent = agent.clone();
+            let pending = pending_inputs.clone();
+            cx.new(|cx| {
+                shell::conversation_actions::ConversationActionController::new(
+                    agent, pending, window, cx,
+                )
+            })
+        };
+        let artifact_library = {
+            let library = library.clone();
+            cx.new(|_| {
+                shell::artifact_library::ArtifactLibraryCoordinator::new(
+                    agent, store_root, library,
+                )
             })
         };
         let subscriptions = vec![
@@ -213,6 +235,47 @@ impl FlowyApp {
                     app.on_automation_event(event, cx);
                 },
             ),
+            cx.observe(&automation_view, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &automation_view,
+                |app, _, action: &flowy_studio::AutomationUiAction, cx| {
+                    app.handle_automation_action(action, cx);
+                },
+            ),
+            cx.observe(&skills_entity, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &skills_entity,
+                |app, _, event: &skills::SkillsEvent, cx| {
+                    app.on_skills_event(event, cx);
+                },
+            ),
+            cx.observe(&personalization_entity, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &personalization_entity,
+                |app, _, event: &personalization::PersonalizationEvent, cx| {
+                    app.on_personalization_event(event, cx);
+                },
+            ),
+            cx.observe(&conversation_actions, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &conversation_actions,
+                |app,
+                 _,
+                 event: &shell::conversation_actions::ConversationActionEvent,
+                 cx| {
+                    app.on_conversation_action_event(event, cx);
+                },
+            ),
+            cx.observe(&artifact_library, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &artifact_library,
+                |app,
+                 _,
+                 event: &shell::artifact_library::ArtifactLibraryEvent,
+                 cx| {
+                    app.on_artifact_library_event(event, cx);
+                },
+            ),
             cx.subscribe(&library, |app, _, event: &LibraryEvent, cx| {
                 app.library_event(event, cx);
             }),
@@ -232,8 +295,13 @@ impl FlowyApp {
                     || studio.active_board_modal_scope(cx).is_some()
                 {
                     app.close_dock_popovers();
-                    app.session_menu = None;
-                    app.skills.create_menu = false;
+                    app.conversation_actions.update(
+                        cx,
+                        shell::conversation_actions::ConversationActionController::close_session_menu,
+                    );
+                    app.skills.update(cx, |skills, cx| {
+                        let _ = skills.close_create_menu(cx);
+                    });
                     app.library
                         .update(cx, flowy_library::LibraryPanel::close_popup);
                 }
@@ -242,8 +310,13 @@ impl FlowyApp {
             cx.observe(&library, |app, _, cx| {
                 if app.library.read(cx).popup_scope().is_some() {
                     app.close_dock_popovers();
-                    app.session_menu = None;
-                    app.skills.create_menu = false;
+                    app.conversation_actions.update(
+                        cx,
+                        shell::conversation_actions::ConversationActionController::close_session_menu,
+                    );
+                    app.skills.update(cx, |skills, cx| {
+                        let _ = skills.close_create_menu(cx);
+                    });
                     if app.studio.read(cx).has_global_status_popover() {
                         app.studio.update(cx, |panel, cx| {
                             panel.close_all_popovers();
@@ -258,48 +331,12 @@ impl FlowyApp {
                 app.theme = app.ui.theme.read(cx).resolved();
                 cx.notify();
             }),
-            cx.subscribe(&nickname, |app, _, _: &InputEvent, cx| {
-                app.touch_profile(cx);
-            }),
-            cx.subscribe(&occupation, |app, _, _: &InputEvent, cx| {
-                app.touch_profile(cx);
-            }),
-            cx.subscribe(&about, |app, _, _: &InputEvent, cx| {
-                app.touch_profile(cx);
-            }),
-            cx.subscribe(&instructions, |app, _, _: &InputEvent, cx| {
-                app.touch_profile(cx);
-            }),
-            cx.subscribe(&import_paste, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
-            cx.subscribe(&knowledge_name, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
-            cx.subscribe(&knowledge_usage, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
-            cx.subscribe(&knowledge_body, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
-            cx.subscribe(&skills_query, |app, _, _: &InputEvent, cx| {
-                app.touch_skills_query(cx);
-            }),
             cx.subscribe(
                 &quick_search_query,
                 |app, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         app.quick_search.selected = 0;
                         app.quick_search.scroll.scroll_to_item(0);
-                        cx.notify();
-                    }
-                },
-            ),
-            cx.subscribe(
-                &conversation_rename_input,
-                |app, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        app.conversation_rename.error = None;
                         cx.notify();
                     }
                 },
@@ -362,14 +399,10 @@ impl FlowyApp {
                     }
                 })
             },
-            cx.subscribe(&mine_skills_query, |_, _, _: &InputEvent, cx| {
-                cx.notify();
-            }),
             cx.subscribe(&studio, |app, _, event: &StudioEvent, cx| {
                 app.on_studio_event(event, cx);
             }),
         ];
-        let initial_installed_skills = studio.read(cx).skill_catalog();
         let mut app = Self {
             active_dialog: state::ActiveDialog::None,
             ui,
@@ -384,70 +417,18 @@ impl FlowyApp {
             storage_error: false,
             auth: auth_entity,
             studio,
+            automation_view,
             library,
-            library_generation: 0,
-            artifact_navigation_generation: 0,
-            send_to_composer_generation: 0,
-            send_to_composer_in_flight_key: None,
-            artifact_preview:
-                shell::artifact_preview::ArtifactPreviewState::default(),
-            session_menu: None,
-            archive_undo:
-                shell::conversation_actions::ArchiveUndoController::default(),
-            conversation_delete:
-                shell::conversation_actions::SessionDeleteState::default(),
-            conversation_rename:
-                shell::conversation_actions::SessionRenameState::new(
-                    conversation_rename_input,
-                ),
+            artifact_library,
+            conversation_actions,
             quick_search: shell::quick_search::QuickSearchState::new(
                 quick_search_query,
             ),
-            skills: SkillsState {
-                create_menu: false,
-                importing: false,
-                import_error: None,
-                category: None,
-                query: skills_query,
-                cards: Vec::new(),
-                cursor: None,
-                loading: false,
-                unavailable: false,
-                exhausted: false,
-                generation: 0,
-                task: None,
-                search_task: None,
-                opened: None,
-                scroll: gpui::ScrollHandle::new(),
-                auto_pages: 0,
-                follow_armed: std::cell::Cell::new(false),
-                empty_follows: 0,
-                follow_mark: 0,
-                installed: initial_installed_skills,
-                mine_query: mine_skills_query,
-                mine_tab: state::MySkillsTab::default(),
-                mine_selected: None,
-                install: None,
-                install_task: None,
-                catalog_task: None,
-                script_confirm: None,
-            },
+            skills: skills_entity,
             ota,
             settings: settings_entity,
             tasks_open: true,
-            persona: PersonaState {
-                tab: personalization::Tab::Profile,
-                status: None,
-                knowledge: saved.knowledge,
-                nickname,
-                occupation,
-                about,
-                instructions,
-                import_paste,
-                knowledge_name,
-                knowledge_usage,
-                knowledge_body,
-            },
+            personalization: personalization_entity,
             user_menu: false,
             notifications: notifications::NotificationCenter::default(),
             prefs,
@@ -486,5 +467,35 @@ impl FlowyApp {
             "done"
         );
         app
+    }
+
+    pub(super) const fn theme_options(
+        prefs: &Preferences,
+    ) -> flowy_ui::ThemeOptions {
+        flowy_ui::ThemeOptions {
+            mode: prefs.theme,
+            accent: prefs.accent,
+            density: prefs.density,
+            font_size: prefs.font_size,
+        }
+    }
+
+    pub(super) fn apply_appearance(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mode = self.prefs.theme;
+        let dark = self.settings.update(cx, |settings, cx| {
+            settings.sync_window_appearance(mode, window, cx)
+        });
+        let options = Self::theme_options(&self.prefs);
+        self.ui
+            .theme
+            .update(cx, |state, cx| state.update(options, dark, cx));
+        self.theme = self.ui.theme.read(cx).resolved();
+        flowy_ui::sync_native_titlebar_appearance(window, &self.theme);
+        flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
+        window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
     }
 }

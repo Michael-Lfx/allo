@@ -3,7 +3,7 @@
 use flowy_library::LibraryEvent;
 use flowy_studio::{BillingMode, ConsumptionDim, StudioEvent, StudioSurface};
 use gpui::{Context, Entity, Focusable, SharedString, Window};
-use gpui_kit::base::input::{InputState, TextareaState};
+use gpui_kit::base::input::InputState;
 
 use super::runtime::cloud_sync::{
     BillingContext, CatalogRefreshInput, CatalogSelectionInput, CloudSyncEvent,
@@ -31,37 +31,6 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.pending_inputs.set_input(state, text, cx);
-    }
-
-    /// Multi-line counterpart of [`FlowyApp::set_input_text`].
-    pub(super) fn set_textarea_text(
-        &self,
-        state: &Entity<TextareaState>,
-        text: impl Into<SharedString>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.pending_inputs.set_textarea(state, text, cx);
-    }
-
-    /// Write a line break into a multi-line field.
-    ///
-    /// The app binds plain Enter to the composer's submit action for every
-    /// `Input`-context editor, and a multi-line field carries that same
-    /// context. The field's own key context sits on an ancestor, so it loses
-    /// to the focused element on keymap depth; the field forwards the action
-    /// into the editor instead, which keeps Enter a line break here and a
-    /// submit in the composer.
-    #[expect(
-        clippy::unused_self,
-        reason = "keeps the call site reading as an app command; the body only forwards to the field state"
-    )]
-    pub(super) fn insert_line_break(
-        &self,
-        state: &Entity<TextareaState>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        state.update(cx, |state, cx| state.insert("\n", window, cx));
     }
 
     /// Installs input text queued by [`FlowyApp::set_input_text`] and child
@@ -151,7 +120,6 @@ impl FlowyApp {
                 self.studio.update(cx, |panel, cx| {
                     panel.close_all_popovers();
                     panel.close_board_drawer(cx);
-                    panel.set_surface(StudioSurface::Automation, cx);
                     panel.set_notice(notice, cx);
                 });
                 self.refresh_automation(cx);
@@ -287,7 +255,10 @@ impl FlowyApp {
                 cx.notify();
             }
             StudioEvent::SkillsChanged => {
-                self.skills.installed = self.studio.read(cx).skill_catalog();
+                let catalog = self.studio.read(cx).skill_catalog();
+                self.skills.update(cx, |skills, cx| {
+                    skills.set_installed_catalog(catalog, cx);
+                });
                 self.sync_studio_skills(cx);
                 cx.notify();
             }

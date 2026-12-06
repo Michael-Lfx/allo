@@ -1,9 +1,19 @@
 //! Overlay/popover/dialog dismissal coordination, notification center host
 //! forwarding, and dock resize tracking.
 
-use gpui::Context;
+use gpui::{Context, Pixels, Point};
 
-use super::{FlowyApp, Section, notifications, settings, state};
+use super::shell::artifact_library::{
+    ArtifactHostContext, ArtifactHostFollowUp, ArtifactLibraryEvent,
+    LibraryEventContext, apply_artifact_library_events_to_host,
+};
+use super::shell::conversation_actions::{
+    ArchiveSessionContext, ConversationActionController,
+    ConversationActionEvent,
+};
+use super::{
+    FlowyApp, Section, notifications, personalization, settings, state,
+};
 #[cfg(test)]
 use crate::notifications::NotificationAction;
 use crate::notifications::NotificationTab;
@@ -15,7 +25,7 @@ impl FlowyApp {
     }
 
     pub(super) fn prepare_dock_popover_toggle(
-        &mut self,
+        &self,
         cx: &mut Context<'_, Self>,
     ) {
         self.studio.update(cx, |panel, cx| {
@@ -24,8 +34,11 @@ impl FlowyApp {
         });
         self.library
             .update(cx, flowy_library::LibraryPanel::close_popup);
-        self.session_menu = None;
-        self.skills.create_menu = false;
+        self.conversation_actions
+            .update(cx, ConversationActionController::close_session_menu);
+        self.skills.update(cx, |skills, cx| {
+            let _ = skills.close_create_menu(cx);
+        });
         self.ui
             .overlays
             .update(cx, flowy_ui::OverlayHost::clear_point_anchors);
@@ -38,8 +51,11 @@ impl FlowyApp {
         self.settings
             .update(cx, settings::SettingsController::close_picker);
         self.close_dock_popovers();
-        self.session_menu = None;
-        self.skills.create_menu = false;
+        self.conversation_actions
+            .update(cx, ConversationActionController::close_session_menu);
+        self.skills.update(cx, |skills, cx| {
+            let _ = skills.close_create_menu(cx);
+        });
         self.library
             .update(cx, flowy_library::LibraryPanel::close_popup);
         self.studio.update(cx, |panel, cx| {
@@ -57,6 +73,12 @@ impl FlowyApp {
         self.studio.update(cx, |panel, cx| {
             panel.close_board_drawer(cx);
         });
+        if self.active_dialog == state::ActiveDialog::ArtifactPreview
+            && dialog != state::ActiveDialog::ArtifactPreview
+        {
+            self.artifact_library
+                .update(cx, |coord, _| coord.mark_preview_closed());
+        }
         self.active_dialog = dialog;
         cx.notify();
     }
@@ -78,10 +100,15 @@ impl FlowyApp {
                 self.close_notification_popover(cx);
             }
             "task-menu" => {
-                self.session_menu = None;
+                self.conversation_actions.update(
+                    cx,
+                    ConversationActionController::close_session_menu,
+                );
             }
             "skills-create-menu" => {
-                self.skills.create_menu = false;
+                self.skills.update(cx, |skills, cx| {
+                    let _ = skills.close_create_menu(cx);
+                });
             }
             "skill-unlock" => {
                 if let state::ActiveDialog::SkillUnlock(id) = self.active_dialog
@@ -93,7 +120,10 @@ impl FlowyApp {
                 if self.active_dialog
                     == state::ActiveDialog::SkillScriptConfirm =>
             {
-                self.skills.script_confirm = None;
+                self.skills.update(
+                    cx,
+                    super::skills::SkillsController::clear_script_confirm,
+                );
                 self.active_dialog = state::ActiveDialog::None;
             }
             "skill-docs" => {
@@ -104,67 +134,28 @@ impl FlowyApp {
             "conversation-delete"
                 if self.active_dialog
                     == state::ActiveDialog::ConversationDelete
-                    && self.conversation_delete_busy() =>
+                    && self.conversation_actions.read(cx).is_delete_busy() =>
             {
                 return;
             }
             _ if self.active_dialog.scope() == Some(scope) => {
+                let previous = self.active_dialog;
                 self.active_dialog = state::ActiveDialog::None;
                 self.settings
                     .update(cx, settings::SettingsController::close_picker);
-                self.conversation_rename.id = None;
-                self.conversation_rename.error = None;
+                self.conversation_actions
+                    .update(cx, ConversationActionController::clear_rename);
+                self.personalization.update(
+                    cx,
+                    personalization::PersonalizationController::clear_status,
+                );
+                if previous == state::ActiveDialog::ArtifactPreview {
+                    self.artifact_library
+                        .update(cx, |coord, _| coord.mark_preview_closed());
+                }
             }
             _ => {}
         }
-        cx.notify();
-    }
-
-    pub(super) fn dock_display_width(&self) -> f32 {
-        self.dock_resize
-            .map_or(self.prefs.dock_width, |drag| drag.current_width)
-    }
-
-    pub(super) fn begin_dock_resize(
-        &mut self,
-        position: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.dock_resize = Some(flowy_ui::PanelResizeDrag::new(
-            position,
-            self.prefs.dock_width,
-            flowy_ui::PanelResizeEdge::Trailing,
-            flowy_ui::DOCK_MIN_WIDTH,
-            flowy_ui::DOCK_MAX_WIDTH,
-            flowy_ui::DOCK_WIDTH,
-        ));
-        cx.notify();
-    }
-
-    pub(super) fn update_dock_resize(
-        &mut self,
-        event: &gpui::MouseMoveEvent,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(drag) = self.dock_resize.as_mut() {
-            drag.width_at(event.position);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn finish_dock_resize(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(drag) = self.dock_resize.take() {
-            self.prefs.dock_width =
-                crate::prefs::clamp_dock_width(drag.current_width);
-            self.prefs.save(self.store.root());
-            cx.notify();
-        }
-    }
-
-    pub(super) fn reset_dock_width(&mut self, cx: &mut Context<'_, Self>) {
-        self.dock_resize = None;
-        self.prefs.dock_width = flowy_ui::DOCK_WIDTH;
-        self.prefs.save(self.store.root());
         cx.notify();
     }
 
@@ -406,5 +397,376 @@ impl FlowyApp {
 
     pub(in crate::app) fn clear_notifications_for_sign_out(&mut self) {
         self.notifications.clear_for_sign_out();
+    }
+
+    pub(in crate::app) fn toggle_session_menu(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self
+            .conversation_actions
+            .update(cx, |ctrl, cx| ctrl.toggle_session_menu(session_id, cx));
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    pub(in crate::app) fn toggle_session_menu_anchored(
+        &mut self,
+        session_id: &str,
+        anchor_id: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.conversation_actions.update(cx, |ctrl, cx| {
+            ctrl.toggle_session_menu_anchored(session_id, anchor_id, cx)
+        });
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    pub(in crate::app) fn open_session_menu_at(
+        &mut self,
+        session_id: &str,
+        position: Point<Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.conversation_actions.update(cx, |ctrl, cx| {
+            ctrl.open_session_menu_at(session_id, position, cx)
+        });
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn toggle_session_pinned(
+        &mut self,
+        session_id: &str,
+        pinned: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.conversation_actions.update(cx, |ctrl, cx| {
+            ctrl.toggle_session_pinned(session_id, pinned, cx)
+        });
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn open_conversation_rename(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let dialog = self
+            .conversation_actions
+            .update(cx, |ctrl, cx| ctrl.open_rename(session_id, cx));
+        self.activate_dialog(dialog, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn confirm_conversation_rename(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self
+            .conversation_actions
+            .update(cx, ConversationActionController::confirm_rename);
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    pub(in crate::app) fn toggle_session_archived(
+        &mut self,
+        session_id: &str,
+        archived: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let in_studio = self.section == Section::Studio;
+        let in_chat_surface =
+            self.studio.read(cx).surface == flowy_studio::StudioSurface::Chat;
+        let fallback_title = self.t("dock.new_task");
+        let ctx = ArchiveSessionContext {
+            in_studio,
+            in_chat_surface,
+            fallback_title: &fallback_title,
+        };
+        let automations = self.automations.clone();
+        let events = self.conversation_actions.update(cx, |ctrl, cx| {
+            ctrl.toggle_session_archived(
+                session_id,
+                archived,
+                &ctx,
+                |id, flag, cx| {
+                    automations
+                        .read(cx)
+                        .set_conversation_automations_archived(id, flag)
+                },
+                cx,
+            )
+        });
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn undo_last_archive(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self
+            .conversation_actions
+            .update(cx, ConversationActionController::undo_last_archive);
+        self.apply_conversation_action_events(&events, cx);
+    }
+
+    pub(in crate::app) fn apply_conversation_action_events(
+        &mut self,
+        events: &[ConversationActionEvent],
+        cx: &mut Context<'_, Self>,
+    ) {
+        for event in events {
+            self.on_conversation_action_event(event, cx);
+        }
+    }
+
+    pub(in crate::app) fn on_conversation_action_event(
+        &mut self,
+        event: &ConversationActionEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use ConversationActionEvent as E;
+        match event {
+            E::PrepareSessionMenu { point_anchor } => {
+                self.close_dock_popovers();
+                self.skills.update(cx, |skills, cx| {
+                    let _ = skills.close_create_menu(cx);
+                });
+                self.library
+                    .update(cx, flowy_library::LibraryPanel::close_popup);
+                self.studio.update(cx, |panel, cx| {
+                    panel.close_all_popovers();
+                    cx.notify();
+                });
+                self.ui.overlays.update(cx, |host, cx| {
+                    if let Some((anchor_id, position)) = point_anchor {
+                        host.set_point_anchor(anchor_id.clone(), *position, cx);
+                    } else {
+                        host.clear_point_anchors(cx);
+                    }
+                });
+            }
+            E::OpenDialog(dialog) => self.activate_dialog(*dialog, cx),
+            E::CloseDialog(dialog) => {
+                if self.active_dialog == *dialog {
+                    self.active_dialog = state::ActiveDialog::None;
+                    cx.notify();
+                }
+            }
+            E::StudioNotice(key) => {
+                self.studio.update(cx, |panel, cx| panel.note(key, cx));
+            }
+            E::RefreshBoard => {
+                self.studio
+                    .update(cx, flowy_studio::StudioPanel::refresh_board_now);
+            }
+            E::ArchiveToggleRequested {
+                session_id,
+                archived,
+            } => self.toggle_session_archived(session_id, *archived, cx),
+            E::SessionArchiveChanged {
+                session_id,
+                archived,
+                was_active,
+                in_studio,
+            } => {
+                self.studio.update(cx, |panel, cx| {
+                    if *archived && *was_active {
+                        if *in_studio {
+                            panel.new_task(cx);
+                        } else {
+                            let _ = panel.agent.clear_active();
+                        }
+                    }
+                    panel.refresh_board_now(cx);
+                });
+                self.refresh_automation(cx);
+                if *archived {
+                    self.prune_session_notifications(session_id, false, cx);
+                }
+                cx.notify();
+            }
+            E::ArchiveUndone {
+                session_id,
+                should_reopen,
+            } => {
+                let _ = self.set_conversation_automations_archived(
+                    session_id, false, cx,
+                );
+                self.studio.update(cx, |panel, cx| {
+                    if *should_reopen {
+                        panel.open_session(session_id, cx);
+                    }
+                    panel.refresh_board_now(cx);
+                });
+                if *should_reopen {
+                    self.push_section(Section::Studio, cx);
+                }
+                self.refresh_automation(cx);
+                cx.notify();
+            }
+            E::Renamed => {
+                if self.active_dialog == state::ActiveDialog::ConversationRename
+                {
+                    self.active_dialog = state::ActiveDialog::None;
+                }
+                self.studio
+                    .update(cx, flowy_studio::StudioPanel::refresh_board_now);
+                self.load_library(cx);
+                cx.notify();
+            }
+            E::SessionDeleted {
+                session_id,
+                close_delete_dialog,
+            } => {
+                if *close_delete_dialog
+                    && self.active_dialog
+                        == state::ActiveDialog::ConversationDelete
+                    && self
+                        .conversation_actions
+                        .read(cx)
+                        .delete_target_id()
+                        .is_none()
+                {
+                    self.active_dialog = state::ActiveDialog::None;
+                }
+                self.delete_conversation_automations(session_id, cx);
+                self.prune_session_notifications(session_id, true, cx);
+                self.studio.update(cx, |panel, cx| {
+                    panel.refresh_sessions_after_delete(cx);
+                });
+                self.load_library(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(in crate::app) fn load_library(&self, cx: &mut Context<'_, Self>) {
+        self.artifact_library.update(
+            cx,
+            super::shell::artifact_library::ArtifactLibraryCoordinator::load_library,
+        );
+    }
+
+    pub(in crate::app) fn library_event(
+        &mut self,
+        event: &flowy_library::LibraryEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let fallback_return_focus = match event {
+            flowy_library::LibraryEvent::PreviewRequested(id)
+                if self.section != Section::Library =>
+            {
+                self.studio.read(cx).artifact_focus(id, cx)
+            }
+            _ => None,
+        };
+        let ctx = LibraryEventContext {
+            section: self.section,
+            active_dialog: self.active_dialog,
+            fallback_return_focus,
+            i18n: &self.i18n,
+            ui: &self.ui,
+        };
+        let events = self.artifact_library.update(cx, |coord, cx| {
+            coord.handle_library_event(event, &ctx, cx)
+        });
+        self.apply_artifact_library_events(&events, cx);
+    }
+
+    pub(in crate::app) fn open_artifact_preview(
+        &mut self,
+        artifact_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let return_focus = if self.section == Section::Library {
+            self.library.read(cx).artifact_focus(artifact_id)
+        } else {
+            self.studio.read(cx).artifact_focus(artifact_id, cx)
+        };
+        let events = self.artifact_library.update(cx, |coord, cx| {
+            coord.open_artifact_preview(
+                artifact_id,
+                return_focus,
+                &self.i18n,
+                &self.ui,
+                cx,
+            )
+        });
+        self.apply_artifact_library_events(&events, cx);
+    }
+
+    pub(in crate::app) fn open_local_file_preview(
+        &mut self,
+        request: &flowy_studio::LocalFilePreviewRequest,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let events = self.artifact_library.update(cx, |coord, cx| {
+            coord.open_local_file_preview(request, &self.i18n, &self.ui, cx)
+        });
+        self.apply_artifact_library_events(&events, cx);
+    }
+
+    pub(in crate::app) fn save_artifact_as(
+        &self,
+        artifact_id: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.artifact_library.update(cx, |coord, cx| {
+            coord.save_artifact_as(artifact_id, cx);
+        });
+    }
+
+    pub(in crate::app) fn start_library_conversation(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let section = self.section;
+        self.artifact_library.update(cx, |coord, cx| {
+            coord.start_library_conversation(section, cx);
+        });
+    }
+
+    pub(in crate::app) fn apply_artifact_library_events(
+        &mut self,
+        events: &[ArtifactLibraryEvent],
+        cx: &mut Context<'_, Self>,
+    ) {
+        let follow_ups = {
+            let mut host = ArtifactHostContext {
+                coordinator: &self.artifact_library,
+                studio: &self.studio,
+                screen: self.screen,
+                section: self.section,
+                active_dialog: &mut self.active_dialog,
+            };
+            apply_artifact_library_events_to_host(&mut host, events, cx)
+        };
+        for follow_up in follow_ups {
+            match follow_up {
+                ArtifactHostFollowUp::ActivatePreviewDialog => {
+                    self.activate_dialog(
+                        state::ActiveDialog::ArtifactPreview,
+                        cx,
+                    );
+                }
+                ArtifactHostFollowUp::Notice(key) => self.note(key, cx),
+                ArtifactHostFollowUp::PushStudioSection => {
+                    self.push_section(Section::Studio, cx);
+                }
+                ArtifactHostFollowUp::Notify => cx.notify(),
+            }
+        }
+    }
+
+    pub(in crate::app) fn on_artifact_library_event(
+        &mut self,
+        event: &ArtifactLibraryEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.apply_artifact_library_events(std::slice::from_ref(event), cx);
     }
 }

@@ -3,7 +3,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flowy_studio::StudioSurface;
 use flowy_ui::prelude::*;
 use gpui::{Context, Window, div, prelude::*, px};
 use gpui_kit::base::input::Copy;
@@ -11,9 +10,8 @@ use gpui_kit::base::input::Copy;
 use super::{
     FlowyApp, FocusNext, FocusPrevious, InsertIndent, NavigateBack,
     NavigateForward, OpenSearch, Screen, Section, ToggleDock, auth,
-    notifications, runtime, settings, state,
+    notifications, personalization, runtime, settings, shell, skills, state,
 };
-use crate::prefs::Preferences;
 
 /// Horizontal offset from the bell trigger's outer edge: clears the 15px dock
 /// footer inset + resize handle + sidebar divider while leaving ~7px breathing room.
@@ -33,43 +31,133 @@ impl FlowyApp {
             .bg(self.theme.canvas())
             .text_color(self.theme.ink());
         if self.dock_visible {
-            canvas = canvas.child(self.dock(window, cx));
+            canvas = canvas.child(self.render_dock(window, cx));
         }
-        canvas = if self.section == Section::More {
-            canvas.child(self.more_canvas(window, cx))
-        } else if self.section == Section::Skills {
-            canvas.child(self.skills_canvas(window, cx))
-        } else if self.section == Section::MySkills {
-            canvas.child(self.my_skills_canvas(window, cx))
-        } else if self.section == Section::Library {
-            let library_actions = self
-                .library
-                .update(cx, |panel, cx| panel.render_top_bar_actions(cx));
-            canvas.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.section_top_bar(
-                        "library-top-bar",
-                        self.t("dock.library"),
-                        Some(library_actions),
+        canvas = match self.section {
+            Section::More => {
+                let top_bar = self
+                    .section_top_bar(
+                        "more-top-bar",
+                        self.t("dock.more"),
+                        None,
                         cx,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.library.clone()),
-                    ),
-            )
-        } else {
-            canvas.child(self.studio.clone())
+                    )
+                    .into_any_element();
+                canvas.child(personalization::render_personalization_page(
+                    personalization::PersonalizationPageProps {
+                        top_bar,
+                        controller: &self.personalization,
+                        i18n: &self.i18n,
+                        ui: &self.ui,
+                        theme: self.theme,
+                    },
+                    window,
+                    cx,
+                ))
+            }
+            Section::Skills => {
+                let actions = skills::render_market_top_bar_actions(
+                    &self.skills,
+                    &self.i18n,
+                    &self.ui,
+                    self.theme,
+                    cx,
+                );
+                let top_bar = self
+                    .section_top_bar(
+                        "skills-top-bar",
+                        self.t("more.skills"),
+                        Some(actions),
+                        cx,
+                    )
+                    .into_any_element();
+                canvas.child(skills::render_market_canvas(
+                    skills::MarketViewProps {
+                        skills: &self.skills,
+                        i18n: &self.i18n,
+                        theme: self.theme,
+                        top_bar,
+                    },
+                    window,
+                    cx,
+                ))
+            }
+            Section::MySkills => {
+                let actions = skills::render_mine_top_bar_actions(
+                    &self.skills,
+                    &self.i18n,
+                    self.theme,
+                    cx,
+                );
+                let top_bar = self
+                    .section_top_bar(
+                        "my-skills-top-bar",
+                        self.t("skills.mine"),
+                        actions,
+                        cx,
+                    )
+                    .into_any_element();
+                canvas.child(skills::render_mine_canvas(
+                    skills::MineViewProps {
+                        skills: &self.skills,
+                        prefs: &self.prefs,
+                        i18n: &self.i18n,
+                        theme: self.theme,
+                        top_bar,
+                    },
+                    cx,
+                ))
+            }
+            Section::Automation => {
+                let top_bar = self
+                    .section_top_bar(
+                        "automation-top-bar",
+                        self.t("dock.automation"),
+                        None,
+                        cx,
+                    )
+                    .into_any_element();
+                let banner = flowy_studio::render_notice_banner(
+                    self.notice,
+                    &self.i18n,
+                    self.theme,
+                )
+                .map(IntoElement::into_any_element);
+                canvas.child(self.automation_view.update(cx, |view, cx| {
+                    view.render_surface(top_bar, banner, cx)
+                }))
+            }
+            Section::Library => {
+                let library_actions = self
+                    .library
+                    .update(cx, |panel, cx| panel.render_top_bar_actions(cx));
+                canvas.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.section_top_bar(
+                            "library-top-bar",
+                            self.t("dock.library"),
+                            Some(library_actions),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(self.library.clone()),
+                        ),
+                )
+            }
+            Section::Studio | Section::Board => {
+                canvas.child(self.studio.clone())
+            }
         };
         if self.dock_resize.is_some() {
             canvas = canvas.child(flowy_ui::panel_resize_capture(
@@ -122,8 +210,7 @@ impl Render for FlowyApp {
             })
             .or_else(|| board_modal_scope.clone());
         let drawer_modal = (self.screen == Screen::Main
-            && self.section != Section::More
-            && self.section != Section::Library
+            && matches!(self.section, Section::Studio | Section::Board)
             && self.studio.read(cx).has_board_drawer())
         .then(|| gpui::SharedString::from("board-inspector-drawer"));
         let (modal, capture_backdrop) = if let Some(scope) = dialog_modal {
@@ -136,16 +223,13 @@ impl Render for FlowyApp {
         let modal_open = modal.is_some();
         let studio_popup_scope = self.studio.read(cx).active_popup_scope();
         let studio_surface_active =
-            !matches!(
-                self.section,
-                Section::More
-                    | Section::Skills
-                    | Section::MySkills
-                    | Section::Library
-            ) && !self.studio.read(cx).has_board_drawer()
-                && self.studio.read(cx).surface != StudioSurface::Automation;
+            matches!(self.section, Section::Studio | Section::Board)
+                && !self.studio.read(cx).has_board_drawer();
         let settings_picker = self.settings.read(cx).picker();
         let notification_popover = self.notifications.popover_open();
+        let session_menu =
+            self.conversation_actions.read(cx).session_menu().cloned();
+        let skills_create_menu = self.skills.read(cx).create_menu();
         let popup = match settings_picker {
             settings::Picker::Language => Some("language-menu"),
             settings::Picker::Accent => Some("accent-menu"),
@@ -156,12 +240,10 @@ impl Render for FlowyApp {
             settings::Picker::None if !modal_open && notification_popover => {
                 Some("notification-popover")
             }
-            settings::Picker::None if self.session_menu.is_some() => {
+            settings::Picker::None if session_menu.is_some() => {
                 Some("task-menu")
             }
-            settings::Picker::None
-                if !modal_open && self.skills.create_menu =>
-            {
+            settings::Picker::None if !modal_open && skills_create_menu => {
                 Some("skills-create-menu")
             }
             settings::Picker::None
@@ -183,23 +265,26 @@ impl Render for FlowyApp {
                 .then(|| self.library.read(cx).popup_scope())
                 .flatten()
         });
-        let modal_restore = (self.active_dialog
-            == state::ActiveDialog::ArtifactPreview
-            || (modal.is_none() && self.artifact_preview.has_view()))
-        .then(|| self.artifact_preview.return_focus())
+        let preview_open =
+            self.active_dialog == state::ActiveDialog::ArtifactPreview;
+        let modal_restore = (preview_open
+            || (modal.is_none() && self.artifact_library.read(cx).has_view()))
+        .then(|| self.artifact_library.read(cx).return_focus())
         .flatten();
         self.ui.overlays.update(cx, |host, cx| {
             host.begin_frame(window);
             host.set_modal_with_options(
                 modal,
-                modal_restore,
+                modal_restore.as_ref(),
                 capture_backdrop,
                 window,
                 cx,
             );
             host.set_popup(popup, window, cx);
         });
-        self.reconcile_artifact_preview(window, cx);
+        self.artifact_library.update(cx, |coord, cx| {
+            coord.reconcile_preview(preview_open, window, cx);
+        });
         self.studio.update(cx, |panel, cx| {
             panel.drain_evicted_images(window, cx);
         });
@@ -236,31 +321,12 @@ impl Render for FlowyApp {
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|app, _: &InsertIndent, window, cx| {
-                // Reached from every "Input" context, so find the focused
-                // field explicitly. A single-line field falls through to the
-                // usual focus move instead of swallowing the key.
-                let focused = window.focused(cx);
-                for field in [
-                    &app.persona.about,
-                    &app.persona.instructions,
-                    &app.persona.import_paste,
-                    &app.persona.knowledge_body,
-                ] {
-                    let presentation = field.read(cx).presentation();
-                    if Some(presentation.focus_handle()) == focused.as_ref() {
-                        if presentation.is_disabled()
-                            || presentation.is_readonly()
-                        {
-                            return;
-                        }
-                        field.update(cx, |state, cx| {
-                            state.insert("    ", window, cx);
-                        });
-                        cx.notify();
-                        return;
-                    }
+                if !app
+                    .personalization
+                    .update(cx, |ctrl, cx| ctrl.try_insert_indent(window, cx))
+                {
+                    window.focus_next(cx);
                 }
-                window.focus_next(cx);
             }))
             .on_action(cx.listener(|app, _: &ToggleDock, _, cx| {
                 if app.ui.overlays.read(cx).modal_active() {
@@ -345,28 +411,30 @@ impl Render for FlowyApp {
                 root.child(self.render_settings_modal(cx))
             }
             state::ActiveDialog::RemoteSkill => {
-                root.child(self.skill_shelf_layer(window, cx))
+                root.child(skills::render_skill_shelf_layer(
+                    &skills::ShelfModalProps {
+                        skills: &self.skills,
+                        prefs: &self.prefs,
+                        i18n: &self.i18n,
+                        ui: &self.ui,
+                        theme: self.theme,
+                    },
+                    cx,
+                ))
             }
             state::ActiveDialog::Skill(_)
             | state::ActiveDialog::SkillUnlock(_)
-            | state::ActiveDialog::SkillDocs(_) => {
-                let mut root = root.child(self.skill_layer(window, cx));
-                if matches!(
-                    self.active_dialog,
-                    state::ActiveDialog::SkillUnlock(_)
-                ) {
-                    root = root.child(self.skill_unlock_layer(window, cx));
-                }
-                if matches!(
-                    self.active_dialog,
-                    state::ActiveDialog::SkillDocs(_)
-                ) {
-                    root = root.child(self.skill_docs_layer(window, cx));
-                }
-                root
-            }
-            state::ActiveDialog::SkillScriptConfirm => {
-                root.child(self.skill_script_confirm_layer(window, cx))
+            | state::ActiveDialog::SkillDocs(_)
+            | state::ActiveDialog::SkillScriptConfirm => {
+                let props = skills::SkillDetailProps {
+                    skills: &self.skills,
+                    active_dialog: self.active_dialog,
+                    plan: self.prefs.plan,
+                    i18n: &self.i18n,
+                    ui: &self.ui,
+                    theme: self.theme,
+                };
+                root.children(skills::render_skill_dialog_layers(&props, cx))
             }
             state::ActiveDialog::Invite => {
                 root.child(settings::render_invite_layer(
@@ -378,22 +446,52 @@ impl Render for FlowyApp {
                 ))
             }
             state::ActiveDialog::Import | state::ActiveDialog::Knowledge => {
-                root.child(self.more_layer(window, cx))
+                root.child(personalization::render_modal_layer(
+                    self.active_dialog,
+                    &self.personalization,
+                    &self.i18n,
+                    self.theme,
+                    &self.ui,
+                    cx,
+                ))
             }
             state::ActiveDialog::Legal(doc) => {
                 root.child(self.render_legal_modal(doc, cx))
             }
-            state::ActiveDialog::ArtifactPreview => {
-                root.child(self.artifact_preview_layer(cx))
-            }
+            state::ActiveDialog::ArtifactPreview => root.child(
+                shell::artifact_library::render_artifact_preview_layer(
+                    &self.artifact_library,
+                    cx,
+                ),
+            ),
             state::ActiveDialog::ConversationDelete => {
-                root.child(self.conversation_delete_layer(window, cx))
+                let automation_count = self
+                    .conversation_actions
+                    .read(cx)
+                    .delete_target_id()
+                    .map_or(0, |id| self.conversation_automation_count(id, cx));
+                root.child(
+                    shell::conversation_actions::render_conversation_delete_layer(
+                        &self.conversation_actions,
+                        automation_count,
+                        &self.i18n,
+                        self.theme,
+                        &self.ui,
+                        cx,
+                    ),
+                )
             }
-            state::ActiveDialog::ConversationRename => {
-                root.child(self.conversation_rename_layer(window, cx))
-            }
+            state::ActiveDialog::ConversationRename => root.child(
+                shell::conversation_actions::render_conversation_rename_layer(
+                    &self.conversation_actions,
+                    &self.i18n,
+                    self.theme,
+                    &self.ui,
+                    cx,
+                ),
+            ),
             state::ActiveDialog::QuickSearch => {
-                root.child(self.quick_search_layer(window, cx))
+                root.child(self.render_quick_search_modal(cx))
             }
         };
         if self.active_dialog == state::ActiveDialog::None
@@ -404,85 +502,58 @@ impl Render for FlowyApp {
         {
             root = root.child(board_modal);
         }
-        let menu = match settings_picker {
-            settings::Picker::Language => Some((
-                "language-menu",
-                "language-button",
-                settings::render_language_menu(
-                    &self.settings,
-                    &self.i18n,
-                    self.theme,
-                    &self.ui,
-                    cx,
-                )
-                .into_any_element(),
-            )),
-            settings::Picker::Accent => Some((
-                "accent-menu",
-                "accent-button",
-                settings::render_accent_menu(
-                    &self.settings,
-                    self.prefs.accent,
-                    &self.i18n,
-                    self.theme,
-                    &self.ui,
-                    cx,
-                )
-                .into_any_element(),
-            )),
-            settings::Picker::Density => Some((
-                "density-menu",
-                "density-button",
-                settings::render_density_menu(
-                    &self.settings,
-                    self.prefs.density,
-                    &self.i18n,
-                    self.theme,
-                    &self.ui,
-                    cx,
-                )
-                .into_any_element(),
-            )),
-            settings::Picker::None if !modal_open && self.user_menu => Some((
-                "user-menu",
-                "dock-user",
-                self.user_menu_content(cx).into_any_element(),
-            )),
-            settings::Picker::None if !modal_open && notification_popover => {
+        let menu = settings::render_picker_menu(
+            settings_picker,
+            &self.settings,
+            &self.prefs,
+            &self.i18n,
+            self.theme,
+            &self.ui,
+            cx,
+        )
+        .or_else(|| {
+            if modal_open {
+                None
+            } else if self.user_menu {
+                Some((
+                    "user-menu",
+                    "dock-user",
+                    self.render_account_menu(cx).into_any_element(),
+                ))
+            } else if notification_popover {
                 Some((
                     "notification-popover",
                     "dock-bell",
                     self.render_notification_popover(cx).into_any_element(),
                 ))
-            }
-            settings::Picker::None
-                if !modal_open && self.skills.create_menu =>
-            {
+            } else if skills_create_menu {
                 Some((
                     "skills-create-menu",
                     "skills-create",
-                    self.skills_create_menu(cx).into_any_element(),
+                    skills::render_skills_create_menu(
+                        &self.skills,
+                        &self.i18n,
+                        &self.ui,
+                        self.theme,
+                        cx,
+                    )
+                    .into_any_element(),
                 ))
+            } else {
+                None
             }
-            settings::Picker::None => None,
-        };
+        });
         let library_popup_open = self.section == Section::Library
             && self.library.read(cx).popup_scope().is_some();
         let app_popover_open =
-            menu.is_some() || self.session_menu.is_some() || library_popup_open;
+            menu.is_some() || session_menu.is_some() || library_popup_open;
+        let rtl = self.i18n.locale().is_rtl();
         if let Some((id, anchor, content)) = menu {
-            let popover = if id == "user-menu" {
-                flowy_ui::popover_above(
-                    id,
-                    anchor,
-                    content,
-                    &self.ui,
-                    window,
-                    cx,
-                    self.i18n.locale().is_rtl(),
-                )
-            } else if id == "notification-popover" {
-                flowy_ui::popover_beside(
+            let popover = match id {
+                "user-menu" => flowy_ui::popover_above(
+                    id, anchor, content, &self.ui, window, cx, rtl,
+                ),
+                "notification-popover" => flowy_ui::popover_beside(
                     id,
                     anchor,
                     content,
@@ -490,26 +561,29 @@ impl Render for FlowyApp {
                     &self.ui,
                     window,
                     cx,
-                    self.i18n.locale().is_rtl(),
-                )
-            } else {
-                flowy_ui::popover(
-                    id,
-                    anchor,
-                    content,
-                    &self.ui,
-                    window,
-                    cx,
-                    self.i18n.locale().is_rtl(),
-                )
+                    rtl,
+                ),
+                _ => flowy_ui::popover(
+                    id, anchor, content, &self.ui, window, cx, rtl,
+                ),
             };
             root = root.child(popover);
         }
-        if let Some(menu) = &self.session_menu {
+        if let Some(menu) = &session_menu {
             root = root.child(flowy_ui::popover(
                 "task-menu",
                 menu.anchor_id.clone(),
-                self.session_menu_content(&menu.session_id, window, cx),
+                shell::conversation_actions::render_session_menu(
+                    shell::conversation_actions::SessionMenuProps {
+                        controller: &self.conversation_actions,
+                        session_id: &menu.session_id,
+                        i18n: &self.i18n,
+                        theme: self.theme,
+                        ui: &self.ui,
+                    },
+                    window,
+                    cx,
+                ),
                 &self.ui,
                 window,
                 cx,
@@ -532,7 +606,14 @@ impl Render for FlowyApp {
         }
         if self.screen == Screen::Main
             && !self.ui.overlays.read(cx).modal_active()
-            && let Some(banner) = self.archive_undo_banner(cx)
+            && let Some(banner) =
+                shell::conversation_actions::render_archive_undo_banner(
+                    &self.conversation_actions,
+                    self.prefs.activity,
+                    &self.i18n,
+                    self.theme,
+                    cx,
+                )
         {
             root = root.child(banner);
         }
@@ -693,35 +774,5 @@ impl FlowyApp {
             self.ui.clone(),
             on_action,
         )
-    }
-
-    pub(super) const fn theme_options(
-        prefs: &Preferences,
-    ) -> flowy_ui::ThemeOptions {
-        flowy_ui::ThemeOptions {
-            mode: prefs.theme,
-            accent: prefs.accent,
-            density: prefs.density,
-            font_size: prefs.font_size,
-        }
-    }
-
-    pub(super) fn apply_appearance(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let mode = self.prefs.theme;
-        let dark = self.settings.update(cx, |settings, cx| {
-            settings.sync_window_appearance(mode, window, cx)
-        });
-        let options = Self::theme_options(&self.prefs);
-        self.ui
-            .theme
-            .update(cx, |state, cx| state.update(options, dark, cx));
-        self.theme = self.ui.theme.read(cx).resolved();
-        flowy_ui::sync_native_titlebar_appearance(window, &self.theme);
-        flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
-        window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
     }
 }

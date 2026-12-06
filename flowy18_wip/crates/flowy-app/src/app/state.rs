@@ -1,8 +1,6 @@
-use super::personalization;
-use super::skills;
-use gpui::{Context, Entity, ScrollHandle, SharedString, Task, Window};
+use gpui::{Context, Entity, SharedString, Window};
 use gpui_kit::base::input::{InputState, TextareaState};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// One field's programmatic text, waiting for the window that `set_value` needs.
@@ -100,58 +98,6 @@ impl LegalDoc {
             Self::Terms => include_str!("../../res/legal/terms.txt"),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum MySkillsTab {
-    #[default]
-    Installed,
-    Saved,
-}
-
-pub(super) struct SkillsState {
-    pub(super) create_menu: bool,
-    pub(super) importing: bool,
-    pub(super) import_error: Option<&'static str>,
-    /// Selected market category slug. `None` is the trending shelf.
-    pub(super) category: Option<String>,
-    pub(super) query: Entity<InputState>,
-    pub(super) cards: Vec<skills::ShelfCard>,
-    pub(super) cursor: Option<String>,
-    pub(super) loading: bool,
-    pub(super) unavailable: bool,
-    pub(super) exhausted: bool,
-    pub(super) generation: u64,
-    pub(super) task: Option<Task<()>>,
-    pub(super) search_task: Option<Task<()>>,
-    pub(super) opened: Option<skills::ShelfCard>,
-    pub(super) scroll: ScrollHandle,
-    pub(super) auto_pages: u8,
-    pub(super) follow_armed: Cell<bool>,
-    pub(super) empty_follows: u8,
-    pub(super) follow_mark: usize,
-    pub(super) installed: Vec<flowy_agent::InstalledSkill>,
-    pub(super) mine_query: Entity<InputState>,
-    pub(super) mine_tab: MySkillsTab,
-    pub(super) mine_selected: Option<(String, String)>,
-    pub(super) install: Option<skills::InstallUi>,
-    pub(super) install_task: Option<Task<()>>,
-    pub(super) catalog_task: Option<Task<()>>,
-    pub(super) script_confirm: Option<flowy_skills::SkillId>,
-}
-
-pub struct PersonaState {
-    pub(super) tab: personalization::Tab,
-    pub(super) status: Option<&'static str>,
-    pub(super) knowledge: Vec<crate::persona::Knowledge>,
-    pub(super) nickname: Entity<InputState>,
-    pub(super) occupation: Entity<InputState>,
-    pub(super) about: Entity<TextareaState>,
-    pub(super) instructions: Entity<TextareaState>,
-    pub(super) import_paste: Entity<TextareaState>,
-    pub(super) knowledge_name: Entity<InputState>,
-    pub(super) knowledge_usage: Entity<InputState>,
-    pub(super) knowledge_body: Entity<TextareaState>,
 }
 
 /// The sole business owner of the window's main dialog.

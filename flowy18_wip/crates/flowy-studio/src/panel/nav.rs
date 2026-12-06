@@ -564,9 +564,7 @@ impl StudioPanel {
                     StudioSurface::Home => {
                         crate::composer::ComposerSurfaceMode::HomeDraft
                     }
-                    StudioSurface::Chat
-                    | StudioSurface::Board
-                    | StudioSurface::Automation => {
+                    StudioSurface::Chat | StudioSurface::Board => {
                         crate::composer::ComposerSurfaceMode::ActiveChat
                     }
                 };

@@ -1,0 +1,752 @@
+//! Co-planar 44px shell top bars (dock + non-studio sections) and section navigation history.
+
+use std::rc::Rc;
+
+use flowy_studio::StudioSurface;
+use flowy_ui as theme;
+use gpui::{
+    AnyElement, Context, Focusable, SharedString, Window, div, prelude::*,
+};
+
+use super::{FlowyApp, Screen, Section, bootstrap, settings, shell, state};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushSectionAction {
+    NoOp,
+    Transition { back_entry: Section },
+}
+
+fn decide_push_section(
+    current_section: Section,
+    target_section: Section,
+    studio_surface: StudioSurface,
+) -> PushSectionAction {
+    let board_desynced = current_section == Section::Board
+        && studio_surface != StudioSurface::Board;
+    if current_section == target_section {
+        if board_desynced {
+            return PushSectionAction::Transition {
+                back_entry: Section::Studio,
+            };
+        }
+        return PushSectionAction::NoOp;
+    }
+    let back_entry = if board_desynced && target_section != Section::Studio {
+        Section::Studio
+    } else {
+        current_section
+    };
+    PushSectionAction::Transition { back_entry }
+}
+
+impl FlowyApp {
+    pub(in crate::app) fn shell_nav_state(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> theme::ShellNavState {
+        let main = self.screen == Screen::Main;
+        let board_desynced = self.section == Section::Board
+            && self.studio.read(cx).surface != StudioSurface::Board;
+        theme::ShellNavState {
+            dock_visible: self.dock_visible,
+            can_back: main && (!self.nav_back.is_empty() || board_desynced),
+            can_forward: main && !self.nav_forward.is_empty(),
+            hosted_in_caption_bar: self.custom_caption_bar,
+        }
+    }
+
+    pub(in crate::app) fn sync_studio_shell_nav(
+        &self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let nav = self.shell_nav_state(cx);
+        self.studio.update(cx, |panel, cx| {
+            panel.sync_shell_nav(nav, cx);
+        });
+    }
+
+    pub(in crate::app) fn handle_shell_nav(
+        &mut self,
+        cmd: theme::ShellNavCommand,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match cmd {
+            theme::ShellNavCommand::ToggleDock => self.toggle_dock(cx),
+            theme::ShellNavCommand::OpenSearch => self.open_search(cx),
+            theme::ShellNavCommand::Back => self.navigate_back(cx),
+            theme::ShellNavCommand::Forward => self.navigate_forward(cx),
+        }
+    }
+
+    fn shell_nav_labels(&self) -> theme::ShellNavLabels {
+        theme::ShellNavLabels {
+            toggle_dock: self.t("titlebar.toggle_dock").into(),
+            search: self.t("titlebar.search").into(),
+            back: self.t("titlebar.back").into(),
+            forward: self.t("titlebar.forward").into(),
+        }
+    }
+
+    fn shell_nav_handler(
+        cx: &Context<'_, Self>,
+    ) -> impl Fn(theme::ShellNavCommand, &mut Window, &mut gpui::App) + Clone + 'static
+    {
+        let weak = cx.entity().downgrade();
+        move |cmd, _window, cx| {
+            let _ = weak.update(cx, |app, cx| {
+                app.handle_shell_nav(cmd, cx);
+            });
+        }
+    }
+
+    fn render_shell_nav(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        theme::shell_nav_controls(
+            self.shell_nav_state(cx),
+            self.shell_nav_labels(),
+            &self.theme,
+            Self::shell_nav_handler(cx),
+        )
+    }
+
+    fn render_caption_shell_nav(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        theme::shell_nav_caption_controls(
+            self.shell_nav_state(cx),
+            self.shell_nav_labels(),
+            &self.theme,
+            Self::shell_nav_handler(cx),
+        )
+    }
+
+    pub(in crate::app) fn window_caption_bar(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let is_login = self.screen == Screen::Login;
+        let bar = theme::WindowCaptionBar::new(
+            "window-caption-bar",
+            theme::WindowCaptionLabels {
+                minimize: self.t("titlebar.minimize").into(),
+                maximize: self.t("titlebar.maximize").into(),
+                restore: self.t("titlebar.restore").into(),
+                close: self.t("titlebar.close").into(),
+            },
+        )
+        .on_close(move |window, cx| {
+            bootstrap::handle_main_window_close(is_login, window, cx);
+        })
+        .debug_selector("window-caption-bar");
+        if self.screen == Screen::Main {
+            bar.leading(self.render_caption_shell_nav(cx))
+        } else {
+            bar
+        }
+    }
+
+    pub(in crate::app) fn dock_top_bar(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let (leading, trailing) = theme::shell_nav_split_groups(
+            self.shell_nav_state(cx),
+            self.shell_nav_labels(),
+            cfg!(target_os = "macos"),
+            &self.theme,
+            Self::shell_nav_handler(cx),
+        );
+        let bar = theme::TopBar::new("dock-top-bar")
+            .surface(theme::TopBarSurface::Dock)
+            .leading(leading)
+            .trailing(trailing)
+            .debug_selector("dock-top-bar");
+        #[cfg(target_os = "macos")]
+        let bar = bar
+            .leading_inset(gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET))
+            .draggable(true);
+        bar
+    }
+
+    pub(in crate::app) fn section_top_bar(
+        &self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        center_trailing: Option<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let title = title.into();
+        let triggers = self
+            .studio
+            .update(cx, |panel, cx| panel.render_global_status_triggers(cx));
+        let center = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(self.theme.space(8.))
+            .child(theme::top_bar_title(title, &self.theme))
+            .when_some(center_trailing, |row, extra| {
+                row.child(div().flex_1().min_w_0()).child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .occlude()
+                        .child(extra),
+                )
+            });
+
+        let mut bar = theme::TopBar::new(id)
+            .surface(theme::TopBarSurface::Canvas)
+            .center(center)
+            .trailing(triggers)
+            .debug_selector(id);
+        if !self.dock_visible && !self.custom_caption_bar {
+            bar = bar.leading(self.render_shell_nav(cx));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            bar = bar
+                .leading_inset(if !self.dock_visible {
+                    gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET)
+                } else {
+                    gpui::px(0.)
+                })
+                .draggable(true);
+        }
+        bar
+    }
+
+    pub(in crate::app) fn toggle_dock(&mut self, cx: &mut Context<'_, Self>) {
+        if self.screen != Screen::Main {
+            return;
+        }
+        self.close_dock_popovers();
+        self.dock_visible = !self.dock_visible;
+        let nav = self.shell_nav_state(cx);
+        self.studio.update(cx, |panel, cx| {
+            panel.close_all_popovers();
+            panel.sync_shell_nav(nav, cx);
+        });
+        cx.notify();
+    }
+
+    pub(in crate::app) fn open_search(&mut self, cx: &mut Context<'_, Self>) {
+        if self.screen != Screen::Main {
+            return;
+        }
+        self.open_quick_search(cx);
+    }
+
+    pub(in crate::app) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_section_from_studio(cx);
+        let Some(previous) = self.nav_back.pop() else {
+            return;
+        };
+        self.nav_forward.push(self.section);
+        self.apply_section(previous, cx);
+    }
+
+    pub(in crate::app) fn navigate_forward(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(next) = self.nav_forward.pop() else {
+            return;
+        };
+        let back_entry = if self.section == Section::Board
+            && self.studio.read(cx).surface != StudioSurface::Board
+        {
+            Section::Studio
+        } else {
+            self.section
+        };
+        self.nav_back.push(back_entry);
+        self.apply_section(next, cx);
+    }
+
+    pub(in crate::app) fn push_section(
+        &mut self,
+        section: Section,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let studio_surface = self.studio.read(cx).surface;
+        let PushSectionAction::Transition { back_entry } =
+            decide_push_section(self.section, section, studio_surface)
+        else {
+            return;
+        };
+        self.nav_back.push(back_entry);
+        self.nav_forward.clear();
+        self.apply_section(section, cx);
+    }
+
+    pub(in crate::app) fn apply_section(
+        &mut self,
+        section: Section,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.section = section;
+        self.dismiss_transient_popovers(cx);
+        if section == Section::Studio {
+            self.notice = None;
+        }
+        self.sync_studio_surface(cx);
+        self.sync_studio_shell_nav(cx);
+        self.skills
+            .update(cx, |skills, cx| skills.on_section_changed(section, cx));
+        cx.notify();
+    }
+
+    pub(in crate::app) fn select_navigation(
+        &mut self,
+        id: &str,
+        section: Section,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_dock_popovers();
+        if id == "new-task" {
+            self.start_library_conversation(cx);
+            return;
+        }
+        if matches!(section, Section::Skills | Section::More) {
+            self.notice = None;
+            if self.section == section {
+                self.apply_section(section, cx);
+                return;
+            }
+        }
+        self.push_section(section, cx);
+    }
+
+    pub(in crate::app) fn toggle_tasks_section(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_dock_popovers();
+        self.tasks_open = !self.tasks_open;
+        cx.notify();
+    }
+
+    pub(super) fn dock_display_width(&self) -> f32 {
+        self.dock_resize
+            .map_or(self.prefs.dock_width, |drag| drag.current_width)
+    }
+
+    pub(super) fn begin_dock_resize(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.dock_resize = Some(flowy_ui::PanelResizeDrag::new(
+            position,
+            self.prefs.dock_width,
+            flowy_ui::PanelResizeEdge::Trailing,
+            flowy_ui::DOCK_MIN_WIDTH,
+            flowy_ui::DOCK_MAX_WIDTH,
+            flowy_ui::DOCK_WIDTH,
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn update_dock_resize(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(drag) = self.dock_resize.as_mut() {
+            drag.width_at(event.position);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_dock_resize(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(drag) = self.dock_resize.take() {
+            self.prefs.dock_width =
+                crate::prefs::clamp_dock_width(drag.current_width);
+            self.prefs.save(self.store.root());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reset_dock_width(&mut self, cx: &mut Context<'_, Self>) {
+        self.dock_resize = None;
+        self.prefs.dock_width = flowy_ui::DOCK_WIDTH;
+        self.prefs.save(self.store.root());
+        cx.notify();
+    }
+
+    pub(in crate::app) fn toggle_user_menu(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.prepare_dock_popover_toggle(cx);
+        self.notifications.set_popover_open(false);
+        self.user_menu = !self.user_menu;
+        cx.notify();
+    }
+
+    pub(in crate::app) fn close_user_menu(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.user_menu {
+            return;
+        }
+        self.user_menu = false;
+        cx.notify();
+    }
+
+    pub(in crate::app) fn render_dock(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
+        let user_name = self.auth.read(cx).session().map_or_else(
+            || self.t("dock.user_fallback"),
+            |session| session.display_name.clone(),
+        );
+        let top_bar = (!self.custom_caption_bar)
+            .then(|| self.dock_top_bar(cx).into_any_element());
+        let (
+            studio_surface,
+            active_work,
+            board_blockers,
+            board_active,
+            chief_preview,
+            snapshot,
+        ) = {
+            let studio = self.studio.read(cx);
+            let sessions = studio.agent.list_sessions();
+            let chief_preview = sessions
+                .iter()
+                .find(|session| !session.archived)
+                .and_then(|session| studio.agent.session_preview(&session.id))
+                .map(|text| {
+                    flowy_studio::sanitize_user_facing_summary(&text, &|k| {
+                        self.t(k)
+                    })
+                });
+            let session_attentions = studio.session_attention_map().clone();
+            let mut busy_ids = studio.agent.busy_session_ids();
+            let mut busy_roots: Vec<String> = busy_ids
+                .iter()
+                .map(|id| studio.agent.root_session_id(id))
+                .collect();
+            busy_ids.append(&mut busy_roots);
+            busy_ids.sort();
+            busy_ids.dedup();
+            let snapshot = shell::dock::DockSessionSnapshot {
+                sessions,
+                active_session: studio.agent.active_session_id(),
+                busy_ids,
+                session_attentions,
+            };
+            (
+                studio.surface,
+                studio.total_active_work_count(),
+                studio.board_blocker_count(),
+                studio.board_active_count(),
+                chief_preview,
+                snapshot,
+            )
+        };
+        let conv = self.conversation_actions.read(cx);
+        let open_session_menu_id =
+            conv.session_menu().map(|menu| menu.session_id.clone());
+        let conversation_delete_busy = conv.is_delete_busy();
+        let weak = cx.entity().downgrade();
+        let on_action: shell::dock::DockActionHandler =
+            Rc::new(move |action, _window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    app.handle_dock_action(action, cx);
+                });
+            });
+        shell::dock::render_dock(
+            shell::dock::DockProps {
+                dock_width: self.dock_display_width(),
+                top_bar,
+                user_name,
+                section: self.section,
+                studio_surface,
+                active_work,
+                board_blockers,
+                board_active,
+                chief_preview,
+                snapshot,
+                tasks_open: self.tasks_open,
+                open_session_menu_id: open_session_menu_id.as_deref(),
+                conversation_delete_busy,
+                user_menu_open: self.user_menu,
+                notifications: &self.notifications,
+                theme: self.theme,
+                ui: &self.ui,
+                i18n: &self.i18n,
+                on_action,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn handle_dock_action(
+        &mut self,
+        action: shell::dock::DockAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use shell::dock::DockAction as A;
+        match action {
+            A::OpenChiefAssistant => {
+                self.close_dock_popovers();
+                self.push_section(Section::Studio, cx);
+                self.studio.update(
+                    cx,
+                    flowy_studio::StudioPanel::open_chief_assistant,
+                );
+                cx.notify();
+            }
+            A::SelectNavigation { id, section } => {
+                self.select_navigation(id, section, cx);
+            }
+            A::ToggleTasksSection => self.toggle_tasks_section(cx),
+            A::OpenSession(session_id) => {
+                self.close_dock_popovers();
+                self.push_section(Section::Studio, cx);
+                self.studio.update(cx, |panel, cx| {
+                    panel.open_session(&session_id, cx);
+                });
+                cx.notify();
+            }
+            A::OpenSessionMenuAt {
+                session_id,
+                position,
+            } => self.open_session_menu_at(&session_id, position, cx),
+            A::ToggleSessionMenu(session_id) => {
+                self.toggle_session_menu(&session_id, cx);
+            }
+            A::OpenAttentionTarget(target) => {
+                self.close_dock_popovers();
+                self.push_section(Section::Studio, cx);
+                self.studio.update(cx, |panel, cx| {
+                    panel.open_attention_target(target, cx);
+                });
+                cx.notify();
+            }
+            A::ToggleUserMenu => self.toggle_user_menu(cx),
+            A::ToggleNotificationPopover => {
+                self.toggle_notification_popover(cx);
+            }
+            A::BeginResize(position) => self.begin_dock_resize(position, cx),
+            A::ResetWidth => self.reset_dock_width(cx),
+        }
+    }
+
+    pub(in crate::app) fn render_account_menu(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> shell::account_menu_view::AccountMenuPopover {
+        let session = self.auth.read(cx).session();
+        let (plan_label_key, credits) = {
+            let studio = self.studio.read(cx);
+            (studio.plan.label_key(), studio.credits_label())
+        };
+        let weak = cx.entity().downgrade();
+        let on_action: shell::account_menu_view::AccountMenuActionHandler =
+            Rc::new(move |action, _window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    app.handle_account_menu_action(action, cx);
+                });
+            });
+        shell::account_menu_view::AccountMenuPopover::from_session(
+            session,
+            plan_label_key,
+            credits,
+            self.i18n.clone(),
+            self.ui.clone(),
+            on_action,
+        )
+    }
+
+    fn handle_account_menu_action(
+        &mut self,
+        action: shell::account_menu_view::AccountMenuAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use shell::account_menu_view::AccountMenuAction as A;
+        match action {
+            A::Upgrade => {
+                self.user_menu = false;
+                self.note("notice.upgrade_later", cx);
+            }
+            A::OpenCredits => {
+                self.user_menu = false;
+                self.open_invite(cx);
+            }
+            A::OpenAccount => {
+                self.open_settings_page(settings::Page::Account, cx);
+            }
+            A::OpenSettings => {
+                self.open_settings_page(settings::Page::General, cx);
+            }
+            A::OpenHome | A::OpenDocs => {
+                self.user_menu = false;
+                self.note("notice.cloud_later", cx);
+            }
+            A::SignOut => self.sign_out(cx),
+        }
+    }
+
+    pub(in crate::app) fn open_quick_search(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.active_dialog == state::ActiveDialog::QuickSearch {
+            self.active_dialog = state::ActiveDialog::None;
+            cx.notify();
+            return;
+        }
+        self.quick_search.reset();
+        self.set_input_text(&self.quick_search.query, "", cx);
+        // Do NOT manually focus `query` before `OverlayHost::set_modal` runs in
+        // `render`: `OverlayHost` captures the prior focus handle for Escape
+        // restore and automatically focuses the dialog's first input via
+        // `focus_after_paint -> cycle_within`.
+        self.activate_dialog(state::ActiveDialog::QuickSearch, cx);
+    }
+
+    pub(in crate::app) fn set_quick_search_scope(
+        &mut self,
+        scope: shell::quick_search::SearchScope,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let focus = self.quick_search.query.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        if self.quick_search.set_scope(scope) {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::app) fn cycle_quick_search_scope(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let next = self.quick_search.scope.step(delta);
+        self.set_quick_search_scope(next, window, cx);
+    }
+
+    pub(in crate::app) fn move_quick_search_selection(
+        &mut self,
+        delta: isize,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let rows = self.quick_search_results(cx);
+        self.quick_search.move_selection(&rows, delta);
+        cx.notify();
+    }
+
+    pub(in crate::app) fn confirm_quick_search(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let rows = self.quick_search_results(cx);
+        if let Some(target) = self.quick_search.selected_target(&rows) {
+            self.activate_quick_search_target(target, cx);
+        }
+    }
+
+    fn activate_quick_search_target(
+        &mut self,
+        target: shell::quick_search::SearchTarget,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use shell::quick_search::SearchTarget as T;
+        self.active_dialog = state::ActiveDialog::None;
+        match target {
+            T::Session(session_id) => {
+                self.push_section(Section::Studio, cx);
+                self.studio.update(cx, |panel, cx| {
+                    panel.open_session(&session_id, cx);
+                });
+            }
+            T::Artifact(artifact_id) => {
+                self.push_section(Section::Library, cx);
+                self.open_artifact_preview(&artifact_id, cx);
+            }
+            T::Skill => self.push_section(Section::Skills, cx),
+            T::NavigateBoard => self.push_section(Section::Board, cx),
+            T::NavigateLibrary => self.push_section(Section::Library, cx),
+            T::NewTask => self.start_library_conversation(cx),
+        }
+        cx.notify();
+    }
+
+    pub(in crate::app) fn quick_search_results(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> Vec<shell::quick_search::QuickSearchRow> {
+        let query = self.quick_search.query.read(cx).value().trim().to_owned();
+        let studio = self.studio.read(cx);
+        let library = self.library.read(cx);
+        let skills = self.skills.read(cx);
+        let sources = shell::quick_search::QuickSearchSources {
+            agent: &studio.agent,
+            library_items: library.items(),
+            installed_skills: skills.installed(),
+            i18n: &self.i18n,
+        };
+        shell::quick_search::build_search_results(
+            &query,
+            self.quick_search.scope,
+            &sources,
+        )
+    }
+
+    pub(in crate::app) fn render_quick_search_modal(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let rows = self.quick_search_results(cx);
+        let selected = if rows.is_empty() {
+            0
+        } else {
+            self.quick_search.selected.min(rows.len() - 1)
+        };
+        self.quick_search.selected = selected;
+        let weak = cx.entity().downgrade();
+        let on_action: shell::quick_search::QuickSearchActionHandler =
+            Rc::new(move |action, window, cx| {
+                let _ = weak.update(cx, |app, cx| match action {
+                    shell::quick_search::QuickSearchAction::SetScope(scope) => {
+                        app.set_quick_search_scope(scope, window, cx);
+                    }
+                    shell::quick_search::QuickSearchAction::Confirm => {
+                        app.confirm_quick_search(cx);
+                    }
+                    shell::quick_search::QuickSearchAction::Activate(
+                        target,
+                    ) => {
+                        app.activate_quick_search_target(target, cx);
+                    }
+                });
+            });
+        shell::quick_search::render_quick_search_layer(
+            shell::quick_search::QuickSearchModalProps {
+                query: self.quick_search.query.clone(),
+                scope: self.quick_search.scope,
+                selected,
+                scroll: &self.quick_search.scroll,
+                rows,
+                theme: self.theme,
+                ui: &self.ui,
+                i18n: &self.i18n,
+                on_action,
+            },
+            cx,
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "navigation_tests.rs"]
+mod tests;

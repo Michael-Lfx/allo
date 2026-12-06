@@ -489,41 +489,6 @@ fn batch2_migrated_scroll_areas_render_across_surfaces_and_popovers(
         source_bounds.size
     );
 
-    // 4. Automation welcome and manager (`automation-welcome`,
-    // `automation-manager-scroll`)
-    panel.update(vcx, |panel, cx| {
-        panel.drawer.update(cx, |drawer, _| {
-            drawer.drawer_open = false;
-        });
-        panel.set_preview_file(None, cx);
-        panel.set_surface(StudioSurface::Automation, cx);
-    });
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
-    let welcome_bounds = vcx
-        .debug_bounds("automation-welcome")
-        .expect("automation-welcome bounds");
-    assert!(
-        welcome_bounds.size.height >= gpui::px(200.)
-            && welcome_bounds.size.width >= gpui::px(300.),
-        "automation-welcome collapsed: {:?}",
-        welcome_bounds.size
-    );
-
-    panel.update(vcx, |panel, cx| {
-        panel.set_automation_page(Some(crate::AutomationPage::default()), cx);
-        cx.notify();
-    });
-    vcx.update(|window, cx| window.draw(cx).clear(cx));
-    let manager_bounds = vcx
-        .debug_bounds("automation-manager-scroll")
-        .expect("automation-manager-scroll bounds");
-    assert!(
-        manager_bounds.size.height >= gpui::px(200.)
-            && manager_bounds.size.width >= gpui::px(300.),
-        "automation-manager-scroll collapsed: {:?}",
-        manager_bounds.size
-    );
-
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

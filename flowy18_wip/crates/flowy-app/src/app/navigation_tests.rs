@@ -737,7 +737,7 @@ fn all_main_sections_converge_onto_44px_top_bar_and_reach_credit_pill(
         (
             "Automation",
             Section::Automation,
-            Some(StudioSurface::Automation),
+            None,
             "automation-top-bar",
         ),
         ("Library", Section::Library, None, "library-top-bar"),
@@ -1090,7 +1090,7 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     );
     vcx.simulate_click(create_bounds.center(), Modifiers::none());
     settle_frames(&mut vcx);
-    assert!(app.read_with(&vcx, |app, _| app.skills.create_menu));
+    assert!(app.read_with(&vcx, |app, cx| app.skills.read(cx).create_menu()));
 
     vcx.simulate_mouse_move(skills_credit.center(), None, Modifiers::none());
     settle_frames(&mut vcx);
@@ -1109,7 +1109,7 @@ fn popover_mutual_exclusion_library_skills_credits_and_section_switch(
     });
     settle_frames(&mut vcx);
     assert!(
-        !app.read_with(&vcx, |app, _| app.skills.create_menu),
+        !app.read_with(&vcx, |app, cx| app.skills.read(cx).create_menu()),
         "apply_section must clear skills.create_menu"
     );
     assert!(
@@ -1234,6 +1234,57 @@ fn top_bar_controls_respect_32px_ceiling_at_comfortable_16px_font(
     assert!(
         (sort_h - grid_h).abs() <= 6.0,
         "library sort and segment height should stay aligned: sort={sort_h}, grid={grid_h}"
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn automation_welcome_and_manager_scroll_render_without_collapsing(
+    cx: &TestAppContext,
+) {
+    let root = test_root("automation-scroll-bounds");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+
+    app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        app.push_section(Section::Automation, cx);
+        app.automation_view.update(cx, |view, cx| {
+            view.set_page(None, std::collections::HashMap::new(), cx);
+        });
+    });
+    settle_frames(&mut vcx);
+    let welcome_bounds = vcx
+        .debug_bounds("automation-welcome")
+        .expect("automation-welcome bounds");
+    assert!(
+        welcome_bounds.size.height >= px(200.)
+            && welcome_bounds.size.width >= px(300.),
+        "automation-welcome collapsed: {:?}",
+        welcome_bounds.size
+    );
+
+    app.update(&mut vcx, |app, cx| {
+        app.automation_view.update(cx, |view, cx| {
+            view.set_page(
+                Some(flowy_studio::AutomationPage::default()),
+                std::collections::HashMap::new(),
+                cx,
+            );
+        });
+        cx.notify();
+    });
+    settle_frames(&mut vcx);
+    let manager_bounds = vcx
+        .debug_bounds("automation-manager-scroll")
+        .expect("automation-manager-scroll bounds");
+    assert!(
+        manager_bounds.size.height >= px(200.)
+            && manager_bounds.size.width >= px(300.),
+        "automation-manager-scroll collapsed: {:?}",
+        manager_bounds.size
     );
 
     drop(app);

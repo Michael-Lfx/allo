@@ -16,7 +16,7 @@ pub use crate::global_status::{
 use crate::panel::StudioSurface;
 use crate::popover_layout::surface_supports_drawer;
 
-/// Action emitted by [`StudioTopBarView`] and [`AutomationTopBarView`].
+/// Action emitted by [`StudioTopBarView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StudioTopBarAction {
     ShellNav(theme::ShellNavCommand),
@@ -83,57 +83,6 @@ fn wrap_shell_nav_action(
     Arc::new(move |cmd, window, cx| {
         on_action(StudioTopBarAction::ShellNav(cmd), window, cx);
     })
-}
-
-/// Co-planar 44px top bar for Automation canvas and manager views.
-#[derive(IntoElement)]
-pub struct AutomationTopBarView {
-    pub shell_nav: theme::ShellNavState,
-    pub env_needs_attention: bool,
-    pub credits_label: String,
-    pub ui: flowy_ui::UiContext,
-    pub i18n: I18n,
-    pub on_action: StudioTopBarActionHandler,
-}
-
-impl RenderOnce for AutomationTopBarView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let triggers = GlobalStatusTriggersView {
-            env_needs_attention: self.env_needs_attention,
-            credits_label: self.credits_label,
-            ui: self.ui,
-            i18n: self.i18n.clone(),
-            on_action: wrap_global_action(&self.on_action),
-        };
-        let mut bar = theme::TopBar::new("automation-top-bar")
-            .surface(theme::TopBarSurface::Canvas)
-            .center(theme::top_bar_title(
-                self.i18n.t("dock.automation"),
-                &theme,
-            ))
-            .trailing(triggers)
-            .debug_selector("automation-top-bar");
-        if let Some(nav) = collapsed_shell_nav(
-            self.shell_nav,
-            &self.i18n,
-            theme,
-            wrap_shell_nav_action(self.on_action),
-        ) {
-            bar = bar.leading(nav);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            bar = bar
-                .leading_inset(if !self.shell_nav.dock_visible {
-                    px(theme::MACOS_TRAFFIC_LIGHT_INSET)
-                } else {
-                    px(0.)
-                })
-                .draggable(true);
-        }
-        bar
-    }
 }
 
 /// Main workspace 44px top bar composed strictly from `flowy-ui::TopBar`.
@@ -585,45 +534,6 @@ mod tests {
             });
             assert!(!has_global);
         });
-
-        // Automation welcome canvas and manager both render 44px `automation-top-bar`
-        // (with collapsed shell nav controls and global status triggers).
-        panel.update(vcx, |panel, cx| {
-            panel.set_surface(StudioSurface::Automation, cx);
-            panel.set_automation_page(None, cx);
-        });
-        vcx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        let auto_bar = vcx
-            .debug_bounds("automation-top-bar")
-            .expect("automation-top-bar must render on welcome canvas");
-        assert!(
-            (f32::from(auto_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT).abs()
-                < 1.0,
-            "automation-top-bar must stay 44px tall, got {:?}",
-            auto_bar.size.height
-        );
-
-        panel.update(vcx, |panel, cx| {
-            panel.set_automation_page(
-                Some(crate::AutomationPage::default()),
-                cx,
-            );
-        });
-        vcx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        let auto_mgr_bar = vcx
-            .debug_bounds("automation-top-bar")
-            .expect("automation-top-bar must render on manager view");
-        assert!(
-            (f32::from(auto_mgr_bar.size.height) - flowy_ui::TOP_BAR_HEIGHT)
-                .abs()
-                < 1.0,
-            "automation-top-bar manager must stay 44px tall, got {:?}",
-            auto_mgr_bar.size.height
-        );
 
         drop(panel);
         let _ = std::fs::remove_dir_all(root);

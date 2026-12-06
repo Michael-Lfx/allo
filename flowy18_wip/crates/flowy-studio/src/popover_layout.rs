@@ -300,6 +300,5 @@ mod tests {
         assert!(surface_supports_drawer(StudioSurface::Home));
         assert!(surface_supports_drawer(StudioSurface::Chat));
         assert!(!surface_supports_drawer(StudioSurface::Board));
-        assert!(!surface_supports_drawer(StudioSurface::Automation));
     }
 }

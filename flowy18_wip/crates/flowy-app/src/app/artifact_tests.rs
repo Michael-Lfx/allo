@@ -667,7 +667,7 @@ fn library_send_to_composer_stages_vision_image_inserts_non_image_and_preserves_
     vcx.read_entity(&app, |app, cx| {
         assert_eq!(app.active_dialog, ActiveDialog::ArtifactPreview);
         assert_eq!(
-            app.artifact_preview.preview_title(cx).as_deref(),
+            app.artifact_library.read(cx).preview_title(cx).as_deref(),
             Some("季度图表.png"),
             "Lightbox title must reflect original display_name"
         );
