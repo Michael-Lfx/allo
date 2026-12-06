@@ -2476,6 +2476,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-composer"
+version = "1.8.0"
+dependencies = [
+ "flowy-agent",
+ "flowy-core",
+ "flowy-i18n",
+ "flowy-studio-ports",
+ "flowy-ui",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "flowy-core"
 version = "1.8.0"
 
@@ -2486,6 +2505,7 @@ dependencies = [
  "flowy-agent",
  "flowy-agent-core",
  "flowy-app",
+ "flowy-composer",
  "flowy-core",
  "flowy-i18n",
  "flowy-library",
@@ -2625,7 +2645,7 @@ dependencies = [
  "chrono",
  "flowy-agent",
  "flowy-automation",
- "flowy-core",
+ "flowy-composer",
  "flowy-i18n",
  "flowy-library",
  "flowy-studio-ports",
@@ -2635,10 +2655,8 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "open",
- "serde",
  "serde_json",
  "tracing",
- "url",
 ]
 
 [[package]]

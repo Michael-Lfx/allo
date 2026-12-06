@@ -22,6 +22,7 @@ Windows 上 rebase / 依赖 / MSVC 编译 / 跑测试 / `dx serve` 热补丁的�
 | `flowy-i18n` | 23 locales + `{product}` | `I18n` / `Locale` |
 | `flowy-studio-ports` | 零 GPUI 读模型、路径安全守卫、诊断投影、工作区与共享 DTO | `WorkBoardSnapshot` / `resolve_safe_local_file` / `CreditsViewState` / `FileKind` |
 | `flowy-library` | 资源资料库视图、受限本地/Office/PDF 预览与 Markdown 渲染器 | `LibraryPanel` / `PreviewPanel` / `markdown::render` / `file_kind_icon` |
+| `flowy-composer` | 统一首页/对话输入器、补全弹层、行内芯片、草稿持久化与媒体缩略图 | `ComposerView` / `SubmitComposer` / `AddMenuPopover` / `KnowledgeMentionSeed` |
 | `flowy-studio` | Home / Chat / Board / Automation Entity | `StudioPanel` / `StudioEvent` / `StudioSurface` |
 | `flowy-app` | 域状态 + 壳装配；持有 `Entity<StudioPanel>`；登录 UI 只绑 auth ViewModel；`preferences.json` | `FlowyApp` / `app::run`；`pub use` agent/i18n |
 | `flowy-desktop` | 二进制入口（bin 名 `flowy-app`） | `dx serve --hot-patch` / `--hotpatch` 宿主 |
@@ -38,7 +39,7 @@ Windows 推荐启动步骤：
 
    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-hotpatch.ps1`
 
-3. 保持这个终端和 `dx serve` 进程运行，修改 UI 源码（`flowy-desktop` / `flowy-app` / `flowy-studio` / `flowy-library` / `flowy-ui` / `flowy-i18n` / `flowy-shell`）后观察窗口原位热补丁结果。
+3. 保持这个终端和 `dx serve` 进程运行，修改 UI 源码（`flowy-desktop` / `flowy-app` / `flowy-studio` / `flowy-composer` / `flowy-library` / `flowy-ui` / `flowy-i18n` / `flowy-shell`）后观察窗口原位热补丁结果。
 
 首次启动会编译完整 debug 依赖并打包 fat archive（`libdeps-*.a`），耗时较长；后续应在同一个 `dx serve` 会话中迭代。Windows 脚本会在编译前检查旧进程、`dx` 0.7.10、Visual Studio MSVC（自动经 `vswhere.exe` 查找并置于 `PATH` 前端以避开 MSYS `link.exe`）与 Windows SDK 的 `advapi32.lib`，自动设置 `LIB`，并通过 `scripts/dx-capture-wrapper`（`dx-capture-wrapper` + `dx-link-wrapper`）与 rustup 内置 `lld-link.exe`（缺失时回退 MSVC `link.exe /INCREMENTAL:NO`）规避 `dx 0.7.10` 在 Windows 下的响应文件引号、`NoLink` 与 `__chkstk` 桩缺陷（详见 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md) 与 [`docs/plans/windows-build-rebase-pitfalls.md`](docs/plans/windows-build-rebase-pitfalls.md)）。热补丁只对 debug/native 构建生效，修改渲染、布局和绘制逻辑时会保留运行中的窗口状态与进程 PID；修改 struct 字段、静态初始化逻辑或状态布局时按 `r` 重建或重启。
 
@@ -52,7 +53,7 @@ Windows 推荐启动步骤：
   - 仅 PR 提交前跑一次完整门禁：`bun scripts/check-fast.mjs`（一次性覆盖 `check-ui-contracts`、`check-docs-and-scroll` 含 6 份核心活文档反引号路径门禁与 `cargo fmt --all -- --check`）、受影响及 CI 必过 crate 完整测试（`flowy-ui`、`flowy-agent-core`、`flowy-agent` **均禁带 `--lib`**，以免漏跑各自 `tests/*.rs` 独立集成测试目标；改动并发/队列/路径逻辑时 `flowy-agent` 先默认并行对齐 Linux/macOS CI，`-- --test-threads=1` 仅作 Windows NTFS `fsync` 确定性复核，`flowy-automation` 固定 `-- --test-threads=1`）、`cargo check -p flowy-desktop --locked`、`cargo clippy ... --all-targets -- -D warnings`（改动 `flowy-agent-core`/`flowy-agent` 公开结构体时须同时覆盖下游 `flowy-studio`/`flowy-app`/`flowy-desktop`，防 `clippy::large_enum_variant` 与单测 `pedantic` 告警；改动 Cargo `features`/`#[cfg(test)]`/`test-support` 边界时须加跑非测试生产构建 `cargo clippy -p flowy-agent --lib --locked -- -D warnings`）。
 - **目录拆分、命名规范与生产源码契约（`scripts/check-fast.mjs` + `clippy.toml` 强制检查）**：
   - 模块职责定位、文件/类型/变量命名红线、目录化可见性陷阱与测试分层准绳见 [`docs/conventions.md`](docs/conventions.md)（静态门禁硬禁泛名文件/目录，[`clippy.toml`](clippy.toml) 在编译器层硬拦占位变量名）。
-  - 核心模块已按职责目录拆解（`flowy-ui/src/{tokens,icons,components/form_controls,components/overlays,window}`、`flowy-library/src/{markdown,preview_view,view}`、`flowy-studio-ports/src/{board,diagnostics}`、`flowy-app/src/app/`、`flowy-studio/src/{board,drawer/diagnostics,feed,panel,pending_card,router_works}`、`flowy-agent/src/{handle,artifact_store}` 等）；纯公开 API 集成测试落 `crates/*/tests/*.rs`，白盒单元测试经 `#[cfg(test)] mod tests;` 或 `*_tests.rs` 挂载。
+  - 核心模块已按职责目录拆解（`flowy-ui/src/{tokens,icons,components/form_controls,components/overlays,window}`、`flowy-library/src/{markdown,preview_view,view}`、`flowy-composer/src/{completion,state,editor_events,input,persistence,media}`、`flowy-studio-ports/src/{board,diagnostics}`、`flowy-app/src/app/`、`flowy-studio/src/{board,drawer/diagnostics,feed,panel,pending_card,router_works}`、`flowy-agent/src/{handle,artifact_store}` 等）；纯公开 API 集成测试落 `crates/*/tests/*.rs`，白盒单元测试经 `#[cfg(test)] mod tests;` 或 `*_tests.rs` 挂载。
   - 全工作区 `crates/*/src/` 生产代码保持 **零私有通配符导入**（禁止非 `gpui::prelude::*` 的 `use ...::*;`，仅允许 `lib.rs` / `flowy-studio/src/motion.rs` 顶层 `pub use ...::*;` 门面重导出）与 **零 `.unwrap(`**。
   - UI crate 生产代码禁止 `Role::MenuItemRadio` 与 `.aria_expanded(...)`（完整 UIA `InvokePattern` 边界见 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md)）。
 - **Windows Agent 避坑红线**：
@@ -60,4 +61,4 @@ Windows 推荐启动步骤：
   - 同一 worktree 内**严禁并发运行多个 `cargo`**（会争抢 `build.noindex` 锁）；避免在同一次调试中交替跑 `-p flowy-studio -p flowy-agent` 与单独 `-p flowy-agent`（Cargo 特征统一哈希不同，首次切换会触发一次额外依赖重编）。
   - 若工作区目录带有 Windows `Low Mandatory Level`（例如残留沙箱 ACL），默认 `build.noindex` 会触发构建脚本 `0xc0000142`、直接运行 `target/debug/flowy-app.exe` 会被拒托盘；应为当前工作目录设置互不冲突的 `$env:CARGO_BUILD_BUILD_DIR` 指向干净的临时目录，并从无低完整性标签目录启动实测副本。
   - 不要删除 `scripts/dx-capture-wrapper/target/`（重编 `dx-capture-wrapper.exe` 会改变 Cargo 的 `RUSTC_WRAPPER` 指纹并触发 `desktop-dev` 依赖重编）。
-  - 不要删掉 `crates/flowy-desktop/Cargo.toml` 中对 `flowy-i18n` / `flowy-library` / `flowy-studio` / `flowy-ui` 的直接依赖——它们用于让 `dx 0.7.10` 的 1-hop 监听器覆盖全部 UI crate。
+  - 不要删掉 `crates/flowy-desktop/Cargo.toml` 中对 `flowy-composer` / `flowy-i18n` / `flowy-library` / `flowy-studio` / `flowy-ui` 的直接依赖——它们用于让 `dx 0.7.10` 的 1-hop 监听器覆盖全部 UI crate。

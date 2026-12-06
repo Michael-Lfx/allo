@@ -216,7 +216,7 @@ fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retryi
             "with 2 background tasks, clicking Stop adjacent to Send must open task stop chooser"
         );
         assert!(
-            panel.composer.read(cx).running,
+            panel.composer.read(cx).is_running(),
             "composer Stop control must stay visible next to Send while bg workers active/retrying"
         );
         assert_eq!(

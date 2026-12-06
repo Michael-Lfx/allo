@@ -10,10 +10,9 @@ publish = false
 
 [dependencies]
 chrono = { workspace = true }
-image = { workspace = true }
 flowy-agent = { workspace = true }
 flowy-automation = { workspace = true }
-flowy-core = { workspace = true }
+flowy-composer = { workspace = true }
 flowy-i18n = { workspace = true }
 flowy-library = { workspace = true }
 flowy-studio-ports = { workspace = true }
@@ -21,16 +20,16 @@ flowy-ui = { workspace = true }
 gpui = { workspace = true }
 gpui-kit = { workspace = true }
 open = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
 
 [dev-dependencies]
 flowy-agent = { workspace = true, features = ["test-support"] }
+flowy-composer = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
+image = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
