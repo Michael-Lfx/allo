@@ -70,7 +70,7 @@ impl StudioPanel {
             .flex_col()
             .gap(px(6.))
             .child(axis)
-            .child(theme::h_divider(&self.theme));
+            .child(theme::h_divider());
 
         // Router swimlane
         let router_state = AgentVisualState::from_session(group);

@@ -8,6 +8,7 @@
 //!   About remains accessible inside Settings rather than duplicating a row here.
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, FontWeight, div, prelude::*, px};
 
 use super::dock::dock_avatar;
@@ -93,7 +94,7 @@ impl FlowyApp {
                 app.open_settings_page(settings::Page::General, cx);
             },
         ))
-        .child(account_menu_divider(&self.theme))
+        .child(account_menu_divider())
         .child(self.account_menu_row(
             "user-home",
             theme::icons::house(),
@@ -116,7 +117,7 @@ impl FlowyApp {
                 app.note("notice.cloud_later", cx);
             },
         ))
-        .child(account_menu_divider(&self.theme))
+        .child(account_menu_divider())
         .child(self.account_menu_sign_out(cx));
         #[cfg(test)]
         let menu = menu.debug_selector(|| "account-menu-bounds".to_owned());
@@ -214,17 +215,16 @@ impl FlowyApp {
                             "user-upgrade",
                             self.t("studio.upgrade"),
                         )
-                        .variant(theme::ControlVariant::Primary)
+                        .primary()
                         .size(theme::ControlSize::Small)
                         .pill(true)
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
+                        .on_click(cx.listener(
+                            |app, _event, _window, cx| {
                                 cx.stop_propagation();
                                 app.user_menu = false;
                                 app.note("notice.upgrade_later", cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
             .child(
@@ -364,8 +364,8 @@ impl FlowyApp {
     }
 }
 
-fn account_menu_divider(theme: &flowy_ui::ResolvedTheme) -> impl IntoElement {
-    div().my(px(4.)).mx(px(8.)).child(theme::h_divider(theme))
+fn account_menu_divider() -> impl IntoElement {
+    div().my(px(4.)).mx(px(8.)).child(theme::h_divider())
 }
 
 #[cfg(test)]

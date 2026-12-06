@@ -1,5 +1,6 @@
 use crate::app::{FlowyApp, Section, product_mark};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Animation, AnimationExt, Context, SharedString, Window, div, prelude::*, px,
 };
@@ -86,7 +87,7 @@ impl FlowyApp {
                     }
                 }),
             ))
-            .child(theme::v_divider(&self.theme))
+            .child(theme::v_divider())
     }
 
     fn dock_scroll(
@@ -232,7 +233,7 @@ impl FlowyApp {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().my_1().child(theme::h_divider(&self.theme)));
+            .child(div().my_1().child(theme::h_divider()));
         secondary = secondary.child(Self::quiet_nav_item(
             &self.theme,
             "personalization",
@@ -1049,7 +1050,7 @@ impl FlowyApp {
             .w_full()
             .flex()
             .flex_col()
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(
                 div()
                     .px_2()
@@ -1100,7 +1101,7 @@ impl FlowyApp {
                                 .child(name.to_string()),
                         ),
                     )
-                    .child(theme::anchor_trigger(
+                    .child(
                         theme::IconButton::new(
                             "dock-bell-btn",
                             self.t("a11y.open_notifications"),
@@ -1110,19 +1111,15 @@ impl FlowyApp {
                         )
                         .extent(px(32.))
                         .badge_count(unread_count)
-                        .render_interactive(
-                            &self.theme,
-                            cx.listener(|app, _event, _window, cx| {
-                                cx.stop_propagation();
-                                app.toggle_notification_popover(cx);
-                            }),
-                        )
+                        .on_click(cx.listener(|app, _event, _window, cx| {
+                            cx.stop_propagation();
+                            app.toggle_notification_popover(cx);
+                        }))
                         .when(self.notification_popover, |btn| {
                             btn.bg(self.theme.dock_selected())
-                        }),
-                        "dock-bell",
-                        &self.ui,
-                    )),
+                        })
+                        .anchor("dock-bell", &self.ui),
+                    ),
             )
     }
 }
@@ -1138,11 +1135,8 @@ fn body_line_height(
     window.pixel_snap(theme.multiline_line_height())
 }
 
-/// A dock action icon.
+/// A dock action icon sized to match the row's text line height.
 ///
-/// `IconButton::render` erases to `AnyElement`, which no longer exposes the
-/// interactive surface, so the hit target that the anchor and the tooltip
-/// attach to lives on this shell. The square matches the row's text line.
 /// `ControlSize::Small` is taller than that line, so revealing it on hover
 /// grew the row and shifted the list.
 #[expect(
@@ -1159,7 +1153,7 @@ fn dock_icon_button(
     div().id(id).flex_shrink_0().child(
         button
             .extent(body_line_height(theme, window))
-            .render(theme, on_click),
+            .on_click(on_click),
     )
 }
 

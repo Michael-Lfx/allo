@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Local, NaiveDate};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px};
 use gpui_kit::base::TestSupportExt as _;
 
@@ -232,12 +233,11 @@ impl StudioPanel {
                     )
                     .variant(theme::ControlVariant::Secondary)
                     .size(theme::ControlSize::Small)
-                    .render(
-                        &self.theme,
-                        cx.listener(|_, _, _, cx| {
+                    .on_click(cx.listener(
+                        |_, _, _, cx| {
                             cx.emit(StudioEvent::RetryDailyCheckin);
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .into_any_element(),
             AutoCheckinState::InFlight | AutoCheckinState::Idle => div()
@@ -440,7 +440,9 @@ impl StudioPanel {
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(self.t("board.checkin_title"))),
+                                    .child(crate::selectable::label(
+                                        self.t("board.checkin_title"),
+                                    )),
                             )
                             .child(
                                 div()
@@ -471,8 +473,7 @@ impl StudioPanel {
                                 )
                                 .framed()
                                 .extent(px(24.))
-                                .render(
-                                    &self.theme,
+                                .on_click(
                                     cx.listener(move |panel, _, _, cx| {
                                         if let Some(ym) = panel
                                             .board_state
@@ -485,11 +486,11 @@ impl StudioPanel {
                                                 .granularity
                                                 .to_consumption_dim();
                                             cx.emit(
-                                                StudioEvent::RefreshBoardCredits {
-                                                    dim,
-                                                    month: ym,
-                                                },
-                                            );
+                                            StudioEvent::RefreshBoardCredits {
+                                                dim,
+                                                month: ym,
+                                            },
+                                        );
                                             cx.notify();
                                         }
                                     }),
@@ -502,7 +503,9 @@ impl StudioPanel {
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(self.theme.ink())
-                                    .child(crate::selectable::label(format!("{cal_y}-{cal_m:02}"))),
+                                    .child(crate::selectable::label(format!(
+                                        "{cal_y}-{cal_m:02}"
+                                    ))),
                             )
                             .child(
                                 theme::IconButton::new(
@@ -513,8 +516,7 @@ impl StudioPanel {
                                 .framed()
                                 .extent(px(24.))
                                 .disabled(is_current_month)
-                                .render(
-                                    &self.theme,
+                                .on_click(
                                     cx.listener(move |panel, _, _, cx| {
                                         if let Some(ym) = panel
                                             .board_state
@@ -527,11 +529,11 @@ impl StudioPanel {
                                                 .granularity
                                                 .to_consumption_dim();
                                             cx.emit(
-                                                StudioEvent::RefreshBoardCredits {
-                                                    dim,
-                                                    month: ym,
-                                                },
-                                            );
+                                            StudioEvent::RefreshBoardCredits {
+                                                dim,
+                                                month: ym,
+                                            },
+                                        );
                                             cx.notify();
                                         }
                                     }),

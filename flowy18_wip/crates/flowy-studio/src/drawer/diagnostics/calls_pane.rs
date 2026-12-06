@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, App, Entity, FontWeight, SharedString, div, prelude::*, px,
 };
@@ -421,7 +422,7 @@ impl StudioPanel {
                 } else {
                     theme::icons::copy().size(px(11.))
                 })
-                .render(&self.theme, move |_, _, cx| {
+                .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     let _ = weak_copy.update(cx, |panel, cx| {
                         panel.copy_diagnostics_span(copy_span_id.clone(), cx);

@@ -3,6 +3,7 @@
 use super::catalog::{MARKET_CATEGORIES, ShelfCard};
 use crate::app::FlowyApp;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, Pixels, SharedString, Window, div, prelude::*, px};
 
 const SHELF_SUMMARY_LINES: usize = 2;
@@ -32,7 +33,7 @@ impl FlowyApp {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(page.render(window).flex_shrink_0())
+                .child(page.flex_shrink_0())
                 .child(
                     div()
                         .flex_1()
@@ -46,7 +47,7 @@ impl FlowyApp {
                 .w_full()
                 .min_h_full()
                 .min_w_0()
-                .child(page.child(self.skills_grid(cx)).render(window))
+                .child(page.child(self.skills_grid(cx)))
         };
         div()
             .flex_1()
@@ -111,8 +112,7 @@ impl FlowyApp {
                     app.touch_skills_query(cx);
                 }),
             )
-            .render(&self.theme, cx)
-            .debug_selector(|| "skills-search".to_owned()),
+            .debug_selector("skills-search"),
         )
     }
 
@@ -121,13 +121,10 @@ impl FlowyApp {
             .framed()
             .size(theme::ControlSize::Small)
             .height(theme::top_bar_control_height(&self.theme))
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, window, cx| {
-                    cx.stop_propagation();
-                    app.open_my_skills(window, cx);
-                }),
-            )
+            .on_click(cx.listener(|app, _event, window, cx| {
+                cx.stop_propagation();
+                app.open_my_skills(window, cx);
+            }))
     }
 
     fn skills_create_button(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -197,13 +194,12 @@ impl FlowyApp {
                     theme::icons::x(),
                 )
                 .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
+                .on_click(cx.listener(
+                    |app, _event, _window, cx| {
                         app.skills.import_error = None;
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             )
     }
 
@@ -259,12 +255,7 @@ impl FlowyApp {
             .text_color(self.theme.ink())
             .hover(move |row| row.bg(hover_bg)),
         )
-        .child(
-            div()
-                .my(px(4.))
-                .mx(px(4.))
-                .child(theme::h_divider(&self.theme)),
-        )
+        .child(div().my(px(4.)).mx(px(4.)).child(theme::h_divider()))
         .child(
             theme::menu_item_with_icon(
                 "skills-import",
@@ -440,6 +431,8 @@ impl FlowyApp {
         let title = skill.title.clone();
         let summary = skill.summary.replace(['\n', '\r'], " ");
         theme::ObjectCard::new(title.clone())
+            .id(element_id)
+            .a11y_label(title)
             .description(summary)
             .footer(
                 div()
@@ -448,15 +441,10 @@ impl FlowyApp {
                     .overflow_hidden()
                     .child(self.shelf_tags(skill)),
             )
-            .render_interactive(
-                element_id,
-                title,
-                &self.theme,
-                cx.listener(move |app, _event, _window, cx| {
-                    cx.stop_propagation();
-                    app.open_shelf_card(card.clone(), cx);
-                }),
-            )
+            .on_click(cx.listener(move |app, _event, _window, cx| {
+                cx.stop_propagation();
+                app.open_shelf_card(card.clone(), cx);
+            }))
             .flex_1()
             .min_w_0()
             .h(self.shelf_card_height())

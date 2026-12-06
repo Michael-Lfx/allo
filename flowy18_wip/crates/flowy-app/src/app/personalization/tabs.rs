@@ -68,7 +68,7 @@ pub(super) fn render(
                 )
                 .child(help.mt(px(2.))),
         )
-        .child(ui::h_divider(&theme))
+        .child(ui::h_divider())
 }
 
 fn tab(

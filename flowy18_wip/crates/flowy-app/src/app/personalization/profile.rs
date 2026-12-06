@@ -46,7 +46,7 @@ pub(super) fn form(
             "more.about_placeholder",
             &app.persona.about,
         ))
-        .child(ui::h_divider(&app.theme))
+        .child(ui::h_divider())
         .child(div().pt(px(4.)).child(area(
             app,
             cx,

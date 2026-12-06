@@ -1,4 +1,5 @@
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
 
 use crate::panel::ActivePopover;
@@ -513,25 +514,19 @@ impl crate::panel::StudioPanel {
         theme::Button::new("model-got-it", self.t("model.got_it"))
             .variant(theme::ControlVariant::Secondary)
             .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.dismiss_model_info(cx);
-                }),
-            )
+            .on_click(cx.listener(|app, _event, _window, cx| {
+                app.dismiss_model_info(cx);
+            }))
     }
 
     fn model_upgrade(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         theme::Button::new("model-upgrade-now", self.t("model.upgrade"))
             .variant(theme::ControlVariant::Primary)
             .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.dismiss_model_info(cx);
-                    app.note("notice.upgrade_later", cx);
-                }),
-            )
+            .on_click(cx.listener(|app, _event, _window, cx| {
+                app.dismiss_model_info(cx);
+                app.note("notice.upgrade_later", cx);
+            }))
     }
 
     fn model_menu(
@@ -668,7 +663,7 @@ impl crate::panel::StudioPanel {
         }
         // The embedded font has no "↻" glyph, so draw the refresh icon as an
         // SVG instead of relying on a Unicode character.
-        menu = menu.child(theme::h_divider(&self.theme)).child(
+        menu = menu.child(theme::h_divider()).child(
             theme::menu_item(
                 "refresh-cloud-models",
                 self.t("model.refresh"),

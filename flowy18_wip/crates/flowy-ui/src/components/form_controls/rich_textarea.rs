@@ -144,6 +144,15 @@ pub(super) fn validate_any_token_element_a11y(
     {
         return validate_token_element_a11y(el);
     }
+    if element
+        .downcast_mut::<<crate::Button as IntoElement>::Element>()
+        .is_some()
+        || element
+            .downcast_mut::<<crate::IconButton as IntoElement>::Element>()
+            .is_some()
+    {
+        return Err(TokenA11yViolation::NestedButton);
+    }
     if let Some(el) =
         element.downcast_mut::<gpui_kit::base::ObservedElement<Div>>()
     {
@@ -199,9 +208,8 @@ impl InlineTokenHandlers {
     ///
     /// Runtime validation inspects the returned root element (including
     /// type-erased [`AnyElement`] wrapping `Div`, `Stateful<Div>`,
-    /// `InteractiveDiv`, or `A11yElement<InteractiveDiv>` such as
-    /// `interactive(...)` / `Button::render(...)` / `IconButton::render(...)`);
-    /// deeper nested children are guarded statically by
+    /// `InteractiveDiv`, `A11yElement<InteractiveDiv>`, or `Button`/`IconButton`
+    /// `RenderOnce` components); deeper nested children are guarded statically by
     /// `scripts/check-ui-contracts.mjs` and UIA role tests.
     #[must_use]
     pub fn with_renderer<R: IntoElement>(

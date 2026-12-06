@@ -52,7 +52,7 @@ impl FlowyApp {
             cx.stop_propagation();
         }))
         .child(self.notification_header(active_tab, tab_unread, cx))
-        .child(theme::h_divider(&self.theme))
+        .child(theme::h_divider())
         .child(
             div()
                 .flex_1()
@@ -248,10 +248,7 @@ impl FlowyApp {
             scroll = scroll.child(self.notification_row(item, now_ms, cx));
             if ix < last_idx {
                 scroll = scroll.child(
-                    div()
-                        .px(px(16.))
-                        .w_full()
-                        .child(theme::h_divider(&self.theme)),
+                    div().px(px(16.)).w_full().child(theme::h_divider()),
                 );
             }
         }

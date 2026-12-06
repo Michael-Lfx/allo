@@ -2,7 +2,7 @@
 //! tests for [`ModalShell`] and [`SplitModalShell`].
 
 use flowy_ui::{
-    Button, ControlVariant, MODAL_VIEWPORT_INSET, ModalShell, ModalSize,
+    Button, MODAL_VIEWPORT_INSET, ModalShell, ModalSize,
     SPLIT_MODAL_RAIL_WIDTH, SettingRow, SettingSection, SplitModalShell,
     ThemeOptions, UiContext,
 };
@@ -40,11 +40,7 @@ impl Render for ModalHarness {
             .title("Preferences")
             .close_button("Close", |_, _, _| {})
             .body(body)
-            .footer(
-                Button::new("confirm", "Confirm")
-                    .variant(ControlVariant::Primary)
-                    .render(&theme, |_, _, _| {}),
-            )
+            .footer(Button::new("confirm", "Confirm").primary())
             .debug_selector("modal-shell-panel");
         if let Some(h) = self.explicit_height {
             shell = shell.height(h);
@@ -73,13 +69,10 @@ impl Render for SplitModalHarness {
         });
         let theme = self.ui.snapshot(cx);
         let body = if self.active_tab == 0 {
-            SettingSection::new("General")
-                .child(
-                    SettingRow::new("Language", div().child("English"))
-                        .description("Interface language")
-                        .render(&theme),
-                )
-                .render(&theme)
+            SettingSection::new("General").child(
+                SettingRow::new("Language", div().child("English"))
+                    .description("Interface language"),
+            )
         } else {
             let mut section = SettingSection::new("Extended");
             for idx in 0..24 {
@@ -90,11 +83,10 @@ impl Render for SplitModalHarness {
                     )
                     .description(
                         "Secondary helper copy for layout verification",
-                    )
-                    .render(&theme),
+                    ),
                 );
             }
-            section.render(&theme)
+            section
         };
 
         let shell = SplitModalShell::new("settings-split", "Settings")

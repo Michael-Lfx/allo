@@ -4,6 +4,7 @@ use super::super::model::{Category, LibraryView};
 use super::super::test_control;
 use super::{LIST_ROW_HEIGHT, LibraryEvent, LibraryPanel, Popup};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Context, IntoElement, ParentElement, SharedString, div, prelude::*, px,
 };
@@ -24,21 +25,18 @@ impl LibraryPanel {
         )
         .framed()
         .extent(theme::top_bar_control_height(&t))
-        .render(
-            &t,
-            cx.listener(|panel, _, _, cx| {
-                panel
-                    .ui
-                    .overlays
-                    .update(cx, theme::OverlayHost::clear_point_anchors);
-                panel.popup = if panel.popup == Some(Popup::Sort) {
-                    None
-                } else {
-                    Some(Popup::Sort)
-                };
-                cx.notify();
-            }),
-        );
+        .on_click(cx.listener(|panel, _, _, cx| {
+            panel
+                .ui
+                .overlays
+                .update(cx, theme::OverlayHost::clear_point_anchors);
+            panel.popup = if panel.popup == Some(Popup::Sort) {
+                None
+            } else {
+                Some(Popup::Sort)
+            };
+            cx.notify();
+        }));
         div()
             .flex()
             .flex_none()
@@ -70,13 +68,10 @@ impl LibraryPanel {
         })
         .icon(theme::icons::star())
         .toggled(self.model.favorites_only)
-        .render(
-            &t,
-            cx.listener(|panel, _, _, cx| {
-                panel.model.favorites_only = !panel.model.favorites_only;
-                cx.notify();
-            }),
-        );
+        .on_click(cx.listener(|panel, _, _, cx| {
+            panel.model.favorites_only = !panel.model.favorites_only;
+            cx.notify();
+        }));
         let mut col = div().w_full().flex_shrink_0().flex().flex_col();
         if !self.host_top_bar {
             let center = div()
@@ -129,8 +124,7 @@ impl LibraryPanel {
                                 cx.notify();
                             }),
                         )
-                        .render(&t, cx)
-                        .debug_selector(|| "library-search".to_owned()),
+                        .debug_selector("library-search"),
                     )
                 })
                 .child(test_control("library-favorites", favorite)),
@@ -286,13 +280,10 @@ impl LibraryPanel {
                         theme::icons::loader_circle()
                             .spinning(t.motion_policy()),
                     )
-                    .child(
-                        theme::Text::new(
-                            theme::TextRole::Body,
-                            self.t("library.loading"),
-                        )
-                        .render(&t),
-                    ),
+                    .child(theme::Text::new(
+                        theme::TextRole::Body,
+                        self.t("library.loading"),
+                    )),
             )
             .child(rows)
             .into_any_element()
@@ -303,7 +294,6 @@ impl LibraryPanel {
         &self,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let t = self.theme(cx);
         let key = self.status.unwrap_or("library.error.catalog");
         div()
             .id("library-load-error")
@@ -319,20 +309,16 @@ impl LibraryPanel {
                     self.t("library.error.load.title"),
                     self.t(key),
                 )
-                .icon(theme::icons::circle_alert().size(px(28.)))
-                .render(&t),
+                .icon(theme::icons::circle_alert().size(px(28.))),
             )
             .child(test_control(
                 "library-retry",
                 theme::Button::new("library-retry", self.t("library.retry"))
                     .variant(theme::ControlVariant::Primary)
                     .icon(theme::icons::refresh_cw().size(px(14.)))
-                    .render(
-                        &t,
-                        cx.listener(|_, _, _, cx| {
-                            cx.emit(LibraryEvent::RetryLoadRequested);
-                        }),
-                    ),
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(LibraryEvent::RetryLoadRequested);
+                    })),
             ))
             .into_any_element()
     }
@@ -376,7 +362,6 @@ impl LibraryPanel {
                     )
                     .child(
                         theme::Text::new(theme::TextRole::Body, self.t(key))
-                            .render(&t)
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal(),
@@ -391,12 +376,11 @@ impl LibraryPanel {
                             .size(theme::ControlSize::Small)
                             .variant(theme::ControlVariant::Ghost)
                             .icon(theme::icons::refresh_cw().size(px(12.)))
-                            .render(
-                                &t,
-                                cx.listener(|_, _, _, cx| {
+                            .on_click(cx.listener(
+                                |_, _, _, cx| {
                                     cx.emit(LibraryEvent::RetryLoadRequested);
-                                }),
-                            ),
+                                },
+                            )),
                         ))
                     }),
             )
@@ -414,7 +398,6 @@ impl LibraryPanel {
         if self.model.items.is_empty() {
             return None;
         }
-        let t = self.theme(cx);
         let query = self.query_state().read(cx).value().to_string();
         let query = query.trim().to_owned();
         let count = self.model.filtered(&query).len().to_string();
@@ -442,7 +425,6 @@ impl LibraryPanel {
                 .gap(px(8.))
                 .child(
                     theme::Text::new(theme::TextRole::Meta, summary)
-                        .render(&t)
                         .min_w_0()
                         .whitespace_normal(),
                 )
@@ -456,15 +438,14 @@ impl LibraryPanel {
                         .size(theme::ControlSize::Small)
                         .variant(theme::ControlVariant::Ghost)
                         .icon(theme::icons::x().size(px(12.)))
-                        .render(
-                            &t,
-                            cx.listener(|panel, _, window, cx| {
+                        .on_click(cx.listener(
+                            |panel, _, window, cx| {
                                 panel.query_state().update(cx, |state, cx| {
                                     state.set_value("", window, cx);
                                 });
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     ))
                 })
                 .into_any_element(),

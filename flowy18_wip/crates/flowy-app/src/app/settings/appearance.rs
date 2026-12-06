@@ -65,8 +65,7 @@ impl FlowyApp {
                     .child(self.accent_block(cx))
                     .child(self.font_block(cx))
                     .child(self.density_block(cx))
-                    .child(self.activity_block(cx))
-                    .render(&self.theme),
+                    .child(self.activity_block(cx)),
             )
     }
 
@@ -141,7 +140,6 @@ impl FlowyApp {
                     .child(self.theme_card(ThemeMode::Dark, cx))
                     .child(self.theme_card(ThemeMode::Auto, cx)),
             )
-            .render(&self.theme)
     }
 
     fn theme_card(
@@ -235,7 +233,6 @@ impl FlowyApp {
         );
         theme::SettingRow::new(self.t("look.accent"), control)
             .description(self.t("look.accent_body"))
-            .render(&self.theme)
     }
 
     fn font_block(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -256,7 +253,6 @@ impl FlowyApp {
                 ),
         )
         .description(self.t("look.font_body"))
-        .render(&self.theme)
     }
 
     fn font_field(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -295,7 +291,6 @@ impl FlowyApp {
         );
         theme::SettingRow::new(self.t("look.density"), control)
             .description(self.t("look.density_body"))
-            .render(&self.theme)
     }
 
     fn activity_block(&self, cx: &Context<'_, Self>) -> impl IntoElement {
@@ -317,7 +312,6 @@ impl FlowyApp {
             ),
         )
         .description(self.t("look.activity_body"))
-        .render(&self.theme)
     }
 
     pub(in crate::app) fn accent_menu(

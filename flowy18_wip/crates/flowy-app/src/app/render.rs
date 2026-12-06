@@ -1,6 +1,7 @@
 //! Root window `Render` implementation, main canvas layout, and appearance sync.
 
 use flowy_studio::StudioSurface;
+use flowy_ui::prelude::*;
 use gpui::{Context, Window, WindowAppearance, div, prelude::*, px};
 use gpui_kit::base::input::Copy;
 
@@ -534,14 +535,13 @@ impl Render for FlowyApp {
                             "dismiss-session-storage-error",
                             dismiss,
                         )
-                        .variant(flowy_ui::ControlVariant::Secondary)
+                        .secondary()
                         .size(flowy_ui::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(
+                            |app, _, _, cx| {
                                 app.dismiss_storage_error(cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             );
         }

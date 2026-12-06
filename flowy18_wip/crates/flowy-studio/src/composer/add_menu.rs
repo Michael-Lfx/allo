@@ -143,7 +143,7 @@ impl StudioPanel {
             .child(mention_row)
             .child(skills_row)
             .child(connectors_row)
-            .child(div().my(px(2.)).child(theme::h_divider(&self.theme)))
+            .child(div().my(px(2.)).child(theme::h_divider()))
             .child(verify_row)
     }
 
@@ -270,7 +270,7 @@ impl StudioPanel {
             .flex()
             .flex_col()
             .child(header)
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(
                 theme::scroll_area("composer-add-menu-scroll", &self.theme)
                     .a11y_label(self.t("a11y.scroll_composer_add_menu"))

@@ -1,6 +1,7 @@
 //! Collapsible reasoning, tool-call, and tool-output blocks in the message feed.
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Animation, AnimationExt, Context, FontWeight, SharedString, div,
     prelude::*, px,
@@ -359,7 +360,7 @@ impl ChatFeed {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(theme::h_divider(&self.theme))
+                .child(theme::h_divider())
                 .child(
                     div()
                         .px(self.theme.space(10.))
@@ -483,16 +484,15 @@ impl ChatFeed {
                                     } else {
                                         theme::icons::copy().size(px(12.))
                                     })
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |feed, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |feed, _, _, cx| {
                                             feed.copy_row(
                                                 row_id,
                                                 copy_payload.clone(),
                                                 cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 ),
                         )
                         .child(
@@ -507,21 +507,18 @@ impl ChatFeed {
                                     )
                                     .variant(theme::ControlVariant::Ghost)
                                     .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |_, _, _, cx| {
-                                            cx.emit(
-                                                crate::ports::InspectRequest::Diagnostics {
-                                                    session_id: None,
-                                                    sub_view: crate::ports::DiagnosticsSubView::Calls,
-                                                    filter: Some(
-                                                        crate::ports::TraceFilter::WarnAndError,
-                                                    ),
-                                                    focus: Some(focus.clone()),
-                                                },
-                                            );
-                                        }),
-                                    ),
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(
+                                            crate::ports::InspectRequest::Diagnostics {
+                                                session_id: None,
+                                                sub_view: crate::ports::DiagnosticsSubView::Calls,
+                                                filter: Some(
+                                                    crate::ports::TraceFilter::WarnAndError,
+                                                ),
+                                                focus: Some(focus.clone()),
+                                            },
+                                        );
+                                    })),
                                 ),
                         ),
                 )
@@ -599,7 +596,7 @@ impl ChatFeed {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(theme::h_divider(&self.theme))
+                .child(theme::h_divider())
                 .child(
                     div()
                         .px(self.theme.space(10.))

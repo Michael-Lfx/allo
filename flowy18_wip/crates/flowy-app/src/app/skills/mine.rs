@@ -5,6 +5,7 @@ use crate::app::{
 };
 use flowy_agent::InstalledSkill;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div,
     prelude::*, px,
@@ -45,7 +46,7 @@ impl FlowyApp {
 
     pub(in crate::app) fn my_skills_canvas(
         &self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let selected = self
@@ -68,7 +69,7 @@ impl FlowyApp {
                 .child(self.my_skill_details(skill, cx))
                 .into_any_element()
         } else {
-            self.my_skills_collection(window, cx).into_any_element()
+            self.my_skills_collection(cx).into_any_element()
         };
         div()
             .id("my-skills-page")
@@ -106,12 +107,9 @@ impl FlowyApp {
         .size(theme::ControlSize::Small)
         .height(theme::top_bar_control_height(&self.theme))
         .trailing_icon(theme::icons::arrow_right().size(px(14.)))
-        .render(
-            &self.theme,
-            cx.listener(|app, _event, _window, cx| {
-                app.select_navigation("skills", Section::Skills, cx);
-            }),
-        )
+        .on_click(cx.listener(|app, _event, _window, cx| {
+            app.select_navigation("skills", Section::Skills, cx);
+        }))
     }
 
     fn my_skills_filter_strip(
@@ -134,8 +132,7 @@ impl FlowyApp {
                     cx.notify();
                 }),
             )
-            .render(&self.theme, cx)
-            .debug_selector(|| "my-skills-search".to_owned()),
+            .debug_selector("my-skills-search"),
         );
         let check_updates = (self.skills.mine_tab == MySkillsTab::Installed
             && !self.skills.installed.is_empty())
@@ -144,15 +141,12 @@ impl FlowyApp {
                 "my-skills-updates",
                 self.t("skills.check_updates"),
             )
-            .variant(theme::ControlVariant::Ghost)
+            .ghost()
             .icon(theme::icons::refresh_cw().size(px(14.)))
             .size(theme::ControlSize::Medium)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.check_skill_updates(cx);
-                }),
-            )
+            .on_click(cx.listener(|app, _event, _window, cx| {
+                app.check_skill_updates(cx);
+            }))
         });
         div()
             .w_full()
@@ -165,11 +159,7 @@ impl FlowyApp {
             .children(check_updates)
     }
 
-    fn my_skills_collection(
-        &self,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn my_skills_collection(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let query = self
             .skills
             .mine_query
@@ -256,13 +246,7 @@ impl FlowyApp {
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .child(
-            div()
-                .w_full()
-                .min_h_full()
-                .min_w_0()
-                .child(page.render(window)),
-        )
+        .child(div().w_full().min_h_full().min_w_0().child(page))
     }
 
     /// Three equal columns per row, like the market shelf. A short last row is
@@ -356,32 +340,23 @@ impl FlowyApp {
             theme::icons::ellipsis(),
         )
         .size(theme::ControlSize::Small)
-        .render(
-            &self.theme,
-            cx.listener(move |app, _event, _window, cx| {
-                app.skills.mine_selected = Some(identity.clone());
-                cx.notify();
-            }),
-        );
+        .on_click(cx.listener(move |app, _event, _window, cx| {
+            app.skills.mine_selected = Some(identity.clone());
+            cx.notify();
+        }));
         let try_action = skill.user_invocable.then(|| {
             theme::Button::new("my-skill-use", self.t("skills.try_out"))
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Small)
                 .trailing_icon(theme::icons::arrow_right().size(px(14.)))
-                .render(
-                    &self.theme,
-                    cx.listener(move |app, _event, _window, cx| {
-                        if let Some(skill) = app
-                            .installed_skill_for(
-                                &use_identity.0,
-                                &use_identity.1,
-                            )
-                            .cloned()
-                        {
-                            app.try_installed_skill(&skill, cx);
-                        }
-                    }),
-                )
+                .on_click(cx.listener(move |app, _event, _window, cx| {
+                    if let Some(skill) = app
+                        .installed_skill_for(&use_identity.0, &use_identity.1)
+                        .cloned()
+                    {
+                        app.try_installed_skill(&skill, cx);
+                    }
+                }))
         });
         theme::ObjectCard::new(skill.name.clone())
             .icon(installed_icon(skill).size(px(18.)))
@@ -405,7 +380,6 @@ impl FlowyApp {
                     )
                     .children(try_action),
             )
-            .render(&self.theme)
             .id(SharedString::from(format!("my-skill-{owner}/{slug}")))
             .flex_1()
             .min_w_0()
@@ -448,14 +422,13 @@ impl FlowyApp {
                 SharedString::from(format!("my-skill-remove-{key}")),
                 self.t("skills.remove_saved"),
             )
-            .variant(theme::ControlVariant::Ghost)
+            .ghost()
             .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(move |app, _event, _window, cx| {
+            .on_click(cx.listener(
+                move |app, _event, _window, cx| {
                     app.toggle_saved_skill(remove.clone(), cx);
-                }),
-            ),
+                },
+            )),
         );
         let mut tags = div().flex().gap_1().flex_wrap().items_center();
         let has_tags = address.is_some() || installed;
@@ -490,16 +463,12 @@ impl FlowyApp {
             .icon(theme::icons::star().size(px(18.)))
             .icon_bg(self.theme.tab_selected_bg())
             .footer(footer)
-            .render(&self.theme)
             .id(SharedString::from(format!("my-saved-skill-{key}")))
             .flex_1()
             .min_w_0()
             .min_h(self.shelf_card_height());
         #[cfg(test)]
-        let card = card.debug_selector({
-            let key = key.to_owned();
-            move || format!("my-saved-card-{key}")
-        });
+        let card = card.debug_selector(format!("my-saved-card-{key}"));
         card
     }
 
@@ -555,18 +524,15 @@ impl FlowyApp {
             )
             .child(
                 theme::Button::new(button_id, label)
-                    .variant(theme::ControlVariant::Primary)
+                    .primary()
                     .size(theme::ControlSize::Small)
                     .loading(loading)
                     .disabled(busy && !loading)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |app, _event, _window, cx| {
-                            app.install_shelf_skill(
-                                &owner, &slug, &version, &key, cx,
-                            );
-                        }),
-                    ),
+                    .on_click(cx.listener(move |app, _event, _window, cx| {
+                        app.install_shelf_skill(
+                            &owner, &slug, &version, &key, cx,
+                        );
+                    })),
             )
     }
 
@@ -596,15 +562,12 @@ impl FlowyApp {
         });
         let back = theme::Button::new("my-skill-back", self.t("skills.mine"))
             .icon(theme::icons::arrow_left().size(px(14.)))
-            .variant(theme::ControlVariant::Ghost)
+            .ghost()
             .size(theme::ControlSize::Small)
-            .render(
-                &self.theme,
-                cx.listener(|app, _event, _window, cx| {
-                    app.skills.mine_selected = None;
-                    cx.notify();
-                }),
-            );
+            .on_click(cx.listener(|app, _event, _window, cx| {
+                app.skills.mine_selected = None;
+                cx.notify();
+            }));
         let auto = theme::Switch::new(
             "my-skill-auto",
             auto_label.clone(),
@@ -655,14 +618,13 @@ impl FlowyApp {
                             "my-skill-uninstall",
                             self.t("skills.uninstall"),
                         )
-                        .variant(theme::ControlVariant::Ghost)
+                        .ghost()
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |app, _event, _window, cx| {
+                        .on_click(cx.listener(
+                            move |app, _event, _window, cx| {
                                 app.uninstall_skill(uninstall_id.clone(), cx);
-                            }),
-                        ),
+                            },
+                        )),
                     )
                 },
             );
@@ -711,16 +673,17 @@ impl FlowyApp {
                             .text_color(self.theme.muted())
                             .child(skill.description.clone()),
                     )
-                    .child(self.my_skill_option(auto_label, auto))
-                    .child(self.my_skill_option(scripts_label, scripts))
+                    .child(Self::my_skill_option(auto_label, auto))
+                    .child(Self::my_skill_option(scripts_label, scripts))
                     .child(actions),
             )
     }
 
-    fn my_skill_option(&self, label: String, control: impl IntoElement) -> Div {
-        theme::SettingRow::new(label, control)
-            .top_divider()
-            .render(&self.theme)
+    fn my_skill_option(
+        label: String,
+        control: impl IntoElement,
+    ) -> theme::SettingRow {
+        theme::SettingRow::new(label, control).top_divider()
     }
 }
 

@@ -4,6 +4,7 @@ pub(super) mod invite;
 use super::FlowyApp;
 use crate::i18n::Locale;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     ClipboardItem, Context, FontWeight, Pixels, SharedString, Window, div,
     prelude::*, px,
@@ -163,7 +164,7 @@ impl FlowyApp {
             .flex_col()
             .child(self.profile_block(&name, &initial, cx))
             .child(self.settings_search(cx))
-            .child(div().px(px(12.)).child(theme::h_divider(&self.theme)))
+            .child(div().px(px(12.)).child(theme::h_divider()))
     }
 
     fn profile_block(
@@ -230,8 +231,7 @@ impl FlowyApp {
                     app.set_input_text(&app.settings.query, "", cx);
                     cx.notify();
                 }),
-            )
-            .render(&self.theme, cx),
+            ),
         )
     }
 
@@ -258,12 +258,7 @@ impl FlowyApp {
         if group_visible(self, BOTTOM, query) {
             any_visible = true;
             column = column
-                .child(
-                    div()
-                        .my(px(8.))
-                        .px(px(4.))
-                        .child(theme::h_divider(&self.theme)),
-                )
+                .child(div().my(px(8.)).px(px(4.)).child(theme::h_divider()))
                 .child(self.link_list(BOTTOM, query, cx));
         }
         if !any_visible {
@@ -404,13 +399,10 @@ impl FlowyApp {
             .flex_col()
             .child(
                 theme::SettingSection::new("")
-                    .child(
-                        theme::SettingRow::new(
-                            self.t("settings.language"),
-                            language_control,
-                        )
-                        .render(&self.theme),
-                    )
+                    .child(theme::SettingRow::new(
+                        self.t("settings.language"),
+                        language_control,
+                    ))
                     .child(self.toggle_row(
                         "pref-notify",
                         "settings.notify",
@@ -424,8 +416,7 @@ impl FlowyApp {
                         self.prefs.launch_at_login,
                         PrefToggle::LaunchAtLogin,
                         cx,
-                    ))
-                    .render(&self.theme),
+                    )),
             )
             .into_any_element()
     }
@@ -520,7 +511,6 @@ impl FlowyApp {
                 }),
             ),
         )
-        .render(&self.theme)
     }
 }
 
@@ -568,15 +558,13 @@ impl FlowyApp {
                             )
                             .size(theme::ControlSize::Small)
                             .min_width(px(72.))
-                            .render(
-                                &self.theme,
-                                cx.listener(|app, _, _, cx| {
+                            .on_click(cx.listener(
+                                |app, _, _, cx| {
                                     app.note("notice.account_change_later", cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
-                        .description(email)
-                        .render(&self.theme),
+                        .description(email),
                     )
                     .child(
                         theme::SettingRow::new(
@@ -587,9 +575,8 @@ impl FlowyApp {
                             )
                             .size(theme::ControlSize::Small)
                             .min_width(px(72.))
-                            .render(
-                                &self.theme,
-                                cx.listener({
+                            .on_click(cx.listener(
+                                {
                                     let copied_id = user_id.clone();
                                     move |app, _, _, cx| {
                                         cx.write_to_clipboard(
@@ -599,11 +586,10 @@ impl FlowyApp {
                                         );
                                         app.note("more.copied", cx);
                                     }
-                                }),
-                            ),
+                                },
+                            )),
                         )
-                        .description(user_id)
-                        .render(&self.theme),
+                        .description(user_id),
                     )
                     .child(
                         theme::SettingRow::new(
@@ -614,15 +600,13 @@ impl FlowyApp {
                             )
                             .size(theme::ControlSize::Small)
                             .min_width(px(72.))
-                            .render(
-                                &self.theme,
-                                cx.listener(|app, _, _, cx| {
+                            .on_click(cx.listener(
+                                |app, _, _, cx| {
                                     app.note("notice.account_manage_later", cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
-                        .description(self.t("settings.login_methods_help"))
-                        .render(&self.theme),
+                        .description(self.t("settings.login_methods_help")),
                     )
                     .child(
                         theme::SettingRow::new(
@@ -633,15 +617,13 @@ impl FlowyApp {
                             )
                             .size(theme::ControlSize::Small)
                             .min_width(px(72.))
-                            .render(
-                                &self.theme,
-                                cx.listener(|app, _, _, cx| {
+                            .on_click(cx.listener(
+                                |app, _, _, cx| {
                                     app.note("notice.account_manage_later", cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
-                        .description(self.t("settings.connected_devices_help"))
-                        .render(&self.theme),
+                        .description(self.t("settings.connected_devices_help")),
                     )
                     .child(
                         theme::SettingRow::new(
@@ -650,20 +632,17 @@ impl FlowyApp {
                                 "account-delete",
                                 self.t("settings.delete_account"),
                             )
-                            .variant(theme::ControlVariant::Danger)
+                            .danger()
                             .size(theme::ControlSize::Small)
                             .min_width(px(72.))
-                            .render(
-                                &self.theme,
-                                cx.listener(|app, _, _, cx| {
+                            .on_click(cx.listener(
+                                |app, _, _, cx| {
                                     app.note("notice.account_delete_later", cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
-                        .description(self.t("settings.delete_account_help"))
-                        .render(&self.theme),
-                    )
-                    .render(&self.theme),
+                        .description(self.t("settings.delete_account_help")),
+                    ),
             )
     }
 
@@ -717,12 +696,9 @@ impl FlowyApp {
                     theme::icons::log_out().size(px(16.)),
                 )
                 .size(theme::ControlSize::Small)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _, _, cx| {
-                        app.sign_out(cx);
-                    }),
-                ),
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.sign_out(cx);
+                })),
             )
     }
 
@@ -782,15 +758,14 @@ impl FlowyApp {
                             "account-upgrade",
                             self.t("studio.upgrade"),
                         )
-                        .variant(theme::ControlVariant::Primary)
+                        .primary()
                         .size(theme::ControlSize::Small)
                         .min_width(px(72.))
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(
+                            |app, _, _, cx| {
                                 app.note("notice.upgrade_later", cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             )
             .child(
@@ -867,8 +842,7 @@ impl FlowyApp {
                             }),
                         ),
                     )
-                    .description(self.t("settings.telemetry_help"))
-                    .render(&self.theme),
+                    .description(self.t("settings.telemetry_help")),
                 )
                 .child(
                     theme::SettingRow::new(
@@ -879,19 +853,16 @@ impl FlowyApp {
                         )
                         .size(theme::ControlSize::Small)
                         .min_width(px(72.))
-                        .render(
-                            &self.theme,
-                            cx.listener(|app, _, _, cx| {
+                        .on_click(cx.listener(
+                            |app, _, _, cx| {
                                 let root = app.store.root();
                                 let _ = std::fs::create_dir_all(root);
                                 cx.open_with_system(root);
-                            }),
-                        ),
+                            },
+                        )),
                     )
-                    .description(self.t("settings.local_data_help"))
-                    .render(&self.theme),
-                )
-                .render(&self.theme),
+                    .description(self.t("settings.local_data_help")),
+                ),
         )
     }
 }

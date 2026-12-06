@@ -296,10 +296,20 @@ fn token_a11y_validator_accepts_visual_div_and_rejects_nested_button_or_expanded
         Err(TokenA11yViolation::NestedButton)
     );
 
-    let mut any_built_button =
-        crate::Button::new("any-btn", "Token").render(&theme, |_, _, _| {});
+    let mut any_built_button = crate::Button::new("any-btn", "Token")
+        .theme(theme)
+        .into_any_element();
     assert_eq!(
         validate_any_token_element_a11y(&mut any_built_button),
+        Err(TokenA11yViolation::NestedButton)
+    );
+
+    let mut any_icon_button =
+        crate::IconButton::new("any-icon-btn", "Token", crate::icons::x())
+            .theme(theme)
+            .into_any_element();
+    assert_eq!(
+        validate_any_token_element_a11y(&mut any_icon_button),
         Err(TokenA11yViolation::NestedButton)
     );
 

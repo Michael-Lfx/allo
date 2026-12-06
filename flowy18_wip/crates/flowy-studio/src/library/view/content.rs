@@ -8,6 +8,7 @@ use super::{
     LIST_ROW_HEIGHT, LibraryEvent, LibraryPanel, file_kind_for_library_item,
 };
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     Context, IntoElement, ParentElement, SharedString, div, prelude::*, px,
 };
@@ -18,7 +19,6 @@ const CARD_MIN_WIDTH: f32 = 320.0;
 
 impl LibraryPanel {
     pub(super) fn content(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let t = self.theme(cx);
         let query = self.query_state().read(cx).value().to_string();
         let groups = self.model.groups(&query);
         let mut column = div().w_full().flex().flex_col().gap(px(24.));
@@ -65,8 +65,7 @@ impl LibraryPanel {
                         theme::icons::star().size(px(28.))
                     } else {
                         theme::icons::search().size(px(28.))
-                    })
-                    .render(&t),
+                    }),
             );
             if is_true_empty {
                 empty = empty.child(test_control(
@@ -76,12 +75,11 @@ impl LibraryPanel {
                         self.t("library.start_conversation"),
                     )
                     .variant(theme::ControlVariant::Primary)
-                    .render(
-                        &t,
-                        cx.listener(|_, _, _, cx| {
+                    .on_click(cx.listener(
+                        |_, _, _, cx| {
                             cx.emit(LibraryEvent::StartConversationRequested);
-                        }),
-                    ),
+                        },
+                    )),
                 ));
             } else {
                 empty = empty.child(test_control(
@@ -91,9 +89,8 @@ impl LibraryPanel {
                         self.t("library.clear_filters"),
                     )
                     .variant(theme::ControlVariant::Secondary)
-                    .render(
-                        &t,
-                        cx.listener(|panel, _, window, cx| {
+                    .on_click(cx.listener(
+                        |panel, _, window, cx| {
                             panel.query_state().update(cx, |state, cx| {
                                 state.set_value("", window, cx);
                             });
@@ -101,8 +98,8 @@ impl LibraryPanel {
                             panel.model.favorites_only = false;
                             cx.emit(LibraryEvent::ClearFiltersRequested);
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 ));
             }
             return column.child(empty);
@@ -113,7 +110,6 @@ impl LibraryPanel {
                 theme::SectionHeader::new(self.date_label(&date))
                     .meta(format!("({})", group.items.len()))
                     .body(body)
-                    .render(&t)
                     .into_any_element()
             } else {
                 body.into_any_element()
@@ -128,11 +124,10 @@ impl LibraryPanel {
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
         if self.model.view == LibraryView::List {
-            let t = self.theme(cx);
             let mut rows = div().w_full().flex().flex_col();
             for (index, item) in entries.iter().enumerate() {
                 if index > 0 {
-                    rows = rows.child(theme::h_divider(&t));
+                    rows = rows.child(theme::h_divider());
                 }
                 rows = rows.child(self.row(item, cx));
             }
@@ -235,7 +230,6 @@ impl LibraryPanel {
         &self,
         item: &LibraryItem,
         selector_prefix: &str,
-        t: theme::ResolvedTheme,
         cx: &Context<'_, Self>,
     ) -> Option<impl IntoElement + use<>> {
         (item.availability == ArtifactAvailability::Available).then(|| {
@@ -258,15 +252,14 @@ impl LibraryPanel {
                         theme::icons::square_pen().size(px(12.)),
                     )
                     .size(theme::ControlSize::Small)
-                    .render(
-                        &t,
-                        cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(
+                        move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(LibraryEvent::SendToComposerRequested(
                                 send_item.clone(),
                             ));
-                        }),
-                    ),
+                        },
+                    )),
                 )
         })
     }
@@ -283,25 +276,21 @@ impl LibraryPanel {
         let menu_item = item.id.clone();
         let menu_anchor = more_id.clone();
         let status_pills = self.item_status_pills(item, t);
-        let send_btn =
-            self.send_to_composer_button(item, "library-send-", t, cx);
+        let send_btn = self.send_to_composer_button(item, "library-send-", cx);
         let more = theme::IconButton::new(
             more_id.clone(),
             format!("{} \u{00b7} {}", item.title, self.t("library.more")),
             theme::icons::ellipsis().size(px(12.)),
         )
         .size(theme::ControlSize::Small)
-        .render(
-            &t,
-            cx.listener(move |panel, _, _, cx| {
-                cx.stop_propagation();
-                panel.open_item_menu_anchored(
-                    menu_item.clone(),
-                    menu_anchor.clone(),
-                    cx,
-                );
-            }),
-        );
+        .on_click(cx.listener(move |panel, _, _, cx| {
+            cx.stop_propagation();
+            panel.open_item_menu_anchored(
+                menu_item.clone(),
+                menu_anchor.clone(),
+                cx,
+            );
+        }));
         theme::interactive(
             SharedString::from(format!("library-row-{}", item.id)),
             item.title.clone(),
@@ -339,7 +328,6 @@ impl LibraryPanel {
                                 item.title.clone(),
                             )
                             .truncate()
-                            .render(&t)
                             .flex_1(),
                         )
                         .when(item.favorite, |title| {
@@ -375,7 +363,6 @@ impl LibraryPanel {
                                 theme::TextRole::Meta,
                                 self.item_description(item),
                             )
-                            .render(&t)
                             .flex_shrink_0(),
                         )
                         .when_some(
@@ -387,7 +374,6 @@ impl LibraryPanel {
                                         source,
                                     )
                                     .truncate()
-                                    .render(&t)
                                     .min_w_0(),
                                 )
                             },
@@ -403,7 +389,6 @@ impl LibraryPanel {
                     item.delivered_time.clone()
                 },
             )
-            .render(&t)
             .flex_shrink_0(),
         )
         .child(div().w(px(1.)).flex_shrink_0())
@@ -490,24 +475,21 @@ impl LibraryPanel {
         let menu_anchor = more_id.clone();
         let status_pills = self.item_status_pills(item, t);
         let card_send_btn =
-            self.send_to_composer_button(item, "library-card-send-", t, cx);
+            self.send_to_composer_button(item, "library-card-send-", cx);
         let more = theme::IconButton::new(
             more_id.clone(),
             format!("{} \u{00b7} {}", item.title, self.t("library.more")),
             theme::icons::ellipsis().size(px(12.)),
         )
         .size(theme::ControlSize::Small)
-        .render(
-            &t,
-            cx.listener(move |panel, _, _, cx| {
-                cx.stop_propagation();
-                panel.open_item_menu_anchored(
-                    menu_item.clone(),
-                    menu_anchor.clone(),
-                    cx,
-                );
-            }),
-        );
+        .on_click(cx.listener(move |panel, _, _, cx| {
+            cx.stop_propagation();
+            panel.open_item_menu_anchored(
+                menu_item.clone(),
+                menu_anchor.clone(),
+                cx,
+            );
+        }));
         theme::interactive(
             SharedString::from(format!("library-card-{}", item.id)),
             item.title.clone(),
@@ -589,8 +571,7 @@ impl LibraryPanel {
         .child(
             theme::Title::new(theme::TitleLevel::Card, item.title.clone())
                 .id(format!("library-card-title-{}", item.id))
-                .truncate()
-                .render(&t),
+                .truncate(),
         )
         .child(
             theme::Text::new(
@@ -598,15 +579,13 @@ impl LibraryPanel {
                 self.item_description(item),
             )
             .id(format!("library-card-body-{}", item.id))
-            .render(&t)
             .whitespace_normal(),
         )
         .when_some(self.item_source_label(item), |card, source| {
             card.child(
                 theme::Text::new(theme::TextRole::Meta, source)
                     .id(format!("library-card-source-{}", item.id))
-                    .truncate()
-                    .render(&t),
+                    .truncate(),
             )
         })
         .child(
@@ -618,8 +597,7 @@ impl LibraryPanel {
                     item.delivered_time.clone()
                 },
             )
-            .id(format!("library-card-time-{}", item.id))
-            .render(&t),
+            .id(format!("library-card-time-{}", item.id)),
         )
         .when_some(self.item_focus.get(&item.id), |card, focus| {
             card.track_focus(focus).tab_stop(true)

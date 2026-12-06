@@ -12,6 +12,7 @@ use super::{
     CloseReason, MODAL_HEADER_HEIGHT, MODAL_VIEWPORT_INSET, ModalCloseHandler,
     ModalSize, OverlayHost, modal_shadow,
 };
+use crate::prelude::*;
 use crate::{ResolvedTheme, UiContext};
 
 fn modal_layer_chrome(
@@ -243,7 +244,8 @@ pub(super) fn render_modal_header(
         )
         .variant(crate::ControlVariant::Ghost)
         .size(crate::ControlSize::Small)
-        .render(&theme, move |event, window, cx| {
+        .theme(theme)
+        .on_click(move |event, window, cx| {
             on_close(event, window, cx);
         })
     });
@@ -302,7 +304,7 @@ pub(super) fn render_modal_header(
             .flex()
             .flex_col()
             .child(header)
-            .child(crate::h_divider(&theme)),
+            .child(crate::h_divider().theme(theme)),
     )
 }
 
@@ -344,7 +346,7 @@ pub(super) fn render_modal_footer(
             .flex_none()
             .flex()
             .flex_col()
-            .child(crate::h_divider(&theme))
+            .child(crate::h_divider().theme(theme))
             .child(bar),
     )
 }

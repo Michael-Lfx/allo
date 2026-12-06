@@ -7,8 +7,15 @@
 
 mod components;
 pub mod icons;
+pub mod prelude;
 mod tokens;
+mod traits;
 mod window;
+
+pub use traits::{
+    ActiveTheme, Clickable, Disableable, FixedWidth, GlobalTheme, StyledExt,
+    Toggleable, h_flex, v_flex,
+};
 
 pub use components::button::{
     Button, IconButton, button, install_initial_tab_focus, interactive,
@@ -27,7 +34,7 @@ pub use components::segmented_tabs::{
 };
 pub use components::selectable;
 pub use components::surfaces::{
-    ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
+    Divider, ObjectCard, SettingRow, SettingSection, h_divider, v_divider,
 };
 pub use components::tooltip::tooltip_trigger;
 pub use tokens::context::*;

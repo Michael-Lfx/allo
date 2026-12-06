@@ -2,11 +2,13 @@
 use std::sync::OnceLock;
 
 use gpui::{
-    App, FontFallbacks, FontWeight, Pixels, Rgba, SharedString, Window, div,
+    App, FontFallbacks, FontWeight, IntoElement, Pixels, Refineable as _,
+    RenderOnce, Rgba, SharedString, StyleRefinement, Styled, Window, div,
     prelude::*, px,
 };
 
 use crate::ResolvedTheme;
+use crate::prelude::*;
 
 const NARROW_WIDTH: f32 = 768.;
 /// Shared maximum width for the primary page content column.
@@ -415,7 +417,7 @@ fn styled_text(
         .child(gpui_kit::base::SelectableText::new(id, text))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IntoElement)]
 #[must_use]
 pub struct Title {
     id: gpui::ElementId,
@@ -423,6 +425,8 @@ pub struct Title {
     text: gpui::SharedString,
     viewport_width: Pixels,
     truncate: bool,
+    style: StyleRefinement,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl Title {
@@ -436,6 +440,8 @@ impl Title {
             text: text.into(),
             viewport_width: px(1280.),
             truncate: false,
+            style: StyleRefinement::default(),
+            theme_override: None,
         }
     }
 
@@ -454,19 +460,43 @@ impl Title {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme) -> gpui::Div {
-        let metrics = theme.title_metrics(self.level, self.viewport_width);
-        styled_text(self.id, metrics, theme.ink(), self.text, self.truncate)
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
     }
 }
 
-#[derive(Clone, Debug)]
+impl Styled for Title {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Title {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let metrics = theme.title_metrics(self.level, self.viewport_width);
+        let mut el = styled_text(
+            self.id,
+            metrics,
+            theme.ink(),
+            self.text,
+            self.truncate,
+        );
+        el.style().refine(&self.style);
+        el
+    }
+}
+
+#[derive(Clone, Debug, IntoElement)]
 #[must_use]
 pub struct Text {
     id: gpui::ElementId,
     role: TextRole,
     content: gpui::SharedString,
     truncate: bool,
+    style: StyleRefinement,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl Text {
@@ -479,6 +509,8 @@ impl Text {
             role,
             content: text.into(),
             truncate: false,
+            style: StyleRefinement::default(),
+            theme_override: None,
         }
     }
 
@@ -492,26 +524,44 @@ impl Text {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme) -> gpui::Div {
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl Styled for Text {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Text {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
         let color = match self.role {
             TextRole::Body => theme.ink(),
             TextRole::Meta | TextRole::Caption => theme.muted(),
         };
-        styled_text(
+        let mut el = styled_text(
             self.id,
             theme.text_metrics(self.role),
             color,
             self.content,
             self.truncate,
-        )
+        );
+        el.style().refine(&self.style);
+        el
     }
 }
 
+#[derive(IntoElement)]
 #[must_use]
 pub struct SectionHeader {
     title: gpui::SharedString,
     meta: Option<gpui::SharedString>,
     body: Option<gpui::AnyElement>,
+    theme_override: Option<ResolvedTheme>,
 }
 
 impl SectionHeader {
@@ -520,6 +570,7 @@ impl SectionHeader {
             title: title.into(),
             meta: None,
             body: None,
+            theme_override: None,
         }
     }
 
@@ -533,19 +584,23 @@ impl SectionHeader {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme) -> gpui::Div {
-        let mut header = div()
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for SectionHeader {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        let mut header = h_flex()
             .min_h(px(28.))
-            .flex()
-            .items_center()
             .gap(px(6.))
-            .child(Title::new(TitleLevel::Section, self.title).render(theme));
+            .child(Title::new(TitleLevel::Section, self.title).theme(theme));
         if let Some(meta) = self.meta {
-            header =
-                header.child(Text::new(TextRole::Meta, meta).render(theme));
+            header = header.child(Text::new(TextRole::Meta, meta).theme(theme));
         }
-        let mut section =
-            div().w_full().flex().flex_col().gap(px(12.)).child(header);
+        let mut section = v_flex().w_full().gap(px(12.)).child(header);
         if let Some(body) = self.body {
             section = section.child(body);
         }
@@ -563,36 +618,48 @@ impl std::fmt::Debug for SectionHeader {
     }
 }
 
+#[derive(IntoElement)]
 #[must_use]
 pub struct PageColumn {
     children: Vec<gpui::AnyElement>,
+    style: StyleRefinement,
 }
 
 impl PageColumn {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             children: Vec::new(),
+            style: StyleRefinement::default(),
         }
     }
+}
 
-    pub fn child(mut self, child: impl gpui::IntoElement) -> Self {
-        self.children.push(child.into_any_element());
-        self
+impl Styled for PageColumn {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
+}
 
-    pub fn render(self, _window: &Window) -> gpui::Div {
-        div().w_full().pt(px(16.)).pb(PAGE_INSET).child(
-            div()
+impl gpui::ParentElement for PageColumn {
+    fn extend(&mut self, elements: impl IntoIterator<Item = gpui::AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for PageColumn {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut root = div().w_full().pt(px(16.)).pb(PAGE_INSET).child(
+            v_flex()
                 .w_full()
                 .min_w_0()
                 .max_w(px(PAGE_MAX_WIDTH))
                 .mx_auto()
                 .px(PAGE_INSET)
-                .flex()
-                .flex_col()
                 .gap(px(24.))
                 .children(self.children),
-        )
+        );
+        root.style().refine(&self.style);
+        root
     }
 }
 

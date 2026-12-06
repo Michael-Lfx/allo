@@ -15,6 +15,7 @@ mod context_summary;
 mod telemetry_detail;
 
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use crate::panel::{ActivePopover, StudioPanel};
@@ -53,8 +54,8 @@ impl StudioPanel {
     /// Single-slot Diagnostics tab view inside the right-hand drawer.
     pub(in crate::drawer) fn diagnostics_tab_view(
         &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _window: &mut Window,
+        cx: &Context<'_, Self>,
     ) -> AnyElement {
         let session_id = self
             .active_diagnostics_session_id()
@@ -93,13 +94,10 @@ impl StudioPanel {
             .variant(theme::ControlVariant::Ghost)
             .size(theme::ControlSize::Small)
             .icon(theme::icons::copy().size(px(12.)))
-            .render(
-                &self.theme,
-                cx.listener(|panel, _, _, cx| {
-                    panel.toggle_popover(ActivePopover::DrawerDiagCopy);
-                    cx.notify();
-                }),
-            );
+            .on_click(cx.listener(|panel, _, _, cx| {
+                panel.toggle_popover(ActivePopover::DrawerDiagCopy);
+                cx.notify();
+            }));
         let copy_anchor = theme::anchor_trigger(
             div()
                 .id("drawer-diag-copy-wrap")
@@ -110,28 +108,17 @@ impl StudioPanel {
         );
 
         let popout_label = self.t("diag.popout_modal");
-        let popout_btn = theme::IconButton::new(
+        let popout_trigger = theme::IconButton::new(
             "drawer-diag-popout",
             popout_label.clone(),
             theme::icons::maximize().size(px(13.)),
         )
         .variant(theme::ControlVariant::Ghost)
         .size(theme::ControlSize::Small)
-        .render_interactive(
-            &self.theme,
-            cx.listener(|panel, _, _, cx| {
-                panel.popout_diagnostics_modal(cx);
-            }),
-        );
-        let popout_trigger = theme::tooltip_trigger(
-            "drawer-diag-popout-tip",
-            popout_btn,
-            popout_label,
-            &self.ui,
-            window,
-            cx,
-            rtl,
-        );
+        .on_click(cx.listener(|panel, _, _, cx| {
+            panel.popout_diagnostics_modal(cx);
+        }))
+        .tooltip("drawer-diag-popout-tip", popout_label, &self.ui, rtl);
 
         let top_bar = div()
             .id("drawer-diag-header")

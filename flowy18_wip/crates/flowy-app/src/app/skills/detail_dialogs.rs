@@ -3,6 +3,7 @@
 use super::catalog::{Skill, skill_by_id};
 use crate::app::FlowyApp;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, SharedString, Window, div, prelude::*, px, rgb};
 
 impl FlowyApp {
@@ -56,7 +57,7 @@ impl FlowyApp {
             .flex_col()
             .gap_4()
             .child(overview)
-            .child(theme::h_divider(&self.theme));
+            .child(theme::h_divider());
         for (index, prompt) in skill.prompts.iter().enumerate() {
             body = body.child(self.skill_prompt_row(index, prompt, cx));
         }
@@ -137,34 +138,26 @@ impl FlowyApp {
         )
         .footer_leading(
             theme::Button::new("skill-script-cancel", self.t("more.cancel"))
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Medium)
                 .min_width(px(72.))
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        app.skills.script_confirm = None;
-                        app.active_dialog =
-                            crate::app::state::ActiveDialog::None;
-                        cx.notify();
-                    }),
-                ),
+                .on_click(cx.listener(|app, _event, _window, cx| {
+                    app.skills.script_confirm = None;
+                    app.active_dialog = crate::app::state::ActiveDialog::None;
+                    cx.notify();
+                })),
         )
         .footer(
             theme::Button::new("skill-script-confirm", self.t("skills.enable"))
-                .variant(theme::ControlVariant::Primary)
+                .primary()
                 .size(theme::ControlSize::Medium)
                 .min_width(px(72.))
-                .render(
-                    &self.theme,
-                    cx.listener(move |app, _event, _window, cx| {
-                        app.set_scripts_enabled(confirm_id.clone(), true, cx);
-                        app.skills.script_confirm = None;
-                        app.active_dialog =
-                            crate::app::state::ActiveDialog::None;
-                        cx.notify();
-                    }),
-                ),
+                .on_click(cx.listener(move |app, _event, _window, cx| {
+                    app.set_scripts_enabled(confirm_id.clone(), true, cx);
+                    app.skills.script_confirm = None;
+                    app.active_dialog = crate::app::state::ActiveDialog::None;
+                    cx.notify();
+                })),
         )
         .render(&self.theme, &self.ui, cx)
     }
@@ -270,35 +263,30 @@ impl FlowyApp {
             self.t("skills.add")
         };
         let mut primary = theme::Button::new("skill-add", primary_label)
-            .variant(theme::ControlVariant::Primary)
+            .primary()
             .size(theme::ControlSize::Medium)
             .disabled(added && !can_try);
         if !added {
             primary = primary.icon(theme::icons::plus().size(px(14.)));
         }
-        let primary_el = primary.render(
-            &self.theme,
-            cx.listener(move |app, _event, _window, cx| {
+        let primary_el =
+            primary.on_click(cx.listener(move |app, _event, _window, cx| {
                 cx.stop_propagation();
                 if app.skill_is_added(id) {
                     app.try_skill(id, cx);
                 } else {
                     app.add_skill(id, cx);
                 }
-            }),
-        );
+            }));
         let details_el =
             theme::Button::new("skill-details", self.t("skills.details"))
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Medium)
                 .icon(theme::icons::book().size(px(14.)))
-                .render(
-                    &self.theme,
-                    cx.listener(move |app, _event, _window, cx| {
-                        cx.stop_propagation();
-                        app.open_skill_details(id, cx);
-                    }),
-                );
+                .on_click(cx.listener(move |app, _event, _window, cx| {
+                    cx.stop_propagation();
+                    app.open_skill_details(id, cx);
+                }));
         (details_el, primary_el)
     }
 
@@ -407,28 +395,22 @@ impl FlowyApp {
         )
         .footer_leading(
             theme::Button::new("cancel-skill-unlock", self.t("more.cancel"))
-                .variant(theme::ControlVariant::Secondary)
+                .secondary()
                 .size(theme::ControlSize::Medium)
                 .min_width(px(72.))
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        app.close_skill_unlock(cx);
-                    }),
-                ),
+                .on_click(cx.listener(|app, _event, _window, cx| {
+                    app.close_skill_unlock(cx);
+                })),
         )
         .footer(
             theme::Button::new("upgrade-skill-unlock", self.t("model.upgrade"))
-                .variant(theme::ControlVariant::Primary)
+                .primary()
                 .size(theme::ControlSize::Medium)
                 .min_width(px(72.))
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        app.close_skill_unlock(cx);
-                        app.note("notice.upgrade_later", cx);
-                    }),
-                ),
+                .on_click(cx.listener(|app, _event, _window, cx| {
+                    app.close_skill_unlock(cx);
+                    app.note("notice.upgrade_later", cx);
+                })),
         )
         .render(&self.theme, &self.ui, cx)
     }

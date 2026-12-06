@@ -68,7 +68,7 @@ impl StudioPanel {
                     )
                     .child(status_pill(pill_bg, pill_fg, pill_text, None)),
             )
-            .child(theme::h_divider(&self.theme));
+            .child(theme::h_divider());
 
         for check in &env.checks {
             let color = match check.severity {
@@ -98,7 +98,7 @@ impl StudioPanel {
             );
         }
 
-        card.child(theme::h_divider(&self.theme)).child(
+        card.child(theme::h_divider()).child(
             div()
                 .flex()
                 .items_center()

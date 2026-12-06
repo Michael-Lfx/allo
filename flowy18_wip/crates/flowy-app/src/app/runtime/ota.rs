@@ -4,6 +4,7 @@ use flowy_ota::{
     ReadyPackage, TakeReadyError, UpdateError, UpdatePackageCache, Updater,
 };
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{Context, Task, div, prelude::*};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
@@ -429,16 +430,13 @@ impl FlowyApp {
         let version = env!("CARGO_PKG_VERSION");
         let helper_size = self.theme.helper_size();
         let mut column = div().w_full().flex().flex_col().gap_3().child(
-            theme::SettingSection::new("")
-                .child(
-                    theme::SettingRow::new(
-                        self.tf("ota.current", &[("version", version)]),
-                        self.update_actions(cx),
-                    )
-                    .description(self.update_status_text())
-                    .render(&self.theme),
+            theme::SettingSection::new("").child(
+                theme::SettingRow::new(
+                    self.tf("ota.current", &[("version", version)]),
+                    self.update_actions(cx),
                 )
-                .render(&self.theme),
+                .description(self.update_status_text()),
+            ),
         );
         if let Some(detail) = &self.ota.error_detail {
             column = column.child(
@@ -526,35 +524,26 @@ impl FlowyApp {
                 })
                 .disabled(!can_check && !checking)
                 .loading(checking)
-                .render(
-                    &self.theme,
-                    cx.listener(|app, _event, _window, cx| {
-                        app.start_update_check(cx);
-                    }),
-                ),
+                .on_click(cx.listener(|app, _event, _window, cx| {
+                    app.start_update_check(cx);
+                })),
         );
         if matches!(self.ota.status, UpdateStatus::Available { .. }) {
             row = row.child(
                 theme::Button::new("ota-download", self.t("ota.download"))
-                    .variant(theme::ControlVariant::Primary)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _event, _window, cx| {
-                            app.start_update_download(cx);
-                        }),
-                    ),
+                    .primary()
+                    .on_click(cx.listener(|app, _event, _window, cx| {
+                        app.start_update_download(cx);
+                    })),
             );
         }
         if matches!(self.ota.status, UpdateStatus::Ready { .. }) {
             row = row.child(
                 theme::Button::new("ota-install", self.t("ota.install"))
-                    .variant(theme::ControlVariant::Primary)
-                    .render(
-                        &self.theme,
-                        cx.listener(|app, _event, _window, cx| {
-                            app.start_update_install(cx);
-                        }),
-                    ),
+                    .primary()
+                    .on_click(cx.listener(|app, _event, _window, cx| {
+                        app.start_update_install(cx);
+                    })),
             );
         }
         row

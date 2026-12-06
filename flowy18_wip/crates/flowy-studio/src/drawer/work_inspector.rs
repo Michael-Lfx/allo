@@ -4,6 +4,7 @@
 
 use flowy_agent::{ReceiptState, TurnStatus};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use flowy_ui::status_pill;
 use gpui::{
     AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px,
@@ -382,14 +383,13 @@ impl StudioPanel {
                                     )
                                     .variant(theme::ControlVariant::Ghost)
                                     .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel.stop_session_turn(
                                                 &stop_id, cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             })
                             .when(show_open_session, |row| {
@@ -404,16 +404,15 @@ impl StudioPanel {
                                         theme::icons::arrow_up_right()
                                             .size(px(12.)),
                                     )
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             let root_id = panel
                                                 .agent
                                                 .root_session_id(&open_id);
                                             panel.open_session(&root_id, cx);
                                             panel.close_drawer(cx);
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             })
                             .when(has_pending_cards && !is_running, |row| {
@@ -424,9 +423,8 @@ impl StudioPanel {
                                     )
                                     .variant(theme::ControlVariant::Primary)
                                     .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             let card_id = panel
                                                 .agent
                                                 .root_pending_cards(
@@ -451,8 +449,8 @@ impl StudioPanel {
                                                 },
                                                 cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             })
                             .child(
@@ -463,15 +461,12 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Ghost)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::sliders_horizontal())
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |panel, _, _, cx| {
-                                        panel.open_session_trace_modal(
-                                            trace_id.clone(),
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.open_session_trace_modal(
+                                        trace_id.clone(),
+                                        cx,
+                                    );
+                                })),
                             ),
                     ),
             )
@@ -639,16 +634,15 @@ impl StudioPanel {
                             .variant(theme::ControlVariant::Ghost)
                             .size(theme::ControlSize::Small)
                             .disabled(dismiss_busy)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.dismiss_attention(
                                         dismiss_sid.clone(),
                                         dismiss_key.clone(),
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     })
                     .when(item.capabilities.can_revise, |row| {
@@ -659,17 +653,16 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Secondary)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.begin_work_revision(
                                         &revise_root,
                                         &revise_wid,
                                         revise_title.clone(),
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     })
                     .when(item.capabilities.can_retry_delivery, |row| {
@@ -680,9 +673,8 @@ impl StudioPanel {
                             )
                             .variant(theme::ControlVariant::Primary)
                             .size(theme::ControlSize::Small)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     if let Some(receipt) =
                                         retry_deliv_receipt.as_deref()
                                     {
@@ -694,8 +686,8 @@ impl StudioPanel {
                                             cx,
                                         );
                                     }
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     })
                     .when_some(
@@ -715,8 +707,7 @@ impl StudioPanel {
                                 )
                                 .variant(variant)
                                 .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
+                                .on_click(
                                     cx.listener(move |panel, _, _, cx| {
                                         panel.retry_dead_receipt(&rid, cx);
                                     }),
@@ -855,13 +846,12 @@ impl StudioPanel {
                                     )
                                     .variant(theme::ControlVariant::Ghost)
                                     .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel
                                                 .cancel_receipt(&cancel_id, cx);
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             })
                             .when_some(hint, |row, session_id| {
@@ -876,13 +866,12 @@ impl StudioPanel {
                                         theme::icons::arrow_up_right()
                                             .size(px(12.)),
                                     )
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel.open_session(&session_id, cx);
                                             panel.close_drawer(cx);
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             })
                             .when(can_retry_dead, |row| {
@@ -894,14 +883,13 @@ impl StudioPanel {
                                     .variant(theme::ControlVariant::Primary)
                                     .size(theme::ControlSize::Small)
                                     .disabled(retrying)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel.retry_dead_receipt(
                                                 &retry_id, cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             }),
                     ),

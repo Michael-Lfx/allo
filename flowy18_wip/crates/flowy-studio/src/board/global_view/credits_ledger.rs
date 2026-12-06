@@ -268,12 +268,12 @@ impl StudioPanel {
                         ),
                     )),
             );
-            rows = rows.child(theme::h_divider(&self.theme));
+            rows = rows.child(theme::h_divider());
 
             let current_year = Local::now().year();
             for (row_idx, entry) in visible.iter().enumerate() {
                 if row_idx > 0 {
-                    rows = rows.child(theme::h_divider(&self.theme));
+                    rows = rows.child(theme::h_divider());
                 }
                 let time_str = entry.occurred_at.as_deref().map_or_else(
                     || "—".to_owned(),

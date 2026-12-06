@@ -1,11 +1,13 @@
 //! High-level controlled text inputs: [`TextField`], [`TextAreaField`],
 //! and [`SearchField`].
 
+use crate::prelude::*;
 use crate::{ControlSize, ResolvedTheme, ui_font};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Focusable, IntoElement,
-    MouseButton, ParentElement, Pixels, Role, SharedString, Styled, Window,
-    div, prelude::*, px,
+    Action, AnyElement, App, ClickEvent, ElementId, Entity, Focusable,
+    IntoElement, MouseButton, ParentElement, Pixels, Refineable as _,
+    RenderOnce, Role, SharedString, StyleRefinement, Styled, Window, div,
+    prelude::*, px,
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::input::{InputState, TextareaState};
@@ -17,6 +19,7 @@ use super::editors::{
 };
 
 type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type FieldModifier = Box<dyn FnOnce(InputFieldElement) -> InputFieldElement>;
 
 #[derive(Debug)]
 #[must_use]
@@ -377,6 +380,7 @@ impl TextAreaField {
 /// Unified single-line search input (`32px` height at Medium, `8px` radius,
 /// `12px` horizontal inset, `14px` text) with leading search icon and optional
 /// trailing clear button.
+#[derive(IntoElement)]
 #[must_use]
 pub struct SearchField {
     id: ElementId,
@@ -388,6 +392,11 @@ pub struct SearchField {
     quiet: bool,
     clear: Option<(SharedString, ClickCallback)>,
     placeholder_debug_selector: Option<SharedString>,
+    debug_selector: Option<SharedString>,
+    style: StyleRefinement,
+    theme_override: Option<ResolvedTheme>,
+    extra_children: Vec<AnyElement>,
+    modifiers: Vec<FieldModifier>,
 }
 
 impl SearchField {
@@ -406,6 +415,11 @@ impl SearchField {
             quiet: false,
             clear: None,
             placeholder_debug_selector: None,
+            debug_selector: None,
+            style: StyleRefinement::default(),
+            theme_override: None,
+            extra_children: Vec::new(),
+            modifiers: Vec::new(),
         }
     }
 
@@ -450,7 +464,30 @@ impl SearchField {
         self
     }
 
-    pub fn render(self, theme: &ResolvedTheme, cx: &App) -> InputFieldElement {
+    pub fn debug_selector(mut self, key: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(key.into());
+        self
+    }
+
+    pub const fn theme(mut self, theme: ResolvedTheme) -> Self {
+        self.theme_override = Some(theme);
+        self
+    }
+
+    pub fn on_action<A: Action>(
+        mut self,
+        listener: impl Fn(&A, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.modifiers
+            .push(Box::new(move |el| el.on_action(listener)));
+        self
+    }
+
+    fn build_element(
+        self,
+        theme: ResolvedTheme,
+        cx: &App,
+    ) -> InputFieldElement {
         let input_id: ElementId = (self.id.clone(), "input").into();
         let clear_id: ElementId = (self.id.clone(), "clear").into();
         let empty = self.state.read(cx).value().is_empty();
@@ -471,7 +508,8 @@ impl SearchField {
                     crate::icons::x().size(px(12.)),
                 )
                 .extent(px(20.))
-                .render(theme, move |event, window, cx| {
+                .theme(theme)
+                .on_click(move |event, window, cx| {
                     on_clear(event, window, cx);
                 })
             })
@@ -537,17 +575,47 @@ impl SearchField {
                             .items_center()
                             .child(hint_node),
                     )
-                    .child(text_input(input_id, &self.state, theme)),
+                    .child(text_input(input_id, &self.state, &theme)),
             )
             .children(clear_button)
             .test_support();
 
-        InputFieldElement::new(
+        let mut field = InputFieldElement::new(
             shell,
             Some(focus_handle),
             theme.focus_ring(),
             Some(theme.control_border_hover()),
-        )
+        );
+        field.style().refine(&self.style);
+        if let Some(key) = self.debug_selector {
+            field = field.debug_selector(move || key.to_string());
+        }
+        if !self.extra_children.is_empty() {
+            field = field.children(self.extra_children);
+        }
+        for modifier in self.modifiers {
+            field = modifier(field);
+        }
+        field
+    }
+}
+
+impl Styled for SearchField {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for SearchField {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.extra_children.extend(elements);
+    }
+}
+
+impl RenderOnce for SearchField {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme_override.unwrap_or_else(|| cx.theme());
+        self.build_element(theme, cx)
     }
 }
 

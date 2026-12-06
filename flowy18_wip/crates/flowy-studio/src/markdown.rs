@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use flowy_i18n::I18n;
-use flowy_ui::{self as theme, ResolvedTheme};
+use flowy_ui::{self as theme, Clickable as _, ResolvedTheme};
 use gpui::{
     AnyElement, Div, Font, HighlightStyle, Hsla, Rgba, StrikethroughStyle,
     StyledText, TextRun, UnderlineStyle, div, prelude::*, px,
@@ -430,8 +430,8 @@ impl Renderer<'_> {
             theme::icons::copy().size(px(13.)),
         )
         .size(theme::ControlSize::Small)
-        .variant(theme::ControlVariant::Ghost)
-        .render(self.theme, move |_, _, cx| {
+        .theme(*self.theme)
+        .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 text.clone(),
             ));
@@ -637,7 +637,7 @@ impl Renderer<'_> {
         skip_task: &mut bool,
     ) -> AnyElement {
         let OwnedNode::Element(tag, children) = node else {
-            return theme::h_divider(self.theme).into_any_element();
+            return theme::h_divider().theme(*self.theme).into_any_element();
         };
         match tag {
             OwnedTag::Paragraph => {

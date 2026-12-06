@@ -322,7 +322,7 @@ impl WindowCaptionBar {
                     .child(drag)
                     .child(buttons),
             )
-            .child(h_divider(&theme))
+            .child(h_divider().theme(theme))
     }
 }
 

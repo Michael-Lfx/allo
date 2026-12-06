@@ -3,6 +3,7 @@
 
 use flowy_agent::SessionTurnTracking;
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, Role, div, prelude::*, px,
 };
@@ -224,14 +225,11 @@ impl StudioPanel {
                             if expanded { std::f32::consts::PI } else { 0.0 },
                             policy,
                         ))
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
-                                panel.board_state.tasks_expanded =
-                                    !panel.board_state.tasks_expanded;
-                                cx.notify();
-                            }),
-                        ),
+                        .on_click(cx.listener(|panel, _, _, cx| {
+                            panel.board_state.tasks_expanded =
+                                !panel.board_state.tasks_expanded;
+                            cx.notify();
+                        })),
                 )
                 .into_any_element()
         });

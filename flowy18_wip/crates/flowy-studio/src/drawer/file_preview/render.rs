@@ -1,4 +1,5 @@
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ObjectFit, Window, div, img,
     prelude::*, px,
@@ -242,7 +243,7 @@ impl StudioPanel {
                         .child(seg),
                 )
             })
-            .child(theme::h_divider(&self.theme))
+            .child(theme::h_divider())
             .child(rendered_body)
             .into_any_element()
     }
@@ -419,16 +420,13 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Secondary)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::maximize())
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |_, _, _, cx| {
-                                        cx.emit(StudioEvent::PreviewLocalFile(
-                                            crate::panel::LocalFilePreviewRequest::new(
-                                                full_path.clone(),
-                                            ),
-                                        ));
-                                    }),
-                                ),
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(StudioEvent::PreviewLocalFile(
+                                        crate::panel::LocalFilePreviewRequest::new(
+                                            full_path.clone(),
+                                        ),
+                                    ));
+                                })),
                             ),
                     )
                     .into_any_element()
@@ -522,14 +520,13 @@ impl StudioPanel {
                                     .variant(theme::ControlVariant::Secondary)
                                     .size(theme::ControlSize::Small)
                                     .icon(theme::icons::external_link())
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel.open_file_externally(
                                                 &open_path, cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                             })
                             .child(
@@ -539,8 +536,7 @@ impl StudioPanel {
                                 )
                                 .variant(theme::ControlVariant::Secondary)
                                 .size(theme::ControlSize::Small)
-                                .render(
-                                    &self.theme,
+                                .on_click(
                                     cx.listener(move |panel, _, _, cx| {
                                         panel.reveal_file(&reveal_path, cx);
                                     }),
@@ -657,16 +653,13 @@ impl StudioPanel {
                                         )
                                         .size(theme::ControlSize::Small)
                                         .icon(theme::icons::external_link())
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(
-                                                move |panel, _, _, cx| {
-                                                    panel.open_file_externally(
-                                                        &ext_path, cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
+                                        .on_click(cx.listener(
+                                            move |panel, _, _, cx| {
+                                                panel.open_file_externally(
+                                                    &ext_path, cx,
+                                                );
+                                            },
+                                        )),
                                     )
                                 },
                             )
@@ -678,16 +671,13 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Primary)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::maximize())
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |_, _, _, cx| {
-                                        cx.emit(StudioEvent::PreviewLocalFile(
-                                            crate::panel::LocalFilePreviewRequest::new(
-                                                full_path.clone(),
-                                            ),
-                                        ));
-                                    }),
-                                ),
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(StudioEvent::PreviewLocalFile(
+                                        crate::panel::LocalFilePreviewRequest::new(
+                                            full_path.clone(),
+                                        ),
+                                    ));
+                                })),
                             ),
                     ),
             )

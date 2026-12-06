@@ -1,4 +1,5 @@
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
 
 use super::{PreviewMode, format_file_size};
@@ -252,16 +253,13 @@ impl StudioPanel {
                                 .variant(theme::ControlVariant::Primary)
                                 .size(theme::ControlSize::Small)
                                 .icon(theme::icons::maximize())
-                                .render(
-                                    &self.theme,
-                                    cx.listener(move |_, _, _, cx| {
-                                        cx.emit(StudioEvent::PreviewLocalFile(
-                                            crate::panel::LocalFilePreviewRequest::new(
-                                                full_path.clone(),
-                                            ),
-                                        ));
-                                    }),
-                                ),
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(StudioEvent::PreviewLocalFile(
+                                        crate::panel::LocalFilePreviewRequest::new(
+                                            full_path.clone(),
+                                        ),
+                                    ));
+                                })),
                             ))
                             .when(
                                 flowy_agent::can_open_with_default_app(
@@ -280,16 +278,13 @@ impl StudioPanel {
                                         )
                                         .size(theme::ControlSize::Small)
                                         .icon(theme::icons::external_link())
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(
-                                                move |panel, _, _, cx| {
-                                                    panel.open_file_externally(
-                                                        &ext_path, cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
+                                        .on_click(cx.listener(
+                                            move |panel, _, _, cx| {
+                                                panel.open_file_externally(
+                                                    &ext_path, cx,
+                                                );
+                                            },
+                                        )),
                                     )
                                 },
                             ),

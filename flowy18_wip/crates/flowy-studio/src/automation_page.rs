@@ -6,6 +6,7 @@ use flowy_automation::{
     Access, Action, Automation, AutomationId, AutomationInput, Run, RunId,
     RunStatus,
 };
+use flowy_ui::prelude::*;
 use flowy_ui::{self as ui, ControlVariant};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Window, div, px};
@@ -104,12 +105,10 @@ impl StudioPanel {
         ui::Button::new(id, self.t(label))
             .variant(variant)
             .disabled(busy)
-            .render(
-                &self.theme,
-                cx.listener(move |_, _, _, cx| {
-                    cx.emit(StudioEvent::Automation(Box::new(action.clone())));
-                }),
-            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(StudioEvent::Automation(Box::new(action.clone())));
+            }))
+            .into_any_element()
     }
 
     fn automation_back(
@@ -276,7 +275,7 @@ impl StudioPanel {
                                 .flex()
                                 .flex_col()
                                 .when(index > 0, |col| {
-                                    col.child(ui::h_divider(&self.theme))
+                                    col.child(ui::h_divider())
                                 })
                                 .child(
                                     div()
@@ -387,16 +386,15 @@ impl StudioPanel {
                     .child(
                         ui::Button::new("auto-edit", self.t("auto.edit"))
                             .disabled(page.busy)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, window, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, window, cx| {
                                     panel.open_automation_editor(
                                         edit.clone(),
                                         window,
                                         cx,
                                     );
-                                }),
-                            ),
+                                },
+                            )),
                     )
                     .when(!confirming, |row| {
                         row.child(
@@ -406,13 +404,12 @@ impl StudioPanel {
                             )
                             .variant(ControlVariant::Ghost)
                             .disabled(page.busy)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |panel, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
                                     panel.automation_confirm = Some(id);
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         )
                     })
                     .child(button(
@@ -456,28 +453,22 @@ impl StudioPanel {
             )
             .child(
                 ui::Button::new("auto-delete-cancel", self.t("auto.back"))
-                    .render(
-                        &self.theme,
-                        cx.listener(|panel, _, _, cx| {
-                            panel.automation_confirm = None;
-                            cx.notify();
-                        }),
-                    ),
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.automation_confirm = None;
+                        cx.notify();
+                    })),
             )
             .child(
                 ui::Button::new("auto-delete-confirm", self.t("auto.delete"))
                     .variant(ControlVariant::Danger)
                     .disabled(busy)
-                    .render(
-                        &self.theme,
-                        cx.listener(move |panel, _, _, cx| {
-                            panel.automation_confirm = None;
-                            cx.emit(StudioEvent::Automation(Box::new(
-                                AutomationUiAction::Delete(id),
-                            )));
-                            cx.notify();
-                        }),
-                    ),
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        panel.automation_confirm = None;
+                        cx.emit(StudioEvent::Automation(Box::new(
+                            AutomationUiAction::Delete(id),
+                        )));
+                        cx.notify();
+                    })),
             )
             .into_any_element()
     }
@@ -552,9 +543,8 @@ impl StudioPanel {
                             "auto-edit-access",
                             self.t(access_key(access)),
                         )
-                        .render(
-                            &self.theme,
-                            cx.listener(|panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            |panel, _, _, cx| {
                                 if let Some(editor) =
                                     panel.automation_editor.as_mut()
                                 {
@@ -564,57 +554,49 @@ impl StudioPanel {
                                     };
                                     cx.notify();
                                 }
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
                         ui::Button::new("auto-edit-close", self.t("auto.back"))
                             .variant(ControlVariant::Ghost)
-                            .render(
-                                &self.theme,
-                                cx.listener(|panel, _, _, cx| {
-                                    panel.automation_editor = None;
-                                    cx.notify();
-                                }),
-                            ),
+                            .on_click(cx.listener(|panel, _, _, cx| {
+                                panel.automation_editor = None;
+                                cx.notify();
+                            })),
                     )
                     .child(
                         ui::Button::new("auto-edit-save", self.t("auto.save"))
                             .variant(ControlVariant::Primary)
                             .loading(busy)
-                            .render(
-                                &self.theme,
-                                cx.listener(move |_, _, _, cx| {
-                                    let content =
-                                        text.read(cx).value().trim().to_owned();
-                                    let action = match original.action {
-                                        Action::AgentTask { .. } => {
-                                            Action::AgentTask {
-                                                prompt: content,
-                                            }
-                                        }
-                                        Action::Reminder { .. } => {
-                                            Action::Reminder { text: content }
-                                        }
-                                    };
-                                    let input = AutomationInput {
-                                        title: title
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_owned(),
-                                        action,
-                                        access,
-                                        ..original.input()
-                                    };
-                                    cx.emit(StudioEvent::Automation(Box::new(
-                                        AutomationUiAction::Save(
-                                            original.id,
-                                            input,
-                                        ),
-                                    )));
-                                }),
-                            ),
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let content =
+                                    text.read(cx).value().trim().to_owned();
+                                let action = match original.action {
+                                    Action::AgentTask { .. } => {
+                                        Action::AgentTask { prompt: content }
+                                    }
+                                    Action::Reminder { .. } => {
+                                        Action::Reminder { text: content }
+                                    }
+                                };
+                                let input = AutomationInput {
+                                    title: title
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_owned(),
+                                    action,
+                                    access,
+                                    ..original.input()
+                                };
+                                cx.emit(StudioEvent::Automation(Box::new(
+                                    AutomationUiAction::Save(
+                                        original.id,
+                                        input,
+                                    ),
+                                )));
+                            })),
                     ),
             )
             .into_any_element()
@@ -720,9 +702,7 @@ impl StudioPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .when(index > 0, |col| {
-                        col.child(ui::h_divider(&self.theme))
-                    })
+                    .when(index > 0, |col| col.child(ui::h_divider()))
                     .child(inner)
             }))
             .into_any_element()
@@ -1065,7 +1045,7 @@ impl StudioPanel {
                     .flex()
                     .flex_col()
                     .when(index > 0, |col| {
-                        col.child(ui::h_divider(&self.theme))
+                        col.child(ui::h_divider())
                     })
                     .child(row)
             },

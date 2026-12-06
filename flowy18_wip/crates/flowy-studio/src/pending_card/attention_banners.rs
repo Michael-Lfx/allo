@@ -2,6 +2,7 @@
 
 use flowy_agent::{AttentionItem, AttentionKind, AttentionSeverity};
 use flowy_ui as theme;
+use flowy_ui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use super::stable_card_hash;
@@ -92,20 +93,17 @@ impl StudioPanel {
                                                 theme::ControlVariant::Secondary,
                                             )
                                             .size(theme::ControlSize::Small)
-                                            .render(
-                                                &self.theme,
-                                                cx.listener(
-                                                    move |panel, _, _, cx| {
-                                                        panel.open_work_inspector(
-                                                            crate::drawer::InspectedWork::Session {
-                                                                id: sid.clone(),
-                                                                title: owner_title.clone(),
-                                                            },
-                                                            cx,
-                                                        );
-                                                    },
-                                                ),
-                                            ),
+                                            .on_click(cx.listener(
+                                                move |panel, _, _, cx| {
+                                                    panel.open_work_inspector(
+                                                        crate::drawer::InspectedWork::Session {
+                                                            id: sid.clone(),
+                                                            title: owner_title.clone(),
+                                                        },
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
                                         )
                                     })
                                     .child(
@@ -115,14 +113,14 @@ impl StudioPanel {
                                             theme::icons::x(),
                                         )
                                         .size(theme::ControlSize::Small)
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(|panel, _, _, cx| {
-                                                panel.clear_stale_attention_notice(
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
+                                        .on_click(cx.listener(
+                                            |panel, _, _, cx| {
+                                                panel
+                                                    .clear_stale_attention_notice(
+                                                        cx,
+                                                    );
+                                            },
+                                        )),
                                     ),
                             ),
                     )
@@ -332,15 +330,14 @@ impl StudioPanel {
                                     .a11y_label(reason_a11y)
                                     .variant(theme::ControlVariant::Secondary)
                                     .size(theme::ControlSize::Small)
-                                    .render(
-                                        &self.theme,
-                                        cx.listener(move |panel, _, _, cx| {
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
                                             panel.toggle_attention_reason(
                                                 reason_key.clone(),
                                                 cx,
                                             );
-                                        }),
-                                    ),
+                                        },
+                                    )),
                                 )
                                 .when(item.capabilities.can_dismiss, |row| {
                                     row.child(
@@ -352,18 +349,15 @@ impl StudioPanel {
                                         .variant(theme::ControlVariant::Ghost)
                                         .size(theme::ControlSize::Small)
                                         .disabled(dismiss_busy)
-                                        .render(
-                                            &self.theme,
-                                            cx.listener(
-                                                move |panel, _, _, cx| {
-                                                    panel.dismiss_attention(
-                                                        dismiss_sid.clone(),
-                                                        dismiss_key.clone(),
-                                                        cx,
-                                                    );
-                                                },
-                                            ),
-                                        ),
+                                        .on_click(cx.listener(
+                                            move |panel, _, _, cx| {
+                                                panel.dismiss_attention(
+                                                    dismiss_sid.clone(),
+                                                    dismiss_key.clone(),
+                                                    cx,
+                                                );
+                                            },
+                                        )),
                                     )
                                 }),
                         ),
@@ -451,9 +445,8 @@ impl StudioPanel {
                         )
                         .variant(theme::ControlVariant::Ghost)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 panel.open_work_inspector(
                                     crate::drawer::InspectedWork::Session {
                                         id: inspect_sid.clone(),
@@ -461,8 +454,8 @@ impl StudioPanel {
                                     },
                                     cx,
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 if item.capabilities.can_revise {
@@ -474,17 +467,16 @@ impl StudioPanel {
                         )
                         .variant(theme::ControlVariant::Secondary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 panel.begin_work_revision(
                                     &revise_root,
                                     &revise_wid,
                                     revise_title.clone(),
                                     cx,
                                 );
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 if item.capabilities.can_retry_receipt
@@ -503,12 +495,11 @@ impl StudioPanel {
                         )
                         .variant(variant)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 panel.retry_dead_receipt(&rid, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 if item.capabilities.can_retry_delivery {
@@ -521,9 +512,8 @@ impl StudioPanel {
                         )
                         .variant(theme::ControlVariant::Primary)
                         .size(theme::ControlSize::Small)
-                        .render(
-                            &self.theme,
-                            cx.listener(move |panel, _, _, cx| {
+                        .on_click(cx.listener(
+                            move |panel, _, _, cx| {
                                 if let Some(receipt) = receipt.as_deref() {
                                     panel.retry_dead_receipt(receipt, cx);
                                 } else {
@@ -533,8 +523,8 @@ impl StudioPanel {
                                         cx,
                                     );
                                 }
-                            }),
-                        ),
+                            },
+                        )),
                     );
                 }
                 if !has_action {
