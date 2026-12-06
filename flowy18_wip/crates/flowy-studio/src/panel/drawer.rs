@@ -2,11 +2,14 @@
 //! and resize dragging.
 //!
 //! Delegates file preview loading (`preview`), workspace deliverables sync and
-//! composer bridges (`workspace_sync`), and in subsequent slices execution
-//! steps and diagnostics sub-states.
+//! composer bridges (`workspace_sync`), execution steps state (`steps`), and
+//! diagnostics state.
 
 mod preview;
+mod steps;
 mod workspace_sync;
+
+pub(super) use steps::ExecutionStepsDrawerState;
 
 use super::{ActivePopover, StudioEvent, StudioPanel};
 use crate::drawer::DrawerTabId;
@@ -23,10 +26,7 @@ impl StudioPanel {
         self.drawer_tab_dir = 1.0;
         self.drawer_files_expanded = false;
         self.drawer_works_expanded = false;
-        self.closing_step_turn = None;
-        self.closing_step_turn_task = None;
-        self.closing_step_item = None;
-        self.closing_step_item_task = None;
+        self.steps_drawer.reset_transient();
         self.diagnostics_sub_view = crate::ports::DiagnosticsSubView::Calls;
         self.diagnostics_session_id = None;
         crate::board::state::ROUTER_AGENT_ID
@@ -366,119 +366,6 @@ impl StudioPanel {
         self.drawer_expanded = false;
         self.drawer_width = crate::drawer::DRAWER_DEFAULT_W;
         cx.emit(StudioEvent::DrawerWidthChanged(self.drawer_width));
-        cx.notify();
-    }
-
-    fn arm_closing_step_turn(
-        &mut self,
-        session_id: String,
-        turn_ix: usize,
-        cx: &Context<'_, Self>,
-    ) {
-        let key = (session_id, turn_ix);
-        self.closing_step_turn = Some(key.clone());
-        self.closing_step_turn_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(crate::motion::SLOW * 2)
-                .await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.closing_step_turn.as_ref() == Some(&key) {
-                    panel.closing_step_turn = None;
-                    panel.closing_step_turn_task = None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn arm_closing_step_item(
-        &mut self,
-        item_id: String,
-        cx: &Context<'_, Self>,
-    ) {
-        self.closing_step_item = Some(item_id.clone());
-        self.closing_step_item_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(crate::motion::SLOW * 2)
-                .await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.closing_step_item.as_deref() == Some(item_id.as_str())
-                {
-                    panel.closing_step_item = None;
-                    panel.closing_step_item_task = None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    pub(crate) fn toggle_step_turn(
-        &mut self,
-        session_id: &str,
-        turn_ix: usize,
-        was_expanded: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let entry = self
-            .step_turn_toggled
-            .entry(session_id.to_owned())
-            .or_default();
-        if !entry.remove(&turn_ix) {
-            entry.insert(turn_ix);
-        }
-        if was_expanded {
-            self.arm_closing_step_turn(session_id.to_owned(), turn_ix, cx);
-        } else if self
-            .closing_step_turn
-            .as_ref()
-            .is_some_and(|(sid, ix)| sid == session_id && *ix == turn_ix)
-        {
-            self.closing_step_turn = None;
-            self.closing_step_turn_task = None;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_step_item(
-        &mut self,
-        item_id: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.expanded_step_items.remove(&item_id) {
-            self.arm_closing_step_item(item_id, cx);
-        } else {
-            if self.closing_step_item.as_deref() == Some(item_id.as_str()) {
-                self.closing_step_item = None;
-                self.closing_step_item_task = None;
-            }
-            self.expanded_step_items.insert(item_id);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn copy_drawer_step_text(
-        &mut self,
-        item_id: String,
-        text: String,
-        cx: &mut Context<'_, Self>,
-    ) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.drawer_step_copy_epoch =
-            self.drawer_step_copy_epoch.wrapping_add(1);
-        let epoch = self.drawer_step_copy_epoch;
-        self.drawer_step_copied = Some((item_id.clone(), epoch));
-        self.drawer_step_copy_task = Some(cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(crate::motion::DRAWER_COPY_FEEDBACK)
-                .await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.drawer_step_copied == Some((item_id, epoch)) {
-                    panel.drawer_step_copied = None;
-                    panel.drawer_step_copy_task = None;
-                    cx.notify();
-                }
-            });
-        }));
         cx.notify();
     }
 

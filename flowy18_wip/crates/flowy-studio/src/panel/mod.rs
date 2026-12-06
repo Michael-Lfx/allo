@@ -449,22 +449,8 @@ pub struct StudioPanel {
         std::collections::HashMap<String, crate::drawer::FileIndexStatus>,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
-    /// Per-session overrides flipping default expand state for step turn groups.
-    pub(crate) step_turn_toggled:
-        std::collections::HashMap<String, std::collections::HashSet<usize>>,
-    /// Most recently collapsed `(session_id, turn_ix)` kept mounted solely while
-    /// its collapse animation runs so collapsed historical turns stay O(1).
-    pub(crate) closing_step_turn: Option<(String, usize)>,
-    closing_step_turn_task: Option<Task<()>>,
-    /// Expanded individual step detail cards inside the Steps tab.
-    pub(crate) expanded_step_items: std::collections::HashSet<String>,
-    /// Most recently collapsed step `item_id` kept mounted solely while its
-    /// collapse animation runs so collapsed steps skip detail construction.
-    pub(crate) closing_step_item: Option<String>,
-    closing_step_item_task: Option<Task<()>>,
-    pub(crate) drawer_step_copied: Option<(String, u64)>,
-    drawer_step_copy_epoch: u64,
-    drawer_step_copy_task: Option<Task<()>>,
+    /// Encapsulated Execution Steps tab expansion, collapse guard, and copy state.
+    pub(crate) steps_drawer: drawer::ExecutionStepsDrawerState,
     /// Mirrors shell navigation state (dock visibility + back/forward).
     pub(crate) shell_nav: flowy_ui::ShellNavState,
     /// When true, the outer host renders `Credits` and `EnvStatus` popovers at
