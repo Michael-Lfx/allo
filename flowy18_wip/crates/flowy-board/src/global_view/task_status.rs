@@ -3,7 +3,9 @@
 
 use flowy_agent::SessionTurnTracking;
 use flowy_studio_ports::SessionBoardGroup;
-use flowy_studio_ports::credits::{BillingMode, grouped};
+use flowy_studio_ports::credits::{
+    BillingMode, SessionCreditsCompleteness, grouped, summarize_session_credits,
+};
 use flowy_studio_ports::sanitize::sanitize_user_facing_summary;
 use flowy_ui as theme;
 use flowy_ui::motion;
@@ -496,34 +498,24 @@ impl BoardView {
                     self.t("board.credit_tag_untracked")
                 }
                 SessionTurnTracking::Ready | SessionTurnTracking::Partial => {
-                    let mut sum = 0_u64;
-                    let mut fetched = 0_usize;
-                    for tid in &group.turn_usage_index.tracked_turn_ids {
-                        if let Some(usage) =
-                            self.board_credits().turn_usage.get(tid)
-                        {
-                            sum += usage.credits_consumed.max(0) as u64;
-                            fetched += 1;
-                        }
-                    }
-                    if fetched == 0 {
+                    let summary = summarize_session_credits(
+                        &group.turn_usage_index,
+                        &self.board_credits().turn_usage,
+                    );
+                    if summary.loaded_turns == 0 {
                         self.tf(
                             "board.turns_count_short",
                             &[(
                                 "count",
-                                &group
-                                    .turn_usage_index
-                                    .tracked_turn_ids
-                                    .len()
-                                    .to_string(),
+                                &summary.total_tracked_turns.to_string(),
                             )],
                         )
-                    } else if group.turn_usage_index.tracking
-                        == SessionTurnTracking::Partial
+                    } else if summary.completeness
+                        == SessionCreditsCompleteness::Complete
                     {
-                        format!("{}+", grouped(sum))
+                        grouped(summary.total_credits)
                     } else {
-                        grouped(sum)
+                        format!("{}+", grouped(summary.total_credits))
                     }
                 }
             },
