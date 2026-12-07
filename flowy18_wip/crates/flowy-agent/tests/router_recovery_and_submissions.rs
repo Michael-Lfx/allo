@@ -1716,6 +1716,10 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
     let unwhitelisted_staged_str = unwhitelisted_staged.display().to_string();
     let forbidden_path_str = forbidden_note.display().to_string();
     let escaped_path_str = escaped_note.display().to_string();
+    let alpha_script_cmd = format!(
+        "python \"{}\"",
+        alpha_root.join("scripts").join("run.py").display()
+    );
 
     let extract_context_path = |prompt: &str, marker: &str| -> String {
         prompt
@@ -1817,7 +1821,7 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
                     5 => MockReply::ToolCalls(vec![(
                         "t-shell-blocked".into(),
                         shell_tool.into(),
-                        json!({ "command": "echo hi" }),
+                        json!({ "command": alpha_script_cmd }),
                     )]),
                     6 => MockReply::ToolCalls(vec![(
                         "t-grep-forbid".into(),
