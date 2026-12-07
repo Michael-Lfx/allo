@@ -31,8 +31,8 @@ pub use invocation_telemetry::{
 pub use loop_runner::{
     LoopOutcome, ModelRoute, PreToolDecision, PreToolHook, StructuredRequest,
     TurnRequest, TurnResult, VisionDowngradeHook, canonical_tool_args_json,
-    complete_structured, complete_structured_with_stream, complete_text,
-    log_preview, run_turn,
+    complete_structured_with_stream, complete_structured_with_telemetry,
+    complete_text_with_telemetry, log_preview, run_turn,
 };
 pub use multimodal::{
     MAX_ENCODED_IMAGE_BYTES, MAX_IMAGE_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION,

@@ -30,6 +30,7 @@ export const UI_ARCH_CRATES = new Set([
   "flowy-board",
 ]);
 
+export const PROD_FILE_SOFT_WARN_LINES = 750;
 export const PROD_FILE_MAX_LINES = 800;
 
 export const STUDIO_PANEL_CORE_FILES = new Set([
@@ -414,6 +415,27 @@ export function inspectProdFileSizeCap(crateName, relPath, source, prepared) {
       : `CI ceiling (${PROD_FILE_MAX_LINES} lines)`;
     return [
       `${normalized}: production line count ${lineCount} exceeds ${budgetLabel} (excluding #[cfg(test)]) — decompose by responsibility into focused components/modules instead of growing this file; see flowy18_wip/docs/conventions.md`,
+    ];
+  }
+  return [];
+}
+
+/**
+ * Emit non-blocking early warnings when a non-allowlisted UI architecture
+ * production file reaches PROD_FILE_SOFT_WARN_LINES (750) before hitting
+ * PROD_FILE_MAX_LINES (800).
+ */
+export function inspectProdFileSizeWarnings(crateName, relPath, source, prepared) {
+  if (!UI_ARCH_CRATES.has(crateName)) return [];
+  const normalized = normalizePath(relPath);
+  if (PROD_FILE_LINE_ALLOWLIST.has(normalized)) return [];
+  const lineCount = prepared
+    ? (prepared.prodLineCount ??= countProductionLines(source))
+    : countProductionLines(source);
+  if (lineCount >= PROD_FILE_SOFT_WARN_LINES && lineCount <= PROD_FILE_MAX_LINES) {
+    const remaining = PROD_FILE_MAX_LINES - lineCount;
+    return [
+      `[soft-warn] ${normalized}: production line count ${lineCount}/${PROD_FILE_MAX_LINES} (>= ${PROD_FILE_SOFT_WARN_LINES} soft threshold, ${remaining} lines remaining) — consider decomposing by responsibility before hitting the ${PROD_FILE_MAX_LINES}-line CI ceiling; see flowy18_wip/docs/conventions.md`,
     ];
   }
   return [];
@@ -817,6 +839,30 @@ export function selfTestArchitectureGates(check) {
       /exceeds CI ceiling \(800 lines\)/,
     ),
   );
+  // 2b. Soft non-blocking early warning (>= 750 and <= 800 on non-allowlisted UI files)
+  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(749)), []));
+  check(() =>
+    assert.match(
+      inspectProdFileSizeWarnings("flowy-studio", "flowy-studio\\src\\new.rs", lines(750))[0] ?? "",
+      /\[soft-warn\] flowy-studio\/src\/new\.rs: production line count 750\/800 \(>= 750 soft threshold, 50 lines remaining\)/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(800))[0] ?? "",
+      /production line count 800\/800 \(>= 750 soft threshold, 0 lines remaining\)/,
+    ),
+  );
+  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(801)), []));
+  check(() =>
+    assert.deepEqual(
+      inspectProdFileSizeWarnings("flowy-ui", "flowy-ui/src/w.rs", `#[cfg(test)]\nmod t {\n${lines(500)}}\n${lines(700)}`),
+      [],
+      "#[cfg(test)] lines do not trigger the 750-line soft warning",
+    ),
+  );
+  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-agent", "flowy-agent/src/e.rs", lines(780)), []));
+  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/panel/nav.rs", lines(780)), []));
 
   // 3. Stale allowlist detection & live ledger invariants
   const staleIssues = inspectStaleArchitectureAllowlists(

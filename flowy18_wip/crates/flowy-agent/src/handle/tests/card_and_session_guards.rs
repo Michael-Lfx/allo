@@ -213,6 +213,8 @@ fn disabled_semantic_verify_makes_zero_cloud_requests() {
             brief: "T".to_owned(),
             route: model_route(&lock(&handle.inner.config)),
             api_key: "test-key".to_owned(),
+            turn_index: 0,
+            telemetry_sink: None,
         }
     });
     let tool = crate::verify::definition_with_semantic_and_contract(

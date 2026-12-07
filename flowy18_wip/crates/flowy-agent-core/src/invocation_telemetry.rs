@@ -85,6 +85,12 @@ pub struct InvocationTelemetryRecord {
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
+    /// Marks isolated sidecar LLM calls (auto-title, L3 semantic verify).
+    ///
+    /// Sidecar calls remain visible in billing counts and Diagnostics Timeline
+    /// without overwriting the session's reported main Context Window meter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_sidecar: bool,
 }
 
 /// `OTel`-normalized token accounting derived from `rpi_ai::types::Usage`.
@@ -501,6 +507,7 @@ impl TurnTelemetryCollector {
                 output_tokens: None,
                 cache_read_tokens: None,
                 cache_write_tokens: None,
+                is_sidecar: false,
             };
             state.records.push(record.clone());
             record
@@ -541,6 +548,7 @@ impl TurnTelemetryCollector {
                     output_tokens: None,
                     cache_read_tokens: None,
                     cache_write_tokens: None,
+                    is_sidecar: false,
                 });
             }
             let mut tools: Vec<(String, InFlightToolCall)> =
@@ -570,6 +578,7 @@ impl TurnTelemetryCollector {
                     output_tokens: None,
                     cache_read_tokens: None,
                     cache_write_tokens: None,
+                    is_sidecar: false,
                 });
             }
             state.records.extend(pending.iter().cloned());
@@ -767,6 +776,7 @@ mod tests {
             output_tokens: Some(50),
             cache_read_tokens: Some(800),
             cache_write_tokens: None,
+            is_sidecar: false,
         };
         let encoded = serde_json::to_string(&record).expect("serialize");
         assert!(
@@ -775,9 +785,20 @@ mod tests {
         );
         assert!(!encoded.contains("tool_call_id"));
         assert!(!encoded.contains("error_code"));
+        assert!(!encoded.contains("is_sidecar"));
         let decoded: InvocationTelemetryRecord =
             serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, record);
+
+        let mut sidecar = record;
+        sidecar.is_sidecar = true;
+        let sidecar_encoded =
+            serde_json::to_string(&sidecar).expect("serialize sidecar");
+        assert!(sidecar_encoded.contains("\"is_sidecar\":true"));
+        let sidecar_decoded: InvocationTelemetryRecord =
+            serde_json::from_str(&sidecar_encoded)
+                .expect("deserialize sidecar");
+        assert_eq!(sidecar_decoded, sidecar);
     }
 
     #[tokio::test]
@@ -1064,6 +1085,7 @@ mod tests {
                 output_tokens: None,
                 cache_read_tokens: None,
                 cache_write_tokens: None,
+                is_sidecar: false,
             },
         );
         assert!(!late_settled, "already-flushed flight must not re-record");

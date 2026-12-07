@@ -10,11 +10,11 @@ use flowy_studio::ports::{now_epoch_ms, redact_trace_text};
 
 use crate::app::runtime::ota::UpdateStatus;
 use crate::app::{Screen, Section};
+use crate::disk::account_storage_key;
 use crate::i18n::I18n;
 use crate::notifications::{
     NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
     NotificationStore, NotificationTab, SessionUnreadSummary,
-    account_storage_key,
 };
 use crate::session::Session;
 

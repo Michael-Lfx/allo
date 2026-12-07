@@ -61,7 +61,8 @@ impl CloudSyncRuntime {
             }
             return;
         };
-        let client = AuthClient::from_env();
+        let client = self.auth_client();
+        let is_cloud_jwt = matches!(mode, BillingMode::FlowyCloudJwt);
         self.credits_generation = self.credits_generation.wrapping_add(1);
         let generation = self.credits_generation;
         let token_marker = token.clone();
@@ -82,14 +83,25 @@ impl CloudSyncRuntime {
                 if generation != rt.credits_generation() {
                     return;
                 }
+                let auth_required = is_cloud_jwt
+                    && matches!(result, Err(AuthError::AuthRequired));
                 rt.emit_or_collect(
                     CloudSyncEvent::CreditsFetched {
                         generation,
-                        expected_token: token_marker,
+                        expected_token: token_marker.clone(),
                         balance: result.ok().map(credits_state_from_balance),
                     },
                     cx,
                 );
+                if auth_required {
+                    rt.emit_or_collect(
+                        CloudSyncEvent::AuthRequired {
+                            generation: rt.catalog_generation(),
+                            expected_token: token_marker,
+                        },
+                        cx,
+                    );
+                }
                 cx.notify();
             },
         ) {
@@ -147,7 +159,7 @@ impl CloudSyncRuntime {
         let generation = self.checkin_generation;
         let token_marker = token.clone();
         self.emit_or_collect(CloudSyncEvent::CheckinStarted, cx);
-        let client = AuthClient::from_env();
+        let client = self.auth_client();
         self.checkin_task = None;
         if let Some(task) = background_worker::spawn_one_shot(
             self,
@@ -159,6 +171,8 @@ impl CloudSyncRuntime {
                 if generation != rt.checkin_generation() {
                     return;
                 }
+                let auth_required =
+                    matches!(result, Err(AuthError::AuthRequired));
                 let (state, balance, granted_fresh) = match result {
                     Ok(res) => {
                         let fresh =
@@ -178,13 +192,22 @@ impl CloudSyncRuntime {
                 rt.emit_or_collect(
                     CloudSyncEvent::CheckinFinished {
                         generation,
-                        expected_token: token_marker,
+                        expected_token: token_marker.clone(),
                         state,
                         balance,
                         granted_fresh,
                     },
                     cx,
                 );
+                if auth_required {
+                    rt.emit_or_collect(
+                        CloudSyncEvent::AuthRequired {
+                            generation: rt.catalog_generation(),
+                            expected_token: token_marker,
+                        },
+                        cx,
+                    );
+                }
                 cx.notify();
             },
         ) {
@@ -242,7 +265,7 @@ impl CloudSyncRuntime {
             let generation = rt.board_credits_generation;
             let token_marker = token.clone();
             let month_req = month;
-            let client = AuthClient::from_env();
+            let client = rt.auth_client();
             rt.board_credits_task = None;
             if let Some(task) = background_worker::spawn_one_shot(
                 rt,
@@ -253,20 +276,29 @@ impl CloudSyncRuntime {
                         &client, &token, dim, &month_req,
                     )
                 },
-                |_| BoardCreditsOutcome::default(),
-                move |rt, outcome, cx| {
+                |_| BoardCreditsFetchResult::default(),
+                move |rt, result, cx| {
                     if generation != rt.board_credits_generation() {
                         return;
                     }
                     rt.emit_or_collect(
                         CloudSyncEvent::BoardCreditsFetched {
                             generation,
-                            expected_token: token_marker,
+                            expected_token: token_marker.clone(),
                             dim,
-                            outcome: Box::new(outcome),
+                            outcome: Box::new(result.outcome),
                         },
                         cx,
                     );
+                    if result.auth_required {
+                        rt.emit_or_collect(
+                            CloudSyncEvent::AuthRequired {
+                                generation: rt.catalog_generation(),
+                                expected_token: token_marker,
+                            },
+                            cx,
+                        );
+                    }
                     cx.notify();
                 },
             ) {
@@ -277,42 +309,66 @@ impl CloudSyncRuntime {
     }
 }
 
+#[derive(Default)]
+struct BoardCreditsFetchResult {
+    outcome: BoardCreditsOutcome,
+    auth_required: bool,
+}
+
+fn map_board_step<T, U>(
+    result: Result<T, AuthError>,
+    map: impl FnOnce(T) -> U,
+) -> Result<Option<U>, ()> {
+    match result {
+        Ok(value) => Ok(Some(map(value))),
+        Err(AuthError::AuthRequired) => Err(()),
+        Err(_) => Ok(None),
+    }
+}
+
 fn fetch_board_credits_outcome(
     client: &AuthClient,
     token: &str,
     dim: ConsumptionDim,
     month: &str,
-) -> BoardCreditsOutcome {
+) -> BoardCreditsFetchResult {
     let auth_dim = match dim {
         ConsumptionDim::Day => AuthConsumptionDim::Day,
         ConsumptionDim::Week => AuthConsumptionDim::Week,
         ConsumptionDim::Month => AuthConsumptionDim::Month,
     };
-    BoardCreditsOutcome {
-        balance: client
-            .credits_balance(token)
-            .ok()
-            .map(credits_state_from_balance),
-        consumption: client
-            .credits_consumption_stats(token, auth_dim, "", "")
-            .ok()
-            .map(|stats| map_consumption_stats(dim, stats)),
-        usage_by_type: client
-            .credits_usage_by_type(token, true)
-            .ok()
-            .map(map_usage_by_type),
-        checkin_records: client
-            .credits_checkin_records(token, month)
-            .ok()
-            .map(|records| map_checkin_records(records, month)),
-        ledger: client
-            .credits_ledger(token, 1, BOARD_PAGE_SIZE)
-            .ok()
-            .map(map_ledger_page),
-        model_calls: client
-            .model_calls(token, 1, BOARD_PAGE_SIZE)
-            .ok()
-            .map(map_model_calls_page),
+    let mut outcome = BoardCreditsOutcome::default();
+    let mut fetch = || -> Result<(), ()> {
+        outcome.balance = map_board_step(
+            client.credits_balance(token),
+            credits_state_from_balance,
+        )?;
+        outcome.consumption = map_board_step(
+            client.credits_consumption_stats(token, auth_dim, "", ""),
+            |stats| map_consumption_stats(dim, stats),
+        )?;
+        outcome.usage_by_type = map_board_step(
+            client.credits_usage_by_type(token, true),
+            map_usage_by_type,
+        )?;
+        outcome.checkin_records = map_board_step(
+            client.credits_checkin_records(token, month),
+            |records| map_checkin_records(records, month),
+        )?;
+        outcome.ledger = map_board_step(
+            client.credits_ledger(token, 1, BOARD_PAGE_SIZE),
+            map_ledger_page,
+        )?;
+        outcome.model_calls = map_board_step(
+            client.model_calls(token, 1, BOARD_PAGE_SIZE),
+            map_model_calls_page,
+        )?;
+        Ok(())
+    };
+    let auth_required = fetch().is_err();
+    BoardCreditsFetchResult {
+        outcome,
+        auth_required,
     }
 }
 
@@ -1132,6 +1188,357 @@ mod tests {
             assert!(board_credits.turn_usage.is_failed("turn-spawn-fail"));
             assert!(!rt.has_turn_usage_task("turn-spawn-fail"));
         });
+        let _ = std::fs::remove_dir_all(store_root);
+    }
+
+    struct MockBillingServer {
+        addr: std::net::SocketAddr,
+        hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockBillingServer {
+        fn start(
+            responder: impl Fn(usize) -> (&'static str, &'static str)
+            + Send
+            + 'static,
+        ) -> Self {
+            use std::io::{Read, Write};
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+            let listener =
+                std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("local addr");
+            let hits = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let hits_c = Arc::clone(&hits);
+            let stop_c = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                while !stop_c.load(Ordering::Acquire) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    if stop_c.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = stream.set_read_timeout(Some(
+                        std::time::Duration::from_secs(2),
+                    ));
+                    let mut buf = [0_u8; 4096];
+                    let mut read_len = 0_usize;
+                    while read_len < buf.len() {
+                        match stream.read(&mut buf[read_len..]) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                read_len += n;
+                                if buf[..read_len]
+                                    .windows(4)
+                                    .any(|w| w == b"\r\n\r\n")
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let idx = hits_c.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = responder(idx);
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+            Self {
+                addr,
+                hits,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn client(&self) -> AuthClient {
+            AuthClient::new(flowy_auth::Config {
+                base_url: format!("http://{}", self.addr),
+                ..flowy_auth::Config::default()
+            })
+        }
+
+        fn hits(&self) -> usize {
+            self.hits.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn reset_hits(&self) {
+            self.hits.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for MockBillingServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[test]
+    fn board_credits_short_circuits_on_first_401_and_preserves_non_auth_degradation()
+     {
+        // 1. Immediate 401 on step 1 short-circuits remaining 5 HTTP calls.
+        let server_401 = MockBillingServer::start(|_| {
+            ("401 Unauthorized", r#"{"code":401,"msg":"expired"}"#)
+        });
+        let res = fetch_board_credits_outcome(
+            &server_401.client(),
+            "jwt-expired",
+            ConsumptionDim::Day,
+            "2026-12",
+        );
+        assert!(res.auth_required);
+        assert_eq!(res.outcome, BoardCreditsOutcome::default());
+        assert_eq!(
+            server_401.hits(),
+            1,
+            "board credits fetch must stop immediately on first 401"
+        );
+
+        // 2. Step 1 succeeds, step 2 returns non-auth 500 (graceful degradation),
+        //    step 3 returns 401 -> stops at 3 requests while keeping balance.
+        let server_mixed = MockBillingServer::start(|idx| match idx {
+            0 => (
+                "200 OK",
+                r#"{"code":200,"msg":"ok","data":{"balance":320}}"#,
+            ),
+            1 => ("500 Internal Server Error", r#"{"code":500,"msg":"boom"}"#),
+            _ => ("401 Unauthorized", r#"{"code":401,"msg":"expired"}"#),
+        });
+        let mixed = fetch_board_credits_outcome(
+            &server_mixed.client(),
+            "jwt-mid-expire",
+            ConsumptionDim::Day,
+            "2026-12",
+        );
+        assert!(mixed.auth_required);
+        assert_eq!(server_mixed.hits(), 3);
+        assert_eq!(
+            mixed.outcome.balance,
+            Some(CreditsViewState::Ready {
+                total: 320,
+                free: None,
+                daily: None,
+            })
+        );
+        assert_eq!(mixed.outcome.consumption, None);
+    }
+
+    #[gpui::test]
+    fn billing_401_emits_auth_required_only_for_flowy_cloud_jwt_not_api_key(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let server = MockBillingServer::start(|_| {
+            ("401 Unauthorized", r#"{"code":401,"msg":"expired"}"#)
+        });
+        let store_root = crate::app::test_support::test_root("billing-401");
+        let runtime = cx.new(|_| {
+            let mut rt = CloudSyncRuntime::new(store_root.clone());
+            rt.set_auth_client(server.client());
+            rt
+        });
+        let events: Arc<Mutex<Vec<CloudSyncEvent>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let events_sub = Arc::clone(&events);
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&runtime, move |_rt, ev: &CloudSyncEvent, _cx| {
+                events_sub
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(ev.clone());
+            })
+        });
+
+        let llm = disconnected_config();
+        let jwt = session("eyJhbGciOiJIUzI1NiJ9.payload.sig");
+        let panel_credits = CreditsViewState::Unavailable;
+        let board_credits = BoardCreditsSnapshot::default();
+
+        // 1. FlowyCloudJwt: refresh_credits 401 -> CreditsFetched + AuthRequired.
+        let catalog_gen = runtime.update(cx, |rt, cx| {
+            let bctx = BillingContext {
+                session: Some(&jwt),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &board_credits,
+            };
+            let _ = rt.refresh_credits(&bctx, cx);
+            rt.catalog_generation()
+        });
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "jwt refresh_credits 401",
+            || {
+                events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|e| matches!(e, CloudSyncEvent::AuthRequired { .. }))
+            },
+        );
+        {
+            let mut seen = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.iter().any(|e| matches!(
+                e,
+                CloudSyncEvent::CreditsFetched { balance: None, .. }
+            )));
+            assert!(seen.iter().any(|e| matches!(
+                e,
+                CloudSyncEvent::AuthRequired {
+                    generation,
+                    expected_token,
+                } if *generation == catalog_gen && expected_token == &jwt.access_token
+            )));
+            seen.clear();
+        }
+
+        // 2. FlowyCloudJwt: trigger_daily_checkin 401 -> CheckinFinished + AuthRequired.
+        runtime.update(cx, |rt, cx| {
+            let bctx = BillingContext {
+                session: Some(&jwt),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &board_credits,
+            };
+            let _ = rt.trigger_daily_checkin(false, &bctx, cx);
+        });
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "jwt trigger_daily_checkin 401",
+            || {
+                events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|e| matches!(e, CloudSyncEvent::AuthRequired { .. }))
+            },
+        );
+        {
+            let mut seen = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.iter().any(|e| matches!(
+                e,
+                CloudSyncEvent::CheckinFinished {
+                    state: AutoCheckinState::Failed,
+                    ..
+                }
+            )));
+            assert!(seen.iter().any(|e| matches!(
+                e,
+                CloudSyncEvent::AuthRequired {
+                    generation,
+                    expected_token,
+                } if *generation == catalog_gen && expected_token == &jwt.access_token
+            )));
+            seen.clear();
+        }
+
+        // 3. FlowyCloudJwt: refresh_board_credits 401 -> short-circuits at 1 hit + AuthRequired.
+        let mut completed_board = board_credits.clone();
+        completed_board.reset_for_mode(BillingMode::FlowyCloudJwt);
+        completed_board.checkin_state = AutoCheckinState::Completed {
+            credits_granted: 0,
+            checked_at: None,
+            already_checked: true,
+        };
+        server.reset_hits();
+        runtime.update(cx, |rt, cx| {
+            rt.set_checkin_completed_day(Some(current_local_day_key()));
+            let bctx = BillingContext {
+                session: Some(&jwt),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &completed_board,
+            };
+            let _ = rt.refresh_board_credits(
+                ConsumptionDim::Day,
+                "2026-12".into(),
+                &bctx,
+                cx,
+            );
+        });
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "jwt refresh_board_credits 401",
+            || {
+                events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|e| matches!(e, CloudSyncEvent::AuthRequired { .. }))
+            },
+        );
+        assert_eq!(server.hits(), 1);
+        {
+            let mut seen = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(seen.iter().any(|e| matches!(
+                e,
+                CloudSyncEvent::BoardCreditsFetched { .. }
+            )));
+            seen.clear();
+        }
+
+        // 4. Hostile: FlowyApiKey 401 MUST emit CreditsFetched(None) and NEVER AuthRequired.
+        let api_key_session = session("flowy-invalid-api-key-999");
+        runtime.update(cx, |rt, cx| {
+            let bctx = BillingContext {
+                session: Some(&api_key_session),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &board_credits,
+            };
+            let _ = rt.refresh_credits(&bctx, cx);
+        });
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "api_key refresh_credits 401",
+            || {
+                events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|e| matches!(e, CloudSyncEvent::CreditsFetched { .. }))
+            },
+        );
+        let seen = events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(seen.iter().any(|e| matches!(
+            e,
+            CloudSyncEvent::CreditsFetched { balance: None, .. }
+        )));
+        assert!(
+            !seen
+                .iter()
+                .any(|e| matches!(e, CloudSyncEvent::AuthRequired { .. })),
+            "FlowyApiKey 401 must never trigger CloudSyncEvent::AuthRequired sign-out"
+        );
+
         let _ = std::fs::remove_dir_all(store_root);
     }
 }

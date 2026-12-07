@@ -81,6 +81,7 @@ pub(in crate::app) struct SettingsController {
     invite_inbound_code: Option<String>,
     invite_pending_open: bool,
     invite_emails: Vec<String>,
+    invite_persist_blocked: bool,
     invite_email: Entity<InputState>,
     pending_inputs: PendingInputQueue,
     store_root: PathBuf,
@@ -141,6 +142,7 @@ impl SettingsController {
             invite_inbound_code: None,
             invite_pending_open: false,
             invite_emails: invite_book.emails,
+            invite_persist_blocked: invite_book.persist_blocked,
             invite_email,
             pending_inputs,
             store_root,
@@ -379,11 +381,13 @@ impl SettingsController {
             cx.notify();
             return;
         }
-        invite_view::save(
-            &self.store_root,
-            &self.invite_code,
-            &self.invite_emails,
-        );
+        if !self.invite_persist_blocked {
+            invite_view::save(
+                &self.store_root,
+                &self.invite_code,
+                &self.invite_emails,
+            );
+        }
         self.pending_inputs.set_input(&self.invite_email, "", cx);
         self.invite_status = Some("invite.email_saved");
         cx.notify();

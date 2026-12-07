@@ -1532,6 +1532,7 @@ mod tests {
                         output_tokens: Some(140),
                         cache_read_tokens: Some(400),
                         cache_write_tokens: None,
+                        is_sidecar: false,
                     },
                     InvocationTelemetryRecord {
                         kind: InvocationTelemetryKind::ToolCall,
@@ -1553,6 +1554,7 @@ mod tests {
                         output_tokens: None,
                         cache_read_tokens: None,
                         cache_write_tokens: None,
+                        is_sidecar: false,
                     },
                 ],
                 messages: vec![

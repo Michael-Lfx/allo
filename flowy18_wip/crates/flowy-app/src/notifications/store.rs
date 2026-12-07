@@ -12,36 +12,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::inbox::{NotificationInbox, NotificationState, SCHEMA_VERSION};
+use crate::disk::{path_is_link_or_reparse, unique_quarantine_path};
 
 /// Maximum retained notification rows per account.
 pub const MAX_NOTIFICATION_ITEMS: usize = 100;
 
 const NOTIFICATIONS_DIR: &str = "notifications";
-
-/// Computes a deterministic, PII-free 16-hex storage key for an account.
-///
-/// Prefers `user_id` when present; otherwise normalizes `email` (trimmed and
-/// lowercased). Falls back to `"local"` for local/unauthenticated testing.
-#[must_use]
-pub fn account_storage_key(user_id: Option<i64>, email: &str) -> String {
-    if let Some(uid) = user_id {
-        return fnv1a_hex16(&format!("uid:{uid}"));
-    }
-    let normalized = email.trim().to_ascii_lowercase();
-    if normalized.is_empty() {
-        return "local".to_owned();
-    }
-    fnv1a_hex16(&format!("email:{normalized}"))
-}
-
-pub fn fnv1a_hex16(input: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in input.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
 
 /// Atomic per-account persistence for [`NotificationInbox`].
 #[derive(Clone, Debug)]
@@ -103,33 +79,63 @@ impl NotificationStore {
         match fs::read(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<NotificationState>(&bytes) {
-                    Ok(mut state) if state.version == SCHEMA_VERSION => {
-                        let repaired_baseline = if state.baseline_ms == 0 {
-                            state.baseline_ms = now_ms;
-                            true
-                        } else {
-                            false
-                        };
+                    Ok(mut state)
+                        if state.version >= SCHEMA_VERSION
+                            && state.min_reader_version <= SCHEMA_VERSION =>
+                    {
+                        let forward_compat_readonly =
+                            state.version > SCHEMA_VERSION;
+                        let repaired_baseline = !forward_compat_readonly
+                            && if state.baseline_ms == 0 {
+                                state.baseline_ms = now_ms;
+                                true
+                            } else {
+                                false
+                            };
+                        if forward_compat_readonly {
+                            tracing::warn!(
+                                target: "flowy.notifications",
+                                version = state.version,
+                                min_reader_version = state.min_reader_version,
+                                path = %path.display(),
+                                "loaded newer notification store schema in read-only compatibility mode"
+                            );
+                        }
                         let mut inbox = NotificationInbox::from_state(
                             Some(account_key.to_owned()),
                             state,
                             repaired_baseline,
-                            false,
+                            forward_compat_readonly,
                         );
                         if repaired_baseline {
                             let _ = self.save_if_dirty(&mut inbox);
                         }
                         inbox
                     }
+                    Ok(other) if other.min_reader_version > SCHEMA_VERSION => {
+                        tracing::warn!(
+                            target: "flowy.notifications",
+                            version = other.version,
+                            min_reader_version = other.min_reader_version,
+                            path = %path.display(),
+                            "notification store requires newer app version; failing closed in memory"
+                        );
+                        NotificationInbox::from_state(
+                            Some(account_key.to_owned()),
+                            fresh_state(now_ms),
+                            false,
+                            true,
+                        )
+                    }
                     Ok(other) => {
                         tracing::warn!(
                             target: "flowy.notifications",
                             version = other.version,
+                            min_reader_version = other.min_reader_version,
                             path = %path.display(),
                             "unsupported notification store schema version; quarantining"
                         );
-                        self.quarantine_corrupt(&path, now_ms);
-                        self.init_and_persist(account_key, now_ms)
+                        self.quarantine_and_rebuild(account_key, &path, now_ms)
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -138,8 +144,7 @@ impl NotificationStore {
                             path = %path.display(),
                             "corrupt notification store; quarantining and rebuilding"
                         );
-                        self.quarantine_corrupt(&path, now_ms);
-                        self.init_and_persist(account_key, now_ms)
+                        self.quarantine_and_rebuild(account_key, &path, now_ms)
                     }
                 }
             }
@@ -228,25 +233,47 @@ impl NotificationStore {
             || path_is_link_or_reparse(path)
     }
 
-    fn quarantine_corrupt(&self, path: &Path, now_ms: u64) {
+    fn quarantine_and_rebuild(
+        &self,
+        account_key: &str,
+        path: &Path,
+        now_ms: u64,
+    ) -> NotificationInbox {
+        if self.quarantine_corrupt(path, now_ms) {
+            self.init_and_persist(account_key, now_ms)
+        } else {
+            NotificationInbox::from_state(
+                Some(account_key.to_owned()),
+                fresh_state(now_ms),
+                false,
+                true,
+            )
+        }
+    }
+
+    fn quarantine_corrupt(&self, path: &Path, now_ms: u64) -> bool {
         if self.path_chain_is_unsafe(path) {
-            return;
+            return false;
         }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            return;
+            return false;
         };
         let Some(quarantine) = unique_quarantine_path(path, stem, now_ms)
         else {
-            return;
+            return false;
         };
-        if let Err(error) = fs::rename(path, &quarantine) {
-            tracing::warn!(
-                target: "flowy.notifications",
-                %error,
-                from = %path.display(),
-                to = %quarantine.display(),
-                "could not quarantine corrupt notification store"
-            );
+        match fs::rename(path, &quarantine) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.notifications",
+                    %error,
+                    from = %path.display(),
+                    to = %quarantine.display(),
+                    "could not quarantine corrupt notification store"
+                );
+                false
+            }
         }
     }
 }
@@ -254,36 +281,8 @@ impl NotificationStore {
 fn fresh_state(now_ms: u64) -> NotificationState {
     NotificationState {
         version: SCHEMA_VERSION,
+        min_reader_version: SCHEMA_VERSION,
         baseline_ms: now_ms,
         ..NotificationState::default()
-    }
-}
-
-pub fn unique_quarantine_path(
-    path: &Path,
-    stem: &str,
-    now_ms: u64,
-) -> Option<PathBuf> {
-    for seq in 0_u32..64 {
-        let name = if seq == 0 {
-            format!("{stem}.corrupt-{now_ms}.json")
-        } else {
-            format!("{stem}.corrupt-{now_ms}-{seq}.json")
-        };
-        let candidate = path.with_file_name(name);
-        if fs::symlink_metadata(&candidate).is_err() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-pub fn path_is_link_or_reparse(path: &Path) -> bool {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            meta.file_type().is_symlink()
-                || flowy_agent::is_windows_reparse_point(&meta)
-        }
-        Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
 }

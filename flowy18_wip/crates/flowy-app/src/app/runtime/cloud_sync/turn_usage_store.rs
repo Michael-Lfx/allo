@@ -1,7 +1,7 @@
 //! Per-account + per-origin atomic disk persistence for confirmed `Settled`
 //! per-turn cloud credit usage (`GET /credits/usageByTurn`).
 //!
-//! Reuses `crate::notifications::store` PII-free account hashing, full-chain
+//! Reuses `crate::disk` PII-free account hashing, full-chain
 //! symlink / Windows reparse-point checks (`flowy_agent::is_windows_reparse_point`),
 //! collision-safe corrupt-file quarantine, and `crate::disk::commit` atomic writes.
 //!
@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use flowy_studio::TurnCreditsUsage;
 use serde::{Deserialize, Serialize};
 
-use crate::notifications::{
+use crate::disk::{
     account_storage_key, fnv1a_hex16, path_is_link_or_reparse,
     unique_quarantine_path,
 };

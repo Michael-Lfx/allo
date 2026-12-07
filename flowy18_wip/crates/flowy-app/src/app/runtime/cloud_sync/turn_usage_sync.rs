@@ -651,24 +651,22 @@ mod tests {
         runtime: &gpui::Entity<CloudSyncRuntime>,
         cx: &TestAppContext,
     ) {
-        for _ in 0..100 {
-            std::thread::sleep(Duration::from_millis(20));
-            cx.background_executor
-                .advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-            let done = runtime.read_with(cx, |rt, _| {
-                rt.turn_usage_tasks.is_empty()
-                    && rt.turn_usage_foreground_queue.is_empty()
-                    && rt.turn_usage_background_queue.is_empty()
-                    && rt.turn_usage_delayed_tasks.is_empty()
-                    && !rt.turn_usage_store_dirty
-                    && rt.turn_usage_flush_task.is_none()
-                    && rt.turn_usage_flush_timer.is_none()
-            });
-            if done {
-                break;
-            }
-        }
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "turn_usage runtime",
+            || {
+                runtime.read_with(cx, |rt, _| {
+                    rt.turn_usage_tasks.is_empty()
+                        && rt.turn_usage_foreground_queue.is_empty()
+                        && rt.turn_usage_background_queue.is_empty()
+                        && rt.turn_usage_delayed_tasks.is_empty()
+                        && !rt.turn_usage_store_dirty
+                        && rt.turn_usage_flush_task.is_none()
+                        && rt.turn_usage_flush_timer.is_none()
+                })
+            },
+        );
     }
 
     #[gpui::test]
@@ -1195,20 +1193,16 @@ mod tests {
             apply_event_to_board(&mut board, ev);
         }
         // Wait for the initial fetch to finish and schedule the 6s delayed task.
-        for _ in 0..50 {
-            std::thread::sleep(Duration::from_millis(15));
-            cx.background_executor
-                .advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-            if runtime.read_with(cx, |rt, _| {
-                rt.turn_usage_delayed_tasks.contains_key("t-reenter")
-            }) {
-                break;
-            }
-        }
-        assert!(runtime.read_with(cx, |rt, _| {
-            rt.turn_usage_delayed_tasks.contains_key("t-reenter")
-        }));
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "turn_usage delayed recheck scheduled",
+            || {
+                runtime.read_with(cx, |rt, _| {
+                    rt.turn_usage_delayed_tasks.contains_key("t-reenter")
+                })
+            },
+        );
 
         // Re-entering active state MUST cancel the pending delayed recheck timer!
         let _ = runtime.update(cx, |rt, cx| {

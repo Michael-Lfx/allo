@@ -16,6 +16,10 @@ const fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
+const fn default_min_reader_version() -> u32 {
+    SCHEMA_VERSION
+}
+
 /// Filter tabs displayed in the Notification Center popover.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
@@ -97,9 +101,13 @@ pub enum NotificationAction {
 pub struct NotificationItem {
     pub event_key: String,
     pub kind: NotificationKind,
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub summary: String,
+    #[serde(default)]
     pub created_at_ms: u64,
+    #[serde(default)]
     pub read: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session_id: Option<String>,
@@ -147,22 +155,21 @@ impl NotificationItem {
 
 /// Serializable state persisted per account by [`super::NotificationStore`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NotificationState {
     #[serde(default = "default_schema_version")]
     pub version: u32,
+    #[serde(default = "default_min_reader_version")]
+    pub min_reader_version: u32,
     /// First-boot / clean-rebuild watermark in epoch milliseconds. Historical
     /// session or automation completions with `created_at_ms <= baseline_ms`
     /// are ignored so pre-existing history never floods unread counters.
-    #[serde(default)]
     pub baseline_ms: u64,
-    #[serde(default)]
     pub items: Vec<NotificationItem>,
     /// Ordered FIFO keys already acknowledged as read, kept durable across
     /// restarts so reconciliation never resurrects a cleared unread badge.
-    #[serde(default)]
     pub read_keys: Vec<String>,
     /// Ordered FIFO keys permanently pruned (deleted conversations).
-    #[serde(default)]
     pub dismissed_keys: Vec<String>,
 }
 
@@ -201,6 +208,7 @@ impl NotificationInbox {
         Self {
             state: NotificationState {
                 version: SCHEMA_VERSION,
+                min_reader_version: SCHEMA_VERSION,
                 baseline_ms,
                 items: Vec::new(),
                 read_keys: Vec::new(),
@@ -219,7 +227,10 @@ impl NotificationInbox {
         dirty: bool,
         persist_blocked: bool,
     ) -> Self {
-        state.version = SCHEMA_VERSION;
+        if !persist_blocked {
+            state.version = SCHEMA_VERSION;
+            state.min_reader_version = SCHEMA_VERSION;
+        }
         dedup_preserve_order(&mut state.read_keys);
         dedup_preserve_order(&mut state.dismissed_keys);
         for item in &mut state.items {
@@ -347,6 +358,12 @@ impl NotificationInbox {
             return changed;
         }
 
+        if self.state.items.len() >= MAX_NOTIFICATION_ITEMS
+            && let Some(tail) = self.state.items.last()
+            && compare_notification_order(&item, tail).is_ge()
+        {
+            return false;
+        }
         let is_read = item.read
             || is_currently_viewing
             || contains_key(&self.state.read_keys, &item.event_key);
@@ -475,6 +492,7 @@ impl NotificationInbox {
     pub(crate) fn clear_for_sign_out(&mut self, now_ms: u64) {
         self.state = NotificationState {
             version: SCHEMA_VERSION,
+            min_reader_version: SCHEMA_VERSION,
             baseline_ms: now_ms,
             items: Vec::new(),
             read_keys: Vec::new(),
@@ -545,12 +563,17 @@ fn dedup_preserve_order(keys: &mut Vec<String>) {
     keys.retain(|key| !key.trim().is_empty() && seen.insert(key.clone()));
 }
 
+fn compare_notification_order(
+    a: &NotificationItem,
+    b: &NotificationItem,
+) -> std::cmp::Ordering {
+    b.created_at_ms
+        .cmp(&a.created_at_ms)
+        .then_with(|| a.event_key.cmp(&b.event_key))
+}
+
 fn sort_and_trim(items: &mut Vec<NotificationItem>) {
-    items.sort_by(|a, b| {
-        b.created_at_ms
-            .cmp(&a.created_at_ms)
-            .then_with(|| a.event_key.cmp(&b.event_key))
-    });
+    items.sort_by(compare_notification_order);
     if items.len() > MAX_NOTIFICATION_ITEMS {
         items.truncate(MAX_NOTIFICATION_ITEMS);
     }

@@ -653,6 +653,7 @@ mod tests {
                 output_tokens: Some(300 + ix),
                 cache_read_tokens: Some(1_000),
                 cache_write_tokens: None,
+                is_sidecar: false,
             });
             engine.insert_session(rec).expect("insert session");
 
@@ -732,6 +733,7 @@ mod tests {
                     output_tokens: Some(150),
                     cache_read_tokens: None,
                     cache_write_tokens: None,
+                    is_sidecar: false,
                 });
                 engine.insert_session(wrec).expect("insert worker");
 
@@ -891,6 +893,7 @@ mod tests {
                 output_tokens: Some(123),
                 cache_read_tokens: None,
                 cache_write_tokens: None,
+                is_sidecar: false,
             }],
         );
         reset_thread_lock_count();
@@ -1284,6 +1287,7 @@ mod tests {
                 output_tokens: Some(5),
                 cache_read_tokens: None,
                 cache_write_tokens: None,
+                is_sidecar: false,
             }],
         );
 

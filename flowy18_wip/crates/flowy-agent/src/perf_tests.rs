@@ -374,6 +374,7 @@ fn build_realistic_session_payload(
             output_tokens: Some(380 + ((turn_idx as u64) * 25)),
             cache_read_tokens: Some(2_400 + ((turn_idx as u64) * 500)),
             cache_write_tokens: Some(320),
+            is_sidecar: false,
         });
         telemetry.push(flowy_agent_core::InvocationTelemetryRecord {
             kind: InvocationTelemetryKind::ToolCall,
@@ -395,6 +396,7 @@ fn build_realistic_session_payload(
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            is_sidecar: false,
         });
     }
 
@@ -457,6 +459,7 @@ fn build_realistic_session_payload(
         output_tokens: Some(410),
         cache_read_tokens: Some(8_600),
         cache_write_tokens: Some(240),
+        is_sidecar: false,
     });
 
     // 2 AutomationResult entries with structured metadata = 40 total messages.

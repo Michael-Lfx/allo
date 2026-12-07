@@ -233,7 +233,7 @@ pub fn openai_stream_fn(
 }
 
 /// Build a one-shot stream function that pins `tool_choice` to a single named
-/// function tool via `Model::sampling_params`, used by [`crate::complete_structured`].
+/// function tool via `Model::sampling_params`, used by [`crate::complete_structured_with_telemetry`].
 pub fn openai_structured_stream_fn(
     route: &ModelRoute,
     api_key: Option<String>,
@@ -492,6 +492,7 @@ impl StreamTelemetryGuard {
                     output_tokens: usage.map(|u| u.output),
                     cache_read_tokens: usage.and_then(|u| u.cache_read),
                     cache_write_tokens: usage.and_then(|u| u.cache_write),
+                    is_sidecar: false,
                 };
                 self.collector.finish_llm_call(self.flight_id, record);
                 self.finished = true;
@@ -534,6 +535,7 @@ impl StreamTelemetryGuard {
                     output_tokens: usage.map(|u| u.output),
                     cache_read_tokens: usage.and_then(|u| u.cache_read),
                     cache_write_tokens: usage.and_then(|u| u.cache_write),
+                    is_sidecar: false,
                 };
                 self.collector.finish_llm_call(self.flight_id, record);
                 self.finished = true;
@@ -582,6 +584,7 @@ impl Drop for StreamTelemetryGuard {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            is_sidecar: false,
         };
         self.collector.finish_llm_call(self.flight_id, record);
         self.finished = true;

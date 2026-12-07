@@ -344,6 +344,7 @@ fn projects_llm_and_joined_tool_telemetry_in_order_and_redacts_secrets() {
             output_tokens: Some(50),
             cache_read_tokens: Some(800),
             cache_write_tokens: Some(100),
+            is_sidecar: false,
         },
         InvocationTelemetryRecord {
             kind: InvocationTelemetryKind::ToolCall,
@@ -365,6 +366,7 @@ fn projects_llm_and_joined_tool_telemetry_in_order_and_redacts_secrets() {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            is_sidecar: false,
         },
         InvocationTelemetryRecord {
             kind: InvocationTelemetryKind::LlmCall,
@@ -388,6 +390,7 @@ fn projects_llm_and_joined_tool_telemetry_in_order_and_redacts_secrets() {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            is_sidecar: false,
         },
     ];
 

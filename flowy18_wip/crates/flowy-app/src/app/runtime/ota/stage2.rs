@@ -469,15 +469,12 @@ mod tests {
         cx: &TestAppContext,
         done: impl Fn(&OtaController) -> bool,
     ) {
-        for _ in 0..80 {
-            std::thread::sleep(Duration::from_millis(5));
-            cx.background_executor
-                .advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-            if ota.read_with(cx, |ota, _| done(ota)) {
-                return;
-            }
-        }
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "ota stage2 task",
+            || ota.read_with(cx, |ota, _| done(ota)),
+        );
     }
 
     #[gpui::test]

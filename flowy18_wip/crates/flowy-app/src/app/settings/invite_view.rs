@@ -1,6 +1,7 @@
 //! Invite modal presentation and local invite-record persistence.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use flowy_ui as theme;
@@ -24,16 +25,24 @@ pub(super) enum InviteTab {
 pub(super) struct InviteRecord {
     pub code: String,
     pub emails: Vec<String>,
+    pub persist_blocked: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 struct InviteFile {
     version: u32,
+    #[serde(default = "default_min_reader_version")]
+    min_reader_version: u32,
     code: String,
+    #[serde(default)]
     emails: Vec<String>,
 }
 
 const VERSION: u32 = 1;
+
+const fn default_min_reader_version() -> u32 {
+    VERSION
+}
 const SOCIAL: &[(&str, &str)] = &[
     ("wa", "W"),
     ("fb", "f"),
@@ -409,39 +418,111 @@ fn envelope(theme: ResolvedTheme) -> impl IntoElement {
         )
 }
 
+fn path_chain_is_unsafe(root: &Path, path: &Path) -> bool {
+    crate::disk::path_is_link_or_reparse(root)
+        || crate::disk::path_is_link_or_reparse(path)
+}
+
 pub(super) fn load(root: &Path) -> InviteRecord {
-    if let Some(file) = read_file(root)
-        && file.version == VERSION
-        && !file.code.is_empty()
-    {
+    let path = root.join("invite.json");
+    if path_chain_is_unsafe(root, &path) {
+        tracing::warn!(
+            target: "flowy.settings",
+            path = %path.display(),
+            "refusing symlink or reparse point for invite store"
+        );
         return InviteRecord {
-            code: file.code,
-            emails: file.emails,
+            code: fresh_code(),
+            emails: Vec::new(),
+            persist_blocked: true,
         };
     }
-    let book = InviteRecord {
-        code: fresh_code(),
-        emails: Vec::new(),
-    };
-    save(root, &book.code, &book.emails);
-    book
+    match fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<InviteFile>(&bytes) {
+            Ok(file)
+                if file.version >= VERSION
+                    && file.min_reader_version <= VERSION
+                    && !file.code.is_empty() =>
+            {
+                InviteRecord {
+                    code: file.code,
+                    emails: file.emails,
+                    persist_blocked: file.version > VERSION,
+                }
+            }
+            Ok(file) => {
+                tracing::warn!(
+                    target: "flowy.settings",
+                    version = file.version,
+                    min_reader_version = file.min_reader_version,
+                    path = %path.display(),
+                    "incompatible or empty invite store; failing closed without overwriting"
+                );
+                InviteRecord {
+                    code: fresh_code(),
+                    emails: Vec::new(),
+                    persist_blocked: true,
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "flowy.settings",
+                    %error,
+                    path = %path.display(),
+                    "corrupt invite store; failing closed without overwriting"
+                );
+                InviteRecord {
+                    code: fresh_code(),
+                    emails: Vec::new(),
+                    persist_blocked: true,
+                }
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let book = InviteRecord {
+                code: fresh_code(),
+                emails: Vec::new(),
+                persist_blocked: false,
+            };
+            save(root, &book.code, &book.emails);
+            book
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.settings",
+                %error,
+                path = %path.display(),
+                "could not read invite store; failing closed without overwriting"
+            );
+            InviteRecord {
+                code: fresh_code(),
+                emails: Vec::new(),
+                persist_blocked: true,
+            }
+        }
+    }
 }
 
 pub(super) fn save(root: &Path, code: &str, emails: &[String]) {
+    let path = root.join("invite.json");
+    if path_chain_is_unsafe(root, &path) {
+        tracing::warn!(
+            target: "flowy.settings",
+            path = %path.display(),
+            "refusing to write invite store through symlink/reparse point"
+        );
+        return;
+    }
     let file = InviteFile {
         version: VERSION,
+        min_reader_version: VERSION,
         code: code.to_string(),
         emails: emails.to_vec(),
     };
     let Ok(bytes) = serde_json::to_vec_pretty(&file) else {
         return;
     };
-    let _ = crate::disk::commit(&root.join("invite.json"), &bytes);
-}
-
-fn read_file(root: &Path) -> Option<InviteFile> {
-    let text = fs::read_to_string(root.join("invite.json")).ok()?;
-    serde_json::from_str(&text).ok()
+    let _ = crate::disk::commit(&path, &bytes);
 }
 
 fn fresh_code() -> String {
@@ -503,6 +584,53 @@ mod tests {
         let stored = load(&dir);
         assert_eq!(stored.code, first.code);
         assert_eq!(stored.emails, emails);
+        assert!(!stored.persist_blocked);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn load_never_overwrites_corrupt_future_or_unreadable_invite_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        static NEXT: AtomicU64 = AtomicU64::new(100);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-invite-fail-{nanos}-{id}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invite.json");
+
+        // 1. Corrupt JSON must stay untouched and set persist_blocked.
+        let corrupt = b"{corrupt-invite";
+        fs::write(&path, corrupt).unwrap();
+        let loaded = load(&dir);
+        assert!(loaded.persist_blocked);
+        assert_eq!(fs::read(&path).unwrap(), corrupt);
+
+        // 2. Incompatible future schema must stay untouched and set persist_blocked.
+        let future = br#"{"version":3,"min_reader_version":2,"code":"future123","emails":[]}"#;
+        fs::write(&path, future).unwrap();
+        let loaded = load(&dir);
+        assert!(loaded.persist_blocked);
+        assert_eq!(fs::read(&path).unwrap(), future);
+
+        // 3. Forward-compatible future schema loads code+emails read-only without overwriting.
+        let compat = br#"{"version":2,"min_reader_version":1,"code":"compat99","emails":["a@b.com"],"extra":1}"#;
+        fs::write(&path, compat).unwrap();
+        let loaded = load(&dir);
+        assert!(loaded.persist_blocked);
+        assert_eq!(loaded.code, "compat99");
+        assert_eq!(loaded.emails, vec!["a@b.com".to_string()]);
+        assert_eq!(fs::read(&path).unwrap(), compat);
+
+        // 4. Non-NotFound IO error (directory occupying invite.json) must not panic or clobber.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        let loaded = load(&dir);
+        assert!(loaded.persist_blocked);
+        assert!(path.is_dir());
+
         let _ = fs::remove_dir_all(dir);
     }
 }

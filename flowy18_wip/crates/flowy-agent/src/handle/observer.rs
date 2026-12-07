@@ -9,8 +9,8 @@ use super::{
     Path, PendingCard, ReceiptState, Role, SessionDeletionState, SessionIndex,
     SessionOrigin, SessionRecord, SessionRole, StopHandoffManifest,
     SubmissionOutcome, TITLE_MAX_CHARS, TurnObserver, TurnState, TurnStatus,
-    VerificationIssue, complete_text, lock, log_storage_io_error, model_route,
-    now_ms, title, tool_target,
+    VerificationIssue, complete_text_with_telemetry, lock,
+    log_storage_io_error, model_route, now_ms, title, tool_target,
 };
 
 /// Maximum Unicode scalar characters kept in a sidebar session preview.
@@ -914,53 +914,22 @@ pub(super) async fn generate_title(
 ) {
     let prompt: String = prompt.chars().take(2000).collect();
     let route = title_model_route(&engine, &id, &config);
-    let telemetry_meta = (
-        route.provider.clone(),
-        route.model.clone(),
-        route.turn_id.clone(),
-    );
-    let started_at_ms = now_ms();
-    let generated = complete_text(
+    let (generated, telemetry) = complete_text_with_telemetry(
         Some(format!("title-{id}")),
         title::title_system_prompt(),
         &prompt,
         route,
         config.api_key.clone(),
         signal.clone(),
+        0,
     )
     .await;
-    if let (provider, model_id, Some(turn_id)) = telemetry_meta {
-        let status = if signal.is_cancelled() {
-            flowy_agent_core::InvocationTelemetryStatus::Aborted
-        } else if generated.is_ok() {
-            flowy_agent_core::InvocationTelemetryStatus::Ok
-        } else {
-            flowy_agent_core::InvocationTelemetryStatus::Error
-        };
-        let _ = engine.append_session_telemetry(
-            &id,
-            vec![flowy_agent_core::InvocationTelemetryRecord {
-                kind: flowy_agent_core::InvocationTelemetryKind::LlmCall,
-                status,
-                turn_index: 0,
-                turn_id: Some(turn_id),
-                tool_call_id: None,
-                tool_name: None,
-                started_at_ms,
-                duration_ms: Some(now_ms().saturating_sub(started_at_ms)),
-                ttft_ms: None,
-                model_id: Some(model_id),
-                provider: Some(provider),
-                request_id: None,
-                http_status: None,
-                error_code: None,
-                stop_reason: None,
-                input_tokens: None,
-                output_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-            }],
-        );
+    if !telemetry.is_empty()
+        && engine.append_session_telemetry(&id, telemetry).is_ok()
+    {
+        state
+            .telemetry_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
     let title = if signal.is_cancelled() {
         None

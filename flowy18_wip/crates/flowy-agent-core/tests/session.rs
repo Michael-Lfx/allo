@@ -692,6 +692,7 @@ fn merge_records_with_runtime_tracks_concurrent_worker_ignores_crash_stale_runni
                 output_tokens: Some(20),
                 cache_read_tokens: None,
                 cache_write_tokens: None,
+                is_sidecar: false,
             }
         };
     let make_tool = |turn_id: &str| InvocationTelemetryRecord {
@@ -714,6 +715,7 @@ fn merge_records_with_runtime_tracks_concurrent_worker_ignores_crash_stale_runni
         output_tokens: None,
         cache_read_tokens: None,
         cache_write_tokens: None,
+        is_sidecar: false,
     };
     let make_msg = |id: &str, turn_id: &str| Message {
         id: id.into(),
