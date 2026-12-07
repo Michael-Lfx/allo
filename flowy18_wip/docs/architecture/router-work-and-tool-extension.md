@@ -100,7 +100,7 @@ flowchart TD
     subgraph Core["无内核依赖底座 · flowy-agent-core · 已扩展"]
         Engine["Engine + prepare_turn_tools + fork<br/>pre_activated_tools 支持审批恢复 Step 1 预激活"]
         Registry["ToolRegistry（排序 schemas + Deferred + Source + ReadOnly）"]
-        Search["tool_search.rs + ActivatedToolSet<br/>DeferredToolsAvailable 目录 + 关键词 / select 精确搜索"]
+        Search["flowy-agent-core/src/tools/search.rs + ActivatedToolSet<br/>DeferredToolsAvailable 目录 + 关键词 / select 精确搜索"]
         Loop["loop_runner（prepare_next_turn 追加激活 + metadata 只读熔断）"]
         Engine --> Loop
         Engine --> Search

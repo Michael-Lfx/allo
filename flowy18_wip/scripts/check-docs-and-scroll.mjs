@@ -7,6 +7,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { scanTomlUnquoted, stripTomlComment } from "./lib/architecture-gates.mjs";
 import {
   codeOnly,
   collectCrateProductionSources,
@@ -44,6 +45,49 @@ const livingDocBacktickPathDocs = new Set([
 
 const BACKTICK_RUST_PATH_RE =
   /`((?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs)(?:#[^`]+|:[0-9:-]+|::[A-Za-z0-9_:]+)?`/g;
+
+// Only inspects explicit crate-relative .rs paths inside Mermaid blocks of living docs
+// (bare filenames without a crate/(src|tests|examples) prefix are not guessed).
+const MERMAID_RUST_PATH_RE =
+  /(?<![A-Za-z0-9_./-])(?:\.\.?\/)*(?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs(?![A-Za-z0-9_-])/g;
+
+// Workspace crates not yet included in the current CI coverage matrix; remove
+// an exemption once covered by both full cargo test and --all-targets cargo clippy.
+export const CI_CRATE_EXEMPTIONS = new Set(["flowy-mcp"]);
+
+const CI_FULL_COVERAGE_JOBS = new Set(["windows-core-agent", "windows-ui"]);
+const YAML_BLOCK_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?$/;
+const CARGO_VALUE_FLAGS = new Set(["--manifest-path", "--target", "--target-dir", "--profile", "--features", "-F", "--color", "--jobs", "-j", "--message-format", "--config"]);
+const CARGO_TEST_SINGLE_TARGET_FLAGS = new Set(["--lib", "--bins", "--bin", "--tests", "--test", "--examples", "--example", "--benches", "--bench", "--doc", "--no-run", "--ignored"]);
+const CARGO_TEST_SINGLE_TARGET_PREFIXES = ["--bin=", "--test=", "--example=", "--bench="];
+const TEST_HARNESS_VALUE_FLAGS = new Set(["--test-threads", "--color", "--format", "--logfile", "--report-time", "--shuffle-seed"]);
+const TEST_HARNESS_FORBIDDEN_FLAGS = new Set(["--ignored", "--exact", "--skip", "--list"]);
+
+function updateFenceState(line, openFence, lineNo = 0) {
+  const m = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+  if (!m) return { handled: false, openFence };
+  if (!openFence) {
+    const lang = m[2].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    return { handled: true, openFence: { char: m[1][0], len: m[1].length, line: lineNo, lang } };
+  }
+  if (m[1][0] === openFence.char && m[1].length >= openFence.len && !m[2].trim()) {
+    return { handled: true, openFence: null };
+  }
+  return { handled: true, openFence };
+}
+
+function validateLivingDocRustPath(relPath, lineNo, rawTarget, kind, pathExists, repoRoot, brokenLinkResolved = null) {
+  const stripped = rawTarget.replace(/^(?:\.\/)+/, "").replace(/^flowy18_wip\//, "");
+  const display = kind === "backtick" ? `\`${rawTarget}\`` : rawTarget;
+  if (stripped.split("/").includes("..")) {
+    return `${relPath}:${lineNo}: parent traversal '..' is forbidden in ${kind} Rust path: ${display}`;
+  }
+  const resolvedTarget = resolve(repoRoot, stripped.startsWith("crates/") ? stripped : `crates/${stripped}`);
+  if (!pathExists(resolvedTarget) && !brokenLinkResolved?.has(resolvedTarget)) {
+    return `${relPath}:${lineNo}: broken ${kind} Rust path in living doc: ${display}`;
+  }
+  return null;
+}
 
 export function inspectScrollUsage(path, source) {
   if (path === "flowy-ui/src/components/scroll.rs") return [];
@@ -91,17 +135,18 @@ export function inspectMarkdownContent(
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (!openFence) {
-        openFence = { char: marker[0], len: marker.length, line: i + 1 };
-      } else if (marker[0] === openFence.char && marker.length >= openFence.len && !fenceMatch[2].trim()) {
-        openFence = null;
+    const fence = updateFenceState(line, openFence, i + 1);
+    openFence = fence.openFence;
+    if (fence.handled) continue;
+    if (openFence) {
+      if (openFence.lang === "mermaid" && livingDocBacktickPathDocs.has(relPath)) {
+        for (const match of line.matchAll(MERMAID_RUST_PATH_RE)) {
+          const issue = validateLivingDocRustPath(relPath, i + 1, match[0], "mermaid", pathExists, repoRoot);
+          if (issue) issues.push(issue);
+        }
       }
       continue;
     }
-    if (openFence) continue;
 
     const stripped = line.replace(/`[^`]*`/g, "");
     const brokenLinkResolved = new Set();
@@ -125,19 +170,8 @@ export function inspectMarkdownContent(
 
     if (livingDocBacktickPathDocs.has(relPath)) {
       for (const match of line.matchAll(BACKTICK_RUST_PATH_RE)) {
-        const rawTarget = match[1];
-        const strippedPrefix = rawTarget.startsWith("flowy18_wip/")
-          ? rawTarget.slice("flowy18_wip/".length)
-          : rawTarget;
-        if (strippedPrefix.split("/").includes("..")) {
-          issues.push(`${relPath}:${i + 1}: parent traversal '..' is forbidden in backtick Rust path: \`${rawTarget}\``);
-          continue;
-        }
-        const normTarget = strippedPrefix.startsWith("crates/") ? strippedPrefix : `crates/${strippedPrefix}`;
-        const resolvedTarget = resolve(repoRoot, normTarget);
-        if (!pathExists(resolvedTarget) && !brokenLinkResolved.has(resolvedTarget)) {
-          issues.push(`${relPath}:${i + 1}: broken backtick Rust path in living doc: \`${rawTarget}\``);
-        }
+        const issue = validateLivingDocRustPath(relPath, i + 1, match[1], "backtick", pathExists, repoRoot, brokenLinkResolved);
+        if (issue) issues.push(issue);
       }
     }
   }
@@ -161,6 +195,277 @@ export function inspectLocaleNaming(relPath, messages) {
     if (key.startsWith("a11y.") && !/^a11y\.[a-z0-9_]+$/.test(key)) {
       issues.push(`${relPath}: a11y key '${key}' must use lowercase snake_case after 'a11y.'`);
     }
+  }
+  return issues;
+}
+
+function parseWorkspaceCrateMembers(cargoTomlText) {
+  const members = new Set();
+  let inWorkspace = false;
+  let collecting = false;
+  let arrayBuf = "";
+  for (const rawLine of cargoTomlText.split(/\r?\n/)) {
+    const stripped = stripTomlComment(rawLine).trim();
+    if (!stripped) continue;
+    if (collecting) {
+      const closeIdx = scanTomlUnquoted(stripped, (ch) => ch !== "]");
+      if (closeIdx < stripped.length) { arrayBuf += ` ${stripped.slice(0, closeIdx)}`; collecting = false; break; }
+      arrayBuf += ` ${stripped}`;
+      continue;
+    }
+    if (stripped.startsWith("[") && stripped.endsWith("]")) {
+      if (stripped.slice(1, -1).trim() === "workspace") { inWorkspace = true; continue; }
+      if (inWorkspace) break;
+      continue;
+    }
+    if (!inWorkspace) continue;
+    const m = stripped.match(/^members\s*=\s*\[(.*)$/);
+    if (!m) continue;
+    const closeIdx = scanTomlUnquoted(m[1], (ch) => ch !== "]");
+    if (closeIdx < m[1].length) { arrayBuf = m[1].slice(0, closeIdx); break; }
+    arrayBuf = m[1];
+    collecting = true;
+  }
+  if (collecting) return new Set();
+  for (const m of arrayBuf.matchAll(/(?:"([^"]+)"|'([^']+)')/g)) {
+    const item = m[1] ?? m[2];
+    if (item.startsWith("crates/")) {
+      const name = item.slice("crates/".length);
+      if (name && !name.includes("/")) members.add(name);
+    }
+  }
+  return members;
+}
+
+function parseAgentsMdCrateTable(agentsMdText) {
+  const crates = new Set();
+  let openFence = null;
+  for (const line of agentsMdText.split(/\r?\n/)) {
+    const fence = updateFenceState(line, openFence);
+    openFence = fence.openFence;
+    if (fence.handled || openFence) continue;
+    const m = line.match(/^\|\s*`(flowy-[a-z0-9-]+)`\s*\|/);
+    if (m) crates.add(m[1]);
+  }
+  return crates;
+}
+
+function unquoteYamlScalar(rhs) {
+  if (rhs.length >= 2 && rhs[0] === '"') {
+    const m = rhs.match(/^"((?:\\.|[^"\\])*)"(?:\s+#.*)?$/);
+    if (m) return m[1].replace(/\\(.)/g, "$1");
+  }
+  if (rhs.length >= 2 && rhs[0] === "'") {
+    const m = rhs.match(/^'((?:''|[^'])*)'(?:\s+#.*)?$/);
+    if (m) return m[1].replace(/''/g, "'");
+  }
+  return rhs;
+}
+
+function foldYamlLines(lines) {
+  let out = "";
+  let blankRun = 0;
+  for (const line of lines) {
+    if (!line.trim()) { if (out) blankRun++; continue; }
+    if (out) out += blankRun > 0 ? "\n".repeat(blankRun) : " ";
+    out += line;
+    blankRun = 0;
+  }
+  return out;
+}
+
+function extractJobRunScripts(workflowYmlText, targetJobs) {
+  const scripts = [];
+  let inJobs = false, jobIndent = null, jobKeyIndent = null, currentJob = null;
+  let stepsIndent = null, stepItemIndent = null, stepKeyIndent = null;
+  let block = null;
+
+  const flushBlock = () => {
+    if (!block) return;
+    if (block.collect) scripts.push(block.folded ? foldYamlLines(block.lines) : block.lines.join("\n"));
+    block = null;
+  };
+  const openBlock = (parentIndent, ind, collect) => {
+    const explicit = Number(ind[3] ?? ind[4] ?? 0);
+    block = { parentIndent, contentIndent: explicit > 0 ? parentIndent + explicit : null, folded: ind[1] === ">", lines: [], collect };
+  };
+  const handleRunRhs = (parentIndent, rhs, collect) => {
+    const ind = rhs.match(YAML_BLOCK_HEADER_RE);
+    if (ind) openBlock(parentIndent, ind, collect);
+    else if (collect && rhs) scripts.push(unquoteYamlScalar(rhs));
+  };
+  const maybeOpenNonRunBlock = (parentIndent, text) => {
+    const ind = text.match(/^[A-Za-z0-9_-]+\s*:\s*(.+)$/)?.[1].match(YAML_BLOCK_HEADER_RE);
+    if (ind) openBlock(parentIndent, ind, false);
+  };
+
+  for (const rawLine of workflowYmlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (block) {
+      if (!trimmed) { block.lines.push(""); continue; }
+      if (block.contentIndent === null && indent > block.parentIndent) block.contentIndent = indent;
+      if (block.contentIndent !== null && indent >= block.contentIndent) { block.lines.push(rawLine.slice(block.contentIndent)); continue; }
+      flushBlock();
+    }
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!inJobs) { if (indent === 0 && /^jobs\s*:\s*(?:#.*)?$/.test(trimmed)) inJobs = true; continue; }
+    if (indent === 0) break;
+
+    if (jobIndent === null) jobIndent = indent;
+    if (indent === jobIndent) {
+      currentJob = trimmed.match(/^([A-Za-z0-9_-]+)\s*:\s*(?:#.*)?$/)?.[1] ?? null;
+      jobKeyIndent = stepsIndent = stepItemIndent = stepKeyIndent = null;
+      continue;
+    }
+    if (!currentJob) continue;
+    if (jobKeyIndent === null) jobKeyIndent = indent;
+    const collect = targetJobs.has(currentJob);
+
+    if (stepsIndent !== null && (indent < stepsIndent || (indent === stepsIndent && !trimmed.startsWith("-")))) {
+      stepsIndent = stepItemIndent = stepKeyIndent = null;
+    }
+    if (stepsIndent === null) {
+      if (indent === jobKeyIndent && /^steps\s*:\s*(?:#.*)?$/.test(trimmed)) stepsIndent = indent;
+      else maybeOpenNonRunBlock(indent, trimmed);
+      continue;
+    }
+
+    const itemMatch = rawLine.match(/^( *)(-\s+)(.*)$/);
+    if (itemMatch && (stepItemIndent === null || indent === stepItemIndent)) {
+      stepItemIndent = indent;
+      stepKeyIndent = itemMatch[1].length + itemMatch[2].length;
+      const runM = itemMatch[3].match(/^run\s*:(.*)$/);
+      if (runM) handleRunRhs(stepKeyIndent, runM[1].trim(), collect);
+      else maybeOpenNonRunBlock(stepKeyIndent, itemMatch[3]);
+      continue;
+    }
+    if (stepKeyIndent !== null && indent === stepKeyIndent) {
+      const runM = trimmed.match(/^run\s*:(.*)$/);
+      if (runM) { handleRunRhs(indent, runM[1].trim(), collect); continue; }
+    }
+    maybeOpenNonRunBlock(indent, trimmed);
+  }
+  flushBlock();
+  return scripts;
+}
+
+/** Single-pass shell lexer/splitter: strips `#` comments, joins `\` continuations, splits `;`/`&&`/newlines, and taints `|`/`||`. */
+function lexShellCommands(scriptText) {
+  const commands = [];
+  let tokens = [], tainted = false, tok = "", inTok = false, quote = null;
+  const pushTok = () => { if (inTok) { tokens.push(tok); tok = ""; inTok = false; } };
+  const flushCmd = () => { pushTok(); if (tokens.length) commands.push({ tokens, tainted }); tokens = []; tainted = false; };
+
+  for (let i = 0; i < scriptText.length; i++) {
+    const ch = scriptText[i], next = scriptText[i + 1];
+    if (quote === "'") { if (ch === "'") quote = null; else tok += ch; continue; }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < scriptText.length) {
+        if (next === "\n" || (next === "\r" && scriptText[i + 2] === "\n")) i += next === "\r" ? 2 : 1;
+        else { tok += next; i++; }
+      } else if (ch === '"') quote = null;
+      else tok += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      const cont = scriptText.slice(i + 1).match(/^[ \t]*\r?\n/);
+      if (cont) { i += cont[0].length; continue; }
+      if (i + 1 < scriptText.length) { tok += next; inTok = true; i++; }
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; inTok = true; continue; }
+    if (ch === "#" && !inTok) { const nl = scriptText.indexOf("\n", i); if (nl < 0) break; i = nl - 1; continue; }
+    if (ch === "\r" || ch === "\n" || ch === ";") { flushCmd(); continue; }
+    if (ch === "&" && next === "&") { flushCmd(); i++; continue; }
+    if (ch === "|") { pushTok(); tainted = true; if (next === "|") i++; continue; }
+    if (ch === " " || ch === "\t") { pushTok(); continue; }
+    tok += ch;
+    inTok = true;
+  }
+  flushCmd();
+  return commands;
+}
+
+function recordCargoCoverage({ tokens, tainted }, testedCrates, clippyCrates) {
+  if (tainted) return;
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
+  if (tokens[idx] !== "cargo") return;
+  const subcmd = tokens[idx + 1];
+  if (subcmd !== "test" && subcmd !== "clippy") return;
+
+  const rest = tokens.slice(idx + 2);
+  const sepIdx = rest.indexOf("--");
+  const cargoArgs = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
+  const extraArgs = sepIdx >= 0 ? rest.slice(sepIdx + 1) : [];
+
+  const packages = [];
+  let hasAllTargets = false, hasSingleTargetOrIgnored = false, hasPositionalArg = false;
+  for (let i = 0; i < cargoArgs.length; i++) {
+    const tok = cargoArgs[i];
+    if (tok === "-p" || tok === "--package") { if (i + 1 < cargoArgs.length) packages.push(cargoArgs[++i]); continue; }
+    if (tok.startsWith("--package=") || tok.startsWith("-p=")) { const pkg = tok.slice(tok.indexOf("=") + 1); if (pkg) packages.push(pkg); continue; }
+    if (tok === "--all-targets") { hasAllTargets = true; continue; }
+    if (CARGO_TEST_SINGLE_TARGET_FLAGS.has(tok) || CARGO_TEST_SINGLE_TARGET_PREFIXES.some((p) => tok.startsWith(p))) {
+      hasSingleTargetOrIgnored = true;
+      if (tok === "--bin" || tok === "--test" || tok === "--example" || tok === "--bench") i++;
+      continue;
+    }
+    if (CARGO_VALUE_FLAGS.has(tok)) { i++; continue; }
+    if (!tok.startsWith("-")) hasPositionalArg = true;
+  }
+
+  if (subcmd === "test") {
+    if (hasSingleTargetOrIgnored || hasPositionalArg) return;
+    for (let i = 0; i < extraArgs.length; i++) {
+      const tok = extraArgs[i];
+      if (TEST_HARNESS_FORBIDDEN_FLAGS.has(tok) || tok.startsWith("--skip=")) return;
+      if (TEST_HARNESS_VALUE_FLAGS.has(tok)) { i++; continue; }
+      if (!tok.startsWith("-")) return;
+    }
+    for (const pkg of packages) testedCrates.add(pkg);
+    return;
+  }
+  if (hasAllTargets && !hasSingleTargetOrIgnored && !hasPositionalArg) {
+    for (const pkg of packages) clippyCrates.add(pkg);
+  }
+}
+
+/**
+ * Verify 3-way consistency across `flowy18_wip/Cargo.toml` [workspace].members,
+ * `flowy18_wip/AGENTS.md` crate table, and full-coverage CI jobs (`windows-core-agent`
+ * and `windows-ui`) in `.github/workflows/flowy18-ui.yml`.
+ */
+export function inspectCrateLedger(cargoTomlText, agentsMdText, workflowYmlText, ciExemptions = CI_CRATE_EXEMPTIONS) {
+  const issues = [];
+  const workspaceCrates = parseWorkspaceCrateMembers(cargoTomlText);
+  if (workspaceCrates.size === 0) return ["Cargo.toml: failed to parse any crates/* members under [workspace]"];
+
+  const agentsCrates = parseAgentsMdCrateTable(agentsMdText);
+  for (const name of [...workspaceCrates].sort()) {
+    if (!agentsCrates.has(name)) issues.push(`AGENTS.md: workspace crate '${name}' from Cargo.toml is missing from the crate table`);
+  }
+  for (const name of [...agentsCrates].sort()) {
+    if (!workspaceCrates.has(name)) issues.push(`AGENTS.md: ghost crate '${name}' in crate table is not listed in Cargo.toml [workspace].members`);
+  }
+
+  const testedCrates = new Set(), clippyCrates = new Set();
+  for (const script of extractJobRunScripts(workflowYmlText, CI_FULL_COVERAGE_JOBS)) {
+    for (const cmd of lexShellCommands(script)) recordCargoCoverage(cmd, testedCrates, clippyCrates);
+  }
+
+  for (const exempt of [...ciExemptions].sort()) {
+    if (!workspaceCrates.has(exempt)) {
+      issues.push(`CI_CRATE_EXEMPTIONS: '${exempt}' does not exist in Cargo.toml [workspace].members — remove it from scripts/check-docs-and-scroll.mjs`);
+    } else if (testedCrates.has(exempt) && clippyCrates.has(exempt)) {
+      issues.push(`CI_CRATE_EXEMPTIONS: stale exemption '${exempt}' is now covered by both full cargo test and --all-targets cargo clippy in .github/workflows/flowy18-ui.yml — remove it from scripts/check-docs-and-scroll.mjs`);
+    }
+  }
+  for (const name of [...workspaceCrates].sort()) {
+    if (ciExemptions.has(name)) continue;
+    if (!testedCrates.has(name)) issues.push(`.github/workflows/flowy18-ui.yml: workspace crate '${name}' is missing full cargo test coverage in windows-core-agent / windows-ui`);
+    if (!clippyCrates.has(name)) issues.push(`.github/workflows/flowy18-ui.yml: workspace crate '${name}' is missing --all-targets cargo clippy coverage in windows-core-agent / windows-ui`);
   }
   return issues;
 }
@@ -205,6 +510,18 @@ export function runChecks(root = defaultRoot) {
       }
     }
   }
+
+  const ledgerFiles = [
+    ["Cargo.toml", join(root, "Cargo.toml")],
+    ["AGENTS.md", join(root, "AGENTS.md")],
+    [".github/workflows/flowy18-ui.yml", resolve(root, "..", ".github", "workflows", "flowy18-ui.yml")],
+  ];
+  const missingLedger = ledgerFiles.filter(([, p]) => !existsSync(p));
+  if (missingLedger.length) {
+    for (const [label] of missingLedger) issues.push(`${label}: required crate-ledger file is missing`);
+  } else {
+    issues.push(...inspectCrateLedger(...ledgerFiles.map(([, p]) => readFileSync(p, "utf8"))));
+  }
   return issues;
 }
 
@@ -238,92 +555,88 @@ export function selfTest() {
   check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("```\n[skip](./missing.md)\n```\n`[inline](./missing.md)`\n", "utf8"), "/repo/docs", memExists), []));
 
   const memRepoExists = (p) => p.replaceAll("\\", "/").endsWith("crates/flowy-ui/src/ok.rs");
-  check(() => assert.deepEqual(
-    inspectMarkdownContent(
-      "DESIGN.md",
-      Buffer.from("See `crates/flowy-ui/src/ok.rs`, `flowy-ui/src/ok.rs:42`, and `flowy-ui/src/ok.rs::widget`.\n```\n`crates/flowy-ui/src/missing.rs`\n```\n", "utf8"),
-      "/repo",
-      memRepoExists,
-      "/repo",
-    ),
-    [],
-  ));
-  check(() => assert.equal(
-    inspectMarkdownContent(
-      "DESIGN.md",
-      Buffer.from("Stale ref `crates/flowy-ui/src/deleted.rs`.\n", "utf8"),
-      "/repo",
-      memRepoExists,
-      "/repo",
-    ).length,
-    1,
-  ));
-  check(() => assert.equal(
-    inspectMarkdownContent(
-      "DESIGN.md",
-      Buffer.from("Numeric crate `crates/flowy-i18n/src/deleted.rs`.\n", "utf8"),
-      "/repo",
-      memRepoExists,
-      "/repo",
-    ).length,
-    1,
-  ));
-  check(() => assert.equal(
-    inspectMarkdownContent(
-      "DESIGN.md",
-      Buffer.from("Traversal `crates/flowy-ui/src/../../flowy-ui/src/ok.rs`.\n", "utf8"),
-      "/repo",
-      memRepoExists,
-      "/repo",
-    ).length,
-    1,
-  ));
-  check(() => assert.equal(
-    inspectMarkdownContent(
-      "DESIGN.md",
-      Buffer.from("Stale label [`crates/flowy-ui/src/deleted.rs`](crates/flowy-ui/src/ok.rs).\n", "utf8"),
-      "/repo",
-      memRepoExists,
-      "/repo",
-    ).length,
-    1,
-  ));
-  check(() => assert.equal(
-    inspectMarkdownContent(
-      "DESIGN.md",
-      Buffer.from("Broken link+label [`crates/flowy-ui/src/deleted.rs`](crates/flowy-ui/src/deleted.rs).\n", "utf8"),
-      "/repo",
-      memRepoExists,
-      "/repo",
-    ).length,
-    1,
-  ));
-  for (const [docRel, docDir] of [
-    ["AGENTS.md", "/repo"],
-    ["docs/conventions.md", "/repo/docs"],
-    ["docs/gpui-pre-and-kit.md", "/repo/docs"],
+  const mdCheck = (docRel, body, docDir = dirname(resolve("/repo", docRel))) =>
+    inspectMarkdownContent(docRel, Buffer.from(body, "utf8"), docDir, memRepoExists, "/repo");
+
+  check(() => assert.deepEqual(mdCheck("DESIGN.md", "See `crates/flowy-ui/src/ok.rs`, `flowy-ui/src/ok.rs:42`, and `flowy-ui/src/ok.rs::widget`.\n```\n`crates/flowy-ui/src/missing.rs`\n```\n"), []));
+  for (const snippet of [
+    "Stale ref `crates/flowy-ui/src/deleted.rs`.\n",
+    "Numeric crate `crates/flowy-i18n/src/deleted.rs`.\n",
+    "Traversal `crates/flowy-ui/src/../../flowy-ui/src/ok.rs`.\n",
+    "Stale label [`crates/flowy-ui/src/deleted.rs`](crates/flowy-ui/src/ok.rs).\n",
+    "Broken link+label [`crates/flowy-ui/src/deleted.rs`](crates/flowy-ui/src/deleted.rs).\n",
   ]) {
-    check(() => assert.equal(
-      inspectMarkdownContent(
-        docRel,
-        Buffer.from("Stale ref `crates/flowy-ui/src/deleted.rs`.\n", "utf8"),
-        docDir,
-        memRepoExists,
-        "/repo",
-      ).length,
-      1,
-    ));
+    check(() => assert.equal(mdCheck("DESIGN.md", snippet).length, 1));
   }
-  check(() => assert.deepEqual(
-    inspectMarkdownContent(
-      "docs/plans/historical.md",
-      Buffer.from("Historical mention `crates/flowy-ui/src/deleted.rs`.\n", "utf8"),
-      "/repo/docs/plans",
-      memRepoExists,
-      "/repo",
-    ),
-    [],
-  ));
+  for (const docRel of ["AGENTS.md", "docs/conventions.md", "docs/gpui-pre-and-kit.md"]) {
+    check(() => assert.equal(mdCheck(docRel, "Stale ref `crates/flowy-ui/src/deleted.rs`.\n").length, 1));
+  }
+  check(() => assert.deepEqual(mdCheck("docs/plans/historical.md", "Historical mention `crates/flowy-ui/src/deleted.rs`.\n"), []));
+
+  // Mermaid explicit crate-relative Rust path checks (living docs only)
+  const archDoc = "docs/architecture/router-work-and-tool-extension.md";
+  check(() => assert.deepEqual(mdCheck(archDoc, "```mermaid\nflowchart TD\n    A[\"flowy-ui/src/ok.rs:42 + `crates/flowy-ui/src/ok.rs::widget`\"]\n```\n"), []));
+  check(() => assert.match(mdCheck(archDoc, "```mermaid\nflowchart TD\n    A[\"flowy-ui/src/deleted.rs\"]\n```\n")[0] ?? "", /broken mermaid Rust path.*flowy-ui\/src\/deleted\.rs/));
+  check(() => assert.match(mdCheck(archDoc, "~~~mermaid\nflowchart TD\n    A[\"flowy-ui/src/deleted.rs\"]\n~~~\n")[0] ?? "", /broken mermaid Rust path.*flowy-ui\/src\/deleted\.rs/));
+  check(() => assert.match(mdCheck(archDoc, "```mermaid\nflowchart TD\n    A[\"crates/flowy-ui/src/../../flowy-ui/src/ok.rs\"]\n```\n")[0] ?? "", /parent traversal '\.\.' is forbidden in mermaid Rust path/));
+  check(() => assert.match(mdCheck(archDoc, "```mermaid\nflowchart TD\n    A[\"../../crates/flowy-ui/src/ok.rs\"]\n```\n")[0] ?? "", /parent traversal '\.\.' is forbidden in mermaid Rust path/));
+  check(() => assert.deepEqual(mdCheck(archDoc, "```rust\n// crates/flowy-ui/src/deleted.rs\n```\n"), []));
+  check(() => assert.deepEqual(mdCheck("docs/plans/historical.md", "```mermaid\nflowchart TD\n    A[\"flowy-ui/src/deleted.rs\"]\n```\n"), []));
+
+  // Crate ledger 3-way consistency & anti-fake-green CI fixtures
+  const sampleCargo = `[workspace]\nresolver = "3"\nmembers = [\n  "crates/flowy-core",\n  "crates/flowy-agent",\n  "crates/flowy-ui",\n  "crates/flowy-mcp",\n  # "crates/flowy-commented",\n]\n[workspace.dependencies]\nmembers = ["crates/flowy-ghost"]`;
+  const sampleAgents = `| Crate | Role | API |\n| --- | --- | --- |\n| \`flowy-core\` | core | atomic |\n| \`flowy-agent\` | agent | handle |\n| \`flowy-ui\` | ui | theme |\n| \`flowy-mcp\` | mcp | client |`;
+  const sampleWorkflow = [
+    "jobs:",
+    "  linux-core-agent:",
+    "    steps:",
+    "      - run: cargo clippy -p flowy-agent --lib --locked -- -D warnings",
+    "  linux-sandbox:",
+    "    steps:",
+    "      - run: cargo test -p flowy-core --locked --lib linux_bwrap_ -- --ignored --test-threads=1",
+    "  windows-core-agent:",
+    "    defaults:",
+    "      run:",
+    "        shell: pwsh",
+    "    steps:",
+    "      - name: Core and agent tests",
+    "        run: |2-",
+    "          # cargo test -p flowy-mcp --locked",
+    "          cargo test \\",
+    "            --package=flowy-core \\",
+    "            --package flowy-agent \\",
+    "            --locked -- --test-threads=1",
+    "      - name: Core and agent clippy",
+    "        run: |",
+    "          # cargo clippy -p flowy-mcp --all-targets --locked -- -D warnings",
+    "          cargo clippy -p flowy-core --package=flowy-agent --all-targets --locked -- -D warnings",
+    "  windows-ui:",
+    "    steps:",
+    "      - name: UI folded scalar test and clippy",
+    "        run: >",
+    "          cargo test",
+    "          -p=flowy-ui --locked",
+    "",
+    "          cargo clippy",
+    "          -p flowy-ui --all-targets --locked -- -D warnings",
+  ].join("\n");
+  const ledger = (wf = sampleWorkflow, agents = sampleAgents, exempt = new Set(["flowy-mcp"])) =>
+    inspectCrateLedger(sampleCargo, agents, wf, exempt);
+
+  check(() => assert.deepEqual(ledger(), [], "aligned ledger with |2-, folded >, \\ continuation, --package=/-p=, comments passes"));
+  check(() => assert.match(ledger(sampleWorkflow, sampleAgents.replace("| `flowy-ui` | ui | theme |\n", ""))[0] ?? "", /AGENTS\.md: workspace crate 'flowy-ui'.*missing/));
+  check(() => assert.match(ledger(sampleWorkflow, `${sampleAgents}\n| \`flowy-ghost\` | g | n |`)[0] ?? "", /AGENTS\.md: ghost crate 'flowy-ghost'/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-core \\", "")).join("\n"), /'flowy-core' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("cargo test \\\n            --package=flowy-core \\\n            --package flowy-agent \\\n            --locked -- --test-threads=1", "cargo test -p flowy-core --locked --lib linux_bwrap_ -- --ignored --test-threads=1\n          cargo test -p flowy-agent --locked -- --test-threads=1")).join("\n"), /'flowy-core' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-agent ", "")).join("\n"), /'flowy-agent' is missing --all-targets cargo clippy/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-agent --all-targets", "--all-targets").replace("      - name: Core and agent clippy", "      - run: cargo clippy -p flowy-agent --lib --locked -- -D warnings\n      - name: Core and agent clippy")).join("\n"), /'flowy-agent' is missing --all-targets cargo clippy/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked", "-p flowy-ui --test smoke --locked && cargo test -p flowy-ui --locked -- only_one")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("cargo clippy -p flowy-core --package=flowy-agent --all-targets --locked -- -D warnings", "cargo clippy -p flowy-core --package=flowy-agent --all-targets --locked -- -D warnings || true")).join("\n"), /'flowy-core' is missing --all-targets cargo clippy/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked", "-p=flowy-ui --locked | tee out.log")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("      - name: UI folded scalar test and clippy\n        run: >\n          cargo test\n          -p=flowy-ui --locked\n\n          cargo clippy\n          -p flowy-ui --all-targets --locked -- -D warnings", "      - uses: actions/demo@v1\n        with:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n      - name: Env decoy\n        env:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n        run: echo ok")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.equal(ledger(sampleWorkflow, sampleAgents, new Set()).length, 2, "commented-out commands cannot satisfy coverage"));
+  check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-ui"]))[0] ?? "", /stale exemption 'flowy-ui'/));
+  check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-nonexistent"]))[0] ?? "", /'flowy-nonexistent' does not exist/));
 
   check(() => assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []));
   check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));
