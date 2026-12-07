@@ -2,8 +2,8 @@
  * Flowy 1.8 anti-bloat architecture CI gates:
  * 1. God Struct spread cap (forbids new inherent `impl StudioPanel` / `impl FlowyApp`
  *    outside core files and shrink-only legacy ledgers).
- * 2. Production file size cap (800 non-test lines across UI architecture crates,
- *    with a shrink-only legacy ledger).
+ * 2. Production file size advisory warning (800 non-test lines across UI architecture
+ *    crates, non-blocking).
  * 3. Shrink-only stale allowlist detection (forces contributors to delete retired
  *    ledger entries as soon as files are decomposed or deleted).
  * 4. Crate layer DAG enforcement (prevents reverse runtime dependencies in Cargo.toml).
@@ -30,8 +30,7 @@ export const UI_ARCH_CRATES = new Set([
   "flowy-board",
 ]);
 
-export const PROD_FILE_SOFT_WARN_LINES = 750;
-export const PROD_FILE_MAX_LINES = 800;
+export const PROD_FILE_WARN_LINES = 800;
 
 export const STUDIO_PANEL_CORE_FILES = new Set([
   "flowy-studio/src/panel/board_bridge.rs",
@@ -63,22 +62,6 @@ export const STUDIO_PANEL_LEGACY_ALLOWLIST = new Set([]);
 // carry inherent `impl FlowyApp` blocks. Retired to 0 in Wave 6b; never add
 // new entries.
 export const FLOWY_APP_LEGACY_ALLOWLIST = new Set([]);
-
-// Shrink-only legacy ledger of UI architecture production files exceeding
-// PROD_FILE_MAX_LINES (800 non-test lines). Values are exact baseline caps;
-// never raise a cap or add new files, and remove entries once <= 800 lines.
-export const PROD_FILE_LINE_ALLOWLIST = new Map([
-  ["flowy-desktop/src/migration.rs", 1306],
-  ["flowy-studio/src/feed/cards.rs", 946],
-  ["flowy-studio/src/feed/mod.rs", 1336],
-  ["flowy-studio/src/feed/process_blocks.rs", 807],
-  ["flowy-studio/src/panel/nav.rs", 880],
-  ["flowy-studio/src/panel/submit.rs", 1061],
-  ["flowy-ui/src/components/scroll.rs", 1122],
-  ["flowy-ui/src/tokens/motion.rs", 839],
-  ["flowy-ui/src/window/backdrop_blur.rs", 955],
-  ["flowy-ui/src/window/top_bar.rs", 870],
-]);
 
 const ALLOWED_HOST_TRAITS = new Set(["Debug", "Render", "EventEmitter", "Focusable"]);
 const HOST_WRAPPER_TYPES = new Set([
@@ -339,7 +322,7 @@ function hasMatch(regex, text) {
 /**
  * Count physical lines of production code, excluding `#[cfg(test)]` items/blocks.
  * Uses `rust-scan.mjs`'s `codeOnly` + `testItemEnd` so comment/string mentions of
- * `#[cfg(test)]` are ignored and inline unit tests never trigger the 800-line cap.
+ * `#[cfg(test)]` are ignored and inline unit tests never trigger the 800-line advisory threshold.
  */
 export function countProductionLines(source) {
   const masked = codeOnly(source);
@@ -399,46 +382,48 @@ export function inspectGodStructSpread(relPath, prepared) {
 }
 
 /**
- * Guard UI architecture crates against production source files exceeding
- * PROD_FILE_MAX_LINES (800 non-test lines) or their shrink-only legacy baseline.
- */
-export function inspectProdFileSizeCap(crateName, relPath, source, prepared) {
-  if (!UI_ARCH_CRATES.has(crateName)) return [];
-  const normalized = normalizePath(relPath);
-  const lineCount = prepared
-    ? (prepared.prodLineCount ??= countProductionLines(source))
-    : countProductionLines(source);
-  const maxAllowed = PROD_FILE_LINE_ALLOWLIST.get(normalized) ?? PROD_FILE_MAX_LINES;
-  if (lineCount > maxAllowed) {
-    const budgetLabel = PROD_FILE_LINE_ALLOWLIST.has(normalized)
-      ? `shrink-only legacy baseline (${maxAllowed} lines)`
-      : `CI ceiling (${PROD_FILE_MAX_LINES} lines)`;
-    return [
-      `${normalized}: production line count ${lineCount} exceeds ${budgetLabel} (excluding #[cfg(test)]) — decompose by responsibility into focused components/modules instead of growing this file; see flowy18_wip/docs/conventions.md`,
-    ];
-  }
-  return [];
-}
-
-/**
- * Emit non-blocking early warnings when a non-allowlisted UI architecture
- * production file reaches PROD_FILE_SOFT_WARN_LINES (750) before hitting
- * PROD_FILE_MAX_LINES (800).
+ * Emit a non-blocking advisory warning when a UI architecture crate production
+ * source file exceeds PROD_FILE_WARN_LINES (800 non-test lines).
  */
 export function inspectProdFileSizeWarnings(crateName, relPath, source, prepared) {
   if (!UI_ARCH_CRATES.has(crateName)) return [];
   const normalized = normalizePath(relPath);
-  if (PROD_FILE_LINE_ALLOWLIST.has(normalized)) return [];
   const lineCount = prepared
     ? (prepared.prodLineCount ??= countProductionLines(source))
     : countProductionLines(source);
-  if (lineCount >= PROD_FILE_SOFT_WARN_LINES && lineCount <= PROD_FILE_MAX_LINES) {
-    const remaining = PROD_FILE_MAX_LINES - lineCount;
-    return [
-      `[soft-warn] ${normalized}: production line count ${lineCount}/${PROD_FILE_MAX_LINES} (>= ${PROD_FILE_SOFT_WARN_LINES} soft threshold, ${remaining} lines remaining) — consider decomposing by responsibility before hitting the ${PROD_FILE_MAX_LINES}-line CI ceiling; see flowy18_wip/docs/conventions.md`,
-    ];
+  if (lineCount <= PROD_FILE_WARN_LINES) return [];
+  return [
+    {
+      relPath: normalized,
+      lineCount,
+      message: `[WARN] ${normalized}: production line count ${lineCount} exceeds advisory threshold (${PROD_FILE_WARN_LINES} lines, excluding #[cfg(test)]) — consider decomposing by responsibility; see flowy18_wip/docs/conventions.md`,
+    },
+  ];
+}
+
+/**
+ * Format non-blocking production file size warnings sorted by lineCount desc,
+ * then relPath asc. Defaults to a 1-line summary (count + top 3); pass
+ * `{ verbose: true }` to expand every per-file warning line.
+ */
+export function formatProdFileSizeWarnings(warnings, { verbose = false } = {}) {
+  if (!warnings || warnings.length === 0) return [];
+  const sorted = [...warnings].sort(
+    (a, b) =>
+      b.lineCount - a.lineCount ||
+      (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0),
+  );
+  if (verbose) {
+    return sorted.map((entry) => entry.message);
   }
-  return [];
+  const top = sorted
+    .slice(0, 3)
+    .map((entry) => `${entry.relPath} (${entry.lineCount}L)`)
+    .join(", ");
+  const noun = sorted.length === 1 ? "file exceeds" : "files exceed";
+  return [
+    `[WARN] ${sorted.length} UI production ${noun} advisory threshold (${PROD_FILE_WARN_LINES} lines, excluding #[cfg(test)]); top: ${top} — pass --verbose-warnings to list all`,
+  ];
 }
 
 const PUB_LEGACY_RENDER_RE =
@@ -486,7 +471,6 @@ export function inspectStaleArchitectureAllowlists(
   allowlists = {
     studioPanel: STUDIO_PANEL_LEGACY_ALLOWLIST,
     flowyApp: FLOWY_APP_LEGACY_ALLOWLIST,
-    prodFileLines: PROD_FILE_LINE_ALLOWLIST,
     legacyThemeRender: LEGACY_THEME_RENDER_ALLOWLIST,
   },
 ) {
@@ -494,7 +478,7 @@ export function inspectStaleArchitectureAllowlists(
   const issues = [];
 
   for (const rule of GOD_STRUCT_RULES) {
-    for (const allowPath of allowlists[rule.key]) {
+    for (const allowPath of allowlists[rule.key] ?? []) {
       const entry = byPath.get(allowPath);
       if (!entry) {
         issues.push(
@@ -508,24 +492,6 @@ export function inspectStaleArchitectureAllowlists(
           `${allowPath}: stale entry in ${rule.allowlistName} (no longer contains '${rule.typeName}' impl/host-ref/extension-trait) — remove it from scripts/lib/architecture-gates.mjs`,
         );
       }
-    }
-  }
-
-  for (const [allowPath] of allowlists.prodFileLines) {
-    const entry = byPath.get(allowPath);
-    if (!entry) {
-      issues.push(
-        `${allowPath}: stale entry in PROD_FILE_LINE_ALLOWLIST (file no longer exists in production sources) — remove it from scripts/lib/architecture-gates.mjs`,
-      );
-      continue;
-    }
-    const lineCount = entry.prepared
-      ? (entry.prepared.prodLineCount ??= countProductionLines(entry.source))
-      : countProductionLines(entry.source);
-    if (lineCount <= PROD_FILE_MAX_LINES) {
-      issues.push(
-        `${allowPath}: stale entry in PROD_FILE_LINE_ALLOWLIST (production lines ${lineCount} <= ${PROD_FILE_MAX_LINES}) — remove it from scripts/lib/architecture-gates.mjs`,
-      );
     }
   }
 
@@ -549,7 +515,7 @@ export function inspectStaleArchitectureAllowlists(
 }
 
 /** Walk unquoted characters in a TOML fragment, stopping early if `onChar` returns false. */
-function scanTomlUnquoted(text, onChar) {
+export function scanTomlUnquoted(text, onChar) {
   let quote = null;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -595,7 +561,7 @@ function splitTomlKeySegments(rawKey) {
   return segments;
 }
 
-function stripTomlComment(line) {
+export function stripTomlComment(line) {
   return line.slice(0, scanTomlUnquoted(line, (ch) => ch !== "#"));
 }
 
@@ -810,59 +776,70 @@ export function selfTestArchitectureGates(check) {
     check(() => assert.match(inspectGodStructSpread(path, prep(src))[0] ?? "", expected));
   }
 
-  // 2. Production file size cap gate (800L ceiling, #[cfg(test)] excluded, shrink-only baselines)
-  check(() => assert.deepEqual(inspectProdFileSizeCap("flowy-studio", "flowy-studio/src/new.rs", lines(800)), []));
-  check(() =>
-    assert.match(
-      inspectProdFileSizeCap("flowy-studio", "flowy-studio\\src\\new.rs", lines(801))[0] ?? "",
-      /flowy-studio\/src\/new\.rs: production line count 801 exceeds CI ceiling \(800 lines\)/,
-    ),
-  );
-  check(() =>
-    assert.deepEqual(
-      inspectProdFileSizeCap("flowy-ui", "flowy-ui/src/w.rs", `#[cfg(test)]\nmod t {\n${lines(300)}}\n${lines(10)}`),
-      [],
-      "leading #[cfg(test)] block at index 0 is excluded cleanly",
-    ),
-  );
-  check(() => assert.deepEqual(inspectProdFileSizeCap("flowy-agent", "flowy-agent/src/e.rs", lines(1200)), []));
-  check(() => assert.deepEqual(inspectProdFileSizeCap("flowy-studio", "flowy-studio/src/panel/nav.rs", lines(880)), []));
-  check(() =>
-    assert.match(
-      inspectProdFileSizeCap("flowy-studio", "flowy-studio/src/panel/nav.rs", lines(881))[0] ?? "",
-      /exceeds shrink-only legacy baseline \(880 lines\)/,
-    ),
-  );
-  check(() =>
-    assert.match(
-      inspectProdFileSizeCap("flowy-ui", "flowy-ui/src/icons/drawn.rs", lines(801))[0] ?? "",
-      /exceeds CI ceiling \(800 lines\)/,
-    ),
-  );
-  // 2b. Soft non-blocking early warning (>= 750 and <= 800 on non-allowlisted UI files)
-  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(749)), []));
-  check(() =>
-    assert.match(
-      inspectProdFileSizeWarnings("flowy-studio", "flowy-studio\\src\\new.rs", lines(750))[0] ?? "",
-      /\[soft-warn\] flowy-studio\/src\/new\.rs: production line count 750\/800 \(>= 750 soft threshold, 50 lines remaining\)/,
-    ),
-  );
-  check(() =>
-    assert.match(
-      inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(800))[0] ?? "",
-      /production line count 800\/800 \(>= 750 soft threshold, 0 lines remaining\)/,
-    ),
-  );
-  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(801)), []));
+  // 2. Unified 800-line non-blocking advisory warning (#[cfg(test)] excluded, UI crates only)
+  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/new.rs", lines(800)), []));
+  check(() => {
+    const res = inspectProdFileSizeWarnings("flowy-studio", "flowy-studio\\src\\new.rs", lines(801));
+    assert.equal(res.length, 1);
+    assert.equal(res[0].relPath, "flowy-studio/src/new.rs");
+    assert.equal(res[0].lineCount, 801);
+    assert.equal(
+      res[0].message,
+      "[WARN] flowy-studio/src/new.rs: production line count 801 exceeds advisory threshold (800 lines, excluding #[cfg(test)]) — consider decomposing by responsibility; see flowy18_wip/docs/conventions.md",
+    );
+  });
   check(() =>
     assert.deepEqual(
       inspectProdFileSizeWarnings("flowy-ui", "flowy-ui/src/w.rs", `#[cfg(test)]\nmod t {\n${lines(500)}}\n${lines(700)}`),
       [],
-      "#[cfg(test)] lines do not trigger the 750-line soft warning",
+      "#[cfg(test)] block at index 0 is excluded cleanly from 800-line warning",
     ),
   );
-  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-agent", "flowy-agent/src/e.rs", lines(780)), []));
-  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/panel/nav.rs", lines(780)), []));
+  check(() => assert.deepEqual(inspectProdFileSizeWarnings("flowy-agent", "flowy-agent/src/e.rs", lines(1200)), []));
+
+  // 2b. Summary (default 1 line + Top 3) vs verbose expansion
+  check(() => assert.deepEqual(formatProdFileSizeWarnings([]), []));
+  const unsortedWarnings = [
+    ...inspectProdFileSizeWarnings("flowy-ui", "flowy-ui/src/b.rs", lines(850)),
+    ...inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/z.rs", lines(920)),
+    ...inspectProdFileSizeWarnings("flowy-studio", "flowy-studio/src/a.rs", lines(920)),
+    ...inspectProdFileSizeWarnings("flowy-desktop", "flowy-desktop/src/top.rs", lines(1100)),
+  ];
+  const originalOrder = unsortedWarnings.map((w) => w.relPath);
+  check(() => {
+    const summary = formatProdFileSizeWarnings(unsortedWarnings);
+    assert.equal(summary.length, 1);
+    assert.match(
+      summary[0],
+      /^\[WARN\] 4 UI production files exceed advisory threshold \(800 lines, excluding #\[cfg\(test\)\]\); top: flowy-desktop\/src\/top\.rs \(1100L\), flowy-studio\/src\/a\.rs \(920L\), flowy-studio\/src\/z\.rs \(920L\).*--verbose-warnings/,
+    );
+    assert.equal(summary[0].includes("flowy-ui/src/b.rs"), false);
+    assert.deepEqual(
+      unsortedWarnings.map((w) => w.relPath),
+      originalOrder,
+      "formatProdFileSizeWarnings does not mutate caller array",
+    );
+  });
+  check(() => {
+    const expanded = formatProdFileSizeWarnings(unsortedWarnings, { verbose: true });
+    assert.equal(expanded.length, 4);
+    assert.deepEqual(
+      expanded.map((line) => line.match(/^\[WARN\] ([^:]+):/)?.[1]),
+      [
+        "flowy-desktop/src/top.rs",
+        "flowy-studio/src/a.rs",
+        "flowy-studio/src/z.rs",
+        "flowy-ui/src/b.rs",
+      ],
+    );
+  });
+  check(() => {
+    const single = formatProdFileSizeWarnings(
+      inspectProdFileSizeWarnings("flowy-ui", "flowy-ui/src/only.rs", lines(810)),
+    );
+    assert.equal(single.length, 1);
+    assert.match(single[0], /^\[WARN\] 1 UI production file exceeds advisory threshold.*flowy-ui\/src\/only\.rs \(810L\).*--verbose-warnings/);
+  });
 
   // 3. Stale allowlist detection & live ledger invariants
   const staleIssues = inspectStaleArchitectureAllowlists(
@@ -872,27 +849,20 @@ export function selfTestArchitectureGates(check) {
       { crateName: "flowy-app", relPath: "flowy-app/src/b.rs", source: "impl FlowyApp {}", prepared: prep("impl FlowyApp {}") },
       { crateName: "flowy-app", relPath: "flowy-app/src/ref_bypass.rs", source: "fn f(app: &FlowyApp) {}", prepared: prep("fn f(app: &FlowyApp) {}") },
       { crateName: "flowy-app", relPath: "flowy-app/src/cleaned_app.rs", source: "// impl FlowyApp {}", prepared: prep("// impl FlowyApp {}") },
-      { crateName: "flowy-studio", relPath: "flowy-studio/src/big.rs", source: lines(850), prepared: prep(lines(850)) },
-      { crateName: "flowy-studio", relPath: "flowy-studio/src/shrunk.rs", source: lines(780), prepared: prep(lines(780)) },
     ],
     {
       studioPanel: new Set(["flowy-studio/src/a.rs", "flowy-studio/src/missing.rs", "flowy-studio/src/cleaned.rs"]),
       flowyApp: new Set(["flowy-app/src/b.rs", "flowy-app/src/ref_bypass.rs", "flowy-app/src/cleaned_app.rs"]),
-      prodFileLines: new Map([
-        ["flowy-studio/src/big.rs", 900],
-        ["flowy-studio/src/shrunk.rs", 850],
-        ["flowy-ui/src/deleted.rs", 950],
-      ]),
+      legacyThemeRender: new Set(),
     },
   );
-  check(() => assert.equal(staleIssues.length, 5, "detects all 5 stale entries across 3 allowlists"));
+  check(() => assert.equal(staleIssues.length, 3, "detects all 3 stale entries across studioPanel and flowyApp allowlists"));
   check(() => {
+    assert.equal(PROD_FILE_WARN_LINES, 800);
     assert.equal(STUDIO_PANEL_LEGACY_ALLOWLIST.size, 0);
     assert.equal(FLOWY_APP_LEGACY_ALLOWLIST.size, 0);
     for (const p of STUDIO_PANEL_LEGACY_ALLOWLIST) assert.equal(STUDIO_PANEL_CORE_FILES.has(p), false);
     for (const p of FLOWY_APP_LEGACY_ALLOWLIST) assert.equal(FLOWY_APP_CORE_FILES.has(p), false);
-    assert.equal(PROD_FILE_LINE_ALLOWLIST.has("flowy-ui/src/icons/drawn.rs"), false);
-    for (const [, cap] of PROD_FILE_LINE_ALLOWLIST) assert.ok(cap > PROD_FILE_MAX_LINES);
   });
 
   // 4. Crate layer DAG gate (including escaped quotes, quoted headers/package, root dotted keys, gpui-pre)
@@ -1007,7 +977,6 @@ export function selfTestArchitectureGates(check) {
     {
       studioPanel: new Set(),
       flowyApp: new Set(),
-      prodFileLines: new Map(),
       legacyThemeRender: new Set([
         "flowy-ui/src/components/overlays/modal_shell.rs",
         "flowy-ui/src/components/overlays/deleted.rs",

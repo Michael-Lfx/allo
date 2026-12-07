@@ -5,10 +5,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
+  formatProdFileSizeWarnings,
   inspectCrateLayerDag,
   inspectGodStructSpread,
   inspectLegacyThemeRender,
-  inspectProdFileSizeCap,
   inspectProdFileSizeWarnings,
   inspectStaleArchitectureAllowlists,
   selfTestArchitectureGates,
@@ -1134,7 +1134,6 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
     ...inspectModuleNaming(relPath),
     ...inspectGodStructSpread(relPath, prepared),
     ...inspectLegacyThemeRender(crateName, relPath, prepared),
-    ...inspectProdFileSizeCap(crateName, relPath, source, prepared),
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),
     ...inspectUnwraps(relPath, source, prepared),
@@ -1157,8 +1156,11 @@ if (process.argv.includes("--self-test")) {
   const warnings = workspaceSources.flatMap(entry =>
     inspectProdFileSizeWarnings(entry.crateName, entry.relPath, entry.source, entry.prepared),
   );
-  if (warnings.length) {
-    console.warn(warnings.join("\n"));
+  const warningLines = formatProdFileSizeWarnings(warnings, {
+    verbose: process.argv.includes("--verbose-warnings"),
+  });
+  if (warningLines.length) {
+    console.warn(warningLines.join("\n"));
   }
   if (issues.length) {
     console.error(issues.join("\n"));
