@@ -5,6 +5,10 @@ at a high level rather than a complete commit log.
 
 ## Unreleased
 
+## v1.7.6 - 2026-12-07
+
+- Video generation can use Doubao Seedream 5.0 Flash alongside Seedream 5.0 Lite and Pro.
+
 ## v1.7.5 - 2026-11-26
 
 - The instant-clip detail page stays usable: layout, playback, and actions no longer collapse after opening a finished clip.
