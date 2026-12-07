@@ -71,7 +71,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `ac7` | 复杂高阶内容正文的隐性降维、前提省略与边缘场景失真验证（本波只做样本集 1，Q33） | research | `ac4` | closed（样本集 1 两批 + 第二遍模型复核 + Q34 两域配对完成，适用域条款缺省保持 off；2026-12-04 晚样本集 2 改线 `ac16` 后关票） | [tickets/ac7-complex-content-accuracy-and-edge-cases.md](tickets/ac7-complex-content-accuracy-and-edge-cases.md) |
 | `ac8` | 复杂内容试题设计质量瓶颈、机械验证缺口与高阶练习形态探索 | research | `ac16` | open（2026-12-04 晚改依赖 `ac16`；层 2 锚定对象改指 `ac16` 的资料通道） | [tickets/ac8-complex-quiz-quality-and-higher-order-formats.md](tickets/ac8-complex-quiz-quality-and-higher-order-formats.md) |
-| `ac16` | 图课课时接联网参考来源（参考锚定）——探针（2026-12-04 晚新方向，Q47–Q57） | research | — | open（探针施工中：开关缺省 off → 冻结二进制 → off / on 两臂 → 模型复审） | [tickets/ac16-graph-lesson-web-source-grounding.md](tickets/ac16-graph-lesson-web-source-grounding.md) |
+| `ac16` | 图课课时接联网参考来源（参考锚定）——探针（2026-12-04 晚新方向，Q47–Q57） | research | — | open（第一轮两臂 + 两域复审完成；第二轮覆盖迭代与评审修批已并回；**2026-12-07 实测免密钥 DuckDuckGo 通道全面挑战、本轮只能测百科通道**；待用户裁决搜索服务） | [tickets/ac16-graph-lesson-web-source-grounding.md](tickets/ac16-graph-lesson-web-source-grounding.md) |
 
 ---
 
@@ -193,10 +193,12 @@
   十轮不调用收尾，打满 20 轮预算后靠三轮收尾段发布（两轮真机同一课复现两次）；② 课时语域
   开关不翻已存节点正文（语域在生长时定）；③ 适用域条款的「声明域抽查」闸与「声明须带例子」
   形态（`ac7` 票）；④ 约束类核算 / 图文一致（已写入 `ac8`）。
-- **当前在做（2026-12-04 晚）**：[`ac16`](tickets/ac16-graph-lesson-web-source-grounding.md) 探针——
-  子代理实现（开关 `NOMI_LEARNING_LESSON_WEB_SOURCES` 缺省 off）→ 并回 → 冻结 r6 →
-  off / on 两臂（Q34 同十节 + 两个浅课时，严格串行）→ 模型复审（五条达标线 + 逐课归属表）→
-  Resolution。真机注意：一课只搜一次、搜索结果进快照目录缓存以便回放；被封即冷却 ≥ 10 分钟。
+- **当前在做（2026-12-07）**：[`ac16`](tickets/ac16-graph-lesson-web-source-grounding.md) 第二轮——
+  第一轮读数：覆盖 3/12、复杂课官方文档 0/10、有片段课 7 处改对全部有依据、0 反写；第二轮改检索侧
+  （英文优先查询词 + 上下文词、中/英百科直查、标题锚门、搜索带出的百科命中）并修「搜索失败连坐百科」。
+  **通道事故（2026-12-07）**：免密钥 DuckDuckGo 全端点挑战（含 vqd + cookie）、Bing 降级、Mojeek 不通、
+  维基 API 正常——搜索一路不可用，本轮只能测百科通道。**待用户裁决**：带密钥搜索服务 / 国内可达引擎 /
+  退回自带资料路线。冻结二进制 r8 建成后跑 `ac16-run.sh on 3989 nomicore-after-r8.exe ac16r3`。
 - **下一波**：`ac11`（排除词漏提取，需独立前后对照）、`ac8`（复杂出题线，改依赖 `ac16` 探针
   结论）、`ac15`（计划视觉降级，归 `ac8` 线探针）。
 - **接手须知**：
