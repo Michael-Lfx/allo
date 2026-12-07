@@ -196,6 +196,7 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
             tracked_turn_ids: vec!["turn-1".into(), "turn-2".into()],
             untracked_turn_count: 1,
             tracking: SessionTurnTracking::Partial,
+            ..SessionTurnUsageIndex::default()
         };
         panel.board_snapshot.sessions = vec![group];
         panel.board_snapshot.session_attentions.insert(
@@ -2655,6 +2656,7 @@ fn global_tasks_and_turn_ledger_bidirectional_collapse_glide_and_unmount_when_se
                 ],
                 untracked_turn_count: 0,
                 tracking: SessionTurnTracking::Ready,
+                ..SessionTurnUsageIndex::default()
             };
         }
         sessions.push(g);
@@ -2868,6 +2870,7 @@ fn reduced_motion_snaps_board_transitions_collapsibles_and_charts_in_one_frame(
                 tracked_turn_ids: vec!["rt-1".into(), "rt-2".into()],
                 untracked_turn_count: 0,
                 tracking: SessionTurnTracking::Ready,
+                ..SessionTurnUsageIndex::default()
             };
         }
         sessions.push(g);

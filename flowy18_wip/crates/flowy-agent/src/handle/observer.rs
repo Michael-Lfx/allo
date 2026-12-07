@@ -825,17 +825,48 @@ impl UiObserver {
     }
 }
 
-pub(super) async fn generate_title(
-    engine: Arc<Engine>,
+/// RAII ownership guard for an in-flight sidecar `generate_title` call.
+///
+/// Claimed before `RunFence` / deferred-terminal status finishes releasing so
+/// `T#1` remains continuously in `active_turn_ids` across the handoff with zero
+/// race gap, and unconditionally cleared + notified on every error, cancel, or
+/// task-drop exit path.
+pub(super) struct AutoTitleClaimGuard {
     state: Arc<HostState>,
-    config: LlmConfig,
-    signal: CancelToken,
-    id: String,
-    prompt: String,
-) {
+    session_id: String,
+    armed: bool,
+}
+
+impl AutoTitleClaimGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for AutoTitleClaimGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(session) = lock(&self.state.live).get_mut(&self.session_id)
+        {
+            session.auto_title_in_flight = false;
+            if session.auto_title_attempts >= super::MAX_AUTO_TITLE_ATTEMPTS {
+                session.auto_title_pending = false;
+            }
+        }
+        self.state.push_update(AgentUpdate::Sessions);
+    }
+}
+
+pub(super) fn try_claim_auto_title(
+    state: &Arc<HostState>,
+    id: &str,
+    signal: &CancelToken,
+) -> Option<AutoTitleClaimGuard> {
     let acquired = {
         let mut live = lock(&state.live);
-        live.get_mut(&id).is_some_and(|session| {
+        live.get_mut(id).is_some_and(|session| {
             if session.role == SessionRole::Worker
                 || !session.auto_title_pending
                 || session.auto_title_in_flight
@@ -850,12 +881,39 @@ pub(super) async fn generate_title(
             true
         })
     };
-    if !acquired {
-        return;
-    }
+    acquired.then(|| AutoTitleClaimGuard {
+        state: Arc::clone(state),
+        session_id: id.to_owned(),
+        armed: true,
+    })
+}
+
+pub(super) fn title_model_route(
+    engine: &Engine,
+    id: &str,
+    config: &LlmConfig,
+) -> flowy_agent_core::ModelRoute {
+    let mut route = model_route(config);
+    route.session_id = Some(id.to_owned());
+    // Bind sidecar title billing to T#1 so session credits reconcile 1:1 with
+    // FlowyClaw per-turn charges while `claim` keeps T#1 in `active_turn_ids`.
+    route.turn_id = engine
+        .with_session(id, |rec| rec.first_tracked_turn_id().map(str::to_owned))
+        .flatten();
+    route
+}
+
+pub(super) async fn generate_title(
+    engine: Arc<Engine>,
+    state: Arc<HostState>,
+    config: LlmConfig,
+    signal: CancelToken,
+    id: String,
+    prompt: String,
+    mut claim: AutoTitleClaimGuard,
+) {
     let prompt: String = prompt.chars().take(2000).collect();
-    let mut route = model_route(&config);
-    route.session_id = Some(id.clone());
+    let route = title_model_route(&engine, &id, &config);
     let generated = complete_text(
         Some(format!("title-{id}")),
         title::title_system_prompt(),
@@ -874,12 +932,8 @@ pub(super) async fn generate_title(
             .filter(|text| !text.is_empty())
     };
     let Some(title) = title else {
-        if let Some(session) = lock(&state.live).get_mut(&id) {
-            session.auto_title_in_flight = false;
-            if session.auto_title_attempts >= super::MAX_AUTO_TITLE_ATTEMPTS {
-                session.auto_title_pending = false;
-            }
-        }
+        // `claim` drops here, clearing `auto_title_in_flight` and pushing
+        // `AgentUpdate::Sessions` so T#1 settles cleanly without hanging.
         return;
     };
     // Serialize the title commit with session deletion and manual rename.
@@ -889,15 +943,9 @@ pub(super) async fn generate_title(
         .get(&id)
         .is_some_and(|session| session.auto_title_pending);
     if signal.is_cancelled() || !still_pending {
-        if let Some(session) = lock(&state.live).get_mut(&id) {
-            session.auto_title_in_flight = false;
-        }
         return;
     }
     if engine.set_session_title(&id, title.clone(), true).is_err() {
-        if let Some(session) = lock(&state.live).get_mut(&id) {
-            session.auto_title_in_flight = false;
-        }
         state.report_storage_error();
         return;
     }
@@ -909,6 +957,7 @@ pub(super) async fn generate_title(
         session.auto_title_in_flight = false;
         session.updated_at = now_ms();
     }
+    claim.disarm();
     if persist_index(&state).is_err() {
         state.report_storage_error();
     }

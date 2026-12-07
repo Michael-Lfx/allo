@@ -6,11 +6,12 @@
 //! outside `Engine`, and never nests mutex acquisitions that were not
 //! previously nested.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use flowy_agent_core::{
     AcceptanceQueue, AcceptedMessage, BranchHeartbeat, ReceiptState,
-    SessionRecord, SessionRole, SessionTurnUsageIndex,
+    SessionRecord, SessionRole, SessionTurnUsageIndex, TurnUsageRuntimeContext,
+    count_flowy_llm_calls_by_turn,
 };
 
 use super::attention::{
@@ -122,6 +123,7 @@ fn assemble_session_inputs(
     live_reported: &HashMap<String, ReportedContextUsage>,
     record_by_id: &HashMap<&str, &SessionRecord>,
     children_by_root: &HashMap<&str, Vec<&SessionRecord>>,
+    turn_usage_runtime: TurnUsageRuntimeContext<'_>,
     mut build_child_works: impl FnMut(
         &str,
         SessionRole,
@@ -179,7 +181,7 @@ fn assemble_session_inputs(
                 let children = children_by_root
                     .get(summary.id.as_str())
                     .map_or(&[][..], Vec::as_slice);
-                turn_usage_index_for_record(root, children)
+                turn_usage_index_for_record(root, children, turn_usage_runtime)
             });
 
         sessions.push(BoardSessionInput {
@@ -237,6 +239,7 @@ impl AgentHandle {
         // 2. Acquire `live` once for all matching top-level + child sessions.
         let mut live_entries: HashMap<String, LiveBoardEntry> = HashMap::new();
         let mut busy_session_ids: HashSet<String> = HashSet::new();
+        let mut title_in_flight_session_ids: HashSet<String> = HashSet::new();
         {
             let live = lock(&self.inner.state.live);
             for (id, session) in live.iter() {
@@ -248,6 +251,9 @@ impl AgentHandle {
                 }
                 if session.status.is_busy() {
                     busy_session_ids.insert(id.clone());
+                }
+                if session.auto_title_in_flight {
+                    title_in_flight_session_ids.insert(id.clone());
                 }
                 let summary =
                     (session.role != SessionRole::Worker).then(|| {
@@ -279,19 +285,26 @@ impl AgentHandle {
 
         // 3. Acquire `live_telemetry` once (bounded to currently in-flight turns,
         //    so keeping all entries avoids dropping scoped Workers absent from `live`).
-        let live_reported_contexts: HashMap<String, ReportedContextUsage> = {
+        let mut live_reported_contexts: HashMap<String, ReportedContextUsage> =
+            HashMap::new();
+        let mut live_llm_calls_by_session: HashMap<
+            String,
+            BTreeMap<String, usize>,
+        > = HashMap::new();
+        {
             let telemetry = lock(&self.inner.state.live_telemetry);
-            telemetry
-                .iter()
-                .filter_map(|(id, records)| {
-                    records
-                        .iter()
-                        .rev()
-                        .find_map(reported_context_from_record)
-                        .map(|usage| (id.clone(), usage))
-                })
-                .collect()
-        };
+            for (id, records) in telemetry.iter() {
+                if let Some(usage) =
+                    records.iter().rev().find_map(reported_context_from_record)
+                {
+                    live_reported_contexts.insert(id.clone(), usage);
+                }
+                let llm_counts = count_flowy_llm_calls_by_turn(records);
+                if !llm_counts.is_empty() {
+                    live_llm_calls_by_session.insert(id.clone(), llm_counts);
+                }
+            }
+        }
 
         // 4. Load delivery overrides outside all locks (used in both modes).
         let delivery_store = crate::delivery::DeliveryStore::new(
@@ -405,6 +418,15 @@ impl AgentHandle {
                         &live_reported_contexts,
                         &record_by_id,
                         &children_by_root,
+                        TurnUsageRuntimeContext {
+                            active_session_ids: Some(active_ids),
+                            title_in_flight_session_ids: Some(
+                                &title_in_flight_session_ids,
+                            ),
+                            live_llm_calls_by_session: Some(
+                                &live_llm_calls_by_session,
+                            ),
+                        },
                         |sid, role, live| {
                             if role != SessionRole::Router {
                                 return Vec::new();
@@ -527,6 +549,7 @@ impl AgentHandle {
             &live_reported_contexts,
             &HashMap::new(),
             &HashMap::new(),
+            TurnUsageRuntimeContext::default(),
             |_, _, _| Vec::new(),
         );
 
@@ -1143,6 +1166,160 @@ mod tests {
         assert_eq!(
             scoped.sessions[0].child_works[0].delivered_artifact_ids,
             vec![target_artifact_id]
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn turn_usage_runtime_context_keeps_t1_active_during_title_claim_binds_route_and_emits_sessions_on_drop()
+     {
+        use flowy_agent_core::types::{
+            CancelToken, ContentBlock, Message, MessageSource, Role,
+        };
+        use flowy_agent_core::{
+            InvocationTelemetryKind, InvocationTelemetryRecord,
+            InvocationTelemetryStatus,
+        };
+
+        use crate::AgentUpdate;
+        use crate::handle::observer::{
+            title_model_route, try_claim_auto_title,
+        };
+
+        let root = temp_dir("turn-usage-title");
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let engine = lock(&handle.inner.engine).clone().expect("online engine");
+        let sid = "router-title-t1".to_owned();
+        let t1 = "01a24e41-0000-7000-8000-000000000001".to_owned();
+        let t2 = "01a24e42-0000-7000-8000-000000000002".to_owned();
+
+        let rec = SessionRecord {
+            id: sid.clone(),
+            role: SessionRole::Router,
+            updated_at: 2_000,
+            messages: vec![
+                Message {
+                    id: "u1".into(),
+                    role: Role::User,
+                    content: vec![ContentBlock::text("first")],
+                    source: MessageSource::User,
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: Some(t1.clone()),
+                    submission: None,
+                },
+                Message {
+                    id: "u2".into(),
+                    role: Role::User,
+                    content: vec![ContentBlock::text("second")],
+                    source: MessageSource::User,
+                    display_text: None,
+                    dispatch_receipt_id: None,
+                    turn_id: Some(t2.clone()),
+                    submission: None,
+                },
+            ],
+            ..SessionRecord::default()
+        };
+        engine.insert_session(rec).expect("insert session");
+        lock(&handle.inner.state.live).insert(
+            sid.clone(),
+            LiveSessionState {
+                projection: ChatProjection::default(),
+                title: "Pending".into(),
+                titled: false,
+                pinned: false,
+                archived: false,
+                auto_title_pending: true,
+                auto_title_in_flight: false,
+                auto_title_attempts: 0,
+                title_signal: CancelToken::new(),
+                status: TurnStatus::Idle,
+                updated_at: 2_000,
+                turn_started_at: None,
+                workspace: None,
+                origin: flowy_agent_core::SessionOrigin::Home,
+                session_workspace: None,
+                heartbeat: None,
+                role: SessionRole::Router,
+                root_session_id: None,
+                access_mode: flowy_agent_core::WorkAccessMode::ReadOnly,
+                active_turn_is_internal: false,
+                active_turn_prev_status: None,
+                card_receipts: std::collections::BTreeMap::new(),
+                active_dispatch_receipt_id: None,
+            },
+        );
+        lock(&handle.inner.state.live_telemetry).insert(
+            sid.clone(),
+            vec![InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::LlmCall,
+                status: InvocationTelemetryStatus::Ok,
+                turn_index: 2,
+                turn_id: Some(t2.clone()),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms: 2_001,
+                duration_ms: Some(15),
+                ttft_ms: Some(5),
+                model_id: Some("qwen3.8-flash".into()),
+                provider: Some("flowy".into()),
+                request_id: None,
+                http_status: Some(200),
+                error_code: None,
+                stop_reason: None,
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            }],
+        );
+
+        let route = title_model_route(&engine, &sid, &LlmConfig::default());
+        assert_eq!(route.session_id.as_deref(), Some(sid.as_str()));
+        assert_eq!(
+            route.turn_id.as_deref(),
+            Some(t1.as_str()),
+            "sidecar generate_title route must bind to T#1"
+        );
+
+        let signal = CancelToken::new();
+        let claim = try_claim_auto_title(&handle.inner.state, &sid, &signal)
+            .expect("eligible session claims auto_title_in_flight");
+        assert!(
+            try_claim_auto_title(&handle.inner.state, &sid, &signal).is_none()
+        );
+
+        let snap = handle.session_board_snapshot_inputs(&sid, &[]);
+        let idx = &snap.sessions[0].turn_usage_index;
+        assert!(
+            idx.is_turn_active(&t1),
+            "T#1 must remain active while AutoTitleClaimGuard is held"
+        );
+        assert_eq!(idx.observed_calls_for_turn(&t2), 1);
+        assert_eq!(handle.session_turn_usage_index(&sid), *idx);
+
+        let _ = handle.drain_updates();
+        drop(claim);
+
+        assert!(
+            !lock(&handle.inner.state.live)
+                .get(&sid)
+                .expect("live session")
+                .auto_title_in_flight,
+            "dropping AutoTitleClaimGuard must clear auto_title_in_flight"
+        );
+        let updates = handle.drain_updates();
+        assert!(
+            updates.iter().any(|u| matches!(u, AgentUpdate::Sessions)),
+            "dropping AutoTitleClaimGuard on failure/cancel must emit AgentUpdate::Sessions"
+        );
+        let after_idx = handle.session_turn_usage_index(&sid);
+        assert!(
+            !after_idx.is_turn_active(&t1),
+            "T#1 must exit active_turn_ids once title guard drops"
         );
 
         let _ = std::fs::remove_dir_all(root);

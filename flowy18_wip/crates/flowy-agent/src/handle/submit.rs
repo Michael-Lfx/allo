@@ -1803,6 +1803,16 @@ impl AgentRuntime {
                     inbox_flush_target = Some(id.clone());
                 }
             }
+            // Claim in-flight sidecar title ownership BEFORE releasing the
+            // deferred terminal guard so T#1 remains continuously in
+            // `active_turn_ids` across the RunFence -> generate_title handoff.
+            let title_claim = if matches!(outcome, Ok(LoopOutcome::Completed))
+                && let Some(signal) = title_signal.as_ref()
+            {
+                observer::try_claim_auto_title(&state, &id, signal)
+            } else {
+                None
+            };
             // Release deferred terminal status AFTER result commits, queue claims,
             // and WorkEventBatch announcement reconciliation, and BEFORE syncing
             // pending WaitingForUser cards or waking inbox/drain queues.
@@ -1837,9 +1847,7 @@ impl AgentRuntime {
             {
                 harness.kick_autonomous_drain();
             }
-            if matches!(outcome, Ok(LoopOutcome::Completed))
-                && let Some(signal) = title_signal
-            {
+            if let (Some(signal), Some(claim)) = (title_signal, title_claim) {
                 tracing::debug!(
                     target: "flowy.prompt",
                     stage = "AgentHandle::generate_title",
@@ -1853,6 +1861,7 @@ impl AgentRuntime {
                     signal,
                     id,
                     title_prompt,
+                    claim,
                 )
                 .await;
             }

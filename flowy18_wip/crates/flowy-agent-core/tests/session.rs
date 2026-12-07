@@ -658,3 +658,174 @@ fn automation_result_and_reminder_messages_are_not_billable_turns() {
     assert_eq!(usage.tracked_turn_ids, Vec::<String>::new());
     assert_eq!(usage.tracking, flowy_agent_core::SessionTurnTracking::Empty);
 }
+
+#[test]
+fn merge_records_with_runtime_tracks_concurrent_worker_ignores_crash_stale_running_and_counts_flowy_calls()
+ {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    use flowy_agent_core::{
+        InvocationTelemetryKind, InvocationTelemetryRecord,
+        InvocationTelemetryStatus, SessionRole, SessionTurnUsageIndex,
+        TurnState, TurnUsageRuntimeContext,
+    };
+
+    let make_llm =
+        |turn_id: &str, provider: &str, status: InvocationTelemetryStatus| {
+            InvocationTelemetryRecord {
+                kind: InvocationTelemetryKind::LlmCall,
+                status,
+                turn_index: 1,
+                turn_id: Some(turn_id.to_owned()),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms: 1_000,
+                duration_ms: Some(10),
+                ttft_ms: Some(5),
+                model_id: Some("qwen3.8-flash".into()),
+                provider: Some(provider.to_owned()),
+                request_id: None,
+                http_status: Some(200),
+                error_code: None,
+                stop_reason: None,
+                input_tokens: Some(100),
+                output_tokens: Some(20),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            }
+        };
+    let make_tool = |turn_id: &str| InvocationTelemetryRecord {
+        kind: InvocationTelemetryKind::ToolCall,
+        status: InvocationTelemetryStatus::Ok,
+        turn_index: 1,
+        turn_id: Some(turn_id.to_owned()),
+        tool_call_id: Some("tc-1".into()),
+        tool_name: Some("read_file".into()),
+        started_at_ms: 1_001,
+        duration_ms: Some(5),
+        ttft_ms: None,
+        model_id: None,
+        provider: Some("flowy".into()),
+        request_id: None,
+        http_status: None,
+        error_code: None,
+        stop_reason: None,
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+    };
+    let make_msg = |id: &str, turn_id: &str| Message {
+        id: id.into(),
+        role: Role::User,
+        content: vec![ContentBlock::text(id)],
+        source: MessageSource::User,
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: Some(turn_id.into()),
+        submission: None,
+    };
+
+    // Router completed T#1 and newer T#3; Worker T#2 is still actively running;
+    // Crashed Worker W_CRASH has stale persisted TurnState::Running without live RunFence;
+    // Stopped Worker W_STOP ended Stopped with an aborted Flowy LLM call.
+    let router = SessionRecord {
+        id: "router-1".into(),
+        role: SessionRole::Router,
+        status: TurnState::Idle,
+        updated_at: 3_000,
+        messages: vec![make_msg("m1", "t1"), make_msg("m3", "t3")],
+        telemetry: vec![
+            make_llm("t1", "flowy", InvocationTelemetryStatus::Ok),
+            make_llm("t1", "flowy", InvocationTelemetryStatus::Ok),
+            make_llm("t1", "openai", InvocationTelemetryStatus::Ok),
+            make_tool("t1"),
+            make_llm("t3", "flowy", InvocationTelemetryStatus::Ok),
+            make_llm("stray-untracked", "flowy", InvocationTelemetryStatus::Ok),
+        ],
+        ..SessionRecord::default()
+    };
+    let running_worker = SessionRecord {
+        id: "worker-active".into(),
+        role: SessionRole::Worker,
+        root_session_id: Some("router-1".into()),
+        status: TurnState::Running,
+        updated_at: 2_000,
+        messages: vec![make_msg("mw2", "t2")],
+        // Simulate handoff boundary where persisted telemetry already has 2 calls
+        // while live_telemetry holds 5 in-flight calls -> max(2, 5) == 5 (no 2+5 double count).
+        telemetry: vec![
+            make_llm("t2", "flowy", InvocationTelemetryStatus::Ok),
+            make_llm("t2", "flowy", InvocationTelemetryStatus::Ok),
+        ],
+        ..SessionRecord::default()
+    };
+    let crash_stale_worker = SessionRecord {
+        id: "worker-crashed".into(),
+        role: SessionRole::Worker,
+        root_session_id: Some("router-1".into()),
+        status: TurnState::Running,
+        updated_at: 1_500,
+        messages: vec![make_msg("mw-crash", "t-crash")],
+        ..SessionRecord::default()
+    };
+    let stopped_worker = SessionRecord {
+        id: "worker-stopped".into(),
+        role: SessionRole::Worker,
+        root_session_id: Some("router-1".into()),
+        status: TurnState::Stopped,
+        updated_at: 2_500,
+        messages: vec![make_msg("mw-stop", "t-stop")],
+        telemetry: vec![make_llm(
+            "t-stop",
+            "flowy",
+            InvocationTelemetryStatus::Aborted,
+        )],
+        ..SessionRecord::default()
+    };
+
+    let active_sessions = HashSet::from(["worker-active".to_owned()]);
+    let title_in_flight = HashSet::from(["router-1".to_owned()]);
+    let live_calls = HashMap::from([(
+        "worker-active".to_owned(),
+        BTreeMap::from([("t2".to_owned(), 5_usize)]),
+    )]);
+
+    let merged = SessionTurnUsageIndex::merge_records_with_runtime(
+        [
+            &router,
+            &running_worker,
+            &crash_stale_worker,
+            &stopped_worker,
+        ],
+        TurnUsageRuntimeContext {
+            active_session_ids: Some(&active_sessions),
+            title_in_flight_session_ids: Some(&title_in_flight),
+            live_llm_calls_by_session: Some(&live_calls),
+        },
+    );
+
+    assert!(
+        merged.is_turn_active("t2"),
+        "concurrent running Worker turn T#2 must stay active even though Router T#3 is newer"
+    );
+    assert!(
+        merged.is_turn_active("t1"),
+        "Router T#1 must stay active while sidecar generate_title is in flight"
+    );
+    assert!(
+        !merged.is_turn_active("t3"),
+        "completed Router T#3 must not be active"
+    );
+    assert!(
+        !merged.is_turn_active("t-crash"),
+        "crash-stale persisted TurnState::Running without live RunFence must NEVER mark turn active"
+    );
+    assert_eq!(merged.observed_calls_for_turn("t1"), 2);
+    assert_eq!(merged.observed_calls_for_turn("t2"), 5);
+    assert_eq!(merged.observed_calls_for_turn("t3"), 1);
+    assert_eq!(merged.observed_calls_for_turn("t-stop"), 1);
+    assert!(!merged.observed_llm_calls.contains_key("stray-untracked"));
+    assert!(merged.aborted_or_errored_turn_ids.contains("t-stop"));
+    assert!(!merged.aborted_or_errored_turn_ids.contains("t2"));
+}
