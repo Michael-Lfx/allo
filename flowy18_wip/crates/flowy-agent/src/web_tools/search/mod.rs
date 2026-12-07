@@ -3,7 +3,7 @@
 pub mod exa;
 pub mod host;
 pub mod parallel;
-mod remote_adapter;
+pub(crate) mod remote_adapter;
 pub mod router;
 #[cfg(test)]
 mod testing;

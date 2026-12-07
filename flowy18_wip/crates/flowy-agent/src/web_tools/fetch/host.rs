@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use flowy_net::safe_http::{SafeHttpClient, SafeHttpPolicy};
 
+use super::providers::default_providers;
 use super::service::{FetchConfig, FetchService};
 
 #[derive(Default)]
@@ -25,10 +26,13 @@ impl FetchHost {
     #[must_use]
     pub fn service(&self) -> Arc<FetchService> {
         Arc::clone(self.service.get_or_init(|| {
-            Arc::new(FetchService::new(
-                SafeHttpClient::new(SafeHttpPolicy::default()),
-                FetchConfig::default(),
-            ))
+            Arc::new(
+                FetchService::new(
+                    SafeHttpClient::new(SafeHttpPolicy::default()),
+                    FetchConfig::default(),
+                )
+                .with_providers(default_providers()),
+            )
         }))
     }
 }

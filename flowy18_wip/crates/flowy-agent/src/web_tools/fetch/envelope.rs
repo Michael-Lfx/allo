@@ -178,6 +178,12 @@ fn wrap_page(
     out.insert("total_chars".into(), Value::from(total));
     out.insert("next_offset".into(), next.map_or(Value::Null, Value::from));
     out.insert("extractor".into(), Value::from(page.extractor.as_str()));
+    out.insert("provider".into(), Value::from(page.extractor.provider()));
+    if page.extractor.provider() != "local" {
+        out.insert("freshness_notice".into(), Value::from(
+            "Provider content may be cached. Check the data timestamps in the content before treating it as current; fetch time is not observation time.",
+        ));
+    }
     Value::Object(out)
 }
 
@@ -248,6 +254,8 @@ mod tests {
         assert_eq!(value["final_url"], "https://a.example/final");
         assert_eq!(value["title"], "A title here");
         assert_eq!(value["extractor"], "readability");
+        assert_eq!(value["provider"], "local");
+        assert!(value.get("freshness_notice").is_none());
         assert_eq!(value["total_chars"], 5);
         assert_eq!(value["truncated"], false);
         assert!(value["next_offset"].is_null());
@@ -282,6 +290,7 @@ mod tests {
                 "final_url",
                 "next_offset",
                 "notice",
+                "provider",
                 "requested_url",
                 "status",
                 "title",

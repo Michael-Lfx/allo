@@ -120,6 +120,9 @@ pub enum Extractor {
     Readability,
     Body,
     RawText,
+    Parallel,
+    Exa,
+    You,
 }
 
 impl Extractor {
@@ -129,6 +132,19 @@ impl Extractor {
             Self::Readability => "readability",
             Self::Body => "body",
             Self::RawText => "raw_text",
+            Self::Parallel => "parallel",
+            Self::Exa => "exa",
+            Self::You => "you",
+        }
+    }
+
+    #[must_use]
+    pub const fn provider(self) -> &'static str {
+        match self {
+            Self::Parallel => "parallel",
+            Self::Exa => "exa",
+            Self::You => "you",
+            Self::Readability | Self::Body | Self::RawText => "local",
         }
     }
 }
