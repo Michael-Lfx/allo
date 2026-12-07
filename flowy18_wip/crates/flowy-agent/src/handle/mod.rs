@@ -18,7 +18,8 @@ use flowy_agent_core::{
     ScopedFileEditLock, SessionOrigin, SessionRecord, SessionRole,
     SessionWorkspace, SkillInvocationRef, StopHandoffManifest,
     SubmissionAttribution, SubmissionOutcome, ToolProvider, TurnObserver,
-    TurnState, WorkAccessMode, WorkspaceTargetCandidate, complete_text,
+    TurnState, WorkAccessMode, WorkspaceTargetCandidate,
+    complete_text_with_telemetry,
     tools::{
         ToolGuard, ToolRegistry, pi_shell_definition_for_host,
         register_builtin_tools,

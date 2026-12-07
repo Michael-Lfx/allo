@@ -330,16 +330,12 @@ mod tests {
         cx: &TestAppContext,
         done: impl Fn(&TestHarness) -> bool,
     ) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-            cx.background_executor
-                .advance_clock(Duration::from_millis(50));
-            cx.run_until_parked();
-            if entity.read_with(cx, |state, _| done(state)) {
-                return;
-            }
-        }
+        crate::app::test_support::wait_for_background_worker(
+            cx,
+            Duration::from_secs(5),
+            "background_worker harness",
+            || entity.read_with(cx, |state, _| done(state)),
+        );
     }
 
     #[gpui::test]

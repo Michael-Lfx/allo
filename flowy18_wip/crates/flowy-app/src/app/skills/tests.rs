@@ -441,16 +441,12 @@ fn watch_skill_shelf_recovers_from_worker_panic_and_spawn_failure(
             assert!(s.shelf.loading);
         });
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-        vcx.background_executor
-            .advance_clock(Duration::from_millis(50));
-        vcx.run_until_parked();
-        if app.read_with(&vcx, |app, cx| !app.skills.read(cx).shelf.loading) {
-            break;
-        }
-    }
+    crate::app::test_support::wait_for_background_worker(
+        &vcx,
+        Duration::from_secs(5),
+        "skill shelf worker panic",
+        || app.read_with(&vcx, |app, cx| !app.skills.read(cx).shelf.loading),
+    );
     app.read_with(&vcx, |app, cx| {
         let s = app.skills.read(cx);
         assert!(!s.shelf.loading);

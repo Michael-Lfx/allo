@@ -12,10 +12,14 @@
 //! - Attaches an advisory hint to the Studio verification card and structured
 //!   telemetry to `flowy.verify` without blocking `DeliveryStore`.
 
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use flowy_agent_core::{
-    CancelToken, ModelRoute, StructuredRequest, complete_structured,
+    CancelToken, InvocationTelemetryRecord, ModelRoute, StructuredRequest,
+    complete_structured_with_telemetry,
 };
 use serde_json::{Value, json};
 
@@ -70,11 +74,32 @@ pub fn semantic_verdict_schema() -> Value {
     })
 }
 
-#[derive(Clone, Debug)]
+/// Callback invoked with normalized LLM telemetry emitted by one L3 semantic
+/// verification probe so callers can persist records into the owning session.
+pub type SemanticTelemetrySink =
+    Arc<dyn Fn(Vec<InvocationTelemetryRecord>) + Send + Sync>;
+
+#[derive(Clone)]
 pub struct SemanticContext {
     pub brief: String,
     pub route: ModelRoute,
     pub api_key: String,
+    /// 0-based user turn index matching [`InvocationTelemetryRecord::turn_index`].
+    pub turn_index: usize,
+    /// Optional sink persisting sidecar LLM telemetry into the session ledger.
+    pub telemetry_sink: Option<SemanticTelemetrySink>,
+}
+
+impl fmt::Debug for SemanticContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SemanticContext")
+            .field("brief_len", &self.brief.len())
+            .field("route", &self.route)
+            .field("has_api_key", &!self.api_key.is_empty())
+            .field("turn_index", &self.turn_index)
+            .field("has_telemetry_sink", &self.telemetry_sink.is_some())
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,6 +260,23 @@ pub async fn probe_deck_semantics(
     deck_shapes: &[(String, String)],
     signal: &CancelToken,
 ) -> (SemanticOutcome, u64) {
+    probe_deck_semantics_with_timeout(
+        ctx,
+        artifact_name,
+        deck_shapes,
+        signal,
+        SEMANTIC_TIMEOUT,
+    )
+    .await
+}
+
+async fn probe_deck_semantics_with_timeout(
+    ctx: &SemanticContext,
+    artifact_name: &str,
+    deck_shapes: &[(String, String)],
+    signal: &CancelToken,
+    timeout: Duration,
+) -> (SemanticOutcome, u64) {
     if ctx.brief.trim().is_empty()
         || ctx.api_key.trim().is_empty()
         || deck_shapes.is_empty()
@@ -263,11 +305,27 @@ pub async fn probe_deck_semantics(
         body.push_str(&snippet);
         body.push('\n');
     }
-    // Derive a synchronous child cancel token linked to the parent turn signal
-    // so an already-cancelled parent stops immediately and a 30s timeout cancels
-    // the underlying HTTP stream without spawning a watcher task.
+    // Derive a child cancel token linked to the parent turn signal and drive
+    // timeout cancellation through that token rather than dropping the future
+    // externally so `complete_structured_with_telemetry` always flushes and
+    // returns its `Aborted` telemetry record.
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     let call_signal = signal.child_token();
-    let call = complete_structured(
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timeout_signal = call_signal.clone();
+    let timed_out_flag = Arc::clone(&timed_out);
+    let timeout_guard = AbortOnDrop(tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        timed_out_flag.store(true, Ordering::Release);
+        timeout_signal.cancel();
+    }));
+    let (result, telemetry) = complete_structured_with_telemetry(
         StructuredRequest {
             session_id: Some("l3-semantic-verify".to_owned()),
             system: SEMANTIC_SYSTEM_PROMPT.to_owned(),
@@ -280,10 +338,23 @@ pub async fn probe_deck_semantics(
             signal: call_signal.clone(),
         },
         Some(ctx.api_key.clone()),
-    );
-    let outcome = match tokio::time::timeout(SEMANTIC_TIMEOUT, call).await {
-        Ok(Ok(value)) => parse_semantic_value(&value),
-        Ok(Err(error)) => {
+        ctx.turn_index,
+    )
+    .await;
+    drop(timeout_guard);
+    if !telemetry.is_empty()
+        && let Some(sink) = &ctx.telemetry_sink
+    {
+        sink(telemetry);
+    }
+    let outcome = match result {
+        Ok(value) => parse_semantic_value(&value),
+        Err(_) if timed_out.load(Ordering::Acquire) => {
+            SemanticOutcome::Inconclusive {
+                reason: "timeout".to_owned(),
+            }
+        }
+        Err(error) => {
             tracing::warn!(
                 target: "flowy.verify",
                 artifact = %artifact_name,
@@ -292,12 +363,6 @@ pub async fn probe_deck_semantics(
             );
             SemanticOutcome::Inconclusive {
                 reason: "provider_error".to_owned(),
-            }
-        }
-        Err(_) => {
-            call_signal.cancel();
-            SemanticOutcome::Inconclusive {
-                reason: "timeout".to_owned(),
             }
         }
     };
@@ -421,6 +486,8 @@ mod tests {
             brief: "做一份 2 页 PPT 叫 q3-east.pptx，汇报华东区 Q3 销售额 12.4 亿（含上海、江苏、浙江），先核验再交付。".to_owned(),
             route: route.clone(),
             api_key: api_key.clone(),
+            turn_index: 0,
+            telemetry_sink: None,
         };
         let matching_shapes = vec![
             ("S0-title".to_owned(), "华东区 Q3 销售汇报".to_owned()),
@@ -458,6 +525,8 @@ mod tests {
             brief: "做一份 2 页 PPT 叫 q3-east.pptx，汇报华东区（上海、江苏、浙江）Q3 销售额 12.4 亿。".to_owned(),
             route,
             api_key,
+            turn_index: 0,
+            telemetry_sink: None,
         };
         let mismatch_shapes = vec![
             ("S0-title".to_owned(), "华南区 Q3 销售汇报".to_owned()),
@@ -505,5 +574,229 @@ mod tests {
             ),
             SemanticOutcome::Passed
         );
+    }
+
+    #[tokio::test]
+    async fn probe_deck_semantics_records_ok_error_and_timeout_telemetry() {
+        use flowy_agent_core::{
+            InvocationTelemetryKind, InvocationTelemetryStatus,
+            count_flowy_llm_calls_by_turn,
+        };
+        use std::sync::Mutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn serve_once(
+            response: Option<String>,
+            hold_until: Option<tokio::sync::oneshot::Receiver<()>>,
+        ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("local addr");
+            let handle = tokio::spawn(async move {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = [0_u8; 4096];
+                let mut total = 0_usize;
+                while total < buf.len() {
+                    match socket.read(&mut buf[total..]).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            total += n;
+                            if buf[..total].windows(4).any(|w| w == b"\r\n\r\n")
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(resp) = response {
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.flush().await;
+                }
+                if let Some(rx) = hold_until {
+                    let _ = rx.await;
+                }
+            });
+            (addr, handle)
+        }
+
+        let shapes = vec![("S0-title".to_owned(), "Q3 Report".to_owned())];
+
+        // 1. Normal SSE tool-call verdict: captures tokens, request_id,
+        //    http_status=200, turn_index=1, and counts in observed_llm_calls.
+        let sse_body = concat!(
+            "data: {\"id\":\"req-l3-ok\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"flowy-l3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_l3_1\",\"type\":\"function\",\"function\":{\"name\":\"submit_semantic_verdict\",\"arguments\":\"{\\\"ok\\\":true,\\\"issues\\\":[]}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"req-l3-ok\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"flowy-l3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":18,\"total_tokens\":138}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let ok_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+            sse_body.len()
+        );
+        let (ok_addr, ok_srv) = serve_once(Some(ok_resp), None).await;
+        let ok_records = Arc::new(Mutex::new(Vec::new()));
+        let ok_sink_buf = Arc::clone(&ok_records);
+        let ok_ctx = SemanticContext {
+            brief: "Q3 Report".to_owned(),
+            route: ModelRoute {
+                provider: "flowy".to_owned(),
+                model: "flowy-l3".to_owned(),
+                base_url: format!("http://{ok_addr}/v1"),
+                turn_id: Some("turn-l3-ok".to_owned()),
+                session_id: Some("sess-l3".to_owned()),
+                ..ModelRoute::default()
+            },
+            api_key: "test-key".to_owned(),
+            turn_index: 1,
+            telemetry_sink: Some(Arc::new(move |recs| {
+                ok_sink_buf
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(recs);
+            })),
+        };
+        let (outcome, _) = probe_deck_semantics_with_timeout(
+            &ok_ctx,
+            "q3.pptx",
+            &shapes,
+            &CancelToken::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+        let _ = ok_srv.await;
+        assert_eq!(outcome, SemanticOutcome::Passed);
+        let ok_logged = ok_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(ok_logged.len(), 1);
+        assert_eq!(ok_logged[0].kind, InvocationTelemetryKind::LlmCall);
+        assert_eq!(ok_logged[0].status, InvocationTelemetryStatus::Ok);
+        assert_eq!(ok_logged[0].turn_index, 1);
+        assert_eq!(ok_logged[0].turn_id.as_deref(), Some("turn-l3-ok"));
+        assert_eq!(ok_logged[0].provider.as_deref(), Some("flowy"));
+        assert_eq!(ok_logged[0].http_status, Some(200));
+        assert_eq!(ok_logged[0].request_id.as_deref(), Some("req-l3-ok"));
+        assert_eq!(ok_logged[0].input_tokens, Some(120));
+        assert_eq!(ok_logged[0].output_tokens, Some(18));
+        assert!(ok_logged[0].is_sidecar);
+        assert_eq!(
+            count_flowy_llm_calls_by_turn(&ok_logged).get("turn-l3-ok"),
+            Some(&1)
+        );
+
+        // 2. HTTP 500 provider error -> Error record with http_status=500.
+        let err_body = r#"{"error":{"code":"server_error","message":"boom"}}"#;
+        let err_resp = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+            err_body.len()
+        );
+        let (err_addr, err_srv) = serve_once(Some(err_resp), None).await;
+        let err_records = Arc::new(Mutex::new(Vec::new()));
+        let err_sink_buf = Arc::clone(&err_records);
+        let err_ctx = SemanticContext {
+            brief: "Q3 Report".to_owned(),
+            route: ModelRoute {
+                provider: "flowy".to_owned(),
+                model: "flowy-l3".to_owned(),
+                base_url: format!("http://{err_addr}/v1"),
+                turn_id: Some("turn-l3-err".to_owned()),
+                session_id: Some("sess-l3".to_owned()),
+                ..ModelRoute::default()
+            },
+            api_key: "test-key".to_owned(),
+            turn_index: 2,
+            telemetry_sink: Some(Arc::new(move |recs| {
+                err_sink_buf
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(recs);
+            })),
+        };
+        let (err_outcome, _) = probe_deck_semantics_with_timeout(
+            &err_ctx,
+            "q3.pptx",
+            &shapes,
+            &CancelToken::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+        let _ = err_srv.await;
+        assert_eq!(
+            err_outcome,
+            SemanticOutcome::Inconclusive {
+                reason: "provider_error".to_owned(),
+            }
+        );
+        let err_logged = err_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(err_logged.len(), 1);
+        assert_eq!(err_logged[0].status, InvocationTelemetryStatus::Error);
+        assert_eq!(err_logged[0].turn_index, 2);
+        assert_eq!(err_logged[0].turn_id.as_deref(), Some("turn-l3-err"));
+        assert_eq!(err_logged[0].http_status, Some(500));
+        assert!(err_logged[0].is_sidecar);
+
+        // 3. Stalled server -> timeout cancels child signal and still flushes
+        //    an `Aborted` telemetry record to telemetry_sink.
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let (stall_addr, stall_srv) = serve_once(None, Some(release_rx)).await;
+        let timeout_records = Arc::new(Mutex::new(Vec::new()));
+        let timeout_sink_buf = Arc::clone(&timeout_records);
+        let timeout_ctx = SemanticContext {
+            brief: "Q3 Report".to_owned(),
+            route: ModelRoute {
+                provider: "flowy".to_owned(),
+                model: "flowy-l3".to_owned(),
+                base_url: format!("http://{stall_addr}/v1"),
+                turn_id: Some("turn-l3-timeout".to_owned()),
+                session_id: Some("sess-l3".to_owned()),
+                ..ModelRoute::default()
+            },
+            api_key: "test-key".to_owned(),
+            turn_index: 3,
+            telemetry_sink: Some(Arc::new(move |recs| {
+                timeout_sink_buf
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(recs);
+            })),
+        };
+        let (timeout_outcome, _) = probe_deck_semantics_with_timeout(
+            &timeout_ctx,
+            "q3.pptx",
+            &shapes,
+            &CancelToken::new(),
+            Duration::from_millis(120),
+        )
+        .await;
+        let _ = release_tx.send(());
+        let _ = stall_srv.await;
+        assert_eq!(
+            timeout_outcome,
+            SemanticOutcome::Inconclusive {
+                reason: "timeout".to_owned(),
+            }
+        );
+        let timeout_logged = timeout_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(timeout_logged.len(), 1);
+        assert_eq!(
+            timeout_logged[0].status,
+            InvocationTelemetryStatus::Aborted
+        );
+        assert_eq!(timeout_logged[0].turn_index, 3);
+        assert_eq!(
+            timeout_logged[0].turn_id.as_deref(),
+            Some("turn-l3-timeout")
+        );
+        assert_eq!(timeout_logged[0].error_code.as_deref(), Some("aborted"));
+        assert!(timeout_logged[0].is_sidecar);
     }
 }

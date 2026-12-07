@@ -89,7 +89,7 @@ fn project_session_invocations(
 pub(super) fn reported_context_from_record(
     rec: &InvocationTelemetryRecord,
 ) -> Option<ReportedContextUsage> {
-    if rec.kind != InvocationTelemetryKind::LlmCall {
+    if rec.kind != InvocationTelemetryKind::LlmCall || rec.is_sidecar {
         return None;
     }
     let total_input_tokens = rec.input_tokens.filter(|&n| n > 0)?;

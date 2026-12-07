@@ -125,3 +125,27 @@ pub(super) fn assert_selector_centered(
     assert_modal_centered(panel, vp, max_width, selector);
     panel
 }
+
+/// Polls a GPUI test app context while advancing the fake background clock
+/// until `predicate` returns `true`, panicking loudly if `timeout` elapses.
+pub(in crate::app) fn wait_for_background_worker(
+    cx: &TestAppContext,
+    timeout: std::time::Duration,
+    label: &str,
+    mut predicate: impl FnMut() -> bool,
+) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        if predicate() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{label} timed out after {timeout:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

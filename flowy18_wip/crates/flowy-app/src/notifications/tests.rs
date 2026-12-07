@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{
     MAX_NOTIFICATION_ITEMS, NotificationAction, NotificationInbox,
     NotificationItem, NotificationKind, NotificationState, NotificationStore,
-    NotificationTab, account_storage_key,
+    NotificationTab,
 };
+use crate::disk::account_storage_key;
 
 fn temp_root(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -353,4 +354,147 @@ fn session_unread_counts_distinguish_automation_and_session_items() {
     assert_eq!(s1_after.total, 0);
     assert_eq!(s1_after.automation, 0);
     assert_eq!(inbox.session_unread_summary("s2").total, 1);
+}
+
+#[test]
+fn ingest_at_cap_ignores_evicted_older_item_without_marking_dirty() {
+    let root = temp_root("cap-thrash");
+    let store = NotificationStore::new(root.clone());
+    let key = account_storage_key(Some(404), "cap@example.com");
+    let mut inbox = store.load_or_init(&key, 100);
+    for idx in 0..MAX_NOTIFICATION_ITEMS {
+        let ts = 2_000 + u64::try_from(idx).unwrap_or(0);
+        assert!(inbox.ingest(
+            session_item(
+                &format!("s-{idx:03}"),
+                "m1",
+                &format!("Task {idx}"),
+                "Done",
+                ts,
+            ),
+            false,
+        ));
+    }
+    store.save_if_dirty(&mut inbox).expect("save full inbox");
+    assert!(!inbox.is_dirty());
+
+    // Older item would immediately be trimmed away -> must return false,
+    // leave dirty=false, and leave read_keys untouched even when viewing.
+    assert!(!inbox.ingest(
+        session_item("old-evict", "m0", "Too Old", "Done", 1_500),
+        true,
+    ));
+    assert!(!inbox.is_dirty());
+    assert!(
+        !inbox
+            .state()
+            .read_keys
+            .contains(&NotificationItem::session_result_key("old-evict", "m0"))
+    );
+
+    // Same timestamp as tail (`2_000`) with a lexicographically greater key
+    // (`result:z-tail:m1` > `result:s-000:m1`) would also be trimmed -> no-op.
+    assert!(!inbox.ingest(
+        session_item("z-tail", "m1", "Same Ts Worse Key", "Done", 2_000),
+        false,
+    ));
+    assert!(!inbox.is_dirty());
+
+    // Newer item displaces the tail -> returns true and marks dirty.
+    assert!(inbox.ingest(
+        session_item("newest", "m9", "Brand New", "Done", 9_999),
+        false,
+    ));
+    assert!(inbox.is_dirty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn store_forward_compat_incompatible_future_and_quarantine_failure_fail_closed()
+{
+    let root = temp_root("schema-compat");
+    let store = NotificationStore::new(root.clone());
+
+    // 1. Forward-compatible newer schema (version=2, min_reader_version=1):
+    //    loads existing items read-only (persist_blocked=true) without clobbering.
+    let key_compat = account_storage_key(Some(501), "compat@example.com");
+    let path_compat = store.path_for_account(&key_compat);
+    fs::create_dir_all(path_compat.parent().expect("parent")).unwrap();
+    let compat_json = serde_json::json!({
+        "version": 2,
+        "min_reader_version": 1,
+        "baseline_ms": 1_000,
+        "future_field": "preserve-me",
+        "items": [
+            session_item("s-future", "m1", "Future Item", "Body", 2_000)
+        ]
+    });
+    let compat_bytes = serde_json::to_vec_pretty(&compat_json).unwrap();
+    fs::write(&path_compat, &compat_bytes).unwrap();
+
+    let mut compat_inbox = store.load_or_init(&key_compat, 5_000);
+    assert!(compat_inbox.is_persist_blocked());
+    assert_eq!(compat_inbox.items(NotificationTab::All).len(), 1);
+    assert!(
+        compat_inbox
+            .ingest(session_item("s-new", "m2", "New", "Body", 6_000), false,)
+    );
+    assert!(store.save_if_dirty(&mut compat_inbox).is_err());
+    assert_eq!(
+        fs::read(&path_compat).unwrap(),
+        compat_bytes,
+        "forward-compatible future file must never be downgraded or overwritten"
+    );
+
+    // 2. Incompatible future schema (version=3, min_reader_version=2):
+    //    must NOT quarantine or overwrite original file; fails closed in memory.
+    let key_future = account_storage_key(Some(502), "future@example.com");
+    let path_future = store.path_for_account(&key_future);
+    let future_bytes =
+        br#"{"version":3,"min_reader_version":2,"baseline_ms":1000}"#;
+    fs::write(&path_future, future_bytes).unwrap();
+    let mut future_inbox = store.load_or_init(&key_future, 7_000);
+    assert!(future_inbox.is_persist_blocked());
+    assert_eq!(future_inbox.items(NotificationTab::All).len(), 0);
+    assert!(
+        future_inbox
+            .ingest(session_item("s-f", "m1", "Local", "Body", 8_000), false,)
+    );
+    assert!(store.save_if_dirty(&mut future_inbox).is_err());
+    assert_eq!(
+        fs::read(&path_future).unwrap(),
+        future_bytes,
+        "incompatible future file must stay intact and unquarantined"
+    );
+    assert!(
+        !path_future
+            .with_file_name(format!("inbox-{key_future}.corrupt-7000.json"))
+            .exists()
+    );
+
+    // 3. Corrupt JSON when all 64 quarantine slots are exhausted:
+    //    quarantine fails -> must fail closed and leave original file intact.
+    let key_full = account_storage_key(Some(503), "full@example.com");
+    let path_full = store.path_for_account(&key_full);
+    let corrupt_bytes = b"{corrupt-keep-intact";
+    fs::write(&path_full, corrupt_bytes).unwrap();
+    for seq in 0_u32..64 {
+        let name = if seq == 0 {
+            format!("inbox-{key_full}.corrupt-9000.json")
+        } else {
+            format!("inbox-{key_full}.corrupt-9000-{seq}.json")
+        };
+        fs::write(path_full.with_file_name(name), b"occupied").unwrap();
+    }
+    let mut blocked = store.load_or_init(&key_full, 9_000);
+    assert!(blocked.is_persist_blocked());
+    assert!(blocked.ingest(session_item("x", "m1", "X", "Done", 9_500), false));
+    assert!(store.save_if_dirty(&mut blocked).is_err());
+    assert_eq!(
+        fs::read(&path_full).unwrap(),
+        corrupt_bytes,
+        "failed quarantine must never overwrite the unquarantined corrupt file"
+    );
+
+    let _ = fs::remove_dir_all(root);
 }

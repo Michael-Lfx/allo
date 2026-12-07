@@ -20,6 +20,9 @@ use rpi_ai::types::{
     UserContent, UserMessage,
 };
 
+use crate::invocation_telemetry::{
+    InvocationTelemetryRecord, TurnTelemetryCollector,
+};
 use crate::multimodal::{
     MultimodalWindowBudget, VisionDowngradeReason, apply_multimodal_window,
     build_user_content_with_images, is_vision_unsupported_400_error,
@@ -1167,17 +1170,55 @@ fn build_deferred_tools_hook(
     }))
 }
 
-/// One-shot text completion with no tools or history, used for sidecar tasks
-/// such as title generation.
-pub async fn complete_text(
+struct SidecarNoopObserver;
+
+impl crate::engine::TurnObserver for SidecarNoopObserver {}
+
+/// One-shot text completion with normalized LLM telemetry.
+///
+/// Runs without tools or history for sidecar tasks such as title generation,
+/// capturing telemetry through [`crate::transport::instrument_stream_fn`].
+pub async fn complete_text_with_telemetry(
     session_id: Option<String>,
     system: &str,
     prompt: &str,
     route: ModelRoute,
     api_key: Option<String>,
     signal: CancelToken,
-) -> Result<String, String> {
+    turn_index: usize,
+) -> (Result<String, String>, Vec<InvocationTelemetryRecord>) {
     let stream = crate::transport::openai_stream_fn(&route, api_key);
+    complete_text_with_stream_and_telemetry(
+        session_id, system, prompt, route, stream, signal, turn_index,
+    )
+    .await
+}
+
+async fn complete_text_with_stream_and_telemetry(
+    session_id: Option<String>,
+    system: &str,
+    prompt: &str,
+    route: ModelRoute,
+    stream_fn: StreamFn,
+    signal: CancelToken,
+    turn_index: usize,
+) -> (Result<String, String>, Vec<InvocationTelemetryRecord>) {
+    if signal.is_cancelled() {
+        return (Err("text completion cancelled".to_owned()), Vec::new());
+    }
+    let collector = Arc::new(TurnTelemetryCollector::new(
+        session_id.clone().unwrap_or_default(),
+        turn_index,
+        route.turn_id.clone(),
+        Arc::new(SidecarNoopObserver),
+    ));
+    let instrumented = crate::transport::instrument_stream_fn(
+        stream_fn,
+        Arc::clone(&collector),
+        turn_index,
+        route.turn_id.clone(),
+        signal.clone(),
+    );
     let (emitter, _events) = rpi_agent::CollectorEmitter::new();
     let result = run_turn(
         TurnRequest {
@@ -1195,16 +1236,23 @@ pub async fn complete_text(
             pre_tool_hook: None,
             on_vision_downgrade: None,
         },
-        stream,
+        instrumented,
         Arc::new(emitter),
     )
-    .await?;
-    Ok(result
-        .messages
-        .iter()
-        .rev()
-        .find(|message| message.role == Role::Assistant)
-        .map_or_default(Message::text))
+    .await;
+    collector.flush_in_flight_aborted();
+    let mut records = collector.drain();
+    for rec in &mut records {
+        rec.is_sidecar = true;
+    }
+    let text = result.map(|turn| {
+        turn.messages
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::Assistant)
+            .map_or_default(Message::text)
+    });
+    (text, records)
 }
 
 /// Inputs for one-shot structured JSON completion via a single typed tool call.
@@ -1220,22 +1268,55 @@ pub struct StructuredRequest {
     pub signal: CancelToken,
 }
 
-/// One-shot structured JSON completion backed by a single typed tool call
-/// (`tool_choice` pinned to `request.tool_name`) over a single HTTP round-trip.
+/// One-shot structured JSON completion with normalized LLM telemetry.
+///
+/// Backed by a single typed tool call (`tool_choice` pinned to
+/// `request.tool_name`) over one HTTP round-trip, recording every provider
+/// attempt (including any unpinned fallback retry).
 ///
 /// Using a typed tool instead of `response_format` works reliably across
 /// OpenAI-compatible gateways and thinking models where `json_object` returns
 /// HTTP 500 or `json_schema` degrades output quality.
-pub async fn complete_structured(
+pub async fn complete_structured_with_telemetry(
     request: StructuredRequest,
     api_key: Option<String>,
-) -> Result<serde_json::Value, String> {
+    turn_index: usize,
+) -> (
+    Result<serde_json::Value, String>,
+    Vec<InvocationTelemetryRecord>,
+) {
     let forced_stream = crate::transport::openai_structured_stream_fn(
         &request.route,
         api_key.clone(),
         &request.tool_name,
     );
     let route = request.route.clone();
+    complete_structured_with_streams_and_telemetry(
+        request,
+        forced_stream,
+        move || crate::transport::openai_stream_fn(&route, api_key),
+        turn_index,
+    )
+    .await
+}
+
+async fn complete_structured_with_streams_and_telemetry(
+    request: StructuredRequest,
+    forced_stream: StreamFn,
+    make_fallback_stream: impl FnOnce() -> StreamFn,
+    turn_index: usize,
+) -> (
+    Result<serde_json::Value, String>,
+    Vec<InvocationTelemetryRecord>,
+) {
+    let collector = Arc::new(TurnTelemetryCollector::new(
+        request.session_id.clone().unwrap_or_default(),
+        turn_index,
+        request.route.turn_id.clone(),
+        Arc::new(SidecarNoopObserver),
+    ));
+    let turn_id = request.route.turn_id.clone();
+    let signal = request.signal.clone();
     let fallback_request = StructuredRequest {
         session_id: request.session_id.clone(),
         system: request.system.clone(),
@@ -1246,7 +1327,19 @@ pub async fn complete_structured(
         schema: request.schema.clone(),
         signal: request.signal.clone(),
     };
-    match complete_structured_with_stream(request, forced_stream).await {
+    let instrumented_forced = crate::transport::instrument_stream_fn(
+        forced_stream,
+        Arc::clone(&collector),
+        turn_index,
+        turn_id.clone(),
+        signal.clone(),
+    );
+    let outcome = match complete_structured_with_stream(
+        request,
+        instrumented_forced,
+    )
+    .await
+    {
         Ok(value) => Ok(value),
         Err(err) => {
             let lower = err.to_ascii_lowercase();
@@ -1261,21 +1354,33 @@ pub async fn complete_structured(
                     error = %err,
                     "gateway rejected pinned tool_choice; retrying without forced tool_choice"
                 );
-                let fallback_stream =
-                    crate::transport::openai_stream_fn(&route, api_key);
+                let instrumented_fallback =
+                    crate::transport::instrument_stream_fn(
+                        make_fallback_stream(),
+                        Arc::clone(&collector),
+                        turn_index,
+                        turn_id,
+                        signal,
+                    );
                 complete_structured_with_stream(
                     fallback_request,
-                    fallback_stream,
+                    instrumented_fallback,
                 )
                 .await
             } else {
                 Err(err)
             }
         }
+    };
+    collector.flush_in_flight_aborted();
+    let mut records = collector.drain();
+    for rec in &mut records {
+        rec.is_sidecar = true;
     }
+    (outcome, records)
 }
 
-/// Testable core of [`complete_structured`] accepting an explicit [`StreamFn`].
+/// Testable core of [`complete_structured_with_telemetry`] accepting an explicit [`StreamFn`].
 pub async fn complete_structured_with_stream(
     request: StructuredRequest,
     stream_fn: StreamFn,

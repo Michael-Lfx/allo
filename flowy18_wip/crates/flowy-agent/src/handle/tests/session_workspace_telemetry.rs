@@ -682,6 +682,7 @@ fn session_telemetry_merges_live_tail_clears_on_settle_and_isolates_router_from_
             output_tokens,
             cache_read_tokens,
             cache_write_tokens: None,
+            is_sidecar: false,
         }
     };
 
@@ -831,6 +832,37 @@ fn session_telemetry_merges_live_tail_clears_on_settle_and_isolates_router_from_
             .latest_reported_context_usage(&worker_id)
             .map(|usage| usage.total_input_tokens),
         Some(9_200)
+    );
+
+    // Sidecar LLM calls (auto-title / L3 semantic verify) carry their own
+    // small isolated `input_tokens`, so they must remain visible in telemetry
+    // and Flowy billing call counts WITHOUT overwriting the session's reported
+    // Context Window usage meter.
+    let mut sidecar_title_rec =
+        make_llm_record(0, Some(60), Some(12), None, "req-sidecar-title");
+    sidecar_title_rec.is_sidecar = true;
+    {
+        let engine = lock(&handle.inner.engine)
+            .clone()
+            .expect("engine initialized");
+        engine
+            .append_session_telemetry(&worker_id, vec![sidecar_title_rec])
+            .expect("append sidecar telemetry");
+    }
+    assert_eq!(
+        handle
+            .latest_reported_context_usage(&worker_id)
+            .map(|usage| usage.total_input_tokens),
+        Some(9_200),
+        "sidecar LLM call must never collapse the session context window meter"
+    );
+    let worker_telemetry = handle.session_telemetry_records(&worker_id);
+    assert_eq!(worker_telemetry.len(), 3);
+    assert_eq!(
+        flowy_agent_core::count_flowy_llm_calls_by_turn(&worker_telemetry)
+            .get("turn-0"),
+        Some(&2),
+        "sidecar LLM call must still count toward Flowy per-turn observed_llm_calls"
     );
 
     // Zero-token LLM calls and missing sessions must never fabricate reported usage.

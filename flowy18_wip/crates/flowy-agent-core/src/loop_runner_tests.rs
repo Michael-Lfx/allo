@@ -898,3 +898,223 @@ fn prepare_outbound_inputs_compacts_older_automation_results_past_three() {
         );
     }
 }
+
+#[tokio::test]
+async fn sidecar_completions_emit_normalized_telemetry_including_retry_and_cancel()
+ {
+    use crate::invocation_telemetry::{
+        InvocationTelemetryKind, InvocationTelemetryStatus,
+    };
+    use rpi_ai::types::{
+        Api, AssistantMessage, AssistantMessageEvent, Content, DoneReason,
+        ErrorReason, StopReason, ToolCall, ToolCallType, Usage,
+    };
+
+    // 1. complete_text_with_stream_and_telemetry records tokens, request_id,
+    //    turn_index=0, turn_id, and http_status=200.
+    let text_stream = rpi_agent::stream_fn(|model, _, _| {
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            1,
+        );
+        msg.response_id = Some("req-title-1".to_owned());
+        msg.content = vec![Content::text("Quarterly Deck")];
+        msg.stop_reason = StopReason::Stop;
+        msg.usage = Usage {
+            input: 40,
+            output: 5,
+            cache_read: 10,
+            ..Usage::zero()
+        };
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::TextDelta {
+                    content_index: 0,
+                    delta: "Quarterly Deck".to_owned(),
+                    partial: Arc::new(msg.clone()),
+                })
+                .await;
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::Stop,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let route = ModelRoute {
+        provider: "flowy".to_owned(),
+        model: "flowy-fast".to_owned(),
+        turn_id: Some("turn-title-0".to_owned()),
+        ..ModelRoute::default()
+    };
+    let (text_res, text_recs) = super::complete_text_with_stream_and_telemetry(
+        Some("title-s1".to_owned()),
+        "summarize",
+        "hello",
+        route.clone(),
+        text_stream,
+        CancelToken::new(),
+        0,
+    )
+    .await;
+    assert_eq!(text_res.as_deref(), Ok("Quarterly Deck"));
+    assert_eq!(text_recs.len(), 1);
+    assert_eq!(text_recs[0].kind, InvocationTelemetryKind::LlmCall);
+    assert_eq!(text_recs[0].status, InvocationTelemetryStatus::Ok);
+    assert_eq!(text_recs[0].turn_index, 0);
+    assert_eq!(text_recs[0].turn_id.as_deref(), Some("turn-title-0"));
+    assert_eq!(text_recs[0].request_id.as_deref(), Some("req-title-1"));
+    assert_eq!(text_recs[0].input_tokens, Some(50));
+    assert_eq!(text_recs[0].cache_read_tokens, Some(10));
+    assert_eq!(text_recs[0].output_tokens, Some(5));
+    assert_eq!(text_recs[0].http_status, Some(200));
+    assert!(text_recs[0].is_sidecar);
+
+    // 2. complete_structured_with_streams_and_telemetry records BOTH the
+    //    tool_choice 400 rejection AND the unpinned fallback success.
+    let rejected_stream = rpi_agent::stream_fn(|model, _, _| {
+        let mut err = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            1,
+        );
+        err.stop_reason = StopReason::Error;
+        err.error_message = Some(
+            r#"http error 400: {"error":{"code":"invalid_tool_choice","message":"tool_choice unsupported"}}"#
+                .to_owned(),
+        );
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Error {
+                    reason: ErrorReason::Error,
+                    error: err,
+                })
+                .await;
+        });
+        consumer
+    });
+    let fallback_stream = rpi_agent::stream_fn(|model, _, _| {
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            2,
+        );
+        msg.response_id = Some("req-fallback-2".to_owned());
+        msg.stop_reason = StopReason::ToolUse;
+        msg.content = vec![Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "call-1".to_owned(),
+            name: "submit_verdict".to_owned(),
+            arguments: serde_json::json!({"ok": true}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        msg.usage = Usage {
+            input: 80,
+            output: 12,
+            ..Usage::zero()
+        };
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let req = super::StructuredRequest {
+        session_id: Some("l3-retry".to_owned()),
+        system: "verify".to_owned(),
+        prompt: "deck".to_owned(),
+        tool_name: "submit_verdict".to_owned(),
+        tool_description: "submit".to_owned(),
+        schema: serde_json::json!({"type": "object"}),
+        route: ModelRoute {
+            provider: "flowy".to_owned(),
+            model: "flowy-l3".to_owned(),
+            turn_id: Some("turn-l3-retry".to_owned()),
+            ..ModelRoute::default()
+        },
+        signal: CancelToken::new(),
+    };
+    let (retry_res, retry_recs) =
+        super::complete_structured_with_streams_and_telemetry(
+            req,
+            rejected_stream,
+            move || fallback_stream,
+            2,
+        )
+        .await;
+    assert_eq!(retry_res, Ok(serde_json::json!({"ok": true})));
+    assert_eq!(retry_recs.len(), 2);
+    assert_eq!(retry_recs[0].status, InvocationTelemetryStatus::Error);
+    assert_eq!(retry_recs[0].http_status, Some(400));
+    assert_eq!(retry_recs[0].turn_index, 2);
+    assert_eq!(retry_recs[1].status, InvocationTelemetryStatus::Ok);
+    assert_eq!(retry_recs[1].http_status, Some(200));
+    assert_eq!(retry_recs[1].request_id.as_deref(), Some("req-fallback-2"));
+    assert_eq!(retry_recs[1].turn_index, 2);
+    assert!(retry_recs[0].is_sidecar);
+    assert!(retry_recs[1].is_sidecar);
+
+    // 3. Mid-stream cancel produces exactly 1 Aborted record (never dropped).
+    let cancel = CancelToken::new();
+    let cancel_trigger = cancel.clone();
+    let stalled_stream = rpi_agent::stream_fn(move |_, _, _| {
+        let (producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let trigger = cancel_trigger.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            trigger.cancel();
+            // Keep producer alive past cancel so `flush_in_flight_aborted` settles it.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            drop(producer);
+        });
+        consumer
+    });
+    let cancel_req = super::StructuredRequest {
+        session_id: Some("l3-cancel".to_owned()),
+        system: "verify".to_owned(),
+        prompt: "deck".to_owned(),
+        tool_name: "submit_verdict".to_owned(),
+        tool_description: "submit".to_owned(),
+        schema: serde_json::json!({"type": "object"}),
+        route: ModelRoute {
+            provider: "flowy".to_owned(),
+            model: "flowy-l3".to_owned(),
+            turn_id: Some("turn-l3-cancel".to_owned()),
+            ..ModelRoute::default()
+        },
+        signal: cancel,
+    };
+    let (cancel_res, cancel_recs) =
+        super::complete_structured_with_streams_and_telemetry(
+            cancel_req,
+            stalled_stream,
+            || crate::transport::echo_stream_fn(String::new()),
+            4,
+        )
+        .await;
+    assert!(cancel_res.is_err());
+    assert_eq!(cancel_recs.len(), 1);
+    assert_eq!(cancel_recs[0].status, InvocationTelemetryStatus::Aborted);
+    assert_eq!(cancel_recs[0].turn_index, 4);
+    assert_eq!(cancel_recs[0].turn_id.as_deref(), Some("turn-l3-cancel"));
+    assert!(cancel_recs[0].is_sidecar);
+}

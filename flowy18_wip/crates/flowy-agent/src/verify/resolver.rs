@@ -993,7 +993,8 @@ mod llm_probe {
     use std::time::Duration;
 
     use flowy_agent_core::{
-        CancelToken, ModelRoute, StructuredRequest, complete_structured,
+        CancelToken, ModelRoute, StructuredRequest,
+        complete_structured_with_telemetry,
     };
     use serde_json::{Value, json};
 
@@ -1198,7 +1199,7 @@ mod llm_probe {
         body.push_str(prompt);
 
         let call_signal = signal.child_token();
-        let call = complete_structured(
+        let call = complete_structured_with_telemetry(
             StructuredRequest {
                 session_id: Some("contract-resolver".to_owned()),
                 system: RESOLVER_SYSTEM_PROMPT.to_owned(),
@@ -1212,12 +1213,13 @@ mod llm_probe {
                 signal: call_signal.clone(),
             },
             Some(llm_cfg.api_key.clone()),
+            0,
         );
         match tokio::time::timeout(RESOLVER_TIMEOUT, call).await {
-            Ok(Ok(value)) => {
+            Ok((Ok(value), _)) => {
                 validate_structured_proposal(&seeded, prompt, &value, now_ms)
             }
-            Ok(Err(_)) => ResolveOutcome::Ambiguous {
+            Ok((Err(_), _)) => ResolveOutcome::Ambiguous {
                 card: card.clone(),
                 used_llm: false,
             },

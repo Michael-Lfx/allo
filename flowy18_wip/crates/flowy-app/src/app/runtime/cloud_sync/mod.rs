@@ -233,6 +233,8 @@ pub(in crate::app) struct CloudSyncRuntime {
     turn_usage_fetcher: Option<TurnUsageTestFetcher>,
     #[cfg(test)]
     turn_usage_delayed_recheck: Option<Duration>,
+    #[cfg(test)]
+    auth_client_override: Option<AuthClient>,
     /// Collects events produced synchronously during a host entrypoint call so
     /// the host can apply them in the same turn while async completions use
     /// `EventEmitter` directly.
@@ -390,6 +392,26 @@ impl CloudSyncRuntime {
     /// billing-token staleness fencing passes.
     fn mark_checkin_completed_today(&mut self) {
         self.checkin_completed_day = Some(current_local_day_key());
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "reads test auth_client_override under cfg(test)"
+        )
+    )]
+    fn auth_client(&self) -> AuthClient {
+        #[cfg(test)]
+        if let Some(client) = &self.auth_client_override {
+            return client.clone();
+        }
+        AuthClient::from_env()
+    }
+
+    #[cfg(test)]
+    fn set_auth_client(&mut self, client: AuthClient) {
+        self.auth_client_override = Some(client);
     }
 
     #[cfg(test)]

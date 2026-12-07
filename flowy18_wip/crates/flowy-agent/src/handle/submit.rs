@@ -892,6 +892,20 @@ impl AgentRuntime {
                     .as_ref()
                     .map(|wc| wc.revision.max(1))
                     .or_else(|| pinned_task_version.map(|v| v.max(1)));
+                let prior_user_turns = core_session
+                    .messages
+                    .iter()
+                    .filter(|msg| {
+                        msg.role == Role::User
+                            && matches!(msg.source, MessageSource::User)
+                    })
+                    .count();
+                let semantic_turn_index =
+                    if matches!(prompt.source, MessageSource::User) {
+                        prior_user_turns
+                    } else {
+                        prior_user_turns.saturating_sub(1)
+                    };
                 let semantic_brief = compose_semantic_brief(
                     &core_session.messages,
                     if skip_contract_evolve { "" } else { text },
@@ -904,10 +918,30 @@ impl AgentRuntime {
                             let mut route = model_route(&config);
                             route.turn_id = Some(turn_id.clone());
                             route.session_id = Some(id.clone());
+                            let telemetry_engine = Arc::clone(&engine);
+                            let telemetry_state = Arc::clone(state);
+                            let telemetry_session_id = id.clone();
+                            let telemetry_sink: crate::semantic_verify::SemanticTelemetrySink =
+                                Arc::new(move |records| {
+                                    if !records.is_empty()
+                                        && telemetry_engine
+                                            .append_session_telemetry(
+                                                &telemetry_session_id,
+                                                records,
+                                            )
+                                            .is_ok()
+                                    {
+                                        telemetry_state
+                                            .telemetry_revision
+                                            .fetch_add(1, Ordering::Release);
+                                    }
+                                });
                             crate::semantic_verify::SemanticContext {
                                 brief: semantic_brief.clone(),
                                 route,
                                 api_key: api_key.clone(),
+                                turn_index: semantic_turn_index,
+                                telemetry_sink: Some(telemetry_sink),
                             }
                         })
                     })

@@ -9,6 +9,7 @@ import {
   inspectGodStructSpread,
   inspectLegacyThemeRender,
   inspectProdFileSizeCap,
+  inspectProdFileSizeWarnings,
   inspectStaleArchitectureAllowlists,
   selfTestArchitectureGates,
 } from "./lib/architecture-gates.mjs";
@@ -1153,6 +1154,12 @@ if (process.argv.includes("--self-test")) {
     ...localeIssues(baseState),
     ...iconIssues(workspaceSources),
   ];
+  const warnings = workspaceSources.flatMap(entry =>
+    inspectProdFileSizeWarnings(entry.crateName, entry.relPath, entry.source, entry.prepared),
+  );
+  if (warnings.length) {
+    console.warn(warnings.join("\n"));
+  }
   if (issues.length) {
     console.error(issues.join("\n"));
     process.exitCode = 1;

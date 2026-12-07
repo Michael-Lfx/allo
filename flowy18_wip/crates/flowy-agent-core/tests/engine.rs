@@ -2396,6 +2396,7 @@ fn telemetry_legacy_json_deserializes_and_fifo_cap_trims_oldest() {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            is_sidecar: false,
         })
         .collect();
     record.append_telemetry(incoming);
