@@ -1134,6 +1134,7 @@ impl NomiAgentManager {
             .approval_manager(approval_manager.clone())
             .coding_boundary(coding_profile)
             .task_profile(task_profile)
+            .assistant_name(nomi_agent::nomi_coding::assistant_name_from_env())
             .language_directive(config_extra.output_language_directive.clone())
             .memory_enabled(memory_enabled)
             .mcp_oauth_refresher(host_wiring.mcp_oauth_refresher.clone())

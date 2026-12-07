@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use nomi_coding::{
-    TaskProfile, coding_intro, coding_overlay_instructions, office_intro, office_overlay_instructions,
+    TaskProfile, coding_intro_for, coding_overlay_instructions, office_intro_for,
+    office_overlay_instructions, resolved_assistant_name,
 };
 use nomi_memory::prompt::build_memory_prompt_minimal;
 use nomi_skills::prompt::format_skills_within_budget;
@@ -37,6 +38,7 @@ pub struct SystemPromptCache {
     last_advertised: String,
     last_has_deferred: bool,
     last_language: String,
+    last_assistant_name: String,
     /// When true, skip the unrestricted `# Using your tools` block.
     /// Restricted sessions (`read_only` / `read_shell` allowlists) set this so
     /// the model is not told about Bash and other tools it cannot call.
@@ -54,6 +56,7 @@ impl SystemPromptCache {
             last_advertised: String::new(),
             last_has_deferred: false,
             last_language: String::new(),
+            last_assistant_name: String::new(),
             omit_generic_tool_guidance: false,
         }
     }
@@ -163,6 +166,7 @@ pub fn build_system_prompt_with(
 ) -> String {
     let advertised_fp = input.advertised.fingerprint();
     let lang_fp = input.language_directive.unwrap_or("").to_string();
+    let assistant_name = resolved_assistant_name(input.assistant_name).to_string();
 
     if let Some(ref joined) = cache.joined
         && cache.last_toon_enabled == input.toon_enabled
@@ -171,6 +175,7 @@ pub fn build_system_prompt_with(
         && cache.last_advertised == advertised_fp
         && cache.last_has_deferred == input.has_deferred_tools
         && cache.last_language == lang_fp
+        && cache.last_assistant_name == assistant_name
     {
         return joined.clone();
     }
@@ -187,15 +192,19 @@ pub fn build_system_prompt_with(
         cache.sections.remove("tool_guidance");
         cache.joined = None;
     }
+    if cache.last_assistant_name != assistant_name {
+        cache.sections.remove("intro");
+        cache.joined = None;
+    }
 
     let mut parts = Vec::new();
 
     // Intro excludes cwd and date so the stable core is a reusable cache prefix.
     let intro = cache.sections.entry("intro").or_insert_with(|| {
         if input.profile.is_coding() {
-            coding_intro().to_string()
+            coding_intro_for(&assistant_name)
         } else {
-            office_intro().to_string()
+            office_intro_for(&assistant_name)
         }
     });
     parts.push(intro.clone());
@@ -303,6 +312,7 @@ The same task with or without those words takes the same skill.\n\n{listing}\n</
     cache.last_advertised = advertised_fp;
     cache.last_has_deferred = input.has_deferred_tools;
     cache.last_language = lang_fp;
+    cache.last_assistant_name = assistant_name;
     joined
 }
 
@@ -1044,7 +1054,7 @@ mod tests {
             false,
             false,
         );
-        let intro_pos = result.find("You are Allo").unwrap();
+        let intro_pos = result.find("You are Flowy").unwrap();
         let guidance_pos = result.find("# Using your tools").unwrap();
         let custom_pos = result.find("CUSTOM_MARKER_43").unwrap();
         assert!(
@@ -1533,7 +1543,8 @@ mod tests {
             false,
             false,
         );
-        assert!(result.contains("You are Allo, a desktop assistant"));
+        assert!(result.contains("You are Flowy, a desktop assistant"));
+        assert!(result.contains("When asked who you are, say that you are Flowy."));
         assert!(result.contains("# Office mode"));
         assert!(!result.contains("# Coding mode"));
         assert!(!result.contains("knowledge_search"));
@@ -1578,10 +1589,12 @@ mod tests {
                 advertised,
                 language_directive: Some("【输出语言】请用中文"),
                 has_deferred_tools: true,
+                assistant_name: "Flowy",
             },
         );
 
-        assert!(result.contains("You are a coding agent"));
+        assert!(result.contains("You are Flowy, a coding agent"));
+        assert!(result.contains("When asked who you are, say that you are Flowy."));
         assert!(result.contains("# Coding mode"));
         assert!(result.contains("persona blob"));
         assert!(!result.contains("# Office mode"));
@@ -1624,6 +1637,7 @@ mod tests {
                 advertised,
                 language_directive: None,
                 has_deferred_tools: false,
+                assistant_name: "Flowy",
             },
         );
         assert!(result.contains("repo-skill"));
