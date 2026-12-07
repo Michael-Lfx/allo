@@ -5,6 +5,7 @@ mod billing;
 mod catalog;
 mod panel_sync;
 mod turn_usage_store;
+mod turn_usage_sync;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -147,6 +148,7 @@ pub(in crate::app) enum CloudSyncEvent {
         mode: BillingMode,
         mode_changed: bool,
         clear_credits: bool,
+        will_hydrate_turn_usage: bool,
     },
     CreditsCleared,
     CreditsLoading,
@@ -280,7 +282,8 @@ impl CloudSyncRuntime {
             #[cfg(test)]
             turn_usage_fetcher: None,
             #[cfg(test)]
-            turn_usage_delayed_recheck: billing::DELAYED_SETTLEMENT_RECHECK,
+            turn_usage_delayed_recheck:
+                turn_usage_sync::DELAYED_SETTLEMENT_RECHECK,
             sync_event_sink: None,
         }
     }
@@ -502,33 +505,44 @@ impl CloudSyncRuntime {
         if reset_board {
             self.cancel_billing_requests();
         }
+        // Keep the queued-backlog JWT token fresh whenever billing syncs under
+        // `FlowyCloudJwt` so draining queues pick up rotated tokens promptly.
+        if mode.supports_full_billing() {
+            self.turn_usage_last_token =
+                billing_token(ctx.session, ctx.active_llm);
+        }
+        let hydrated =
+            if reset_board && let Some(partition_key) = next_partition {
+                let store = TurnUsageStore::new(self.store_root.clone());
+                let loaded = store.load(&partition_key, now_epoch_ms());
+                let entries: Vec<TurnCreditsUsage> =
+                    loaded.turns.values().cloned().collect();
+                self.active_turn_usage_partition = Some(partition_key.clone());
+                self.persisted_turn_usage = Some(loaded);
+                (!entries.is_empty()).then_some((partition_key, entries))
+            } else {
+                None
+            };
         if reset_board || clear_credits {
             self.emit_or_collect(
                 CloudSyncEvent::BillingModeSynced {
                     mode: mode.clone(),
                     mode_changed: reset_board,
                     clear_credits,
+                    will_hydrate_turn_usage: hydrated.is_some(),
                 },
                 cx,
             );
         }
-        if reset_board && let Some(partition_key) = next_partition {
-            let store = TurnUsageStore::new(self.store_root.clone());
-            let loaded = store.load(&partition_key, now_epoch_ms());
-            let entries: Vec<TurnCreditsUsage> =
-                loaded.turns.values().cloned().collect();
-            self.active_turn_usage_partition = Some(partition_key.clone());
-            self.persisted_turn_usage = Some(loaded);
-            if !entries.is_empty() {
-                self.emit_or_collect(
-                    CloudSyncEvent::TurnUsageHydrated {
-                        generation: self.turn_usage_generation,
-                        partition_key,
-                        entries,
-                    },
-                    cx,
-                );
-            }
+        if let Some((partition_key, entries)) = hydrated {
+            self.emit_or_collect(
+                CloudSyncEvent::TurnUsageHydrated {
+                    generation: self.turn_usage_generation,
+                    partition_key,
+                    entries,
+                },
+                cx,
+            );
         }
         (mode, reset_board)
     }

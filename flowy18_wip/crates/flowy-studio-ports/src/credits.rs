@@ -336,13 +336,15 @@ pub struct TurnUsageCache {
 }
 
 impl TurnUsageCache {
+    #[cfg(test)]
     #[must_use]
-    pub const fn revision(&self) -> u64 {
+    pub(crate) const fn revision(&self) -> u64 {
         self.revision
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
@@ -382,23 +384,6 @@ impl TurnUsageCache {
             .is_some_and(TurnUsageEntry::is_failed)
     }
 
-    /// Iterates only confirmed [`TurnUsageEntry::Settled`] entries for local
-    /// durable persistence.
-    pub fn settled_entries(
-        &self,
-    ) -> impl Iterator<Item = (&str, &TurnCreditsUsage)> {
-        self.entries
-            .iter()
-            .filter_map(|(turn_id, entry)| match entry {
-                TurnUsageEntry::Settled(usage) => {
-                    Some((turn_id.as_str(), usage))
-                }
-                TurnUsageEntry::Loading { .. }
-                | TurnUsageEntry::Provisional(_)
-                | TurnUsageEntry::Failed { .. } => None,
-            })
-    }
-
     /// Reports whether `turn_id` should be queued for a cloud lookup.
     ///
     /// - `Settled` turns never re-fetch on automatic sync (0 network cost).
@@ -417,8 +402,9 @@ impl TurnUsageCache {
     ) -> bool {
         match self.entries.get(turn_id) {
             None => true,
-            Some(TurnUsageEntry::Loading { .. })
-            | Some(TurnUsageEntry::Settled(_)) => false,
+            Some(
+                TurnUsageEntry::Loading { .. } | TurnUsageEntry::Settled(_),
+            ) => false,
             Some(TurnUsageEntry::Provisional(usage)) => {
                 !is_active || observed_llm_calls > usage.call_count
             }
@@ -929,7 +915,7 @@ mod tests {
         };
         assert!(cache.apply_provisional(mid_flight.clone()));
         assert!(cache.get("t2").is_some_and(TurnUsageEntry::is_provisional));
-        assert_eq!(cache.settled_entries().count(), 0);
+        assert!(!cache.is_settled("t2"));
         // Same observed call count while active -> no wasted re-fetch.
         assert!(!cache.needs_fetch("t2", true, 5, false));
         // New LLM call observed mid-flight -> event-driven live refresh triggers.
@@ -966,7 +952,7 @@ mod tests {
         };
         assert!(cache.apply_settled(settled.clone()));
         assert!(cache.is_settled("t2"));
-        assert_eq!(cache.settled_entries().count(), 1);
+        assert_eq!(cache.len(), 1);
         assert!(!cache.needs_fetch("t2", false, 7, true));
         // Even if observed_llm_calls > call_count (e.g. unbilled aborted call), Settled never loops.
         assert!(!cache.needs_fetch("t2", false, 8, true));

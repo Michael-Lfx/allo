@@ -3769,7 +3769,7 @@ fn board_turn_usage_auto_syncs_on_settle_live_stay_and_caps_global_backfill_at_6
             ..SessionTurnUsageIndex::default()
         };
         panel.board_snapshot.sessions = vec![g];
-        panel.reconcile_turn_usage_after_snapshot(cx);
+        panel.reconcile_turn_usage_after_snapshot(true, cx);
     });
     {
         let reqs = emitted.borrow();
@@ -3821,7 +3821,7 @@ fn board_turn_usage_auto_syncs_on_settle_live_stay_and_caps_global_backfill_at_6
             ..SessionTurnUsageIndex::default()
         };
         panel.board_snapshot.sessions = vec![g];
-        panel.reconcile_turn_usage_after_snapshot(cx);
+        panel.reconcile_turn_usage_after_snapshot(true, cx);
     });
     {
         let reqs = emitted.borrow();
@@ -3864,6 +3864,34 @@ fn board_turn_usage_auto_syncs_on_settle_live_stay_and_caps_global_backfill_at_6
             "Global background backfill must skip currently active turns"
         );
         assert_eq!(reqs[0].items[0].turn_id, "heavy-turn-078");
+    }
+    emitted.borrow_mut().clear();
+
+    // 4. Priority-inversion guard: entering a real target session from Global
+    //    scope (even with 80 uncached Global turns in `board_snapshot`) must
+    //    refresh snapshot and emit ONLY target-session Foreground turns — zero
+    //    stale Global Background turns stealing worker slots!
+    let target_sid = panel.update(&mut vcx, |panel, cx| {
+        let sid = panel.agent.create_session().expect("create target session");
+        panel.agent.select_session(&sid).expect("select target");
+        panel
+            .agent
+            .send("foreground target prompt")
+            .expect("send target turn");
+        panel.enter_board_session(sid.clone(), cx);
+        sid
+    });
+    {
+        let reqs = emitted.borrow();
+        assert!(
+            !reqs.is_empty(),
+            "enter_board_session for {target_sid} must refresh snapshot and emit target Foreground turn sync"
+        );
+        assert!(
+            reqs.iter()
+                .all(|r| r.priority == TurnUsageSyncPriority::Foreground),
+            "enter_board_session must NEVER emit Global Background turns before switching scope: {reqs:?}"
+        );
     }
 
     drop(panel);

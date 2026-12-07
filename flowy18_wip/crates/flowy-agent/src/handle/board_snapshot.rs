@@ -412,6 +412,16 @@ impl AgentHandle {
                             ),
                         );
 
+                    // Union live `RunFence` active IDs with RAM-only busy live
+                    // statuses (`boot.rs` resets any crash-stale busy status to
+                    // `Stopped`) so a turn never briefly drops out of
+                    // `active_turn_ids` between `RunFence` release and
+                    // `try_claim_auto_title` while `DeferredTerminalGuard` holds.
+                    let merged_active_ids: HashSet<String> = active_ids
+                        .iter()
+                        .chain(busy_session_ids.iter())
+                        .cloned()
+                        .collect();
                     let assembled = assemble_session_inputs(
                         summaries,
                         &mut live_entries,
@@ -419,7 +429,7 @@ impl AgentHandle {
                         &record_by_id,
                         &children_by_root,
                         TurnUsageRuntimeContext {
-                            active_session_ids: Some(active_ids),
+                            active_session_ids: Some(&merged_active_ids),
                             title_in_flight_session_ids: Some(
                                 &title_in_flight_session_ids,
                             ),
@@ -1321,6 +1331,22 @@ mod tests {
             !after_idx.is_turn_active(&t1),
             "T#1 must exit active_turn_ids once title guard drops"
         );
+
+        // Simulate `DeferredTerminalGuard` window: `RunFence` already released
+        // (`active_ids` empty) while in-memory `live.status` is still `Running`
+        // before `try_claim_auto_title` -> latest turn (`t2`) remains active.
+        lock(&handle.inner.state.live)
+            .get_mut(&sid)
+            .expect("live session")
+            .status = TurnStatus::Running;
+        let deferred_snap = handle.session_board_snapshot_inputs(&sid, &[]);
+        assert!(
+            deferred_snap.sessions[0]
+                .turn_usage_index
+                .is_turn_active(&t2),
+            "in-memory busy live status must keep turn active across RunFence -> title handoff"
+        );
+        assert!(handle.session_turn_usage_index(&sid).is_turn_active(&t2));
 
         let _ = std::fs::remove_dir_all(root);
     }

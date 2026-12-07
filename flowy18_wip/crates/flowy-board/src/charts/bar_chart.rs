@@ -209,13 +209,13 @@ impl BarChartLayout {
         let n = count as f32;
         let gaps = count.saturating_sub(1) as f32;
         let mut gap_px = requested_gap.max(0.0);
-        if gaps > 0.0 && (width - gap_px * gaps) / n < 2.0 {
+        if gaps > 0.0 && gap_px.mul_add(-gaps, width) / n < 2.0 {
             gap_px = gap_px.min(1.0);
         }
-        if gaps > 0.0 && (width - gap_px * gaps) / n < 1.5 {
+        if gaps > 0.0 && gap_px.mul_add(-gaps, width) / n < 1.5 {
             gap_px = 0.0;
         }
-        let slot_w = (width - gap_px * gaps) / n;
+        let slot_w = gap_px.mul_add(-gaps, width) / n;
         if !slot_w.is_finite() || slot_w <= 0.0 {
             return None;
         }
@@ -236,7 +236,7 @@ impl BarChartLayout {
     }
 
     fn bar_center(self, idx: usize) -> f32 {
-        self.slot_left(idx) + self.slot_w * 0.5
+        self.slot_w.mul_add(0.5, self.slot_left(idx))
     }
 
     fn hit_index(self, count: usize, rel_x: f32, width: f32) -> Option<usize> {

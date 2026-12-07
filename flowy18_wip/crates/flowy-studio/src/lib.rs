@@ -61,10 +61,8 @@ pub use credits::{
     AutoCheckinState, BillingMode, BoardCreditsSnapshot, CheckinDayEntry,
     ConsumptionDim, ConsumptionPoint, ConsumptionSeries, CreditsViewState,
     LedgerEntry, LedgerSnapshot, ModelCallEntry, ModelCallsSnapshot,
-    RemoteLoadState, SessionCreditsCompleteness, SessionCreditsSummary,
-    TurnCallEntry, TurnCreditsUsage, TurnUsageCache, TurnUsageEntry,
-    UsageBucketSummary, UsageByTypeSnapshot, UsageTypeSummary,
-    grouped as grouped_credits, summarize_session_credits,
+    RemoteLoadState, TurnCallEntry, TurnCreditsUsage, UsageBucketSummary,
+    UsageByTypeSnapshot, UsageTypeSummary, grouped as grouped_credits,
 };
 pub use feed::{sanitize_user_facing_bubble, sanitize_user_facing_summary};
 

@@ -333,11 +333,22 @@ impl AgentHandle {
             return SessionTurnUsageIndex::default();
         };
         let mut title_in_flight_ids = HashSet::new();
-        if lock(&self.inner.state.live)
-            .get(session_id)
-            .is_some_and(|session| session.auto_title_in_flight)
+        let mut busy_live_ids = HashSet::new();
         {
-            title_in_flight_ids.insert(session_id.to_owned());
+            let live = lock(&self.inner.state.live);
+            for (id, session) in live.iter() {
+                if id != session_id
+                    && session.root_session_id.as_deref() != Some(session_id)
+                {
+                    continue;
+                }
+                if session.status.is_busy() {
+                    busy_live_ids.insert(id.clone());
+                }
+                if session.auto_title_in_flight {
+                    title_in_flight_ids.insert(id.clone());
+                }
+            }
         }
         let mut live_llm_calls: HashMap<String, BTreeMap<String, usize>> =
             HashMap::new();
@@ -365,11 +376,16 @@ impl AgentHandle {
                 } else {
                     Vec::new()
                 };
+            let merged_active_ids: HashSet<String> = active_ids
+                .iter()
+                .chain(busy_live_ids.iter())
+                .cloned()
+                .collect();
             turn_usage_index_for_record(
                 root,
                 &children,
                 TurnUsageRuntimeContext {
-                    active_session_ids: Some(active_ids),
+                    active_session_ids: Some(&merged_active_ids),
                     title_in_flight_session_ids: Some(&title_in_flight_ids),
                     live_llm_calls_by_session: Some(&live_llm_calls),
                 },

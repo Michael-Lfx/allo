@@ -882,8 +882,11 @@ pub enum SessionTurnTracking {
 }
 
 /// Live runtime overlay supplied by `AgentHandle` when building a
-/// [`SessionTurnUsageIndex`] so active turns come strictly from live `RunFence`
-/// / sidecar-title ownership (never stale persisted `TurnState::Running`).
+/// [`SessionTurnUsageIndex`].
+///
+/// Active turns come strictly from live `RunFence`, live in-memory
+/// deferred-terminal status, and sidecar-title ownership (never stale persisted
+/// `TurnState::Running`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurnUsageRuntimeContext<'a> {
     /// Session IDs currently holding a live `RunFence` ticket.

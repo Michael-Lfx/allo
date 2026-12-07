@@ -206,10 +206,12 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
             mode,
             mode_changed,
             clear_credits,
+            will_hydrate_turn_usage,
         } => {
             let mode = mode.clone();
             let supports_full = mode.supports_full_billing();
-            let (mode_changed, clear_credits) = (*mode_changed, *clear_credits);
+            let (mode_changed, clear_credits, will_hydrate) =
+                (*mode_changed, *clear_credits, *will_hydrate_turn_usage);
             host.studio.update(cx, |panel, cx| {
                 if mode_changed {
                     panel.board_credits.reset_for_mode(mode);
@@ -221,7 +223,7 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
                     cx.notify();
                 }
             });
-            if mode_changed && supports_full {
+            if mode_changed && supports_full && !will_hydrate {
                 CloudSyncHostFollowUp::SyncVisibleBoardTurnUsage
             } else {
                 CloudSyncHostFollowUp::None

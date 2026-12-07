@@ -57,6 +57,13 @@ struct PersistedTurnUsageFile {
     turns: BTreeMap<String, TurnCreditsUsage>,
 }
 
+#[derive(Serialize)]
+struct PersistedTurnUsageFileRef<'a> {
+    version: u32,
+    partition_key: &'a str,
+    turns: &'a BTreeMap<String, TurnCreditsUsage>,
+}
+
 /// In-memory mirror of one account+origin partition's persisted settled turns.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct LoadedTurnUsage {
@@ -240,10 +247,10 @@ impl TurnUsageStore {
                 && usage.call_count > 0
         });
         prune_to_cap(&mut state.turns, MAX_PERSISTED_TURNS);
-        let payload = PersistedTurnUsageFile {
+        let payload = PersistedTurnUsageFileRef {
             version: SCHEMA_VERSION,
-            partition_key: state.partition_key.clone(),
-            turns: state.turns.clone(),
+            partition_key: &state.partition_key,
+            turns: &state.turns,
         };
         let bytes = serde_json::to_vec(&payload).map_err(io::Error::other)?;
         crate::disk::commit(&path, &bytes)

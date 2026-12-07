@@ -838,7 +838,7 @@ pub(super) struct AutoTitleClaimGuard {
 }
 
 impl AutoTitleClaimGuard {
-    fn disarm(&mut self) {
+    const fn disarm(&mut self) {
         self.armed = false;
     }
 }
