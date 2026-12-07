@@ -148,6 +148,7 @@ impl StudioPanel {
             .map(|id| self.agent.root_session_id(&id));
         if let Some(sid) = sid {
             self.prepare_board_surface(cx);
+            self.refresh_board_snapshot_with_sync(false, cx);
             self.enter_board_session(sid, cx);
         } else {
             self.open_board(cx);
@@ -204,14 +205,13 @@ impl StudioPanel {
         if self.popover == super::ActivePopover::BoardScope {
             self.close_all_popovers();
         }
-        // Refresh before reading `tracked_turn_ids`, skipping old-scope sync
-        // so target-session Foreground turns are never starved behind stale slots.
-        self.refresh_board_snapshot_with_sync(false, cx);
-        let found = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .any(|g| g.session_id == session_id);
+        let contains = |sessions: &[crate::ports::SessionBoardGroup]| {
+            sessions.iter().any(|g| g.session_id == session_id)
+        };
+        if !contains(&self.board_snapshot.sessions) {
+            self.refresh_board_snapshot_with_sync(false, cx);
+        }
+        let found = contains(&self.board_snapshot.sessions);
         if found {
             self.update_board_state(cx, |s| s.enter_session(session_id));
             self.clear_preview_state(cx);
