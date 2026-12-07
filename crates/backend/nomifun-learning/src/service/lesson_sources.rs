@@ -257,8 +257,10 @@ fn short_concept_part(lesson_title: &str) -> String {
 }
 
 /// 课程语境词收割（round 2）：课程标题 → 目标 → 基础声明依序扫描，收
-/// ≥ 3 字符的 ASCII 字母数字词元——不在别名池（大小写不敏感）、去重
-/// （大小写不敏感）、按出现顺序，封顶 [`LESSON_SOURCE_CONTEXT_MAX_TERMS`]。
+/// ≥ 3 字符、**含至少一个字母**的 ASCII 词元——不在别名池（大小写不敏感）、
+/// 去重（大小写不敏感）、按出现顺序，封顶 [`LESSON_SOURCE_CONTEXT_MAX_TERMS`]。
+/// **垃圾过滤**（round 2 评审）：URL 片段（`https` / `com` / `www`）先整体
+/// 剥掉，纯数字（`1999`）不收——语境词要进搜索查询，垃圾词会稀释查询。
 fn harvest_context_tokens(
     sources: &[&str],
     alias_pool: &[String],
@@ -271,8 +273,14 @@ fn harvest_context_tokens(
     };
     let mut out: Vec<String> = Vec::new();
     for source in sources {
-        for token in ascii_tokens(source) {
+        let stripped = strip_url_like(source);
+        for token in ascii_tokens(&stripped) {
             if token.chars().count() < 3 {
+                continue;
+            }
+            // 纯数字 / 无论文/数字混合的串不进查询（评审：`1999`、`123abc`
+            // 之外还要求含字母——`2PL` 含字母，合法）。
+            if !token.chars().any(|c| c.is_ascii_alphabetic()) {
                 continue;
             }
             if excluded(token) || out.iter().any(|existing| existing.eq_ignore_ascii_case(token))
@@ -284,6 +292,24 @@ fn harvest_context_tokens(
                 return out;
             }
         }
+    }
+    out
+}
+
+/// URL 片段剥离（语境词垃圾过滤）：`http(s)://…`、`www.…` 到下一个空白为止；
+/// 其余原文照留——只去显然不是概念名的 URL 噪声。
+fn strip_url_like(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for token in raw.split_whitespace() {
+        let lower = token.to_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("www.")
+        {
+            continue;
+        }
+        out.push_str(token);
+        out.push(' ');
     }
     out
 }
@@ -351,12 +377,18 @@ pub fn derive_lesson_source_terms(
         .collect();
     query_terms.sort_by_key(|alias| !is_multi_word(alias));
     query_terms.truncate(LESSON_SOURCE_QUERY_MAX_TERMS);
-    // 课程语境词（标题 → 目标 → 基础声明），cap 2。
-    let context_terms = harvest_context_tokens(
-        &[input.course_title, input.course_goal, input.learner_basis],
-        &latin_pool,
-        LESSON_SOURCE_CONTEXT_MAX_TERMS,
-    );
+    // 课程语境词（标题 → 目标 → 基础声明），cap 3。**只在别名分支拼进
+    // 查询**：短形分支不拼语境词（留痕也只报拼进去的——评审：报未应用的
+    // 语境词会误导读数）。
+    let context_terms = if query_terms.is_empty() {
+        Vec::new()
+    } else {
+        harvest_context_tokens(
+            &[input.course_title, input.course_goal, input.learner_basis],
+            &latin_pool,
+            LESSON_SOURCE_CONTEXT_MAX_TERMS,
+        )
+    };
     // 查询：别名非空 = 别名 + 语境词（零中文）；全空 = 概念短形（仅此）。
     let mut parts: Vec<&str> = query_terms.iter().map(String::as_str).collect();
     parts.extend(context_terms.iter().map(String::as_str));
@@ -583,13 +615,25 @@ fn cache_put(data_dir: &Path, kind: &str, key: &str, payload: serde_json::Value)
 
 // ── 段落截取 ────────────────────────────────────────────────────────────
 
-/// 匹配归一：小写 + `-_.` 折为空格 + 空白折叠（`first-updater-wins` 与
-/// 「first updater wins」同判；markdown 记号不碍命中）。
+/// 匹配归一：小写 + `-_.` 折为空格 + **全角标点折半角** + 空白折叠
+/// （`first-updater-wins` 与「first updater wins」同判；概念名里的全角
+/// 括号 / 冒号与命中标题里的半角写法同判——round 2 评审：`两阶段锁（2PL）`
+/// 与 `两阶段锁(2PL)` 不折会双双落空；markdown 记号不碍命中）。
 fn normalize_for_match(raw: &str) -> String {
     let folded: String = raw
         .to_lowercase()
         .chars()
-        .map(|c| if c == '-' || c == '_' || c == '.' { ' ' } else { c })
+        .map(|c| match c {
+            '-' | '_' | '.' => ' ',
+            '（' => '(',
+            '）' => ')',
+            '：' => ':',
+            '；' => ';',
+            '，' => ',',
+            '、' => ',',
+            '　' => ' ',
+            other => other,
+        })
         .collect();
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -845,6 +889,23 @@ impl EncyclopediaLookup for WikipediaLookup {
         }
         Err("wikipedia extract missing extract field".to_owned())
     }
+}
+
+/// 百科搜索命中的条目名（归一前原文）：`.../wiki/<Title>` 的末段（`_` 当
+/// 空格由 [`normalize_for_match`] 折叠，与原条目名同判）。非维基 URL 返回
+/// `None`——只有真百科命中才进「直查已覆盖」的标题比对。
+fn wikipedia_title_from_hit(hit: &SearchHit) -> Option<String> {
+    let url = hit.url.trim();
+    let host_is_wiki = url
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+        .is_some_and(|host| host == "wikipedia.org" || host.ends_with(".wikipedia.org"));
+    if !host_is_wiki {
+        return None;
+    }
+    let (_, rest) = url.split_once("/wiki/")?;
+    let title = rest.split(['#', '?']).next()?.trim();
+    (!title.is_empty()).then(|| title.to_owned())
 }
 
 /// 条目的可引 URL（`https://{lang}.wikipedia.org/wiki/<Title>`）。
@@ -1259,26 +1320,18 @@ pub async fn retrieve_lesson_reference_sources(
         },
         None => SearchOutcome::NeedsNetwork,
     };
+    // 搜索臂的失败**不连坐百科通道**（2026-12-07 真机：DuckDuckGo 挑战页把
+    // 整步短路，而百科直查不经过搜索引擎——搜索不可用时应继续直查、照出
+    // 百科片段）。四个短臂只记状态与降级原因，末尾统一留痕一次。
+    let mut search_status: &'static str = "ok";
+    let mut search_extra: serde_json::Value = serde_json::Value::Null;
     let hits = match outcome {
         SearchOutcome::FromCache(hits) => hits,
         SearchOutcome::Broken(error) => {
             degraded.push("search_error");
-            journal_and_log(
-                data_dir,
-                input,
-                &terms,
-                LessonSourceJournal {
-                    status: "error",
-                    extra: serde_json::json!({ "error": error }),
-                    hits: Vec::new(),
-                    wiki: Vec::new(),
-                    pages: Vec::new(),
-                    fragments: &[],
-                    ms: started.elapsed().as_millis(),
-                    degraded: &degraded,
-                },
-            );
-            return Vec::new();
+            search_status = "error";
+            search_extra = serde_json::json!({ "error": error });
+            Vec::new()
         }
         SearchOutcome::NeedsNetwork => {
             // 节流（票面 Q52）：冷却期内不搜；间隔未满时等得下就等、等不下
@@ -1311,23 +1364,9 @@ pub async fn retrieve_lesson_reference_sources(
             }
             if let Some(reason) = gate_error {
                 degraded.push(reason);
-                journal_and_log(
-                    data_dir,
-                    input,
-                    &terms,
-                    LessonSourceJournal {
-                        status: reason,
-                        extra: serde_json::Value::Null,
-                        hits: Vec::new(),
-                        wiki: Vec::new(),
-                        pages: Vec::new(),
-                        fragments: &[],
-                        ms: started.elapsed().as_millis(),
-                        degraded: &degraded,
-                    },
-                );
-                return Vec::new();
-            }
+                search_status = reason;
+                Vec::new()
+            } else {
             // 锚已占（缓存未命中已成立，锚必然被消费）：真发。
             match search
                 .search(SearchQuery {
@@ -1346,49 +1385,24 @@ pub async fn retrieve_lesson_reference_sources(
                     result.hits
                 }
                 // 挑战页 = 「搜索不可用」不是「零结果」：进冷却（进程级），
-                // 本课降级为无来源照常生成。
+                // 本课搜索臂降级；百科直查照常（不经过搜索引擎）。
                 Err(WebError::Challenge(message)) => {
                     pacing()
                         .lock()
                         .expect("lesson source pacing lock poisoned")
                         .cooldown_until = Some(clock() + LESSON_SOURCE_COOLDOWN);
                     degraded.push("blocked");
-                    journal_and_log(
-                        data_dir,
-                        input,
-                        &terms,
-                        LessonSourceJournal {
-                            status: "blocked",
-                            extra: serde_json::json!({ "blocked_reason": message }),
-                            hits: Vec::new(),
-                            wiki: Vec::new(),
-                            pages: Vec::new(),
-                            fragments: &[],
-                            ms: started.elapsed().as_millis(),
-                            degraded: &degraded,
-                        },
-                    );
-                    return Vec::new();
+                    search_status = "blocked";
+                    search_extra = serde_json::json!({ "blocked_reason": message });
+                    Vec::new()
                 }
                 Err(error) => {
                     degraded.push("search_error");
-                    journal_and_log(
-                        data_dir,
-                        input,
-                        &terms,
-                        LessonSourceJournal {
-                            status: "error",
-                            extra: serde_json::json!({ "error": error.to_string() }),
-                            hits: Vec::new(),
-                            wiki: Vec::new(),
-                            pages: Vec::new(),
-                            fragments: &[],
-                            ms: started.elapsed().as_millis(),
-                            degraded: &degraded,
-                        },
-                    );
-                    return Vec::new();
+                    search_status = "error";
+                    search_extra = serde_json::json!({ "error": error.to_string() });
+                    Vec::new()
                 }
+            }
             }
         }
     };
@@ -1401,7 +1415,13 @@ pub async fn retrieve_lesson_reference_sources(
     // round 2 补丁：CJK 分支查询（概念短形，别名池全空）只认标题锚——
     // 命中标题须含任一 taught 概念短形；摘要命中不足以证明同题（一致性
     // 快照案的 SQL Server 页）。拉丁分支维持标题或摘要双通道。
-    let cjk_only_query = terms.query_terms.is_empty();
+    // 评审修正：门按**查询是否含 CJK** 判定，不按「别名池是否为空」——
+    // 英文标题 + 空别名池的课查询仍是拉丁形态，不该吃 CJK 标题锚。
+    let cjk_only_query = terms
+        .search_query
+        .chars()
+        .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+        && terms.query_terms.is_empty();
     let mut official_hits: Vec<&SearchHit> = Vec::new();
     let mut encyclopedia_hit_targets: Vec<(&SearchHit, String)> = Vec::new();
     let mut hits_log: Vec<serde_json::Value> = Vec::new();
@@ -1475,6 +1495,10 @@ pub async fn retrieve_lesson_reference_sources(
     let mut wiki_log: Vec<serde_json::Value> = Vec::new();
     let mut accepted_direct_terms: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // 已被直查收为片段的**条目名**（归一）：搜索命中的同一篇文章不再经
+    // 取页缝抓第二遍（评审：命中词与直查词是不同别名时，只比词会漏判）。
+    let mut accepted_direct_titles: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut en_accepted = 0usize;
     if let Some(wiki) = deps.wiki {
         // en 相（拉丁别名）。
@@ -1505,8 +1529,21 @@ pub async fn retrieve_lesson_reference_sources(
             );
             let search_hits: Vec<EncyclopediaSearchHit> =
                 match cache_get(data_dir, "wiki", &search_key) {
-                    // 缓存损坏 fail-open 为空命中（不回网）——门判无关。
-                    Some(payload) => serde_json::from_value(payload).unwrap_or_default(),
+                    // 缓存损坏 fail-open 为空命中（不回网）——但留一行原因，
+                    // 不静默（评审：删缓存可复现）。
+                    Some(payload) => match serde_json::from_value(payload) {
+                        Ok(hits) => hits,
+                        Err(_) => {
+                            wiki_log.push(serde_json::json!({
+                                "term": term,
+                                "lang": WikiLang::En.as_str(),
+                                "found": false,
+                                "kept": false,
+                                "reason": "cache_corrupt",
+                            }));
+                            continue;
+                        }
+                    },
                     None => {
                         match wiki
                             .search(WikiLang::En, term, remaining.min(LESSON_SOURCE_PAGE_TIMEOUT))
@@ -1610,6 +1647,7 @@ pub async fn retrieve_lesson_reference_sources(
                 "kept": true,
             }));
             accepted_direct_terms.insert(normalize_for_match(term));
+            accepted_direct_titles.insert(normalize_for_match(&title));
             en_accepted += 1;
             official_fragments.push(LessonExcerpt::reference(
                 wikipedia_article_url(WikiLang::En, &title),
@@ -1634,7 +1672,19 @@ pub async fn retrieve_lesson_reference_sources(
                 );
                 let search_hits: Vec<EncyclopediaSearchHit> =
                     match cache_get(data_dir, "wiki", &search_key) {
-                        Some(payload) => serde_json::from_value(payload).unwrap_or_default(),
+                        Some(payload) => match serde_json::from_value(payload) {
+                            Ok(hits) => hits,
+                            Err(_) => {
+                                wiki_log.push(serde_json::json!({
+                                    "term": term,
+                                    "lang": WikiLang::Zh.as_str(),
+                                    "found": false,
+                                    "kept": false,
+                                    "reason": "cache_corrupt",
+                                }));
+                                continue;
+                            }
+                        },
                         None => {
                             match wiki
                                 .search(
@@ -1738,6 +1788,7 @@ pub async fn retrieve_lesson_reference_sources(
                     "kept": true,
                 }));
                 accepted_direct_terms.insert(normalize_for_match(term));
+                accepted_direct_titles.insert(normalize_for_match(&title));
                 official_fragments.push(LessonExcerpt::reference(
                     wikipedia_article_url(WikiLang::Zh, &title),
                     SourceTier::Encyclopedia,
@@ -1753,7 +1804,12 @@ pub async fn retrieve_lesson_reference_sources(
     // 「百科」级。直查已收的词跳过（covered_by_direct_lookup）。
     for (hit, matched_term) in encyclopedia_hit_targets.iter().take(LESSON_SOURCE_PAGE_MAX_HITS) {
         let matched = normalize_for_match(matched_term);
-        if accepted_direct_terms.contains(&matched) {
+        let hit_title = wikipedia_title_from_hit(hit).map(|title| normalize_for_match(&title));
+        if accepted_direct_terms.contains(&matched)
+            || hit_title
+                .as_deref()
+                .is_some_and(|title| accepted_direct_titles.contains(title))
+        {
             pages_log.push(serde_json::json!({
                 "url": hit.url,
                 "status": "skipped",
@@ -1794,8 +1850,10 @@ pub async fn retrieve_lesson_reference_sources(
         input,
         &terms,
         LessonSourceJournal {
-            status: "ok",
-            extra: serde_json::Value::Null,
+            // 状态 = 搜索臂的结论（ok / blocked / cooldown / paced / error）；
+            // 片段可来自百科直查（不依赖搜索引擎）——两者可同时成立。
+            status: search_status,
+            extra: search_extra,
             hits: hits_log,
             wiki: wiki_log,
             pages: pages_log,
@@ -2917,7 +2975,9 @@ mod tests {
     }
 
     /// 冷却臂（端到端，注入时钟）：挑战页后写冷却锚点，冷却期内的下一课
-    /// 零搜索零百科，status=cooldown 留痕。
+    /// 零搜索，status=cooldown 留痕；**搜索被封不连坐百科直查**——两课都
+    /// 照常拿到百科片段（2026-12-07 真机：DuckDuckGo 挑战页曾把整步短路，
+    /// 百科通道根本轮不到跑）。
     #[tokio::test]
     #[serial_test::serial]
     async fn cooldown_after_challenge_skips_search_and_writes_journal_line() {
@@ -2934,16 +2994,22 @@ mod tests {
             data_dir: Some(&data_dir),
             clock: clock_at(now, Duration::ZERO),
         };
-        // 第一课：挑战页 → blocked + 冷却。
+        // 第一课：挑战页 → blocked + 冷却；百科直查照常出片段。
         let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
-        assert!(fragments.is_empty());
+        assert_eq!(
+            fragments.len(),
+            1,
+            "搜索被封不连坐百科直查（片段只可能来自百科）"
+        );
+        assert_eq!(fragments[0].role, crate::ExcerptRole::Reference);
+        assert_eq!(fragments[0].source_tier, Some(SourceTier::Encyclopedia));
         // 冷却锚点已写。
         {
             let state = pacing().lock().unwrap();
             let cooldown_until = state.cooldown_until.expect("cooldown armed");
             assert!(cooldown_until >= now + LESSON_SOURCE_COOLDOWN - Duration::from_secs(1));
         }
-        // 第二课（间隔已满也拒搜）：cooldown 臂，零网络。
+        // 第二课（间隔已满也拒搜）：cooldown 臂，零搜索；百科直查照常。
         let pages2 = canned_pages_factory();
         let deps2 = LessonSourceDeps {
             search: Some(&MustNotSearch),
@@ -2954,7 +3020,7 @@ mod tests {
         };
         let input2 = sample_input("lesson-cool-2");
         let fragments = retrieve_lesson_reference_sources(&input2, &deps2).await;
-        assert!(fragments.is_empty());
+        assert_eq!(fragments.len(), 1, "冷却期同样只丢搜索，不丢百科");
         // 两行留痕（blocked + cooldown），行形状可读。
         let rows = journal_rows(&data_dir);
         assert_eq!(rows.len(), 2);
@@ -3182,12 +3248,14 @@ mod tests {
         let rows = journal_rows(dir.path());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["status"], "paced");
-        // 三次读数（deadline + 预约判定 + Wait 臂的预算重核）：fetch_add
-        // 返回旧值，三次读后计数 = 75 000 —— 零睡眠零网络。
+        // 搜索臂三次读数（deadline + 预约判定 + Wait 臂的预算重核），此后
+        // 搜索放弃、百科直查照常：en 相预算核一次（已到点即 break），
+        // en 全空 → zh 回退相再核一次——共五次读、每次步进 25 s
+        // → 125 000 —— 零睡眠零网络。
         assert_eq!(
             reads.load(std::sync::atomic::Ordering::SeqCst),
-            75_000,
-            "paced 臂只读三次时钟（无等待无网络）"
+            125_000,
+            "paced 臂：三次搜索读数 + en/zh 各一次预算核（无等待无网络）"
         );
         reset_pacing_for_tests();
     }
