@@ -609,11 +609,26 @@ function buildMethods(store, mcp, markets, secrets, oauth) {
   // ---- connector management -------------------------------------------------
 
   methods.set("connector/register", async (params) => {
-    const id = params?.connector_id ?? params?.id;
-    const command = params?.command;
-    if (!id) throw new RpcError("invalid_params", "connector_id is required");
+    // Two shapes on the wire: the client's `ConnectorRegistration`
+    // (`{ name, transport }`) and the loose `{ connector_id, command }` this
+    // host used first. Both normalise to one internal config.
+    const transport = params?.transport;
+    const id = params?.connector_id ?? params?.id ?? params?.name;
+    let command = params?.command;
+    let env = params?.env ?? {};
+    if (transport) {
+      if (transport.type !== "stdio") {
+        throw new RpcError(
+          "unsupported_operation",
+          `connector transport '${transport.type}' is not supported by this host yet`,
+        );
+      }
+      command = [transport.command, ...(transport.args ?? [])];
+      env = { ...(transport.env ?? {}), ...env };
+    }
+    if (!id) throw new RpcError("invalid_params", "connector name is required");
     if (!Array.isArray(command) || command.length === 0) {
-      throw new RpcError("invalid_params", "command must be a non-empty array");
+      throw new RpcError("invalid_params", "transport.command is required (stdio)");
     }
     const config = {
       name: params.name ?? id,

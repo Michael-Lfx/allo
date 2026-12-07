@@ -26,7 +26,8 @@
     "smoke:manage": "node test/manage-smoke.mjs",
     "smoke:auth": "node test/auth-smoke.mjs",
     "parity:record-rust": "node test/parity.mjs --record-rust",
-    "parity:freeze": "node test/parity.mjs --freeze"
+    "parity:freeze": "node test/parity.mjs --freeze",
+    "smoke:register": "node test/register-shapes.mjs"
   },
   "types": "./src/host.d.mts",
   "files": [
