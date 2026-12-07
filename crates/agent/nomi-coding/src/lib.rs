@@ -66,8 +66,10 @@ pub use metrics::{
 };
 pub use plan_artifact::PlanArtifact;
 pub use prompt::{
-    CODING_SYSTEM_PREFIX_MARKER, coding_intro, coding_overlay_instructions, coding_turn_tail,
-    office_intro, office_overlay_instructions,
+    CODING_SYSTEM_PREFIX_MARKER, DEFAULT_ASSISTANT_NAME, PRODUCT_CHANNEL_ENV,
+    assistant_name_for_channel, assistant_name_from_env, coding_intro, coding_intro_for,
+    coding_overlay_instructions, coding_turn_tail, office_intro, office_intro_for,
+    office_overlay_instructions, resolved_assistant_name,
 };
 pub use read_repeat::{
     CODING_READ_REPEAT_HARD_STOP, CODING_READ_REPEAT_NUDGE, CODING_UNCHANGED_STUB_NUDGE,

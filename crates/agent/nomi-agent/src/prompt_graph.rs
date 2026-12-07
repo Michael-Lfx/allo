@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use nomi_coding::{TaskProfile, advertise_tool};
+use nomi_coding::{DEFAULT_ASSISTANT_NAME, TaskProfile, advertise_tool};
 use nomi_skills::types::{SkillMetadata, SkillSource};
 
 /// Markers for the output-language section. The coding overlay must be inserted
@@ -177,6 +177,8 @@ pub struct SystemPromptInput<'a> {
     pub advertised: AdvertisedToolSet,
     pub language_directive: Option<&'a str>,
     pub has_deferred_tools: bool,
+    /// Product display name for this session (`Flowy`, `UniBuddy`, or `Peladn Claw`).
+    pub assistant_name: &'a str,
 }
 
 impl<'a> SystemPromptInput<'a> {
@@ -201,6 +203,7 @@ impl<'a> SystemPromptInput<'a> {
             advertised: AdvertisedToolSet::office_default(),
             language_directive: None,
             has_deferred_tools: false,
+            assistant_name: DEFAULT_ASSISTANT_NAME,
         }
     }
 }

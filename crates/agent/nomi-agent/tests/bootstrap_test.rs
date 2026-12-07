@@ -538,7 +538,24 @@ async fn memory_switch_controls_the_prompt_section() {
         "the MEMORY.md index must not be injected when disabled, got:\n{system}"
     );
     assert!(
-        system.contains("You are Allo, a desktop assistant that helps with everyday work on this computer."),
+        system.contains("You are Flowy, a desktop assistant that helps with everyday work on this computer."),
         "the rest of the system prompt must still be built"
     );
+}
+
+#[tokio::test]
+async fn bootstrap_identity_uses_the_product_display_name() {
+    let engine = AgentBootstrap::new(minimal_config(), "/tmp/ws-identity", null_output())
+        .assistant_name("Peladn Claw")
+        .build()
+        .await
+        .unwrap()
+        .engine;
+    let system = engine.system_prompt();
+    assert!(system.contains(
+        "You are Peladn Claw, a desktop assistant that helps with everyday work on this computer."
+    ));
+    assert!(system.contains("When asked who you are, say that you are Peladn Claw."));
+    assert!(!system.contains("You are Allo"));
+    assert!(!system.contains("You are Flowy"));
 }

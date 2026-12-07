@@ -473,6 +473,8 @@ pub struct AgentBootstrap {
     /// Output-language directive placed last in the cache-stable prefix so it
     /// wins over the English intro and any coding overlay.
     language_directive: Option<String>,
+    /// Product display name used when the user asks who the assistant is.
+    assistant_name: String,
     observation: Option<Arc<crate::observation::ObservationSession>>,
     /// Host-provided OAuth token refresher for remote MCP servers. When a
     /// tool request is rejected with 401, the MCP manager refreshes the token
@@ -533,6 +535,7 @@ impl AgentBootstrap {
             coding_boundary: false,
             task_profile: crate::task_profile::TaskProfile::Office,
             language_directive: None,
+            assistant_name: nomi_coding::DEFAULT_ASSISTANT_NAME.to_string(),
             observation: None,
             mcp_oauth_refresher: None,
             memory_enabled: true,
@@ -676,6 +679,14 @@ impl AgentBootstrap {
 
     pub fn language_directive(mut self, directive: Option<String>) -> Self {
         self.language_directive = directive;
+        self
+    }
+
+    /// Address this session by the product display name. A blank name keeps
+    /// [`nomi_coding::DEFAULT_ASSISTANT_NAME`].
+    pub fn assistant_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.assistant_name = nomi_coding::resolved_assistant_name(&name).to_string();
         self
     }
 
@@ -1013,6 +1024,7 @@ impl AgentBootstrap {
                 advertised,
                 language_directive: self.language_directive.as_deref(),
                 has_deferred_tools: has_mcp && !self.task_profile.is_coding(),
+                assistant_name: &self.assistant_name,
             },
         );
         self.config.system_prompt = Some(system_prompt);
