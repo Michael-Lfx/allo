@@ -196,6 +196,7 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
             tracked_turn_ids: vec!["turn-1".into(), "turn-2".into()],
             untracked_turn_count: 1,
             tracking: SessionTurnTracking::Partial,
+            ..SessionTurnUsageIndex::default()
         };
         panel.board_snapshot.sessions = vec![group];
         panel.board_snapshot.session_attentions.insert(
@@ -375,8 +376,7 @@ fn board_renders_all_four_billing_modes_and_single_session_without_raw_i18n_keys
                                     },
                                 ],
                             });
-                        panel.board_credits.turn_usage.insert(
-                            "turn-1".into(),
+                        panel.board_credits.turn_usage_mut().apply_settled(
                             TurnCreditsUsage {
                                 turn_id: "turn-1".into(),
                                 session_id: Some("s-live".into()),
@@ -2655,6 +2655,7 @@ fn global_tasks_and_turn_ledger_bidirectional_collapse_glide_and_unmount_when_se
                 ],
                 untracked_turn_count: 0,
                 tracking: SessionTurnTracking::Ready,
+                ..SessionTurnUsageIndex::default()
             };
         }
         sessions.push(g);
@@ -2868,6 +2869,7 @@ fn reduced_motion_snaps_board_transitions_collapsibles_and_charts_in_one_frame(
                 tracked_turn_ids: vec!["rt-1".into(), "rt-2".into()],
                 untracked_turn_count: 0,
                 tracking: SessionTurnTracking::Ready,
+                ..SessionTurnUsageIndex::default()
             };
         }
         sessions.push(g);
@@ -3710,6 +3712,220 @@ fn credits_error_kpi_card_headline_stays_within_card_inner_padding_in_english(
         f32::from(credits_card.size.height) <= ready_card_height + 2.0,
         "credits KPI error state inflated row height vs ready baseline ({ready_card_height}): credits={credits_card:?}"
     );
+
+    drop(panel);
+    drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn board_turn_usage_auto_syncs_on_settle_live_stay_and_caps_global_backfill_at_60(
+    cx: &TestAppContext,
+) {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    use crate::{
+        BillingMode, StudioEvent, StudioSurface, TurnCreditsUsage,
+        TurnUsageSyncPriority, TurnUsageSyncRequest,
+    };
+
+    let (host, panel, root, mut vcx) = open_sized_board_modal_host(
+        cx,
+        "turn-usage-sync",
+        gpui::px(1040.),
+        gpui::px(820.),
+    );
+    let emitted: Rc<RefCell<Vec<TurnUsageSyncRequest>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let emitted_sub = Rc::clone(&emitted);
+    let _sub = vcx.update(|_window, cx| {
+        cx.subscribe(&panel, move |_panel, event: &StudioEvent, _cx| {
+            if let StudioEvent::SyncTurnUsage(req) = event {
+                emitted_sub.borrow_mut().push(req.clone());
+            }
+        })
+    });
+
+    // 1. Trigger #1 (Chat surface): when an active turn exits `active_turn_ids`,
+    //    `reconcile_turn_usage_after_snapshot` immediately emits Foreground force_refresh.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.surface = StudioSurface::Chat;
+        panel
+            .board_credits
+            .reset_for_mode(BillingMode::FlowyCloudJwt);
+        panel.prev_active_turn_ids = BTreeSet::from(["t-active-done".into()]);
+        let mut g = make_session_group("s-chat", TestGroupState::Done);
+        g.turn_usage_index = SessionTurnUsageIndex {
+            total_turns: 1,
+            tracked_turn_ids: vec!["t-active-done".into()],
+            untracked_turn_count: 0,
+            tracking: SessionTurnTracking::Ready,
+            observed_llm_calls: std::collections::BTreeMap::from([(
+                "t-active-done".into(),
+                3,
+            )]),
+            ..SessionTurnUsageIndex::default()
+        };
+        panel.board_snapshot.sessions = vec![g];
+        panel.reconcile_turn_usage_after_snapshot(true, cx);
+    });
+    {
+        let reqs = emitted.borrow();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].priority, TurnUsageSyncPriority::Foreground);
+        assert_eq!(reqs[0].items.len(), 1);
+        assert_eq!(reqs[0].items[0].turn_id, "t-active-done");
+        assert!(reqs[0].items[0].force_refresh);
+        assert_eq!(reqs[0].items[0].observed_llm_calls, 3);
+    }
+    emitted.borrow_mut().clear();
+
+    // 2. Trigger #3 (Single-Session Board stay): new T#4 + mid-flight T#2 observed calls
+    //    growth emit Foreground sync automatically without re-entering session.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.surface = StudioSurface::Board;
+        panel.update_board_state(cx, |s| s.enter_session("s-live".into()));
+        panel
+            .board_credits
+            .turn_usage_mut()
+            .apply_settled(TurnCreditsUsage {
+                turn_id: "t1".into(),
+                session_id: Some("s-live".into()),
+                call_count: 2,
+                credits_consumed: 30,
+                calls: Vec::new(),
+            });
+        panel.board_credits.turn_usage_mut().apply_provisional(
+            TurnCreditsUsage {
+                turn_id: "t2".into(),
+                session_id: Some("s-live".into()),
+                call_count: 5,
+                credits_consumed: 110,
+                calls: Vec::new(),
+            },
+        );
+        let mut g = make_session_group("s-live", TestGroupState::Running);
+        g.turn_usage_index = SessionTurnUsageIndex {
+            total_turns: 3,
+            tracked_turn_ids: vec!["t1".into(), "t2".into(), "t4".into()],
+            untracked_turn_count: 0,
+            tracking: SessionTurnTracking::Ready,
+            active_turn_ids: BTreeSet::from(["t2".into()]),
+            observed_llm_calls: std::collections::BTreeMap::from([
+                ("t1".into(), 2),
+                ("t2".into(), 6),
+                ("t4".into(), 1),
+            ]),
+            ..SessionTurnUsageIndex::default()
+        };
+        panel.board_snapshot.sessions = vec![g];
+        panel.reconcile_turn_usage_after_snapshot(true, cx);
+    });
+    {
+        let reqs = emitted.borrow();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].priority, TurnUsageSyncPriority::Foreground);
+        let ids: Vec<&str> =
+            reqs[0].items.iter().map(|i| i.turn_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["t2", "t4"],
+            "settled t1 must skip; active t2 (observed 6 > 5) and brand-new t4 must sync"
+        );
+    }
+    emitted.borrow_mut().clear();
+
+    // 3. Trigger #4 (Global Board): background backfill skips active turns & caps at newest 60.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.update_board_state(cx, flowy_board::BoardState::enter_global);
+        let mut g = make_session_group("s-heavy", TestGroupState::Done);
+        let ids: Vec<String> =
+            (0..80).map(|i| format!("heavy-turn-{i:03}")).collect();
+        g.turn_usage_index = SessionTurnUsageIndex {
+            total_turns: ids.len(),
+            tracked_turn_ids: ids,
+            untracked_turn_count: 0,
+            tracking: SessionTurnTracking::Ready,
+            active_turn_ids: BTreeSet::from(["heavy-turn-079".into()]),
+            ..SessionTurnUsageIndex::default()
+        };
+        panel.board_snapshot.sessions = vec![g];
+        panel.sync_visible_board_turn_usage(false, cx);
+    });
+    {
+        let reqs = emitted.borrow();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].priority, TurnUsageSyncPriority::Background);
+        assert_eq!(reqs[0].items.len(), 60);
+        assert!(
+            reqs[0].items.iter().all(|i| i.turn_id != "heavy-turn-079"),
+            "Global background backfill must skip currently active turns"
+        );
+        assert_eq!(reqs[0].items[0].turn_id, "heavy-turn-078");
+    }
+    emitted.borrow_mut().clear();
+
+    // 3b. Global Board turn settling must emit newly-settled turn ONCE (Foreground only, never duplicated in Background).
+    panel.update(&mut vcx, |panel, cx| {
+        panel.reconcile_turn_usage_after_snapshot(false, cx);
+        if let Some(g) = panel.board_snapshot.sessions.first_mut() {
+            g.turn_usage_index.active_turn_ids.clear();
+        }
+        panel.reconcile_turn_usage_after_snapshot(true, cx);
+    });
+    {
+        let reqs = emitted.borrow();
+        let fg_hits = reqs
+            .iter()
+            .filter(|r| r.priority == TurnUsageSyncPriority::Foreground)
+            .flat_map(|r| r.items.iter())
+            .filter(|i| i.turn_id == "heavy-turn-079")
+            .count();
+        let bg_hits = reqs
+            .iter()
+            .filter(|r| r.priority == TurnUsageSyncPriority::Background)
+            .flat_map(|r| r.items.iter())
+            .filter(|i| i.turn_id == "heavy-turn-079")
+            .count();
+        assert_eq!(
+            fg_hits, 1,
+            "newly settled Global turn must emit once in Foreground"
+        );
+        assert_eq!(
+            bg_hits, 0,
+            "newly settled Global turn must NEVER duplicate in Background"
+        );
+    }
+    emitted.borrow_mut().clear();
+
+    // 4. Priority-inversion guard: entering a real target session from Global
+    //    scope (even with 80 uncached Global turns in `board_snapshot`) must
+    //    refresh snapshot and emit ONLY target-session Foreground turns — zero
+    //    stale Global Background turns stealing worker slots!
+    let target_sid = panel.update(&mut vcx, |panel, cx| {
+        let sid = panel.agent.create_session().expect("create target session");
+        panel.agent.select_session(&sid).expect("select target");
+        panel
+            .agent
+            .send("foreground target prompt")
+            .expect("send target turn");
+        panel.enter_board_session(sid.clone(), cx);
+        sid
+    });
+    {
+        let reqs = emitted.borrow();
+        assert!(
+            !reqs.is_empty(),
+            "enter_board_session for {target_sid} must refresh snapshot and emit target Foreground turn sync"
+        );
+        assert!(
+            reqs.iter()
+                .all(|r| r.priority == TurnUsageSyncPriority::Foreground),
+            "enter_board_session must NEVER emit Global Background turns before switching scope: {reqs:?}"
+        );
+    }
 
     drop(panel);
     drop(host);

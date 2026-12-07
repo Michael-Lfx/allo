@@ -1,6 +1,7 @@
 //! `StudioPanel` bridge to `Entity<flowy_board::BoardView>` (snapshot sync,
 //! global/session navigation, and `BoardEvent` dispatch).
 
+use super::board_turn_usage;
 use super::{StudioEvent, StudioPanel, StudioSurface};
 use gpui::Context;
 
@@ -113,20 +114,24 @@ impl StudioPanel {
         });
     }
 
-    /// Opens the Global Visual Board (`StudioSurface::Board`).
-    pub fn open_board(&mut self, cx: &mut Context<'_, Self>) {
+    fn prepare_board_surface(&mut self, cx: &mut Context<'_, Self>) {
         let entering = self.surface != StudioSurface::Board;
-        self.update_board_state(cx, |state| {
-            state.close_action_drawer();
+        self.update_board_state(cx, |s| {
+            s.close_action_drawer();
             if entering {
-                state.close_modal();
-                state.view_transition_epoch = 0;
+                s.close_modal();
+                s.view_transition_epoch = 0;
             }
         });
         self.clear_preview_state(cx);
         self.reset_drawer(cx);
         self.close_all_popovers();
         self.surface = StudioSurface::Board;
+    }
+
+    /// Opens the Global Visual Board (`StudioSurface::Board`).
+    pub fn open_board(&mut self, cx: &mut Context<'_, Self>) {
+        self.prepare_board_surface(cx);
         self.refresh_board_snapshot(cx);
         self.update_board_state(cx, flowy_board::BoardState::scroll_to_top);
         cx.notify();
@@ -137,13 +142,16 @@ impl StudioPanel {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        let target_sid = self
+        let sid = self
             .agent
             .active_session_id()
             .map(|id| self.agent.root_session_id(&id));
-        self.open_board(cx);
-        if let Some(sid) = target_sid {
+        if let Some(sid) = sid {
+            self.prepare_board_surface(cx);
+            self.refresh_board_snapshot_with_sync(false, cx);
             self.enter_board_session(sid, cx);
+        } else {
+            self.open_board(cx);
         }
     }
 
@@ -183,12 +191,12 @@ impl StudioPanel {
         if self.board_credits.billing_mode.supports_full_billing() {
             cx.emit(StudioEvent::RefreshBoardCredits { dim, month });
         }
+        self.sync_visible_board_turn_usage(false, cx);
         self.sync_board_view(cx);
         cx.notify();
     }
 
-    /// Enters Single-Session scope, scrolls to top, and requests any missing
-    /// per-turn cloud credits for tracked turns when JWT is signed in.
+    /// Enters Single-Session scope, scrolls to top, and requests per-turn credits.
     pub(crate) fn enter_board_session(
         &mut self,
         session_id: String,
@@ -197,58 +205,20 @@ impl StudioPanel {
         if self.popover == super::ActivePopover::BoardScope {
             self.close_all_popovers();
         }
-        let exists = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .any(|g| g.session_id == session_id);
-        if !exists {
-            self.refresh_board_snapshot(cx);
+        let contains = |sessions: &[crate::ports::SessionBoardGroup]| {
+            sessions.iter().any(|g| g.session_id == session_id)
+        };
+        if !contains(&self.board_snapshot.sessions) {
+            self.refresh_board_snapshot_with_sync(false, cx);
         }
-        let tracked_to_fetch: Vec<String> = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .find(|g| g.session_id == session_id)
-            .map_or_default(|group| {
-                group
-                    .turn_usage_index
-                    .tracked_turn_ids
-                    .iter()
-                    .filter(|tid| {
-                        !self.board_credits.turn_usage.contains_key(*tid)
-                            && !self
-                                .board_credits
-                                .turn_usage_loading
-                                .contains(*tid)
-                            && !self
-                                .board_credits
-                                .turn_usage_errors
-                                .contains(*tid)
-                    })
-                    .cloned()
-                    .collect()
-            });
-
-        if !self
-            .board_snapshot
-            .sessions
-            .iter()
-            .any(|g| g.session_id == session_id)
-        {
+        let found = contains(&self.board_snapshot.sessions);
+        if found {
+            self.update_board_state(cx, |s| s.enter_session(session_id));
+            self.clear_preview_state(cx);
+        } else {
             self.update_board_state(cx, flowy_board::BoardState::enter_global);
-            self.sync_board_view(cx);
-            cx.notify();
-            return;
         }
-
-        self.update_board_state(cx, |state| state.enter_session(session_id));
-        self.clear_preview_state(cx);
-        if self.board_credits.billing_mode.supports_full_billing() {
-            for turn_id in tracked_to_fetch {
-                cx.emit(StudioEvent::FetchTurnUsage { turn_id });
-            }
-        }
+        self.sync_visible_board_turn_usage(found, cx);
         self.sync_board_view(cx);
         cx.notify();
     }
@@ -298,7 +268,13 @@ impl StudioPanel {
                 cx.emit(StudioEvent::RetryDailyCheckin);
             }
             BoardEvent::FetchTurnUsage { turn_id } => {
-                cx.emit(StudioEvent::FetchTurnUsage { turn_id });
+                if self.board_credits.billing_mode.supports_full_billing() {
+                    let req = board_turn_usage::plan_manual_turn_usage_refresh(
+                        &self.board_snapshot,
+                        turn_id,
+                    );
+                    cx.emit(StudioEvent::SyncTurnUsage(req));
+                }
             }
             BoardEvent::OpenSessionMenu {
                 session_id,
@@ -452,7 +428,7 @@ impl StudioPanel {
         }
         let root_sid = self.agent.root_session_id(&session_id);
         let target_agent = if agent_id.trim().is_empty() {
-            crate::board::state::ROUTER_AGENT_ID.to_owned()
+            flowy_board::ROUTER_AGENT_ID.to_owned()
         } else {
             agent_id
         };
@@ -557,6 +533,14 @@ impl StudioPanel {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        self.refresh_board_snapshot_with_sync(true, cx);
+    }
+
+    fn refresh_board_snapshot_with_sync(
+        &mut self,
+        sync_visible_turns: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.board_generation = self.board_generation.wrapping_add(1);
         let projection =
             crate::board_projection::build_board_snapshot_projection(
@@ -590,6 +574,46 @@ impl StudioPanel {
             );
         self.refresh_trace_cache(cx);
         self.last_board_refresh = Some(std::time::Instant::now());
+        self.reconcile_turn_usage_after_snapshot(sync_visible_turns, cx);
+    }
+
+    pub(crate) fn reconcile_turn_usage_after_snapshot(
+        &mut self,
+        sync_visible_turns: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let reqs = board_turn_usage::plan_post_snapshot_turn_usage(
+            &self.board_snapshot,
+            &self.board_credits.turn_usage,
+            &mut self.prev_active_turn_ids,
+            self.board.read(cx).state().selected_session_id(),
+            self.board_credits.billing_mode.supports_full_billing(),
+            sync_visible_turns && self.surface == StudioSurface::Board,
+        );
+        for req in reqs {
+            cx.emit(StudioEvent::SyncTurnUsage(req));
+        }
+    }
+
+    /// Emits a bounded [`StudioEvent::SyncTurnUsage`] request for the active Board scope.
+    pub fn sync_visible_board_turn_usage(
+        &self,
+        retry_failed: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Board
+            || !self.board_credits.billing_mode.supports_full_billing()
+        {
+            return;
+        }
+        if let Some(req) = board_turn_usage::plan_visible_board_turn_usage(
+            &self.board_snapshot,
+            &self.board_credits.turn_usage,
+            self.board_state(cx).selected_session_id(),
+            retry_failed,
+        ) {
+            cx.emit(StudioEvent::SyncTurnUsage(req));
+        }
     }
 
     /// Cached count of sessions waiting for explicit user approval or recovery.
@@ -746,24 +770,15 @@ impl StudioPanel {
         title: String,
         cx: &mut Context<'_, Self>,
     ) {
-        let own_card_id = self
-            .agent
-            .root_pending_cards(root_session_id)
-            .into_iter()
-            .find(|routed| routed.owner_session_id == worker_id)
-            .map(|routed| routed.card.card_id().to_owned());
-        if let Some(cid) = own_card_id {
-            self.open_attention_target(
-                crate::AttentionNavTarget {
-                    root_session_id: root_session_id.to_owned(),
-                    owner_session_id: Some(worker_id.to_owned()),
-                    card_id: Some(cid),
-                    receipt_id: None,
-                    event_key: None,
-                    fallback_title: Some(title),
-                },
-                cx,
-            );
+        if let Some(target) =
+            crate::board_projection::resolve_worker_pending_card_target(
+                &self.agent,
+                root_session_id,
+                worker_id,
+                &title,
+            )
+        {
+            self.open_attention_target(target, cx);
             return;
         }
         if self.agent.active_session_id().as_deref() != Some(root_session_id)

@@ -1078,3 +1078,121 @@ fn context_reports_upgrade_independently_to_provider_reported_and_calibrate_sum(
     );
     assert_eq!(cache_hit_pct(128_000, 96_000), 75);
 }
+
+#[gpui::test]
+fn board_view_honest_credit_tag_distinguishes_loading_syncing_partial_and_complete(
+    cx: &mut TestAppContext,
+) {
+    use std::collections::BTreeSet;
+
+    use flowy_agent::{SessionTurnTracking, SessionTurnUsageIndex};
+    use flowy_studio_ports::credits::{
+        BillingMode, BoardCreditsSnapshot, TurnCreditsUsage,
+    };
+
+    use crate::view::{BoardDataSnapshot, BoardView};
+
+    let mut i18n = I18n::embedded("Flowy");
+    i18n.set_locale(Locale::En);
+    let (view, vcx) = cx.add_window_view(|_window, cx| {
+        let ui = flowy_ui::UiContext::new(ThemeOptions::default(), true, cx);
+        BoardView::new(ui, i18n.clone(), cx)
+    });
+
+    let mut group = make_session_group("s-honest", TestGroupState::Running);
+    group.turn_usage_index = SessionTurnUsageIndex {
+        total_turns: 4,
+        tracked_turn_ids: vec![
+            "t1".into(),
+            "t2".into(),
+            "t3".into(),
+            "t4".into(),
+        ],
+        untracked_turn_count: 0,
+        tracking: SessionTurnTracking::Ready,
+        active_turn_ids: BTreeSet::from(["t2".to_owned()]),
+        ..SessionTurnUsageIndex::default()
+    };
+
+    let make_usage = |id: &str, calls: usize, credits: i64| TurnCreditsUsage {
+        turn_id: id.into(),
+        session_id: Some("s-honest".into()),
+        call_count: calls,
+        credits_consumed: credits,
+        calls: Vec::new(),
+    };
+
+    // 1. Zero turns loaded yet -> honest turn count (never fake 0).
+    let mut credits = BoardCreditsSnapshot::default();
+    credits.reset_for_mode(BillingMode::FlowyCloudJwt);
+    view.update(vcx, |board, cx| {
+        board.sync_data(
+            BoardDataSnapshot {
+                credits: credits.clone(),
+                ..BoardDataSnapshot::default()
+            },
+            cx,
+        );
+        let tag = board.session_honest_credit_tag(&group);
+        assert!(
+            tag.contains('4') && !tag.starts_with("board."),
+            "0-loaded turns must show honest count tag, got: {tag}"
+        );
+    });
+
+    // 2. Partial/Syncing (T#1=30, T#2 provisional=110, T#3=20, T#4 uncached) -> "160+".
+    credits
+        .turn_usage_mut()
+        .apply_settled(make_usage("t1", 2, 30));
+    credits
+        .turn_usage_mut()
+        .apply_provisional(make_usage("t2", 5, 110));
+    credits
+        .turn_usage_mut()
+        .apply_settled(make_usage("t3", 2, 20));
+    view.update(vcx, |board, cx| {
+        board.sync_data(
+            BoardDataSnapshot {
+                credits: credits.clone(),
+                ..BoardDataSnapshot::default()
+            },
+            cx,
+        );
+        assert_eq!(board.session_honest_credit_tag(&group), "160+");
+    });
+
+    // 3. All 4 settled & no active turns -> exact "260" without "+".
+    group.turn_usage_index.active_turn_ids.clear();
+    credits
+        .turn_usage_mut()
+        .apply_settled(make_usage("t1", 3, 40));
+    credits
+        .turn_usage_mut()
+        .apply_settled(make_usage("t2", 7, 180));
+    credits
+        .turn_usage_mut()
+        .apply_settled(make_usage("t4", 1, 20));
+    view.update(vcx, |board, cx| {
+        board.sync_data(
+            BoardDataSnapshot {
+                credits: credits.clone(),
+                ..BoardDataSnapshot::default()
+            },
+            cx,
+        );
+        assert_eq!(board.session_honest_credit_tag(&group), "260");
+    });
+
+    // 4. Failed turn keeps honest "+" suffix.
+    credits.turn_usage_mut().mark_failed("t4".into());
+    view.update(vcx, |board, cx| {
+        board.sync_data(
+            BoardDataSnapshot {
+                credits: credits.clone(),
+                ..BoardDataSnapshot::default()
+            },
+            cx,
+        );
+        assert_eq!(board.session_honest_credit_tag(&group), "260+");
+    });
+}

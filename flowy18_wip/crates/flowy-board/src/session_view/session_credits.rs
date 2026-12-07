@@ -3,7 +3,10 @@
 
 use flowy_agent::SessionTurnTracking;
 use flowy_studio_ports::SessionBoardGroup;
-use flowy_studio_ports::credits::{BillingMode, grouped};
+use flowy_studio_ports::credits::{
+    BillingMode, SessionCreditsCompleteness, TurnUsageEntry, grouped,
+    summarize_session_credits,
+};
 use flowy_ui as theme;
 use flowy_ui::motion::rotating_chevron;
 use flowy_ui::selectable;
@@ -83,31 +86,44 @@ impl BoardView {
                 None,
             ),
             SessionTurnTracking::Ready | SessionTurnTracking::Partial => {
-                let mut total_credits = 0_u64;
-                let mut total_calls = 0_usize;
+                let summary =
+                    summarize_session_credits(idx, &credits.turn_usage);
                 let mut bars = Vec::with_capacity(idx.tracked_turn_ids.len());
 
                 for (t_i, tid) in idx.tracked_turn_ids.iter().enumerate() {
                     let turn_num = t_i + 1;
-                    if let Some(usage) = credits.turn_usage.get(tid) {
-                        let c = usage.credits_consumed.max(0) as u64;
-                        total_credits += c;
-                        total_calls += usage.call_count;
+                    let entry = credits.turn_usage.get(tid);
+                    let is_active = idx.is_turn_active(tid);
+                    if let Some(usage) = entry.and_then(TurnUsageEntry::usage) {
+                        let c = u64::try_from(usage.credits_consumed.max(0))
+                            .unwrap_or(0);
                         let failed = usage.calls.iter().any(|call| {
                             call.call_status.eq_ignore_ascii_case("FAILED")
                         });
+                        let is_provisional = is_active
+                            || entry.is_some_and(|e| {
+                                e.is_provisional() || e.is_loading()
+                            });
+                        let mut y_label = self.tf(
+                            "board.tip_turn_credits",
+                            &[
+                                ("credits", &grouped(c)),
+                                ("calls", &usage.call_count.to_string()),
+                            ],
+                        );
+                        if is_active {
+                            y_label.push_str(" (");
+                            y_label.push_str(&self.t("board.state_running"));
+                            y_label.push(')');
+                        }
                         bars.push(BarDatum {
                             x_label: format!("T#{turn_num}"),
-                            y_label: self.tf(
-                                "board.tip_turn_credits",
-                                &[
-                                    ("credits", &grouped(c)),
-                                    ("calls", &usage.call_count.to_string()),
-                                ],
-                            ),
+                            y_label,
                             value: c as f32,
                             color: if failed {
                                 self.theme.danger()
+                            } else if is_provisional {
+                                self.theme.viz_blue().opacity(0.65)
                             } else {
                                 self.theme.viz_blue()
                             },
@@ -115,7 +131,8 @@ impl BoardView {
                     } else {
                         bars.push(BarDatum {
                             x_label: format!("T#{turn_num}"),
-                            y_label: if credits.turn_usage_errors.contains(tid)
+                            y_label: if entry
+                                .is_some_and(TurnUsageEntry::is_failed)
                             {
                                 self.t("credits.error")
                             } else {
@@ -127,23 +144,37 @@ impl BoardView {
                     }
                 }
 
-                let partial = idx.tracking == SessionTurnTracking::Partial;
-                let head_title = if partial {
-                    self.t("board.session_credits_partial_title")
-                } else {
+                let is_complete = summary.completeness
+                    == SessionCreditsCompleteness::Complete;
+                let head_title = if is_complete {
                     self.t("board.session_credits_title")
+                } else {
+                    self.t("board.session_credits_partial_title")
                 };
+                let turns_meta =
+                    if summary.loaded_turns < summary.total_tracked_turns {
+                        format!(
+                            "{}/{}",
+                            summary.loaded_turns, summary.total_tracked_turns
+                        )
+                    } else {
+                        summary.total_tracked_turns.to_string()
+                    };
                 let head_meta = self.tf(
                     "board.session_turns_calls_meta",
                     &[
-                        ("turns", &idx.tracked_turn_ids.len().to_string()),
-                        ("calls", &total_calls.to_string()),
+                        ("turns", &turns_meta),
+                        ("calls", &summary.total_calls.to_string()),
                     ],
                 );
-                let val_str = if partial {
-                    format!("{}+", grouped(total_credits))
+                let val_str = if summary.loaded_turns == 0
+                    && summary.total_tracked_turns > 0
+                {
+                    "—".to_owned()
+                } else if is_complete {
+                    grouped(summary.total_credits)
                 } else {
-                    grouped(total_credits)
+                    format!("{}+", grouped(summary.total_credits))
                 };
 
                 let weak = cx.entity().downgrade();
@@ -252,9 +283,13 @@ impl BoardView {
                     }
                     let row_open =
                         self.board_state.expanded_turn_ids.contains(tid);
-                    let usage = credits.turn_usage.get(tid);
-                    let is_loading = credits.turn_usage_loading.contains(tid);
-                    let is_err = credits.turn_usage_errors.contains(tid);
+                    let entry = credits.turn_usage.get(tid);
+                    let usage = entry.and_then(TurnUsageEntry::usage);
+                    let is_loading =
+                        entry.is_some_and(TurnUsageEntry::is_loading);
+                    let is_err = entry.is_some_and(TurnUsageEntry::is_failed);
+                    let is_provisional = idx.is_turn_active(tid)
+                        || entry.is_some_and(TurnUsageEntry::is_provisional);
 
                     let (model_lbl, calls_lbl, creds_lbl) =
                         if let Some(u) = usage {
@@ -263,14 +298,24 @@ impl BoardView {
                                 .first()
                                 .map_or("—", |c| c.model_name.as_str())
                                 .to_owned();
-                            (
-                                primary_model,
+                            let base_creds = grouped(
+                                u64::try_from(u.credits_consumed.max(0))
+                                    .unwrap_or(0),
+                            );
+                            let creds_str = if is_provisional || is_loading {
+                                format!("{base_creds}+")
+                            } else {
+                                base_creds
+                            };
+                            let calls_str = if is_err {
+                                self.t("board.turn_retry_hint")
+                            } else {
                                 self.tf(
                                     "board.turn_calls_n",
                                     &[("count", &u.call_count.to_string())],
-                                ),
-                                grouped(u.credits_consumed.max(0) as u64),
-                            )
+                                )
+                            };
+                            (primary_model, calls_str, creds_str)
                         } else if is_loading {
                             (
                                 self.t("credits.loading"),
@@ -288,10 +333,12 @@ impl BoardView {
                         };
 
                     let tid_click = tid.clone();
-                    let needs_fetch = usage.is_none() && !is_loading;
+                    let should_force_fetch = !is_loading
+                        && (usage.is_none() || is_err || is_provisional);
+                    let has_expandable_usage = usage.is_some();
                     let is_last_row = t_i == last_t_idx
                         && !has_untracked_footer
-                        && !(row_open && usage.is_some());
+                        && !(row_open && has_expandable_usage);
 
                     let turn_hover_bg = self.theme.soft();
                     table = table.child(
@@ -360,11 +407,12 @@ impl BoardView {
                         )
                         .on_click(cx.listener(
                             move |board, _, _, cx| {
-                                if needs_fetch {
+                                if should_force_fetch {
                                     cx.emit(BoardEvent::FetchTurnUsage {
                                         turn_id: tid_click.clone(),
                                     });
-                                } else {
+                                }
+                                if has_expandable_usage {
                                     board
                                         .board_state
                                         .toggle_turn_row(tid_click.clone());
@@ -453,13 +501,10 @@ impl BoardView {
                 let footer_h = if has_untracked_footer { 24.0 } else { 0.0 };
                 let estimated_h = (idx.tracked_turn_ids.len() as f32)
                     .mul_add(row_pitch_px, 8.0 + footer_h);
-                let state_key: gpui::ElementId =
-                    gpui::SharedString::from(format!(
-                        "board-turn-ledger-h-{}-{}",
-                        group.session_id,
-                        idx.tracked_turn_ids.len()
-                    ))
-                    .into();
+                let state_key: gpui::ElementId = gpui::SharedString::from(
+                    format!("board-turn-ledger-h-{}", group.session_id),
+                )
+                .into();
                 let ledger_reveal = KeyedCollapsibleReveal {
                     state_key,
                     reveal_id: "board-turn-ledger-reveal".into(),

@@ -22,7 +22,10 @@ pub use inbox::{
 };
 #[cfg(test)]
 pub use store::MAX_NOTIFICATION_ITEMS;
-pub use store::{NotificationStore, account_storage_key};
+pub use store::{
+    NotificationStore, account_storage_key, fnv1a_hex16,
+    path_is_link_or_reparse, unique_quarantine_path,
+};
 
 #[cfg(test)]
 mod tests;

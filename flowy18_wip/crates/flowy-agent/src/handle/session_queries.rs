@@ -4,7 +4,7 @@
 //! `reported_context_from_record`); performs zero durable mutations and
 //! preserves the existing read-only `live` / `engine` / `config` lock order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -12,6 +12,7 @@ use flowy_agent_core::{
     BranchHeartbeat, InvocationTelemetryKind, InvocationTelemetryRecord,
     MAX_SESSION_TELEMETRY_RECORDS, PendingCard, SessionOrigin, SessionRecord,
     SessionRole, SessionTurnUsageIndex, StopHandoffManifest,
+    TurnUsageRuntimeContext, count_flowy_llm_calls_by_turn,
     types::{ContentBlock, Message, MessageSource, Role},
 };
 
@@ -331,7 +332,33 @@ impl AgentHandle {
         let Some(engine) = engine else {
             return SessionTurnUsageIndex::default();
         };
-        engine.with_sessions(|sessions| {
+        let mut title_in_flight_ids = HashSet::new();
+        let mut busy_live_ids = HashSet::new();
+        {
+            let live = lock(&self.inner.state.live);
+            for (id, session) in live.iter() {
+                if id != session_id
+                    && session.root_session_id.as_deref() != Some(session_id)
+                {
+                    continue;
+                }
+                if session.status.is_busy() {
+                    busy_live_ids.insert(id.clone());
+                }
+                if session.auto_title_in_flight {
+                    title_in_flight_ids.insert(id.clone());
+                }
+            }
+        }
+        let mut live_llm_calls: HashMap<String, BTreeMap<String, usize>> =
+            HashMap::new();
+        for (id, records) in lock(&self.inner.state.live_telemetry).iter() {
+            let counts = count_flowy_llm_calls_by_turn(records);
+            if !counts.is_empty() {
+                live_llm_calls.insert(id.clone(), counts);
+            }
+        }
+        engine.with_sessions_snapshot(|sessions, active_ids| {
             let Some(root) = sessions.iter().find(|rec| rec.id == session_id)
             else {
                 return SessionTurnUsageIndex::default();
@@ -349,7 +376,20 @@ impl AgentHandle {
                 } else {
                     Vec::new()
                 };
-            turn_usage_index_for_record(root, &children)
+            let merged_active_ids: HashSet<String> = active_ids
+                .iter()
+                .chain(busy_live_ids.iter())
+                .cloned()
+                .collect();
+            turn_usage_index_for_record(
+                root,
+                &children,
+                TurnUsageRuntimeContext {
+                    active_session_ids: Some(&merged_active_ids),
+                    title_in_flight_session_ids: Some(&title_in_flight_ids),
+                    live_llm_calls_by_session: Some(&live_llm_calls),
+                },
+            )
         })
     }
 

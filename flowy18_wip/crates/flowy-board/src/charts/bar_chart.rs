@@ -192,22 +192,79 @@ pub fn debug_bar_displayed_ratios(
         .cloned()
 }
 
-fn bar_chart_hit_index(count: usize, rel_x: f32, width: f32) -> Option<usize> {
-    if count == 0
-        || !rel_x.is_finite()
-        || !width.is_finite()
-        || width <= 1.0
-        || rel_x < 0.0
-        || rel_x > width
-    {
-        return None;
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BarChartLayout {
+    slot_w: f32,
+    gap_px: f32,
+    bar_w: f32,
+}
+
+impl BarChartLayout {
+    /// Computes responsive bar geometry guaranteed to keep all `count` bars
+    /// strictly inside `[0, width]` and 1:1 aligned with [`Self::hit_index`].
+    fn compute(count: usize, width: f32, requested_gap: f32) -> Option<Self> {
+        if count == 0 || !width.is_finite() || width <= 1.0 {
+            return None;
+        }
+        let n = count as f32;
+        let gaps = count.saturating_sub(1) as f32;
+        let mut gap_px = requested_gap.max(0.0);
+        if gaps > 0.0 && gap_px.mul_add(-gaps, width) / n < 2.0 {
+            gap_px = gap_px.min(1.0);
+        }
+        if gaps > 0.0 && gap_px.mul_add(-gaps, width) / n < 1.5 {
+            gap_px = 0.0;
+        }
+        let slot_w = gap_px.mul_add(-gaps, width) / n;
+        if !slot_w.is_finite() || slot_w <= 0.0 {
+            return None;
+        }
+        let bar_w = slot_w.min(28.0);
+        Some(Self {
+            slot_w,
+            gap_px,
+            bar_w,
+        })
     }
-    let step = width / (count as f32);
-    if !step.is_finite() || step <= 0.0 {
-        return None;
+
+    fn slot_left(self, idx: usize) -> f32 {
+        (idx as f32) * (self.slot_w + self.gap_px)
     }
-    let idx = (rel_x / step).floor() as usize;
-    (idx < count).then_some(idx)
+
+    fn bar_left(self, idx: usize) -> f32 {
+        (self.slot_w - self.bar_w).mul_add(0.5, self.slot_left(idx))
+    }
+
+    fn bar_center(self, idx: usize) -> f32 {
+        self.slot_w.mul_add(0.5, self.slot_left(idx))
+    }
+
+    fn hit_index(self, count: usize, rel_x: f32, width: f32) -> Option<usize> {
+        if count == 0
+            || !rel_x.is_finite()
+            || !width.is_finite()
+            || rel_x < 0.0
+            || rel_x > width
+        {
+            return None;
+        }
+        let stride = self.slot_w + self.gap_px;
+        if !stride.is_finite() || stride <= 0.0 {
+            return None;
+        }
+        let idx = (rel_x / stride).floor() as usize;
+        Some(idx.min(count - 1))
+    }
+}
+
+fn bar_chart_hit_index(
+    count: usize,
+    rel_x: f32,
+    width: f32,
+    requested_gap: f32,
+) -> Option<usize> {
+    BarChartLayout::compute(count, width, requested_gap)?
+        .hit_index(count, rel_x, width)
 }
 
 pub struct BarChartPrepaint {
@@ -272,8 +329,15 @@ impl Element for InteractiveBarChart {
 
         let tooltip = hovered_idx.and_then(|idx| {
             let bar = self.bars.get(idx)?;
-            let count = self.bars.len().max(1) as f32;
-            let bar_cx = ((idx as f32) + 0.5) * (w / count);
+            let bar_cx =
+                BarChartLayout::compute(self.bars.len(), w, self.gap_px)
+                    .map_or_else(
+                        || {
+                            let count = self.bars.len().max(1) as f32;
+                            ((idx as f32) + 0.5) * (w / count)
+                        },
+                        |layout| layout.bar_center(idx),
+                    );
             let anchor = point(
                 bounds.origin.x + px(bar_cx + 8.0),
                 bounds.origin.y - px(46.0),
@@ -356,22 +420,21 @@ impl Element for InteractiveBarChart {
             window.request_animation_frame();
         }
 
-        if count > 0 {
-            let total_gap = self.gap_px * (count.saturating_sub(1) as f32);
-            let slot_w = ((w - total_gap) / (count as f32)).max(2.0);
-            let bar_w = slot_w.min(28.0);
+        let requested_gap = self.gap_px;
+        if let Some(layout) = BarChartLayout::compute(count, w, requested_gap) {
+            let slot_w = layout.slot_w;
+            let bar_w = layout.bar_w;
 
             for (idx, bar) in self.bars.iter().enumerate() {
-                let slot_x = (idx as f32) * (slot_w + self.gap_px);
-                let bx = (slot_w - bar_w).mul_add(0.5, slot_x);
+                let bx = layout.bar_left(idx);
                 let is_hovered = prepaint.hovered_idx == Some(idx);
 
                 if is_hovered {
                     let highlight_pad =
-                        ((slot_w - bar_w) * 0.5).clamp(1.0, 4.0);
+                        ((slot_w - bar_w) * 0.5).clamp(0.0, 4.0);
                     let hx = (bx - highlight_pad).max(0.0);
                     let hw = (highlight_pad.mul_add(2.0, bar_w))
-                        .min((w - hx).max(bar_w));
+                        .min((w - hx).max(0.0));
                     let col_highlight = self
                         .theme
                         .ink()
@@ -452,6 +515,7 @@ impl Element for InteractiveBarChart {
                     count,
                     f32::from(pos.x - bounds.origin.x),
                     w,
+                    requested_gap,
                 )
             },
         );
@@ -469,7 +533,9 @@ impl Element for InteractiveBarChart {
                         return;
                     }
                     let rel_x = f32::from(event.position.x - bounds.origin.x);
-                    if let Some(idx) = bar_chart_hit_index(count, rel_x, w) {
+                    if let Some(idx) =
+                        bar_chart_hit_index(count, rel_x, w, requested_gap)
+                    {
                         on_click(idx, window, cx);
                     }
                 },
@@ -479,5 +545,39 @@ impl Element for InteractiveBarChart {
         if let Some(overlay) = prepaint.tooltip.as_mut() {
             overlay.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BarChartLayout, bar_chart_hit_index};
+
+    #[test]
+    fn high_turn_bar_chart_layout_stays_within_bounds_and_aligns_hit_index() {
+        for count in [1_usize, 12, 52, 60, 100, 200] {
+            let width = 260.0_f32;
+            let layout = BarChartLayout::compute(count, width, 3.0)
+                .expect("valid layout");
+            let last_right = layout.bar_left(count - 1) + layout.bar_w;
+            assert!(
+                last_right <= width + 0.05,
+                "count={count} overflowed width={width}: last_right={last_right}"
+            );
+            for idx in 0..count {
+                let cx = layout.bar_center(idx);
+                assert!(
+                    cx >= 0.0 && cx <= width,
+                    "count={count} idx={idx} center {cx} out of [0, {width}]"
+                );
+                assert_eq!(
+                    bar_chart_hit_index(count, cx, width, 3.0),
+                    Some(idx),
+                    "count={count} idx={idx} center {cx} hit mismatch"
+                );
+            }
+        }
+        assert_eq!(bar_chart_hit_index(10, -1.0, 260.0, 3.0), None);
+        assert_eq!(bar_chart_hit_index(10, 261.0, 260.0, 3.0), None);
+        assert_eq!(bar_chart_hit_index(0, 10.0, 260.0, 3.0), None);
     }
 }

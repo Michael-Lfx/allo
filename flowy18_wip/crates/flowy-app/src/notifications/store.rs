@@ -34,7 +34,7 @@ pub fn account_storage_key(user_id: Option<i64>, email: &str) -> String {
     fnv1a_hex16(&format!("email:{normalized}"))
 }
 
-fn fnv1a_hex16(input: &str) -> String {
+pub fn fnv1a_hex16(input: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in input.as_bytes() {
         hash ^= u64::from(*byte);
@@ -259,7 +259,7 @@ fn fresh_state(now_ms: u64) -> NotificationState {
     }
 }
 
-fn unique_quarantine_path(
+pub fn unique_quarantine_path(
     path: &Path,
     stem: &str,
     now_ms: u64,
@@ -278,10 +278,12 @@ fn unique_quarantine_path(
     None
 }
 
-fn path_is_link_or_reparse(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    meta.file_type().is_symlink()
-        || flowy_agent::is_windows_reparse_point(&meta)
+pub fn path_is_link_or_reparse(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            meta.file_type().is_symlink()
+                || flowy_agent::is_windows_reparse_point(&meta)
+        }
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }

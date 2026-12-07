@@ -1,19 +1,17 @@
-//! Cloud balance, daily check-in, Progress Board dataset fetches, per-turn
-//! credit attribution, and `flowy_auth` -> `flowy_studio` DTO mapping on
-//! [`CloudSyncRuntime`].
+//! Cloud balance, daily check-in, Progress Board dataset fetches, and
+//! `flowy_auth` -> `flowy_studio` DTO mapping on [`CloudSyncRuntime`].
 
 use flowy_auth::{
     AuthClient, AuthError, ConsumptionDim as AuthConsumptionDim,
     CreditConsumptionStats, CreditLedgerPage, CreditUsageByType,
-    CreditUsageTypeItem, DailyCheckinRecords, MAX_TURN_ID_LEN, ModelCallsPage,
-    TurnCreditUsage, spendable_usage_items,
+    CreditUsageTypeItem, DailyCheckinRecords, ModelCallsPage,
+    spendable_usage_items,
 };
 use flowy_studio::{
     AutoCheckinState, BillingMode, CheckinDayEntry, ConsumptionDim,
     ConsumptionPoint, ConsumptionSeries, CreditsViewState, LedgerEntry,
-    LedgerSnapshot, ModelCallEntry, ModelCallsSnapshot, TurnCallEntry,
-    TurnCreditsUsage, UsageBucketSummary, UsageByTypeSnapshot,
-    UsageTypeSummary,
+    LedgerSnapshot, ModelCallEntry, ModelCallsSnapshot, UsageBucketSummary,
+    UsageByTypeSnapshot, UsageTypeSummary,
 };
 use gpui::Context;
 
@@ -277,75 +275,6 @@ impl CloudSyncRuntime {
         })
         .1
     }
-
-    /// Fetches per-turn cloud credit attribution (`GET /credits/usageByTurn`)
-    /// for one tracked `turn_id` under [`BillingMode::FlowyCloudJwt`].
-    pub(in crate::app) fn fetch_turn_usage(
-        &mut self,
-        turn_id: String,
-        ctx: &BillingContext<'_>,
-        cx: &mut Context<'_, Self>,
-    ) -> Vec<CloudSyncEvent> {
-        self.with_sync_events(|rt| {
-            let turn_id = turn_id.trim().to_owned();
-            if turn_id.is_empty() || turn_id.len() > MAX_TURN_ID_LEN {
-                return;
-            }
-            let (mode, mode_changed) = rt.sync_billing_mode_inner(ctx, cx);
-            if !mode.supports_full_billing() {
-                return;
-            }
-            let Some(token) = billing_token(ctx.session, ctx.active_llm) else {
-                return;
-            };
-            if (!mode_changed
-                && ctx
-                    .current_board_credits
-                    .turn_usage_loading
-                    .contains(&turn_id))
-                || rt.turn_usage_tasks.contains_key(&turn_id)
-            {
-                return;
-            }
-            rt.emit_or_collect(
-                CloudSyncEvent::TurnUsageLoading {
-                    turn_id: turn_id.clone(),
-                },
-                cx,
-            );
-            let generation = rt.turn_usage_generation;
-            let token_marker = token.clone();
-            let req_turn_id = turn_id.clone();
-            let client = AuthClient::from_env();
-            let key_turn_id = turn_id.clone();
-            if let Some(task) = background_worker::spawn_one_shot(
-                rt,
-                cx,
-                "flowy-turn",
-                move || client.credits_usage_by_turn(&token, &req_turn_id),
-                |failure| Err(AuthError::Server(failure.to_string())),
-                move |rt, result, cx| {
-                    if generation != rt.turn_usage_generation() {
-                        return;
-                    }
-                    rt.turn_usage_tasks.remove(&key_turn_id);
-                    rt.emit_or_collect(
-                        CloudSyncEvent::TurnUsageFetched {
-                            generation,
-                            expected_token: token_marker,
-                            turn_id: key_turn_id,
-                            usage: result.ok().map(map_turn_usage),
-                        },
-                        cx,
-                    );
-                    cx.notify();
-                },
-            ) {
-                rt.turn_usage_tasks.insert(turn_id, task);
-            }
-        })
-        .1
-    }
 }
 
 fn fetch_board_credits_outcome(
@@ -518,42 +447,22 @@ fn map_model_calls_page(page: ModelCallsPage) -> ModelCallsSnapshot {
     }
 }
 
-fn map_turn_usage(usage: TurnCreditUsage) -> TurnCreditsUsage {
-    TurnCreditsUsage {
-        turn_id: usage.turn_id,
-        session_id: usage.session_id,
-        call_count: usage.call_count,
-        credits_consumed: usage.credits_consumed,
-        calls: usage
-            .calls
-            .into_iter()
-            .map(|c| TurnCallEntry {
-                chat_id: c.chat_id,
-                model_name: c.model_name,
-                channel_model_id: c.channel_model_id,
-                prompt_tokens: c.prompt_tokens,
-                completion_tokens: c.completion_tokens,
-                cache_tokens: c.cache_tokens,
-                credit_consumed: c.credit_consumed,
-                call_status: c.call_status,
-                created_at: c.created_at,
-            })
-            .collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::runtime::cloud_sync::{
-        CatalogRefreshInput, apply_board_credits_outcome, apply_remote_option,
-        billing_token, billing_token_with_origin, detect_billing_mode,
+        CatalogRefreshInput, TurnUsageFetchOutcome,
+        apply_board_credits_outcome, apply_remote_option, billing_token,
+        billing_token_with_origin, detect_billing_mode,
         detect_billing_mode_with_origin, disconnected_config,
         prepare_board_credits_loading, resolve_credits_update,
         should_apply_billing_update,
     };
     use crate::session::Session;
-    use flowy_studio::{BoardCreditsSnapshot, RemoteLoadState};
+    use flowy_studio::{
+        BoardCreditsSnapshot, RemoteLoadState, TurnUsageSyncItem,
+        TurnUsageSyncPriority, TurnUsageSyncRequest,
+    };
     use gpui::{AppContext, TestAppContext};
 
     fn session(token: &str) -> Session {
@@ -992,7 +901,13 @@ mod tests {
     fn cloud_sync_workers_unblock_loading_states_on_thread_spawn_failure(
         cx: &mut TestAppContext,
     ) {
-        let runtime = cx.new(|_| CloudSyncRuntime::new());
+        let store_root = std::env::temp_dir().join(format!(
+            "flowy-cloud-sync-spawn-fail-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let runtime = cx.new(|_| CloudSyncRuntime::new(store_root.clone()));
         let jwt = session("eyJhbGciOiJIUzI1NiJ9.payload.sig");
         let llm = disconnected_config();
         let mut panel_credits = CreditsViewState::Unavailable;
@@ -1020,6 +935,7 @@ mod tests {
                         mode,
                         mode_changed,
                         clear_credits,
+                        ..
                     } => {
                         if mode_changed {
                             board_credits.reset_for_mode(mode);
@@ -1066,23 +982,31 @@ mod tests {
                             &outcome,
                         );
                     }
-                    CloudSyncEvent::TurnUsageLoading { turn_id } => {
+                    CloudSyncEvent::TurnUsageHydrated { entries, .. } => {
                         board_credits
-                            .turn_usage_loading
-                            .insert(turn_id.clone());
-                        board_credits.turn_usage_errors.remove(&turn_id);
+                            .turn_usage_mut()
+                            .hydrate_settled(entries.iter().cloned());
+                    }
+                    CloudSyncEvent::TurnUsageLoading { turn_id, .. } => {
+                        board_credits.turn_usage_mut().mark_loading(turn_id);
                     }
                     CloudSyncEvent::TurnUsageFetched {
-                        turn_id, usage, ..
-                    } => {
-                        board_credits.turn_usage_loading.remove(&turn_id);
-                        if let Some(usage) = usage {
-                            board_credits.turn_usage_errors.remove(&turn_id);
-                            board_credits.turn_usage.insert(turn_id, usage);
-                        } else {
-                            board_credits.turn_usage_errors.insert(turn_id);
+                        turn_id,
+                        outcome,
+                        ..
+                    } => match outcome {
+                        TurnUsageFetchOutcome::Provisional(usage) => {
+                            board_credits
+                                .turn_usage_mut()
+                                .apply_provisional(usage);
                         }
-                    }
+                        TurnUsageFetchOutcome::Settled(usage) => {
+                            board_credits.turn_usage_mut().apply_settled(usage);
+                        }
+                        TurnUsageFetchOutcome::Failed => {
+                            board_credits.turn_usage_mut().mark_failed(turn_id);
+                        }
+                    },
                     _ => {}
                 }
             }
@@ -1178,7 +1102,7 @@ mod tests {
             assert_eq!(board_credits.consumption_day, RemoteLoadState::Error);
             assert!(!rt.has_board_credits_task());
 
-            // 5. fetch_turn_usage
+            // 5. sync_turn_usage
             let events = {
                 let _guard = background_worker::fail_next_thread_spawn();
                 let bctx = BillingContext {
@@ -1187,16 +1111,27 @@ mod tests {
                     current_credits: &panel_credits,
                     current_board_credits: &board_credits,
                 };
-                rt.fetch_turn_usage("turn-spawn-fail".into(), &bctx, cx)
+                rt.sync_turn_usage(
+                    TurnUsageSyncRequest {
+                        priority: TurnUsageSyncPriority::Foreground,
+                        retry_failed: true,
+                        items: vec![TurnUsageSyncItem {
+                            turn_id: "turn-spawn-fail".into(),
+                            is_active: false,
+                            observed_llm_calls: 1,
+                            is_aborted_or_errored: false,
+                            force_refresh: true,
+                        }],
+                    },
+                    &bctx,
+                    cx,
+                )
             };
             apply_events(events, &mut panel_credits, &mut board_credits);
-            assert!(
-                !board_credits.turn_usage_loading.contains("turn-spawn-fail")
-            );
-            assert!(
-                board_credits.turn_usage_errors.contains("turn-spawn-fail")
-            );
+            assert!(!board_credits.turn_usage.is_loading("turn-spawn-fail"));
+            assert!(board_credits.turn_usage.is_failed("turn-spawn-fail"));
             assert!(!rt.has_turn_usage_task("turn-spawn-fail"));
         });
+        let _ = std::fs::remove_dir_all(store_root);
     }
 }

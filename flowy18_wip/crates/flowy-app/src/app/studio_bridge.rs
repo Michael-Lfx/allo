@@ -293,8 +293,8 @@ impl FlowyApp {
             StudioEvent::RetryDailyCheckin => {
                 self.trigger_daily_checkin(true, cx);
             }
-            StudioEvent::FetchTurnUsage { turn_id } => {
-                self.fetch_turn_usage(turn_id.clone(), cx);
+            StudioEvent::SyncTurnUsage(req) => {
+                self.sync_turn_usage(req.clone(), cx);
             }
             StudioEvent::ShellNav(cmd) => {
                 self.handle_shell_nav(*cmd, cx);
@@ -546,14 +546,14 @@ impl FlowyApp {
         self.apply_cloud_sync_events(&events, cx);
     }
 
-    pub(in crate::app) fn fetch_turn_usage(
+    pub(in crate::app) fn sync_turn_usage(
         &mut self,
-        turn_id: String,
+        req: flowy_studio::TurnUsageSyncRequest,
         cx: &mut Context<'_, Self>,
     ) {
         let events = self.with_billing_context(cx, |billing, cx| {
             self.cloud_sync
-                .update(cx, |rt, cx| rt.fetch_turn_usage(turn_id, billing, cx))
+                .update(cx, |rt, cx| rt.sync_turn_usage(req, billing, cx))
         });
         self.apply_cloud_sync_events(&events, cx);
     }
@@ -588,6 +588,11 @@ impl FlowyApp {
             .map(|session| session.access_token.clone());
         let current_mode = self.current_billing_mode(cx);
         let current_token = self.current_billing_token(cx);
+        let current_partition = self
+            .cloud_sync
+            .read(cx)
+            .active_turn_usage_partition()
+            .map(ToOwned::to_owned);
         let follow_up = {
             let mut host = CloudSyncPanelHost {
                 studio: &self.studio,
@@ -598,6 +603,7 @@ impl FlowyApp {
                 on_board_section: self.section == Section::Board,
                 current_mode,
                 current_token: current_token.as_deref(),
+                current_turn_usage_partition: current_partition.as_deref(),
             };
             apply_cloud_sync_event_to_panel(&mut host, event, cx)
         };
@@ -612,6 +618,11 @@ impl FlowyApp {
             }
             CloudSyncHostFollowUp::RefreshBoardCredits { dim, month } => {
                 self.refresh_board_credits(dim, month, cx);
+            }
+            CloudSyncHostFollowUp::SyncVisibleBoardTurnUsage => {
+                self.studio.update(cx, |panel, cx| {
+                    panel.sync_visible_board_turn_usage(false, cx);
+                });
             }
             CloudSyncHostFollowUp::PollCreditsRequested => {
                 self.poll_credits_if_capable(cx);

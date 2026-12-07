@@ -4,18 +4,23 @@
 mod billing;
 mod catalog;
 mod panel_sync;
+mod turn_usage_store;
+mod turn_usage_sync;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Datelike;
 use flowy_agent::{CatalogModel, LlmConfig, Model, Plan};
+use flowy_auth::AuthClient;
 use flowy_studio::{
     AutoCheckinState, BillingMode, BoardCreditsSnapshot, CheckinDayEntry,
     ConsumptionDim, ConsumptionSeries, CreditsViewState, LedgerSnapshot,
     ModelCallsSnapshot, RemoteLoadState, TierView, TurnCreditsUsage,
-    UsageByTypeSnapshot,
+    TurnUsageSyncItem, UsageByTypeSnapshot,
 };
 use gpui::{Context, EventEmitter, Task};
 
@@ -30,6 +35,9 @@ pub(in crate::app) use catalog::{
 };
 pub(in crate::app) use panel_sync::{
     CloudSyncHostFollowUp, CloudSyncPanelHost, apply_cloud_sync_event_to_panel,
+};
+use turn_usage_store::{
+    LoadedTurnUsage, TurnUsageStore, turn_usage_partition_key,
 };
 
 use crate::session::Session;
@@ -65,6 +73,34 @@ pub(in crate::app) struct BoardCreditsOutcome {
     pub(in crate::app) ledger: Option<LedgerSnapshot>,
     pub(in crate::app) model_calls: Option<ModelCallsSnapshot>,
 }
+
+/// Terminal result for one `/credits/usageByTurn` lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) enum TurnUsageFetchOutcome {
+    Provisional(TurnCreditsUsage),
+    Settled(TurnCreditsUsage),
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+struct QueuedTurnUsageJob {
+    item: TurnUsageSyncItem,
+    is_delayed_recheck: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct InFlightTurnUsageMeta {
+    started_while_active: bool,
+    expected_min_calls: usize,
+    is_aborted_or_errored: bool,
+    is_delayed_recheck: bool,
+    needs_settled_followup: bool,
+}
+
+#[cfg(test)]
+type TurnUsageTestFetcher = std::sync::Arc<
+    dyn Fn(&str, &str) -> Result<TurnCreditsUsage, String> + Send + Sync,
+>;
 
 /// Host side effects emitted by [`CloudSyncRuntime`] for catalog, tier,
 /// balance, check-in, Progress Board, and per-turn billing transitions.
@@ -113,6 +149,7 @@ pub(in crate::app) enum CloudSyncEvent {
         mode: BillingMode,
         mode_changed: bool,
         clear_credits: bool,
+        will_hydrate_turn_usage: bool,
     },
     CreditsCleared,
     CreditsLoading,
@@ -139,14 +176,21 @@ pub(in crate::app) enum CloudSyncEvent {
         dim: ConsumptionDim,
         outcome: Box<BoardCreditsOutcome>,
     },
+    TurnUsageHydrated {
+        generation: u64,
+        partition_key: String,
+        entries: Arc<[TurnCreditsUsage]>,
+    },
     TurnUsageLoading {
+        generation: u64,
+        partition_key: String,
         turn_id: String,
     },
     TurnUsageFetched {
         generation: u64,
-        expected_token: String,
+        partition_key: String,
         turn_id: String,
-        usage: Option<TurnCreditsUsage>,
+        outcome: TurnUsageFetchOutcome,
     },
     PollCreditsRequested,
 }
@@ -155,6 +199,7 @@ pub(in crate::app) enum CloudSyncEvent {
 /// daily check-in, Progress Board bundle, and per-turn usage worker lifecycles.
 #[derive(Default)]
 pub(in crate::app) struct CloudSyncRuntime {
+    turn_usage_store: TurnUsageStore,
     catalog_task: Option<Task<()>>,
     catalog_generation: u64,
     catalog_loading: bool,
@@ -171,11 +216,33 @@ pub(in crate::app) struct CloudSyncRuntime {
     checkin_generation: u64,
     checkin_completed_day: Option<(i32, u32, u32)>,
     turn_usage_generation: u64,
+    active_turn_usage_partition: Option<String>,
+    persisted_turn_usage: Option<LoadedTurnUsage>,
+    turn_usage_store_dirty: bool,
+    turn_usage_save_seq: u64,
+    turn_usage_flush_timer: Option<Task<()>>,
+    turn_usage_flush_task: Option<Task<()>>,
+    turn_usage_last_token: Option<String>,
+    turn_usage_foreground_queue: VecDeque<QueuedTurnUsageJob>,
+    turn_usage_background_queue: VecDeque<QueuedTurnUsageJob>,
     turn_usage_tasks: HashMap<String, Task<()>>,
+    turn_usage_in_flight_meta: HashMap<String, InFlightTurnUsageMeta>,
+    turn_usage_delayed_tasks: HashMap<String, Task<()>>,
+    turn_usage_delayed_attempted: HashSet<String>,
+    #[cfg(test)]
+    turn_usage_fetcher: Option<TurnUsageTestFetcher>,
+    #[cfg(test)]
+    turn_usage_delayed_recheck: Option<Duration>,
     /// Collects events produced synchronously during a host entrypoint call so
     /// the host can apply them in the same turn while async completions use
     /// `EventEmitter` directly.
     sync_event_sink: Option<Vec<CloudSyncEvent>>,
+}
+
+impl Drop for CloudSyncRuntime {
+    fn drop(&mut self) {
+        self.flush_turn_usage_store_sync();
+    }
 }
 
 impl EventEmitter<CloudSyncEvent> for CloudSyncRuntime {}
@@ -199,8 +266,10 @@ impl fmt::Debug for CloudSyncRuntime {
 }
 
 impl CloudSyncRuntime {
-    pub(in crate::app) fn new() -> Self {
-        Self::default()
+    pub(in crate::app) fn new(store_root: PathBuf) -> Self {
+        let mut rt = Self::default();
+        rt.turn_usage_store = TurnUsageStore::new(store_root);
+        rt
     }
 
     /// Cancels in-flight account-scoped tasks, advances all staleness
@@ -301,6 +370,10 @@ impl CloudSyncRuntime {
         self.turn_usage_generation
     }
 
+    pub(in crate::app) fn active_turn_usage_partition(&self) -> Option<&str> {
+        self.active_turn_usage_partition.as_deref()
+    }
+
     pub(in crate::app) const fn checkin_completed_day(
         &self,
     ) -> Option<(i32, u32, u32)> {
@@ -357,7 +430,18 @@ impl CloudSyncRuntime {
         self.turn_usage_tasks.contains_key(turn_id)
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn set_test_turn_usage_fetcher(
+        &mut self,
+        fetcher: TurnUsageTestFetcher,
+        delayed_recheck: Duration,
+    ) {
+        self.turn_usage_fetcher = Some(fetcher);
+        self.turn_usage_delayed_recheck = Some(delayed_recheck);
+    }
+
     fn cancel_billing_requests(&mut self) {
+        self.flush_turn_usage_store_sync();
         self.credits_generation = self.credits_generation.wrapping_add(1);
         self.credits_task = None;
         self.board_credits_generation =
@@ -368,6 +452,17 @@ impl CloudSyncRuntime {
         self.checkin_completed_day = None;
         self.turn_usage_generation = self.turn_usage_generation.wrapping_add(1);
         self.turn_usage_tasks.clear();
+        self.turn_usage_in_flight_meta.clear();
+        self.turn_usage_foreground_queue.clear();
+        self.turn_usage_background_queue.clear();
+        self.turn_usage_delayed_tasks.clear();
+        self.turn_usage_delayed_attempted.clear();
+        self.turn_usage_flush_timer = None;
+        self.turn_usage_flush_task = None;
+        self.turn_usage_store_dirty = false;
+        self.turn_usage_last_token = None;
+        self.active_turn_usage_partition = None;
+        self.persisted_turn_usage = None;
     }
 
     fn sync_billing_mode_inner(
@@ -376,23 +471,69 @@ impl CloudSyncRuntime {
         cx: &mut Context<'_, Self>,
     ) -> (BillingMode, bool) {
         let mode = detect_billing_mode(ctx.session, ctx.active_llm);
+        let next_partition = if mode.supports_full_billing() {
+            ctx.session.map(|session| {
+                let base_url =
+                    AuthClient::from_env().config().effective_base_url();
+                turn_usage_partition_key(
+                    session.user_id,
+                    &session.email,
+                    &base_url,
+                )
+            })
+        } else {
+            None
+        };
         let mode_changed = ctx.current_board_credits.billing_mode != mode;
+        let partition_changed =
+            self.active_turn_usage_partition != next_partition;
+        let reset_board = mode_changed || partition_changed;
         let clear_credits = !mode.supports_balance()
             && *ctx.current_credits != CreditsViewState::Unavailable;
-        if mode_changed {
+        if reset_board {
             self.cancel_billing_requests();
         }
-        if mode_changed || clear_credits {
+        // Keep the queued-backlog JWT token fresh whenever billing syncs under
+        // `FlowyCloudJwt` so draining queues pick up rotated tokens promptly.
+        if mode.supports_full_billing() {
+            self.turn_usage_last_token =
+                billing_token(ctx.session, ctx.active_llm);
+        }
+        let hydrated =
+            if reset_board && let Some(partition_key) = next_partition {
+                let loaded = self
+                    .turn_usage_store
+                    .load(&partition_key, flowy_studio::ports::now_epoch_ms());
+                let entries: Arc<[TurnCreditsUsage]> =
+                    loaded.turns.values().cloned().collect();
+                self.active_turn_usage_partition = Some(partition_key.clone());
+                self.persisted_turn_usage = Some(loaded);
+                (!entries.is_empty()).then_some((partition_key, entries))
+            } else {
+                None
+            };
+        if reset_board || clear_credits {
             self.emit_or_collect(
                 CloudSyncEvent::BillingModeSynced {
                     mode: mode.clone(),
-                    mode_changed,
+                    mode_changed: reset_board,
                     clear_credits,
+                    will_hydrate_turn_usage: hydrated.is_some(),
                 },
                 cx,
             );
         }
-        (mode, mode_changed)
+        if let Some((partition_key, entries)) = hydrated {
+            self.emit_or_collect(
+                CloudSyncEvent::TurnUsageHydrated {
+                    generation: self.turn_usage_generation,
+                    partition_key,
+                    entries,
+                },
+                cx,
+            );
+        }
+        (mode, reset_board)
     }
 
     fn with_sync_events<R>(

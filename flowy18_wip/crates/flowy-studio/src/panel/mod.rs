@@ -1,4 +1,5 @@
 mod board_bridge;
+mod board_turn_usage;
 mod coordination;
 mod init;
 mod nav;
@@ -21,7 +22,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 pub use crate::types::{
     ActivePopover, LocalFilePreviewRequest, StudioConfig, StudioEvent,
-    StudioSurface, TierView,
+    StudioSurface, TierView, TurnUsageSyncItem, TurnUsageSyncPriority,
+    TurnUsageSyncRequest,
 };
 pub use flowy_composer::AddMenuPage;
 
@@ -153,6 +155,9 @@ pub struct StudioPanel {
     /// `Render::render` never acquires `engine` locks per frame.
     cached_queued_followups: Arc<[crate::composer::QueuedFollowupBannerItem]>,
     pub(crate) board_generation: u64,
+    /// Active turn IDs seen in the previous board snapshot so newly settled
+    /// turns trigger an immediate foreground sync even while viewing Chat/Home.
+    pub(crate) prev_active_turn_ids: std::collections::BTreeSet<String>,
     pub(crate) last_board_refresh: Option<std::time::Instant>,
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,
     last_chat_attention_refresh: Option<std::time::Instant>,

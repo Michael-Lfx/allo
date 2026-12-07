@@ -410,6 +410,30 @@ pub fn collect_board_failed_paths(
     paths
 }
 
+/// Resolves a child Worker's own pending confirmation card into an
+/// [`AttentionNavTarget`] without falling back to unrelated pending cards.
+#[must_use]
+pub fn resolve_worker_pending_card_target(
+    agent: &AgentHandle,
+    root_session_id: &str,
+    worker_id: &str,
+    title: &str,
+) -> Option<AttentionNavTarget> {
+    let cid = agent
+        .root_pending_cards(root_session_id)
+        .into_iter()
+        .find(|routed| routed.owner_session_id == worker_id)
+        .map(|routed| routed.card.card_id().to_owned())?;
+    Some(AttentionNavTarget {
+        root_session_id: root_session_id.to_owned(),
+        owner_session_id: Some(worker_id.to_owned()),
+        card_id: Some(cid),
+        receipt_id: None,
+        event_key: None,
+        fallback_title: Some(title.to_owned()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

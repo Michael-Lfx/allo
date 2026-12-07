@@ -10,9 +10,10 @@ use flowy_studio::{
 use gpui::{App, Entity};
 
 use super::{
-    CloudSyncEvent, CloudSyncRuntime, apply_board_credits_outcome,
-    current_local_year_month, prepare_board_credits_loading,
-    resolve_credits_update, should_apply_billing_update,
+    CloudSyncEvent, CloudSyncRuntime, TurnUsageFetchOutcome,
+    apply_board_credits_outcome, current_local_year_month,
+    prepare_board_credits_loading, resolve_credits_update,
+    should_apply_billing_update,
 };
 use crate::prefs::Preferences;
 
@@ -26,6 +27,7 @@ pub(in crate::app) struct CloudSyncPanelHost<'a> {
     pub(in crate::app) on_board_section: bool,
     pub(in crate::app) current_mode: BillingMode,
     pub(in crate::app) current_token: Option<&'a str>,
+    pub(in crate::app) current_turn_usage_partition: Option<&'a str>,
 }
 
 /// Follow-up action the host shell must execute after panel state is updated.
@@ -36,6 +38,7 @@ pub(in crate::app) enum CloudSyncHostFollowUp {
     Notice(&'static str),
     AfterCatalogLoaded,
     RefreshBoardCredits { dim: ConsumptionDim, month: String },
+    SyncVisibleBoardTurnUsage,
     PollCreditsRequested,
 }
 
@@ -203,9 +206,12 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
             mode,
             mode_changed,
             clear_credits,
+            will_hydrate_turn_usage,
         } => {
             let mode = mode.clone();
-            let (mode_changed, clear_credits) = (*mode_changed, *clear_credits);
+            let supports_full = mode.supports_full_billing();
+            let (mode_changed, clear_credits, will_hydrate) =
+                (*mode_changed, *clear_credits, *will_hydrate_turn_usage);
             host.studio.update(cx, |panel, cx| {
                 if mode_changed {
                     panel.board_credits.reset_for_mode(mode);
@@ -217,7 +223,11 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
                     cx.notify();
                 }
             });
-            CloudSyncHostFollowUp::None
+            if mode_changed && supports_full && !will_hydrate {
+                CloudSyncHostFollowUp::SyncVisibleBoardTurnUsage
+            } else {
+                CloudSyncHostFollowUp::None
+            }
         }
         CloudSyncEvent::CreditsCleared => {
             host.studio.update(cx, |panel, cx| {
@@ -373,50 +383,97 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
             });
             CloudSyncHostFollowUp::None
         }
-        CloudSyncEvent::TurnUsageLoading { turn_id } => {
+        CloudSyncEvent::TurnUsageHydrated {
+            generation,
+            partition_key,
+            entries,
+        } => {
+            let current_generation =
+                host.cloud_sync.read(cx).turn_usage_generation();
+            if !host.current_mode.supports_full_billing()
+                || *generation != current_generation
+                || host.current_turn_usage_partition
+                    != Some(partition_key.as_str())
+            {
+                return CloudSyncHostFollowUp::None;
+            }
+            let entries = std::sync::Arc::clone(entries);
+            host.studio.update(cx, |panel, cx| {
+                if panel
+                    .board_credits
+                    .turn_usage_mut()
+                    .hydrate_settled(entries.iter().cloned())
+                    > 0
+                {
+                    cx.notify();
+                }
+            });
+            CloudSyncHostFollowUp::SyncVisibleBoardTurnUsage
+        }
+        CloudSyncEvent::TurnUsageLoading {
+            generation,
+            partition_key,
+            turn_id,
+        } => {
+            let current_generation =
+                host.cloud_sync.read(cx).turn_usage_generation();
+            if !host.current_mode.supports_full_billing()
+                || *generation != current_generation
+                || host.current_turn_usage_partition
+                    != Some(partition_key.as_str())
+            {
+                return CloudSyncHostFollowUp::None;
+            }
             let turn_id = turn_id.clone();
             host.studio.update(cx, |panel, cx| {
-                panel
-                    .board_credits
-                    .turn_usage_loading
-                    .insert(turn_id.clone());
-                panel.board_credits.turn_usage_errors.remove(&turn_id);
-                cx.notify();
+                if panel.board_credits.turn_usage_mut().mark_loading(turn_id) {
+                    cx.notify();
+                }
             });
             CloudSyncHostFollowUp::None
         }
         CloudSyncEvent::TurnUsageFetched {
             generation,
-            expected_token,
+            partition_key,
             turn_id,
-            usage,
+            outcome,
         } => {
             let current_generation =
                 host.cloud_sync.read(cx).turn_usage_generation();
-            if !host.current_mode.supports_full_billing()
-                || !should_apply_billing_update(
-                    *generation,
-                    current_generation,
-                    expected_token,
-                    host.current_token,
-                )
-            {
+            // Fence by `(generation, account+origin partition)` rather than raw
+            // rotating JWT `access_token` so token refresh never strands Loading.
+            let accepted = host.current_mode.supports_full_billing()
+                && *generation == current_generation
+                && host.current_turn_usage_partition
+                    == Some(partition_key.as_str());
+            let turn_id = turn_id.clone();
+            if !accepted {
+                host.studio.update(cx, |panel, cx| {
+                    if panel
+                        .board_credits
+                        .turn_usage_mut()
+                        .clear_loading(&turn_id)
+                    {
+                        cx.notify();
+                    }
+                });
                 return CloudSyncHostFollowUp::None;
             }
-            let turn_id = turn_id.clone();
-            let usage = usage.clone();
+            let outcome = outcome.clone();
             host.studio.update(cx, |panel, cx| {
-                panel.board_credits.turn_usage_loading.remove(&turn_id);
-                match usage {
-                    Some(usage) => {
-                        panel.board_credits.turn_usage_errors.remove(&turn_id);
-                        panel.board_credits.turn_usage.insert(turn_id, usage);
+                let cache = panel.board_credits.turn_usage_mut();
+                let changed = match outcome {
+                    TurnUsageFetchOutcome::Provisional(usage) => {
+                        cache.apply_provisional(usage)
                     }
-                    None => {
-                        panel.board_credits.turn_usage_errors.insert(turn_id);
+                    TurnUsageFetchOutcome::Settled(usage) => {
+                        cache.apply_settled(usage)
                     }
+                    TurnUsageFetchOutcome::Failed => cache.mark_failed(turn_id),
+                };
+                if changed {
+                    cx.notify();
                 }
-                cx.notify();
             });
             CloudSyncHostFollowUp::None
         }
@@ -476,6 +533,7 @@ mod tests {
                 on_board_section: false,
                 current_mode: BillingMode::FlowyCloudJwt,
                 current_token: Some("new-jwt"),
+                current_turn_usage_partition: Some("acct-part-1"),
             };
             let follow_up =
                 apply_cloud_sync_event_to_panel(&mut host, &stale_checkin, cx);
@@ -496,6 +554,7 @@ mod tests {
                 on_board_section: false,
                 current_mode: BillingMode::FlowyCloudJwt,
                 current_token: Some("new-jwt"),
+                current_turn_usage_partition: Some("acct-part-1"),
             };
             assert_eq!(
                 apply_cloud_sync_event_to_panel(&mut host, &stale_auth, cx),
@@ -521,6 +580,7 @@ mod tests {
                 on_board_section: false,
                 current_mode: BillingMode::FlowyCloudJwt,
                 current_token: Some("new-jwt"),
+                current_turn_usage_partition: Some("acct-part-1"),
             };
             assert_eq!(
                 apply_cloud_sync_event_to_panel(&mut host, &stale_catalog, cx),
@@ -547,6 +607,7 @@ mod tests {
                 on_board_section: false,
                 current_mode: BillingMode::FlowyCloudJwt,
                 current_token: Some("new-jwt"),
+                current_turn_usage_partition: Some("acct-part-1"),
             };
             assert_eq!(
                 apply_cloud_sync_event_to_panel(&mut host, &fresh_catalog, cx),
@@ -575,12 +636,133 @@ mod tests {
                 on_board_section: false,
                 current_mode: BillingMode::FlowyCloudJwt,
                 current_token: Some("new-jwt"),
+                current_turn_usage_partition: Some("acct-part-1"),
             };
             assert_eq!(
                 apply_cloud_sync_event_to_panel(&mut host, &fresh_checkin, cx),
                 CloudSyncHostFollowUp::None
             );
             assert!(cloud_sync.read(cx).checkin_completed_day().is_some());
+
+            // 5. TurnUsageFetched fences by `(generation, partition_key)` so
+            //    rotating JWT `access_token` applies cleanly without stranding Loading,
+            //    while a stale partition drop clears Loading safely.
+            let turn_gen = cloud_sync.read(cx).turn_usage_generation();
+            let mut host = CloudSyncPanelHost {
+                studio: &studio,
+                cloud_sync: &cloud_sync,
+                prefs: &mut prefs,
+                store_root: &root,
+                session_token: Some("rotated-jwt-v2"),
+                on_board_section: false,
+                current_mode: BillingMode::FlowyCloudJwt,
+                current_token: Some("rotated-jwt-v2"),
+                current_turn_usage_partition: Some("acct-part-1"),
+            };
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen,
+                    partition_key: "acct-part-1".into(),
+                    turn_id: "t-jwt-rot".into(),
+                },
+                cx,
+            );
+            assert!(
+                studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_loading("t-jwt-rot")
+            );
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageFetched {
+                    generation: turn_gen,
+                    partition_key: "acct-part-1".into(),
+                    turn_id: "t-jwt-rot".into(),
+                    outcome: super::TurnUsageFetchOutcome::Settled(
+                        flowy_studio::TurnCreditsUsage {
+                            turn_id: "t-jwt-rot".into(),
+                            session_id: Some("s-1".into()),
+                            call_count: 2,
+                            credits_consumed: 40,
+                            calls: Vec::new(),
+                        },
+                    ),
+                },
+                cx,
+            );
+            assert!(
+                studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_settled("t-jwt-rot")
+            );
+
+            // Stale TurnUsageLoading from an old generation or different account
+            // must be ignored so sign-out / account switch never strands Loading.
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen.wrapping_add(1),
+                    partition_key: "acct-part-1".into(),
+                    turn_id: "t-stale-loading-gen".into(),
+                },
+                cx,
+            );
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen,
+                    partition_key: "other-acct".into(),
+                    turn_id: "t-stale-loading-part".into(),
+                },
+                cx,
+            );
+            assert!(
+                !studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_loading("t-stale-loading-gen")
+            );
+            assert!(
+                !studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_loading("t-stale-loading-part")
+            );
+
+            // Stale partition drop unsticks Loading cleanly (never strands Loading).
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen,
+                    partition_key: "acct-part-1".into(),
+                    turn_id: "t-stale-drop".into(),
+                },
+                cx,
+            );
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageFetched {
+                    generation: turn_gen,
+                    partition_key: "other-acct".into(),
+                    turn_id: "t-stale-drop".into(),
+                    outcome: super::TurnUsageFetchOutcome::Failed,
+                },
+                cx,
+            );
+            assert!(
+                !studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_loading("t-stale-drop")
+            );
         });
 
         drop(app);

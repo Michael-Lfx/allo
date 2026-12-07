@@ -52,6 +52,7 @@ pub use flowy_studio_ports::{
 };
 pub use panel::{
     StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
+    TurnUsageSyncItem, TurnUsageSyncPriority, TurnUsageSyncRequest,
 };
 pub use popover_layout::render_notice_banner;
 pub use workspaces::{RecentWorkspace, WorkspaceError};

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use flowy_agent_core::{
     AcceptedMessage, SessionRecord, SessionRole, SessionTurnUsageIndex,
-    types::Role,
+    TurnUsageRuntimeContext, types::Role,
 };
 
 use super::{
@@ -1202,9 +1202,13 @@ pub(super) fn index_receipts_by_owner(
 pub(super) fn turn_usage_index_for_record(
     root: &SessionRecord,
     children: &[&SessionRecord],
+    runtime: TurnUsageRuntimeContext<'_>,
 ) -> SessionTurnUsageIndex {
     if root.role != SessionRole::Router {
-        return root.turn_usage_index();
+        return SessionTurnUsageIndex::merge_records_with_runtime(
+            std::iter::once(root),
+            runtime,
+        );
     }
     let mut records: Vec<&SessionRecord> =
         Vec::with_capacity(1 + children.len());
@@ -1212,7 +1216,7 @@ pub(super) fn turn_usage_index_for_record(
     let mut sorted_children: Vec<&SessionRecord> = children.to_vec();
     sorted_children.sort_by_key(|rec| (rec.updated_at, rec.id.as_str()));
     records.extend(sorted_children);
-    SessionTurnUsageIndex::merge_records(records)
+    SessionTurnUsageIndex::merge_records_with_runtime(records, runtime)
 }
 
 pub(super) fn append_projected_question_results_for_record(

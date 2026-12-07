@@ -510,6 +510,7 @@ impl StudioPanel {
             agent,
             credits: crate::CreditsViewState::Unavailable,
             board_credits: crate::BoardCreditsSnapshot::default(),
+            prev_active_turn_ids: std::collections::BTreeSet::new(),
             popover: if model_info_open {
                 ActivePopover::ModelInfo
             } else {

@@ -60,8 +60,9 @@ pub use session::{
     ScopedFileEditLock, SessionIndex, SessionOrigin, SessionRecord,
     SessionRole, SessionTurnTracking, SessionTurnUsageIndex, SessionWorkspace,
     StopHandoffManifest, SubmissionAttribution, SubmissionOutcome,
-    TrackedObject, TrackedObjectKind, TurnState, WorkAccessMode, WorkContract,
-    WorkDependencySpec, WorkspaceTargetCandidate, brief_fingerprint,
+    TrackedObject, TrackedObjectKind, TurnState, TurnUsageRuntimeContext,
+    WorkAccessMode, WorkContract, WorkDependencySpec, WorkspaceTargetCandidate,
+    brief_fingerprint, count_flowy_llm_calls_by_turn,
     is_scratch_deliverable_name,
 };
 pub use tools::{
