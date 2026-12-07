@@ -49,6 +49,7 @@ fn collect_session_turn_sync_items(
 fn collect_global_background_turn_sync_items(
     snapshot: &WorkBoardSnapshot,
     cache: &TurnUsageCache,
+    exclude: &BTreeSet<String>,
 ) -> Vec<TurnUsageSyncItem> {
     let mut items = Vec::new();
     let mut seen = BTreeSet::new();
@@ -58,7 +59,10 @@ fn collect_global_background_turn_sync_items(
             if items.len() >= MAX_BACKGROUND_BACKFILL_TURNS {
                 return items;
             }
-            if idx.is_turn_active(tid) || !seen.insert(tid.as_str()) {
+            if exclude.contains(tid)
+                || idx.is_turn_active(tid)
+                || !seen.insert(tid.as_str())
+            {
                 continue;
             }
             let observed = idx.observed_calls_for_turn(tid);
@@ -78,20 +82,19 @@ fn collect_global_background_turn_sync_items(
     items
 }
 
-/// Plans one bounded sync batch for the currently visible Board scope.
-pub(super) fn plan_visible_board_turn_usage(
+fn plan_visible_board_turn_usage_excluding(
     snapshot: &WorkBoardSnapshot,
     cache: &TurnUsageCache,
     selected_session_id: Option<&str>,
+    exclude: &BTreeSet<String>,
     retry_failed: bool,
 ) -> Option<TurnUsageSyncRequest> {
-    let empty_exclude = BTreeSet::new();
     if let Some(sid) = selected_session_id {
         let group = snapshot.sessions.iter().find(|g| g.session_id == sid)?;
         let items = collect_session_turn_sync_items(
             &group.turn_usage_index,
             cache,
-            &empty_exclude,
+            exclude,
             retry_failed,
         );
         return (!items.is_empty()).then_some(TurnUsageSyncRequest {
@@ -100,12 +103,30 @@ pub(super) fn plan_visible_board_turn_usage(
             items,
         });
     }
-    let items = collect_global_background_turn_sync_items(snapshot, cache);
+    let items =
+        collect_global_background_turn_sync_items(snapshot, cache, exclude);
     (!items.is_empty()).then_some(TurnUsageSyncRequest {
         priority: TurnUsageSyncPriority::Background,
         retry_failed: false,
         items,
     })
+}
+
+/// Plans one bounded sync batch for the currently visible Board scope.
+pub(super) fn plan_visible_board_turn_usage(
+    snapshot: &WorkBoardSnapshot,
+    cache: &TurnUsageCache,
+    selected_session_id: Option<&str>,
+    retry_failed: bool,
+) -> Option<TurnUsageSyncRequest> {
+    let empty_exclude = BTreeSet::new();
+    plan_visible_board_turn_usage_excluding(
+        snapshot,
+        cache,
+        selected_session_id,
+        &empty_exclude,
+        retry_failed,
+    )
 }
 
 /// Plans a forced single-turn Foreground refresh triggered by an explicit row click.
@@ -199,37 +220,16 @@ pub(super) fn plan_post_snapshot_turn_usage(
         }
     }
 
-    if !sync_visible_turns {
-        return requests;
-    }
-
-    if let Some(sid) = selected_session_id {
-        if let Some(group) =
-            snapshot.sessions.iter().find(|g| g.session_id == sid)
-        {
-            let items = collect_session_turn_sync_items(
-                &group.turn_usage_index,
-                cache,
-                &newly_settled,
-                false,
-            );
-            if !items.is_empty() {
-                requests.push(TurnUsageSyncRequest {
-                    priority: TurnUsageSyncPriority::Foreground,
-                    retry_failed: false,
-                    items,
-                });
-            }
-        }
-    } else {
-        let items = collect_global_background_turn_sync_items(snapshot, cache);
-        if !items.is_empty() {
-            requests.push(TurnUsageSyncRequest {
-                priority: TurnUsageSyncPriority::Background,
-                retry_failed: false,
-                items,
-            });
-        }
+    if sync_visible_turns
+        && let Some(req) = plan_visible_board_turn_usage_excluding(
+            snapshot,
+            cache,
+            selected_session_id,
+            &newly_settled,
+            false,
+        )
+    {
+        requests.push(req);
     }
     requests
 }

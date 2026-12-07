@@ -3,7 +3,10 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -24,18 +27,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("flowy");
     let temporary = path.with_file_name(format!(
-        ".{file_name}.{}.{stamp}.tmp",
+        ".{file_name}.{}.{stamp}.{seq}.tmp",
         std::process::id()
     ));
 
     let result = (|| {
         let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             options.mode(0o600);

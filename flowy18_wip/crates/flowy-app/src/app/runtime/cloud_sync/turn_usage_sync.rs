@@ -13,17 +13,16 @@
 
 use std::time::Duration;
 
-use flowy_auth::{AuthClient, MAX_TURN_ID_LEN, TurnCreditUsage};
+use flowy_auth::{AuthClient, AuthError, MAX_TURN_ID_LEN, TurnCreditUsage};
 use flowy_studio::{
     TurnCallEntry, TurnCreditsUsage, TurnUsageSyncItem, TurnUsageSyncPriority,
     TurnUsageSyncRequest,
 };
 use gpui::Context;
 
-use super::turn_usage_store::TurnUsageStore;
 use super::{
     BillingContext, CloudSyncEvent, CloudSyncRuntime, InFlightTurnUsageMeta,
-    QueuedTurnUsageJob, TurnUsageFetchOutcome, billing_token,
+    QueuedTurnUsageJob, TurnUsageFetchOutcome,
 };
 use crate::app::runtime::background_worker;
 
@@ -33,7 +32,17 @@ const MAX_CONCURRENT_TURN_USAGE_FETCHES: usize = 4;
 
 /// Bounded one-shot delayed confirmation delay for aborted/errored turns whose
 /// cloud charge can settle 3-5 seconds after socket teardown.
-pub(super) const DELAYED_SETTLEMENT_RECHECK: Duration = Duration::from_secs(6);
+const DELAYED_SETTLEMENT_RECHECK: Duration = Duration::from_secs(6);
+
+/// Coalesces settled turn writes off the GPUI UI thread during multi-turn
+/// backfills while flushing immediately once the active batch drains.
+const TURN_USAGE_FLUSH_DEBOUNCE: Duration = Duration::from_millis(800);
+
+enum TurnUsageRpcResult {
+    Ok(TurnCreditsUsage),
+    AuthRequired,
+    Failed,
+}
 
 impl CloudSyncRuntime {
     /// Enqueues one or more tracked turns for bounded 4-way dual-priority
@@ -46,14 +55,10 @@ impl CloudSyncRuntime {
     ) -> Vec<CloudSyncEvent> {
         self.with_sync_events(|rt| {
             let (mode, mode_changed) = rt.sync_billing_mode_inner(ctx, cx);
-            if !mode.supports_full_billing() {
-                return;
-            }
-            let Some(token) = billing_token(ctx.session, ctx.active_llm) else {
-                return;
-            };
-            rt.turn_usage_last_token = Some(token);
-            if rt.active_turn_usage_partition.is_none() {
+            if !mode.supports_full_billing()
+                || rt.turn_usage_last_token.is_none()
+                || rt.active_turn_usage_partition.is_none()
+            {
                 return;
             }
 
@@ -64,18 +69,26 @@ impl CloudSyncRuntime {
                 }
                 item.turn_id.clone_from(&turn_id);
 
-                // Already in flight: record follow-up settlement whenever a
-                // non-active sync arrives during an active fetch or any forced
-                // refresh arrives mid-flight (e.g. T#1 title retry / manual click).
+                // If a turn re-enters active state (e.g. T#1 auto-title retry)
+                // while a delayed +6s confirmation timer is pending, cancel the
+                // timer so it cannot prematurely settle mid-flight data.
+                if item.is_active {
+                    rt.turn_usage_delayed_tasks.remove(&turn_id);
+                    rt.turn_usage_delayed_attempted.remove(&turn_id);
+                }
+
+                // Already in flight: record active re-entry or follow-up
+                // settlement whenever a non-active sync arrives during an
+                // active fetch or any forced refresh arrives mid-flight.
                 if let Some(meta) =
                     rt.turn_usage_in_flight_meta.get_mut(&turn_id)
                 {
                     meta.expected_min_calls =
                         meta.expected_min_calls.max(item.observed_llm_calls);
                     meta.is_aborted_or_errored |= item.is_aborted_or_errored;
-                    if !item.is_active
-                        && (meta.started_while_active || item.force_refresh)
-                    {
+                    if item.is_active {
+                        meta.started_while_active = true;
+                    } else if meta.started_while_active || item.force_refresh {
                         meta.needs_settled_followup = true;
                     }
                     continue;
@@ -203,6 +216,8 @@ impl CloudSyncRuntime {
             self.turn_usage_in_flight_meta.insert(turn_id.clone(), meta);
             self.emit_or_collect(
                 CloudSyncEvent::TurnUsageLoading {
+                    generation,
+                    partition_key: partition_key.clone(),
                     turn_id: turn_id.clone(),
                 },
                 cx,
@@ -210,6 +225,7 @@ impl CloudSyncRuntime {
 
             let req_turn_id = turn_id.clone();
             let key_turn_id = turn_id.clone();
+            let req_token = token.clone();
             #[cfg(test)]
             let test_fetcher = self.turn_usage_fetcher.clone();
             let client = AuthClient::from_env();
@@ -220,18 +236,30 @@ impl CloudSyncRuntime {
                 move || {
                     #[cfg(test)]
                     if let Some(fetcher) = test_fetcher {
-                        return fetcher(&token, &req_turn_id);
+                        return match fetcher(&token, &req_turn_id) {
+                            Ok(usage) => TurnUsageRpcResult::Ok(usage),
+                            Err(err) if err == "AUTH_REQUIRED" => {
+                                TurnUsageRpcResult::AuthRequired
+                            }
+                            Err(_) => TurnUsageRpcResult::Failed,
+                        };
                     }
-                    client
-                        .credits_usage_by_turn(&token, &req_turn_id)
-                        .map(map_turn_usage)
-                        .map_err(|err| err.to_string())
+                    match client.credits_usage_by_turn(&token, &req_turn_id) {
+                        Ok(usage) => {
+                            TurnUsageRpcResult::Ok(map_turn_usage(usage))
+                        }
+                        Err(AuthError::AuthRequired) => {
+                            TurnUsageRpcResult::AuthRequired
+                        }
+                        Err(_) => TurnUsageRpcResult::Failed,
+                    }
                 },
-                |failure| Err(failure.to_string()),
+                |_| TurnUsageRpcResult::Failed,
                 move |rt, result, cx| {
                     rt.finish_turn_usage_fetch(
                         generation,
                         partition_key,
+                        req_token,
                         key_turn_id,
                         result,
                         cx,
@@ -247,8 +275,9 @@ impl CloudSyncRuntime {
         &mut self,
         generation: u64,
         partition_key: String,
+        request_token: String,
         turn_id: String,
-        result: Result<TurnCreditsUsage, String>,
+        result: TurnUsageRpcResult,
         cx: &mut Context<'_, Self>,
     ) {
         if generation != self.turn_usage_generation
@@ -258,15 +287,42 @@ impl CloudSyncRuntime {
             return;
         }
         self.turn_usage_tasks.remove(&turn_id);
-        let meta = self.turn_usage_in_flight_meta.remove(&turn_id).unwrap_or(
-            InFlightTurnUsageMeta {
-                started_while_active: false,
-                expected_min_calls: 0,
-                is_aborted_or_errored: false,
-                is_delayed_recheck: false,
-                needs_settled_followup: false,
-            },
-        );
+        let meta = self
+            .turn_usage_in_flight_meta
+            .remove(&turn_id)
+            .unwrap_or_default();
+
+        if matches!(result, TurnUsageRpcResult::AuthRequired) {
+            self.emit_or_collect(
+                CloudSyncEvent::TurnUsageFetched {
+                    generation,
+                    partition_key,
+                    turn_id,
+                    outcome: TurnUsageFetchOutcome::Failed,
+                },
+                cx,
+            );
+            if self.turn_usage_last_token.as_deref()
+                == Some(request_token.as_str())
+            {
+                // Halt remaining queued requests immediately on 401 instead of
+                // burning through the backfill queue with an expired JWT.
+                self.turn_usage_foreground_queue.clear();
+                self.turn_usage_background_queue.clear();
+                self.turn_usage_delayed_tasks.clear();
+                self.emit_or_collect(
+                    CloudSyncEvent::AuthRequired {
+                        generation: self.catalog_generation,
+                        expected_token: request_token,
+                    },
+                    cx,
+                );
+            } else {
+                self.pump_turn_usage_queue(cx);
+            }
+            cx.notify();
+            return;
+        }
 
         let followup_job =
             meta.needs_settled_followup.then(|| QueuedTurnUsageJob {
@@ -281,8 +337,10 @@ impl CloudSyncRuntime {
             });
 
         let outcome = match result {
-            Err(_) => TurnUsageFetchOutcome::Failed,
-            Ok(usage)
+            TurnUsageRpcResult::Failed | TurnUsageRpcResult::AuthRequired => {
+                TurnUsageFetchOutcome::Failed
+            }
+            TurnUsageRpcResult::Ok(usage)
                 if meta.started_while_active || followup_job.is_some() =>
             {
                 // Never promote to `Settled` or persist to disk while the turn
@@ -290,7 +348,7 @@ impl CloudSyncRuntime {
                 // is queued behind this response.
                 TurnUsageFetchOutcome::Provisional(usage)
             }
-            Ok(usage)
+            TurnUsageRpcResult::Ok(usage)
                 if !meta.is_delayed_recheck
                     && !self
                         .turn_usage_delayed_attempted
@@ -313,19 +371,14 @@ impl CloudSyncRuntime {
                 );
                 TurnUsageFetchOutcome::Provisional(usage)
             }
-            Ok(usage) => {
+            TurnUsageRpcResult::Ok(usage) => {
                 // Hard persistence rule: NEVER write `call_count == 0` to disk.
-                if usage.call_count > 0
-                    && let Some(persisted) = self.persisted_turn_usage.as_mut()
-                    && persisted.record_settled(usage.clone())
-                {
-                    let store = TurnUsageStore::new(self.store_root.clone());
-                    if let Err(error) = store.save(persisted) {
-                        tracing::warn!(
-                            target: "flowy.billing",
-                            %error,
-                            "could not persist settled turn usage store"
-                        );
+                if usage.call_count > 0 {
+                    self.turn_usage_delayed_attempted.remove(&turn_id);
+                    if let Some(persisted) = self.persisted_turn_usage.as_mut()
+                        && persisted.record_settled(usage.clone())
+                    {
+                        self.turn_usage_store_dirty = true;
                     }
                 }
                 TurnUsageFetchOutcome::Settled(usage)
@@ -345,7 +398,112 @@ impl CloudSyncRuntime {
             self.enqueue_turn_usage_job(TurnUsageSyncPriority::Foreground, job);
         }
         self.pump_turn_usage_queue(cx);
+        self.schedule_or_start_turn_usage_flush(cx);
         cx.notify();
+    }
+
+    fn schedule_or_start_turn_usage_flush(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.turn_usage_store_dirty || self.turn_usage_flush_task.is_some()
+        {
+            return;
+        }
+        let batch_drained = self.turn_usage_tasks.is_empty()
+            && self.turn_usage_foreground_queue.is_empty()
+            && self.turn_usage_background_queue.is_empty();
+        if batch_drained {
+            self.start_background_turn_usage_flush(cx);
+            return;
+        }
+        if self.turn_usage_flush_timer.is_some() {
+            return;
+        }
+        self.turn_usage_flush_timer = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(TURN_USAGE_FLUSH_DEBOUNCE)
+                .await;
+            let _ = weak.update(cx, |rt, cx| {
+                rt.turn_usage_flush_timer = None;
+                rt.start_background_turn_usage_flush(cx);
+            });
+        }));
+    }
+
+    fn start_background_turn_usage_flush(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.turn_usage_flush_timer = None;
+        if !self.turn_usage_store_dirty || self.turn_usage_flush_task.is_some()
+        {
+            return;
+        }
+        let Some(persisted) = self.persisted_turn_usage.as_ref() else {
+            self.turn_usage_store_dirty = false;
+            return;
+        };
+        if persisted.persist_blocked {
+            self.turn_usage_store_dirty = false;
+            return;
+        }
+        let mut snapshot = persisted.clone();
+        let store = self.turn_usage_store.clone();
+        self.turn_usage_store_dirty = false;
+        self.turn_usage_save_seq = self.turn_usage_save_seq.saturating_add(1);
+        let save_seq = self.turn_usage_save_seq;
+        self.turn_usage_flush_task = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-turn-save",
+            move || store.save_sequenced(&mut snapshot, save_seq),
+            |failure| Err(std::io::Error::other(failure.to_string())),
+            move |rt, result, cx| {
+                rt.turn_usage_flush_task = None;
+                if let Err(error) = result {
+                    tracing::warn!(
+                        target: "flowy.billing",
+                        %error,
+                        "could not persist settled turn usage store"
+                    );
+                }
+                if rt.turn_usage_store_dirty {
+                    rt.schedule_or_start_turn_usage_flush(cx);
+                }
+            },
+        );
+    }
+
+    /// Synchronous last-chance flush before switching accounts, signing out,
+    /// or dropping [`CloudSyncRuntime`]. Also commits when an off-thread save
+    /// is still in flight (`turn_usage_flush_task.is_some()`), bumping
+    /// `turn_usage_save_seq` so any slower background thread skips writing and
+    /// shutdown never drops pending settled turns.
+    pub(super) fn flush_turn_usage_store_sync(&mut self) {
+        self.turn_usage_flush_timer = None;
+        let needs_commit =
+            self.turn_usage_store_dirty || self.turn_usage_flush_task.is_some();
+        self.turn_usage_store_dirty = false;
+        if !needs_commit {
+            return;
+        }
+        if let Some(persisted) = self.persisted_turn_usage.as_mut()
+            && !persisted.persist_blocked
+        {
+            self.turn_usage_save_seq =
+                self.turn_usage_save_seq.saturating_add(1);
+            let save_seq = self.turn_usage_save_seq;
+            if let Err(error) =
+                self.turn_usage_store.save_sequenced(persisted, save_seq)
+            {
+                tracing::warn!(
+                    target: "flowy.billing",
+                    %error,
+                    "could not flush settled turn usage store"
+                );
+            }
+        }
     }
 
     fn schedule_delayed_turn_usage_recheck(
@@ -358,7 +516,9 @@ impl CloudSyncRuntime {
         let turn_id = item.turn_id.clone();
         self.turn_usage_delayed_attempted.insert(turn_id.clone());
         #[cfg(test)]
-        let delay = self.turn_usage_delayed_recheck;
+        let delay = self
+            .turn_usage_delayed_recheck
+            .unwrap_or(DELAYED_SETTLEMENT_RECHECK);
         #[cfg(not(test))]
         let delay = DELAYED_SETTLEMENT_RECHECK;
         let key_turn_id = turn_id.clone();
@@ -467,7 +627,7 @@ mod tests {
                 snap.turn_usage_mut()
                     .hydrate_settled(entries.iter().cloned());
             }
-            CloudSyncEvent::TurnUsageLoading { turn_id } => {
+            CloudSyncEvent::TurnUsageLoading { turn_id, .. } => {
                 snap.turn_usage_mut().mark_loading(turn_id.clone());
             }
             CloudSyncEvent::TurnUsageFetched {
@@ -501,6 +661,9 @@ mod tests {
                     && rt.turn_usage_foreground_queue.is_empty()
                     && rt.turn_usage_background_queue.is_empty()
                     && rt.turn_usage_delayed_tasks.is_empty()
+                    && !rt.turn_usage_store_dirty
+                    && rt.turn_usage_flush_task.is_none()
+                    && rt.turn_usage_flush_timer.is_none()
             });
             if done {
                 break;
@@ -943,6 +1106,188 @@ mod tests {
         });
         assert!(zero_rpc_events.is_empty());
         assert_eq!(cold_rpc_count.load(Ordering::SeqCst), 0);
+
+        let _ = std::fs::remove_dir_all(store_root);
+    }
+
+    #[gpui::test]
+    fn turn_usage_scheduler_cancels_delayed_recheck_on_active_reentry_and_halts_queue_on_401(
+        cx: &mut TestAppContext,
+    ) {
+        let store_root = std::env::temp_dir().join(format!(
+            "flowy-turn-usage-hardening-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&store_root);
+        let jwt = test_session("eyJhbGciOiJIUzI1NiJ9.payload.sig");
+        let llm = disconnected_config();
+        let panel_credits = CreditsViewState::Unavailable;
+
+        let rpc_calls = Arc::new(AtomicUsize::new(0));
+        let rpc_calls_c = Arc::clone(&rpc_calls);
+        let fetcher: TurnUsageTestFetcher = Arc::new(move |_tok, tid| {
+            let n = rpc_calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+            if tid.starts_with("t-401-") {
+                std::thread::sleep(Duration::from_millis(20));
+                return Err("AUTH_REQUIRED".to_owned());
+            }
+            // t-reenter returns 1 call first (less than observed 2 -> schedules delayed recheck),
+            // then returns 2 calls once settled.
+            let (calls, credits) = if tid == "t-reenter" && n == 1 {
+                (1_usize, 10_i64)
+            } else {
+                (2_usize, 20_i64)
+            };
+            Ok(TurnCreditsUsage {
+                turn_id: tid.to_owned(),
+                session_id: Some("s-1".into()),
+                call_count: calls,
+                credits_consumed: credits,
+                calls: Vec::new(),
+            })
+        });
+
+        let runtime = cx.new(|_| {
+            let mut rt = CloudSyncRuntime::new(store_root.clone());
+            rt.set_test_turn_usage_fetcher(fetcher, Duration::from_secs(6));
+            rt
+        });
+
+        let seen_events = Arc::new(Mutex::new(Vec::<CloudSyncEvent>::new()));
+        let seen_sub = Arc::clone(&seen_events);
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&runtime, move |_rt, event: &CloudSyncEvent, _cx| {
+                seen_sub
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(event.clone());
+            })
+        });
+
+        let mut board = BoardCreditsSnapshot::default();
+        // 1. Trigger delayed recheck on `t-reenter` (cloud returns 1 < observed 2).
+        let init_ev = runtime.update(cx, |rt, cx| {
+            let bctx = BillingContext {
+                session: Some(&jwt),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &board,
+            };
+            rt.sync_turn_usage(
+                TurnUsageSyncRequest {
+                    priority: TurnUsageSyncPriority::Foreground,
+                    retry_failed: false,
+                    items: vec![TurnUsageSyncItem {
+                        turn_id: "t-reenter".into(),
+                        is_active: false,
+                        observed_llm_calls: 2,
+                        is_aborted_or_errored: false,
+                        force_refresh: false,
+                    }],
+                },
+                &bctx,
+                cx,
+            )
+        });
+        for ev in &init_ev {
+            apply_event_to_board(&mut board, ev);
+        }
+        // Wait for the initial fetch to finish and schedule the 6s delayed task.
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(15));
+            cx.background_executor
+                .advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            if runtime.read_with(cx, |rt, _| {
+                rt.turn_usage_delayed_tasks.contains_key("t-reenter")
+            }) {
+                break;
+            }
+        }
+        assert!(runtime.read_with(cx, |rt, _| {
+            rt.turn_usage_delayed_tasks.contains_key("t-reenter")
+        }));
+
+        // Re-entering active state MUST cancel the pending delayed recheck timer!
+        let _ = runtime.update(cx, |rt, cx| {
+            let bctx = BillingContext {
+                session: Some(&jwt),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &board,
+            };
+            rt.sync_turn_usage(
+                TurnUsageSyncRequest {
+                    priority: TurnUsageSyncPriority::Foreground,
+                    retry_failed: false,
+                    items: vec![TurnUsageSyncItem {
+                        turn_id: "t-reenter".into(),
+                        is_active: true,
+                        observed_llm_calls: 2,
+                        is_aborted_or_errored: false,
+                        force_refresh: false,
+                    }],
+                },
+                &bctx,
+                cx,
+            )
+        });
+        assert!(
+            !runtime.read_with(cx, |rt, _| {
+                rt.turn_usage_delayed_tasks.contains_key("t-reenter")
+            }),
+            "active re-entry must cancel pending +6s delayed confirmation timer"
+        );
+        drain_runtime(&runtime, cx);
+
+        // 2. Enqueue 10 turns that return 401 AUTH_REQUIRED -> queue must halt immediately (< 10 RPCs)
+        //    and emit CloudSyncEvent::AuthRequired.
+        rpc_calls.store(0, Ordering::SeqCst);
+        seen_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        let _ = runtime.update(cx, |rt, cx| {
+            let bctx = BillingContext {
+                session: Some(&jwt),
+                active_llm: Some(&llm),
+                current_credits: &panel_credits,
+                current_board_credits: &board,
+            };
+            rt.sync_turn_usage(
+                TurnUsageSyncRequest {
+                    priority: TurnUsageSyncPriority::Background,
+                    retry_failed: false,
+                    items: (0..10)
+                        .map(|i| TurnUsageSyncItem {
+                            turn_id: format!("t-401-{i}"),
+                            is_active: false,
+                            observed_llm_calls: 1,
+                            is_aborted_or_errored: false,
+                            force_refresh: false,
+                        })
+                        .collect(),
+                },
+                &bctx,
+                cx,
+            )
+        });
+        drain_runtime(&runtime, cx);
+        let calls_after_401 = rpc_calls.load(Ordering::SeqCst);
+        assert!(
+            calls_after_401 <= 4,
+            "401 must halt remaining queued turns instead of burning all 10: actual={calls_after_401}"
+        );
+        assert!(
+            seen_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|ev| matches!(ev, CloudSyncEvent::AuthRequired { .. })),
+            "401 must surface CloudSyncEvent::AuthRequired"
+        );
 
         let _ = std::fs::remove_dir_all(store_root);
     }

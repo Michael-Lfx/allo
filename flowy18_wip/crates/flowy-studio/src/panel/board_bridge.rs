@@ -267,16 +267,15 @@ impl StudioPanel {
             BoardEvent::RetryDailyCheckin => {
                 cx.emit(StudioEvent::RetryDailyCheckin);
             }
-            BoardEvent::FetchTurnUsage { turn_id }
-                if self.board_credits.billing_mode.supports_full_billing() =>
-            {
-                let req = board_turn_usage::plan_manual_turn_usage_refresh(
-                    &self.board_snapshot,
-                    turn_id,
-                );
-                cx.emit(StudioEvent::SyncTurnUsage(req));
+            BoardEvent::FetchTurnUsage { turn_id } => {
+                if self.board_credits.billing_mode.supports_full_billing() {
+                    let req = board_turn_usage::plan_manual_turn_usage_refresh(
+                        &self.board_snapshot,
+                        turn_id,
+                    );
+                    cx.emit(StudioEvent::SyncTurnUsage(req));
+                }
             }
-            BoardEvent::FetchTurnUsage { .. } => {}
             BoardEvent::OpenSessionMenu {
                 session_id,
                 position,
@@ -427,12 +426,12 @@ impl StudioPanel {
         {
             return;
         }
-        let (root_sid, target_agent) =
-            crate::board_projection::resolve_context_modal_target(
-                &self.agent,
-                &session_id,
-                agent_id,
-            );
+        let root_sid = self.agent.root_session_id(&session_id);
+        let target_agent = if agent_id.trim().is_empty() {
+            flowy_board::ROUTER_AGENT_ID.to_owned()
+        } else {
+            agent_id
+        };
         self.open_board_context_detail(
             target_agent,
             root_sid,
@@ -575,18 +574,23 @@ impl StudioPanel {
             );
         self.refresh_trace_cache(cx);
         self.last_board_refresh = Some(std::time::Instant::now());
-        let sid = self
-            .board_state(cx)
-            .selected_session_id()
-            .map(str::to_owned);
-        for req in board_turn_usage::plan_post_snapshot_turn_usage(
+        self.reconcile_turn_usage_after_snapshot(sync_visible_turns, cx);
+    }
+
+    pub(crate) fn reconcile_turn_usage_after_snapshot(
+        &mut self,
+        sync_visible_turns: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let reqs = board_turn_usage::plan_post_snapshot_turn_usage(
             &self.board_snapshot,
             &self.board_credits.turn_usage,
             &mut self.prev_active_turn_ids,
-            sid.as_deref(),
+            self.board.read(cx).state().selected_session_id(),
             self.board_credits.billing_mode.supports_full_billing(),
             sync_visible_turns && self.surface == StudioSurface::Board,
-        ) {
+        );
+        for req in reqs {
             cx.emit(StudioEvent::SyncTurnUsage(req));
         }
     }
@@ -602,14 +606,10 @@ impl StudioPanel {
         {
             return;
         }
-        let sid = self
-            .board_state(cx)
-            .selected_session_id()
-            .map(str::to_owned);
         if let Some(req) = board_turn_usage::plan_visible_board_turn_usage(
             &self.board_snapshot,
             &self.board_credits.turn_usage,
-            sid.as_deref(),
+            self.board_state(cx).selected_session_id(),
             retry_failed,
         ) {
             cx.emit(StudioEvent::SyncTurnUsage(req));
@@ -793,29 +793,5 @@ impl StudioPanel {
             },
             cx,
         );
-    }
-}
-
-#[cfg(test)]
-impl StudioPanel {
-    pub(crate) fn reconcile_turn_usage_after_snapshot(
-        &mut self,
-        sync_visible_turns: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let sid = self
-            .board_state(cx)
-            .selected_session_id()
-            .map(str::to_owned);
-        for req in board_turn_usage::plan_post_snapshot_turn_usage(
-            &self.board_snapshot,
-            &self.board_credits.turn_usage,
-            &mut self.prev_active_turn_ids,
-            sid.as_deref(),
-            self.board_credits.billing_mode.supports_full_billing(),
-            sync_visible_turns && self.surface == StudioSurface::Board,
-        ) {
-            cx.emit(StudioEvent::SyncTurnUsage(req));
-        }
     }
 }

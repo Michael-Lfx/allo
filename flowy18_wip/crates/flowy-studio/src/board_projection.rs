@@ -410,23 +410,6 @@ pub fn collect_board_failed_paths(
     paths
 }
 
-/// Resolves `(root_session_id, agent_id)` for opening the Context Usage Detail
-/// modal from Chat or Board surfaces.
-#[must_use]
-pub fn resolve_context_modal_target(
-    agent: &AgentHandle,
-    session_id: &str,
-    agent_id: String,
-) -> (String, String) {
-    let root_sid = agent.root_session_id(session_id);
-    let target_agent = if agent_id.trim().is_empty() {
-        ROUTER_AGENT_ID.to_owned()
-    } else {
-        agent_id
-    };
-    (root_sid, target_agent)
-}
-
 /// Resolves a child Worker's own pending confirmation card into an
 /// [`AttentionNavTarget`] without falling back to unrelated pending cards.
 #[must_use]

@@ -397,12 +397,12 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
             {
                 return CloudSyncHostFollowUp::None;
             }
-            let entries = entries.clone();
+            let entries = std::sync::Arc::clone(entries);
             host.studio.update(cx, |panel, cx| {
                 if panel
                     .board_credits
                     .turn_usage_mut()
-                    .hydrate_settled(entries)
+                    .hydrate_settled(entries.iter().cloned())
                     > 0
                 {
                     cx.notify();
@@ -410,7 +410,20 @@ pub(in crate::app) fn apply_cloud_sync_event_to_panel(
             });
             CloudSyncHostFollowUp::SyncVisibleBoardTurnUsage
         }
-        CloudSyncEvent::TurnUsageLoading { turn_id } => {
+        CloudSyncEvent::TurnUsageLoading {
+            generation,
+            partition_key,
+            turn_id,
+        } => {
+            let current_generation =
+                host.cloud_sync.read(cx).turn_usage_generation();
+            if !host.current_mode.supports_full_billing()
+                || *generation != current_generation
+                || host.current_turn_usage_partition
+                    != Some(partition_key.as_str())
+            {
+                return CloudSyncHostFollowUp::None;
+            }
             let turn_id = turn_id.clone();
             host.studio.update(cx, |panel, cx| {
                 if panel.board_credits.turn_usage_mut().mark_loading(turn_id) {
@@ -649,6 +662,8 @@ mod tests {
             apply_cloud_sync_event_to_panel(
                 &mut host,
                 &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen,
+                    partition_key: "acct-part-1".into(),
                     turn_id: "t-jwt-rot".into(),
                 },
                 cx,
@@ -686,10 +701,47 @@ mod tests {
                     .is_settled("t-jwt-rot")
             );
 
+            // Stale TurnUsageLoading from an old generation or different account
+            // must be ignored so sign-out / account switch never strands Loading.
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen.wrapping_add(1),
+                    partition_key: "acct-part-1".into(),
+                    turn_id: "t-stale-loading-gen".into(),
+                },
+                cx,
+            );
+            apply_cloud_sync_event_to_panel(
+                &mut host,
+                &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen,
+                    partition_key: "other-acct".into(),
+                    turn_id: "t-stale-loading-part".into(),
+                },
+                cx,
+            );
+            assert!(
+                !studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_loading("t-stale-loading-gen")
+            );
+            assert!(
+                !studio
+                    .read(cx)
+                    .board_credits
+                    .turn_usage
+                    .is_loading("t-stale-loading-part")
+            );
+
             // Stale partition drop unsticks Loading cleanly (never strands Loading).
             apply_cloud_sync_event_to_panel(
                 &mut host,
                 &CloudSyncEvent::TurnUsageLoading {
+                    generation: turn_gen,
+                    partition_key: "acct-part-1".into(),
                     turn_id: "t-stale-drop".into(),
                 },
                 cx,

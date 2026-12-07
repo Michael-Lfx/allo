@@ -3867,6 +3867,39 @@ fn board_turn_usage_auto_syncs_on_settle_live_stay_and_caps_global_backfill_at_6
     }
     emitted.borrow_mut().clear();
 
+    // 3b. Global Board turn settling must emit newly-settled turn ONCE (Foreground only, never duplicated in Background).
+    panel.update(&mut vcx, |panel, cx| {
+        panel.reconcile_turn_usage_after_snapshot(false, cx);
+        if let Some(g) = panel.board_snapshot.sessions.first_mut() {
+            g.turn_usage_index.active_turn_ids.clear();
+        }
+        panel.reconcile_turn_usage_after_snapshot(true, cx);
+    });
+    {
+        let reqs = emitted.borrow();
+        let fg_hits = reqs
+            .iter()
+            .filter(|r| r.priority == TurnUsageSyncPriority::Foreground)
+            .flat_map(|r| r.items.iter())
+            .filter(|i| i.turn_id == "heavy-turn-079")
+            .count();
+        let bg_hits = reqs
+            .iter()
+            .filter(|r| r.priority == TurnUsageSyncPriority::Background)
+            .flat_map(|r| r.items.iter())
+            .filter(|i| i.turn_id == "heavy-turn-079")
+            .count();
+        assert_eq!(
+            fg_hits, 1,
+            "newly settled Global turn must emit once in Foreground"
+        );
+        assert_eq!(
+            bg_hits, 0,
+            "newly settled Global turn must NEVER duplicate in Background"
+        );
+    }
+    emitted.borrow_mut().clear();
+
     // 4. Priority-inversion guard: entering a real target session from Global
     //    scope (even with 80 uncached Global turns in `board_snapshot`) must
     //    refresh snapshot and emit ONLY target-session Foreground turns — zero

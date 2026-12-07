@@ -244,6 +244,7 @@ pub struct ModelCallsSnapshot {
 
 /// One model call entry inside a per-turn credit usage breakdown.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TurnCallEntry {
     pub chat_id: i64,
     pub model_name: String,
@@ -253,19 +254,19 @@ pub struct TurnCallEntry {
     pub cache_tokens: i64,
     pub credit_consumed: i64,
     pub call_status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
 }
 
 /// Aggregated cloud credit consumption for a single tracked `turn_id`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TurnCreditsUsage {
     pub turn_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub call_count: usize,
     pub credits_consumed: i64,
-    #[serde(default)]
     pub calls: Vec<TurnCallEntry>,
 }
 
@@ -325,23 +326,16 @@ impl TurnUsageEntry {
     }
 }
 
-/// Revisioned per-account cache of per-turn cloud credit attribution states.
+/// Per-account cache of per-turn cloud credit attribution states.
 ///
 /// Stored behind an `Arc` inside [`BoardCreditsSnapshot`] so cloning board
-/// snapshots on UI frames is O(1) while [`Self::revision`] tracks mutations.
+/// snapshots on UI frames is O(1) with `Arc::ptr_eq` fast equality checks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnUsageCache {
-    revision: u64,
     entries: BTreeMap<String, TurnUsageEntry>,
 }
 
 impl TurnUsageCache {
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn revision(&self) -> u64 {
-        self.revision
-    }
-
     #[cfg(test)]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
@@ -422,7 +416,6 @@ impl TurnUsageCache {
             .and_then(TurnUsageEntry::into_previous);
         self.entries
             .insert(turn_id, TurnUsageEntry::Loading { previous });
-        self.bump_revision();
         true
     }
 
@@ -433,7 +426,6 @@ impl TurnUsageCache {
             return false;
         }
         self.entries.insert(turn_id, next);
-        self.bump_revision();
         true
     }
 
@@ -444,7 +436,6 @@ impl TurnUsageCache {
             return false;
         }
         self.entries.insert(turn_id, next);
-        self.bump_revision();
         true
     }
 
@@ -458,7 +449,6 @@ impl TurnUsageCache {
             .and_then(TurnUsageEntry::into_previous);
         self.entries
             .insert(turn_id, TurnUsageEntry::Failed { previous });
-        self.bump_revision();
         true
     }
 
@@ -476,7 +466,6 @@ impl TurnUsageCache {
             self.entries
                 .insert(turn_id.to_owned(), TurnUsageEntry::Provisional(prev));
         }
-        self.bump_revision();
         true
     }
 
@@ -500,21 +489,11 @@ impl TurnUsageCache {
             self.entries.insert(key, next);
             applied = applied.saturating_add(1);
         }
-        if applied > 0 {
-            self.bump_revision();
-        }
         applied
     }
 
     pub fn clear(&mut self) {
-        if !self.entries.is_empty() {
-            self.entries.clear();
-            self.bump_revision();
-        }
-    }
-
-    const fn bump_revision(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
+        self.entries.clear();
     }
 }
 
@@ -538,13 +517,8 @@ pub enum SessionCreditsCompleteness {
 pub struct SessionCreditsSummary {
     pub total_credits: u64,
     pub total_calls: usize,
-    pub settled_turns: usize,
     pub loaded_turns: usize,
     pub total_tracked_turns: usize,
-    pub pending_turns: usize,
-    pub failed_turns: usize,
-    pub has_active_turns: bool,
-    pub untracked_turn_count: usize,
     pub completeness: SessionCreditsCompleteness,
 }
 
@@ -557,7 +531,6 @@ pub fn summarize_session_credits(
 ) -> SessionCreditsSummary {
     let mut total_credits = 0_u64;
     let mut total_calls = 0_usize;
-    let mut settled_turns = 0_usize;
     let mut loaded_turns = 0_usize;
     let mut pending_turns = 0_usize;
     let mut failed_turns = 0_usize;
@@ -568,51 +541,28 @@ pub fn summarize_session_credits(
         if is_active {
             has_active_turns = true;
         }
-        match cache.get(tid) {
-            Some(TurnUsageEntry::Settled(usage)) => {
-                total_credits = total_credits.saturating_add(
-                    u64::try_from(usage.credits_consumed.max(0)).unwrap_or(0),
-                );
-                total_calls = total_calls.saturating_add(usage.call_count);
-                loaded_turns = loaded_turns.saturating_add(1);
+        let entry = cache.get(tid);
+        if let Some(usage) = entry.and_then(TurnUsageEntry::usage) {
+            total_credits = total_credits.saturating_add(
+                u64::try_from(usage.credits_consumed.max(0)).unwrap_or(0),
+            );
+            total_calls = total_calls.saturating_add(usage.call_count);
+            loaded_turns = loaded_turns.saturating_add(1);
+        }
+        match entry {
+            Some(TurnUsageEntry::Settled(_)) => {
                 if is_active {
                     pending_turns = pending_turns.saturating_add(1);
-                } else {
-                    settled_turns = settled_turns.saturating_add(1);
                 }
             }
-            Some(TurnUsageEntry::Provisional(usage)) => {
-                total_credits = total_credits.saturating_add(
-                    u64::try_from(usage.credits_consumed.max(0)).unwrap_or(0),
-                );
-                total_calls = total_calls.saturating_add(usage.call_count);
-                loaded_turns = loaded_turns.saturating_add(1);
+            Some(
+                TurnUsageEntry::Provisional(_) | TurnUsageEntry::Loading { .. },
+            )
+            | None => {
                 pending_turns = pending_turns.saturating_add(1);
             }
-            Some(TurnUsageEntry::Loading { previous }) => {
-                if let Some(usage) = previous {
-                    total_credits = total_credits.saturating_add(
-                        u64::try_from(usage.credits_consumed.max(0))
-                            .unwrap_or(0),
-                    );
-                    total_calls = total_calls.saturating_add(usage.call_count);
-                    loaded_turns = loaded_turns.saturating_add(1);
-                }
-                pending_turns = pending_turns.saturating_add(1);
-            }
-            Some(TurnUsageEntry::Failed { previous }) => {
-                if let Some(usage) = previous {
-                    total_credits = total_credits.saturating_add(
-                        u64::try_from(usage.credits_consumed.max(0))
-                            .unwrap_or(0),
-                    );
-                    total_calls = total_calls.saturating_add(usage.call_count);
-                    loaded_turns = loaded_turns.saturating_add(1);
-                }
+            Some(TurnUsageEntry::Failed { .. }) => {
                 failed_turns = failed_turns.saturating_add(1);
-            }
-            None => {
-                pending_turns = pending_turns.saturating_add(1);
             }
         }
     }
@@ -632,13 +582,8 @@ pub fn summarize_session_credits(
     SessionCreditsSummary {
         total_credits,
         total_calls,
-        settled_turns,
         loaded_turns,
         total_tracked_turns,
-        pending_turns,
-        failed_turns,
-        has_active_turns,
-        untracked_turn_count: index.untracked_turn_count,
         completeness,
     }
 }
@@ -895,15 +840,15 @@ mod tests {
     fn turn_usage_cache_state_machine_handles_provisional_mid_flight_settled_and_failed_transitions()
      {
         let mut cache = TurnUsageCache::default();
-        assert_eq!(cache.revision(), 0);
         assert!(cache.needs_fetch("t2", true, 0, false));
 
-        // 1. Loading deduplicates concurrent fetches and advances revision once.
+        // 1. Loading deduplicates concurrent fetches; cleared caches compare equal by content.
         assert!(cache.mark_loading("t2".into()));
-        let rev1 = cache.revision();
         assert!(!cache.mark_loading("t2".into()));
-        assert_eq!(cache.revision(), rev1);
         assert!(!cache.needs_fetch("t2", true, 5, true));
+        let mut cleared = cache.clone();
+        cleared.clear();
+        assert_eq!(cleared, TurnUsageCache::default());
 
         // 2. Active mid-turn snapshot arrives as Provisional (5 calls / 110 credits).
         let mid_flight = TurnCreditsUsage {
@@ -963,11 +908,18 @@ mod tests {
         assert!(!cache.needs_fetch("t4", false, 1, false));
         assert!(cache.needs_fetch("t4", false, 1, true));
 
-        // 6. Compact JSON serde roundtrip + hydrate_settled restores Settled cleanly.
+        // 6. Compact JSON serde roundtrip + forward-compat sparse payload + hydrate_settled.
         let json = serde_json::to_vec(&settled).expect("serialize usage");
         let decoded: TurnCreditsUsage =
             serde_json::from_slice(&json).expect("deserialize usage");
         assert_eq!(decoded, settled);
+        let sparse: TurnCreditsUsage = serde_json::from_str(
+            r#"{"turn_id":"t-sparse","calls":[{"model_name":"m1"}]}"#,
+        )
+        .expect("sparse future/partial payload must deserialize with defaults");
+        assert_eq!(sparse.turn_id, "t-sparse");
+        assert_eq!(sparse.call_count, 0);
+        assert_eq!(sparse.calls[0].model_name, "m1");
         let mut hydrated = TurnUsageCache::default();
         assert_eq!(hydrated.hydrate_settled([decoded]), 1);
         assert!(hydrated.is_settled("t2"));
@@ -1012,10 +964,7 @@ mod tests {
         assert_eq!(syncing.total_credits, 160);
         assert_eq!(syncing.total_calls, 9);
         assert_eq!(syncing.loaded_turns, 3);
-        assert_eq!(syncing.settled_turns, 2);
         assert_eq!(syncing.total_tracked_turns, 4);
-        assert_eq!(syncing.pending_turns, 2); // provisional t2 + missing t4
-        assert!(syncing.has_active_turns);
         assert_eq!(syncing.completeness, SessionCreditsCompleteness::Syncing);
 
         // Settle t2 (7 calls / 180) and mark t4 failed -> PartialWithErrors (never Complete).
@@ -1024,8 +973,7 @@ mod tests {
         cache.mark_failed("t4".into());
         let failed = summarize_session_credits(&index, &cache);
         assert_eq!(failed.total_credits, 230);
-        assert_eq!(failed.failed_turns, 1);
-        assert_eq!(failed.pending_turns, 0);
+        assert_eq!(failed.loaded_turns, 3);
         assert_eq!(
             failed.completeness,
             SessionCreditsCompleteness::PartialWithErrors
@@ -1037,7 +985,6 @@ mod tests {
         let complete = summarize_session_credits(&index, &cache);
         assert_eq!(complete.total_credits, 260);
         assert_eq!(complete.total_calls, 13);
-        assert_eq!(complete.settled_turns, 4);
         assert_eq!(complete.loaded_turns, 4);
         assert_eq!(complete.completeness, SessionCreditsCompleteness::Complete);
 

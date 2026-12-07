@@ -295,6 +295,38 @@ impl Engine {
         saved
     }
 
+    /// Appends sidecar telemetry entries (e.g. auto-title LLM calls bound to `T#1`)
+    /// onto one persisted session and flushes the session ledger atomically.
+    pub fn append_session_telemetry(
+        &self,
+        id: &str,
+        entries: Vec<crate::InvocationTelemetryRecord>,
+    ) -> std::io::Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut inner = self.lock_inner();
+        let prev = {
+            let record = inner.index.get_mut(id).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("session {id} not found"),
+                )
+            })?;
+            let prev = record.telemetry.clone();
+            record.append_telemetry(entries);
+            prev
+        };
+        let saved = self.persist_index_locked(&inner);
+        if saved.is_err()
+            && let Some(record) = inner.index.get_mut(id)
+        {
+            record.telemetry = prev;
+        }
+        drop(inner);
+        saved
+    }
+
     /// Update the durable title of one session.
     ///
     /// Titles are UI-facing metadata but live in the structured history too, so

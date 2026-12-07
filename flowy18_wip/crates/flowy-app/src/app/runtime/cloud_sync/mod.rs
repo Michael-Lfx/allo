@@ -10,7 +10,8 @@ mod turn_usage_sync;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Datelike;
 use flowy_agent::{CatalogModel, LlmConfig, Model, Plan};
@@ -87,7 +88,7 @@ struct QueuedTurnUsageJob {
     is_delayed_recheck: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct InFlightTurnUsageMeta {
     started_while_active: bool,
     expected_min_calls: usize,
@@ -178,9 +179,11 @@ pub(in crate::app) enum CloudSyncEvent {
     TurnUsageHydrated {
         generation: u64,
         partition_key: String,
-        entries: Vec<TurnCreditsUsage>,
+        entries: Arc<[TurnCreditsUsage]>,
     },
     TurnUsageLoading {
+        generation: u64,
+        partition_key: String,
         turn_id: String,
     },
     TurnUsageFetched {
@@ -194,8 +197,9 @@ pub(in crate::app) enum CloudSyncEvent {
 
 /// Standalone GPUI entity owning cloud catalog, entitlement tier, billing sync,
 /// daily check-in, Progress Board bundle, and per-turn usage worker lifecycles.
+#[derive(Default)]
 pub(in crate::app) struct CloudSyncRuntime {
-    store_root: PathBuf,
+    turn_usage_store: TurnUsageStore,
     catalog_task: Option<Task<()>>,
     catalog_generation: u64,
     catalog_loading: bool,
@@ -214,6 +218,10 @@ pub(in crate::app) struct CloudSyncRuntime {
     turn_usage_generation: u64,
     active_turn_usage_partition: Option<String>,
     persisted_turn_usage: Option<LoadedTurnUsage>,
+    turn_usage_store_dirty: bool,
+    turn_usage_save_seq: u64,
+    turn_usage_flush_timer: Option<Task<()>>,
+    turn_usage_flush_task: Option<Task<()>>,
     turn_usage_last_token: Option<String>,
     turn_usage_foreground_queue: VecDeque<QueuedTurnUsageJob>,
     turn_usage_background_queue: VecDeque<QueuedTurnUsageJob>,
@@ -224,11 +232,17 @@ pub(in crate::app) struct CloudSyncRuntime {
     #[cfg(test)]
     turn_usage_fetcher: Option<TurnUsageTestFetcher>,
     #[cfg(test)]
-    turn_usage_delayed_recheck: Duration,
+    turn_usage_delayed_recheck: Option<Duration>,
     /// Collects events produced synchronously during a host entrypoint call so
     /// the host can apply them in the same turn while async completions use
     /// `EventEmitter` directly.
     sync_event_sink: Option<Vec<CloudSyncEvent>>,
+}
+
+impl Drop for CloudSyncRuntime {
+    fn drop(&mut self) {
+        self.flush_turn_usage_store_sync();
+    }
 }
 
 impl EventEmitter<CloudSyncEvent> for CloudSyncRuntime {}
@@ -253,39 +267,9 @@ impl fmt::Debug for CloudSyncRuntime {
 
 impl CloudSyncRuntime {
     pub(in crate::app) fn new(store_root: PathBuf) -> Self {
-        Self {
-            store_root,
-            catalog_task: None,
-            catalog_generation: 0,
-            catalog_loading: false,
-            effective_tier: 0,
-            applied_tier: None,
-            credits_task: None,
-            credits_generation: 0,
-            credits_poll: None,
-            board_credits_task: None,
-            board_credits_generation: 0,
-            board_credits_dim: ConsumptionDim::Day,
-            checkin_task: None,
-            checkin_generation: 0,
-            checkin_completed_day: None,
-            turn_usage_generation: 0,
-            active_turn_usage_partition: None,
-            persisted_turn_usage: None,
-            turn_usage_last_token: None,
-            turn_usage_foreground_queue: VecDeque::new(),
-            turn_usage_background_queue: VecDeque::new(),
-            turn_usage_tasks: HashMap::new(),
-            turn_usage_in_flight_meta: HashMap::new(),
-            turn_usage_delayed_tasks: HashMap::new(),
-            turn_usage_delayed_attempted: HashSet::new(),
-            #[cfg(test)]
-            turn_usage_fetcher: None,
-            #[cfg(test)]
-            turn_usage_delayed_recheck:
-                turn_usage_sync::DELAYED_SETTLEMENT_RECHECK,
-            sync_event_sink: None,
-        }
+        let mut rt = Self::default();
+        rt.turn_usage_store = TurnUsageStore::new(store_root);
+        rt
     }
 
     /// Cancels in-flight account-scoped tasks, advances all staleness
@@ -453,10 +437,11 @@ impl CloudSyncRuntime {
         delayed_recheck: Duration,
     ) {
         self.turn_usage_fetcher = Some(fetcher);
-        self.turn_usage_delayed_recheck = delayed_recheck;
+        self.turn_usage_delayed_recheck = Some(delayed_recheck);
     }
 
     fn cancel_billing_requests(&mut self) {
+        self.flush_turn_usage_store_sync();
         self.credits_generation = self.credits_generation.wrapping_add(1);
         self.credits_task = None;
         self.board_credits_generation =
@@ -472,6 +457,9 @@ impl CloudSyncRuntime {
         self.turn_usage_background_queue.clear();
         self.turn_usage_delayed_tasks.clear();
         self.turn_usage_delayed_attempted.clear();
+        self.turn_usage_flush_timer = None;
+        self.turn_usage_flush_task = None;
+        self.turn_usage_store_dirty = false;
         self.turn_usage_last_token = None;
         self.active_turn_usage_partition = None;
         self.persisted_turn_usage = None;
@@ -513,9 +501,10 @@ impl CloudSyncRuntime {
         }
         let hydrated =
             if reset_board && let Some(partition_key) = next_partition {
-                let store = TurnUsageStore::new(self.store_root.clone());
-                let loaded = store.load(&partition_key, now_epoch_ms());
-                let entries: Vec<TurnCreditsUsage> =
+                let loaded = self
+                    .turn_usage_store
+                    .load(&partition_key, flowy_studio::ports::now_epoch_ms());
+                let entries: Arc<[TurnCreditsUsage]> =
                     loaded.turns.values().cloned().collect();
                 self.active_turn_usage_partition = Some(partition_key.clone());
                 self.persisted_turn_usage = Some(loaded);
@@ -586,12 +575,6 @@ pub(in crate::app) fn current_local_year_month() -> String {
 pub(in crate::app) fn current_local_day_key() -> (i32, u32, u32) {
     let now = chrono::Local::now();
     (now.year(), now.month(), now.day())
-}
-
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Staleness guard shared by all async cloud billing refreshes.

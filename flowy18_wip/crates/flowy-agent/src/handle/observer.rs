@@ -914,6 +914,12 @@ pub(super) async fn generate_title(
 ) {
     let prompt: String = prompt.chars().take(2000).collect();
     let route = title_model_route(&engine, &id, &config);
+    let telemetry_meta = (
+        route.provider.clone(),
+        route.model.clone(),
+        route.turn_id.clone(),
+    );
+    let started_at_ms = now_ms();
     let generated = complete_text(
         Some(format!("title-{id}")),
         title::title_system_prompt(),
@@ -923,6 +929,39 @@ pub(super) async fn generate_title(
         signal.clone(),
     )
     .await;
+    if let (provider, model_id, Some(turn_id)) = telemetry_meta {
+        let status = if signal.is_cancelled() {
+            flowy_agent_core::InvocationTelemetryStatus::Aborted
+        } else if generated.is_ok() {
+            flowy_agent_core::InvocationTelemetryStatus::Ok
+        } else {
+            flowy_agent_core::InvocationTelemetryStatus::Error
+        };
+        let _ = engine.append_session_telemetry(
+            &id,
+            vec![flowy_agent_core::InvocationTelemetryRecord {
+                kind: flowy_agent_core::InvocationTelemetryKind::LlmCall,
+                status,
+                turn_index: 0,
+                turn_id: Some(turn_id),
+                tool_call_id: None,
+                tool_name: None,
+                started_at_ms,
+                duration_ms: Some(now_ms().saturating_sub(started_at_ms)),
+                ttft_ms: None,
+                model_id: Some(model_id),
+                provider: Some(provider),
+                request_id: None,
+                http_status: None,
+                error_code: None,
+                stop_reason: None,
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+            }],
+        );
+    }
     let title = if signal.is_cancelled() {
         None
     } else {

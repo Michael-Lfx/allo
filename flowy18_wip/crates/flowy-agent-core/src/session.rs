@@ -1045,10 +1045,10 @@ impl SessionTurnUsageIndex {
             }
 
             if !session_active
-                && matches!(
+                && (matches!(
                     record.status,
                     TurnState::Stopped | TurnState::Error { .. }
-                )
+                ) || record.status.is_busy())
                 && let Some(latest) = record.latest_tracked_turn_id()
             {
                 aborted_or_errored_turn_ids.insert(latest.to_owned());

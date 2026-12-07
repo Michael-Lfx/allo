@@ -22,13 +22,9 @@ pub use inbox::{
 };
 #[cfg(test)]
 pub use store::MAX_NOTIFICATION_ITEMS;
-pub use store::{NotificationStore, account_storage_key};
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "crate-private re-export of shared storage security/hash helpers for TurnUsageStore"
-)]
-pub(crate) use store::{
-    fnv1a_hex16, path_is_link_or_reparse, unique_quarantine_path,
+pub use store::{
+    NotificationStore, account_storage_key, fnv1a_hex16,
+    path_is_link_or_reparse, unique_quarantine_path,
 };
 
 #[cfg(test)]

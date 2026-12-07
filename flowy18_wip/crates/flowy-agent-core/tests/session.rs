@@ -827,5 +827,9 @@ fn merge_records_with_runtime_tracks_concurrent_worker_ignores_crash_stale_runni
     assert_eq!(merged.observed_calls_for_turn("t-stop"), 1);
     assert!(!merged.observed_llm_calls.contains_key("stray-untracked"));
     assert!(merged.aborted_or_errored_turn_ids.contains("t-stop"));
+    assert!(
+        merged.aborted_or_errored_turn_ids.contains("t-crash"),
+        "crash-stale persisted TurnState::Running must qualify for delayed settlement recheck"
+    );
     assert!(!merged.aborted_or_errored_turn_ids.contains("t2"));
 }

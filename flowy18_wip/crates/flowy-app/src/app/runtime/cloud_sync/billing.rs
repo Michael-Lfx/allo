@@ -1,6 +1,5 @@
-//! Cloud balance, daily check-in, Progress Board dataset fetches, per-turn
-//! credit attribution, and `flowy_auth` -> `flowy_studio` DTO mapping on
-//! [`CloudSyncRuntime`].
+//! Cloud balance, daily check-in, Progress Board dataset fetches, and
+//! `flowy_auth` -> `flowy_studio` DTO mapping on [`CloudSyncRuntime`].
 
 use flowy_auth::{
     AuthClient, AuthError, ConsumptionDim as AuthConsumptionDim,
@@ -984,9 +983,11 @@ mod tests {
                         );
                     }
                     CloudSyncEvent::TurnUsageHydrated { entries, .. } => {
-                        board_credits.turn_usage_mut().hydrate_settled(entries);
+                        board_credits
+                            .turn_usage_mut()
+                            .hydrate_settled(entries.iter().cloned());
                     }
-                    CloudSyncEvent::TurnUsageLoading { turn_id } => {
+                    CloudSyncEvent::TurnUsageLoading { turn_id, .. } => {
                         board_credits.turn_usage_mut().mark_loading(turn_id);
                     }
                     CloudSyncEvent::TurnUsageFetched {

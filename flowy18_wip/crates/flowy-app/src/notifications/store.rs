@@ -279,9 +279,11 @@ pub fn unique_quarantine_path(
 }
 
 pub fn path_is_link_or_reparse(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    meta.file_type().is_symlink()
-        || flowy_agent::is_windows_reparse_point(&meta)
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            meta.file_type().is_symlink()
+                || flowy_agent::is_windows_reparse_point(&meta)
+        }
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
 }

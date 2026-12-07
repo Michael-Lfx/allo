@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flowy_studio::TurnCreditsUsage;
 use serde::{Deserialize, Serialize};
@@ -30,13 +31,17 @@ use crate::notifications::{
 const BILLING_DIR: &str = "billing";
 const SCHEMA_VERSION: u32 = 1;
 
+const fn default_min_reader_version() -> u32 {
+    SCHEMA_VERSION
+}
+
 /// Maximum confirmed settled turn usage rows retained on disk per account+origin.
-pub(in crate::app) const MAX_PERSISTED_TURNS: usize = 5_000;
+const MAX_PERSISTED_TURNS: usize = 5_000;
 
 /// Computes a deterministic, PII-free 16-hex partition key isolating both
 /// signed-in account identity and normalized `FlowyClaw` API base URL.
 #[must_use]
-pub(in crate::app) fn turn_usage_partition_key(
+pub(super) fn turn_usage_partition_key(
     user_id: Option<i64>,
     email: &str,
     api_base_url: &str,
@@ -52,6 +57,8 @@ pub(in crate::app) fn turn_usage_partition_key(
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PersistedTurnUsageFile {
     version: u32,
+    #[serde(default = "default_min_reader_version")]
+    min_reader_version: u32,
     partition_key: String,
     #[serde(default)]
     turns: BTreeMap<String, TurnCreditsUsage>,
@@ -60,31 +67,48 @@ struct PersistedTurnUsageFile {
 #[derive(Serialize)]
 struct PersistedTurnUsageFileRef<'a> {
     version: u32,
+    min_reader_version: u32,
     partition_key: &'a str,
     turns: &'a BTreeMap<String, TurnCreditsUsage>,
 }
 
 /// In-memory mirror of one account+origin partition's persisted settled turns.
 #[derive(Clone, Debug)]
-pub(in crate::app) struct LoadedTurnUsage {
-    pub(in crate::app) partition_key: String,
-    pub(in crate::app) turns: BTreeMap<String, TurnCreditsUsage>,
-    pub(in crate::app) persist_blocked: bool,
+pub(super) struct LoadedTurnUsage {
+    pub(super) partition_key: String,
+    pub(super) turns: BTreeMap<String, TurnCreditsUsage>,
+    pub(super) persist_blocked: bool,
 }
 
 impl LoadedTurnUsage {
+    fn empty(partition_key: &str, persist_blocked: bool) -> Self {
+        Self {
+            partition_key: partition_key.to_owned(),
+            turns: BTreeMap::new(),
+            persist_blocked,
+        }
+    }
+
     /// Inserts a confirmed settled turn record if it passes the `call_count > 0`
-    /// invariant. Returns `true` when the persisted map actually changed.
-    pub(in crate::app) fn record_settled(
-        &mut self,
-        usage: TurnCreditsUsage,
-    ) -> bool {
+    /// invariant and would survive cap pruning. Returns `true` ONLY when the
+    /// persisted map actually changed (preventing self-eviction write thrash).
+    pub(super) fn record_settled(&mut self, usage: TurnCreditsUsage) -> bool {
         let turn_id = usage.turn_id.trim();
         if turn_id.is_empty() || usage.call_count == 0 {
             return false;
         }
         let key = turn_id.to_owned();
         if self.turns.get(&key) == Some(&usage) {
+            return false;
+        }
+        if self.turns.len() >= MAX_PERSISTED_TURNS
+            && !self.turns.contains_key(&key)
+            && self
+                .turns
+                .keys()
+                .next()
+                .is_some_and(|oldest| key.as_str() <= oldest.as_str())
+        {
             return false;
         }
         self.turns.insert(key, usage);
@@ -94,22 +118,28 @@ impl LoadedTurnUsage {
 }
 
 /// Atomic per-account + per-origin persistence for settled per-turn credits.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct TurnUsageStore {
+///
+/// Shares a per-store [`Mutex<u64>`] write gate across cloned background writer
+/// handles so coalesced off-thread saves and synchronous shutdown/sign-out
+/// flushes serialize strictly and stale lower-sequence snapshots can never
+/// overwrite newer durable state.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TurnUsageStore {
     root: PathBuf,
+    save_gate: Arc<Mutex<u64>>,
 }
 
 impl TurnUsageStore {
     #[must_use]
-    pub(in crate::app) const fn new(data_root: PathBuf) -> Self {
-        Self { root: data_root }
+    pub(super) fn new(data_root: PathBuf) -> Self {
+        Self {
+            root: data_root,
+            save_gate: Arc::new(Mutex::new(0)),
+        }
     }
 
     #[must_use]
-    pub(in crate::app) fn path_for_partition(
-        &self,
-        partition_key: &str,
-    ) -> PathBuf {
+    fn path_for_partition(&self, partition_key: &str) -> PathBuf {
         let safe_key: String = partition_key
             .chars()
             .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
@@ -127,16 +157,21 @@ impl TurnUsageStore {
 
     /// Loads persisted settled turns for `partition_key`.
     ///
-    /// Fails closed (`persist_blocked = true`) when any path component is a
-    /// symlink/reparse point or when reading fails with a non-`NotFound` IO
-    /// error so intact disk data is never overwritten. Quarantines corrupt JSON
-    /// or version/partition mismatches and rebuilds cleanly from cloud sync.
+    /// Fails closed (`persist_blocked = true`) on symlink/reparse paths,
+    /// non-`NotFound` IO errors, unreadable/newer incompatible schemas, or
+    /// failed quarantine renames so intact disk data is never overwritten.
     #[must_use]
-    pub(in crate::app) fn load(
+    pub(super) fn load(
         &self,
         partition_key: &str,
         now_ms: u64,
     ) -> LoadedTurnUsage {
+        // Serialize against any in-flight background writer so rapid re-login
+        // to the same partition never reads a half-replaced snapshot.
+        let _gate = self
+            .save_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = self.path_for_partition(partition_key);
         if self.path_chain_is_unsafe(&path) {
             tracing::warn!(
@@ -144,31 +179,38 @@ impl TurnUsageStore {
                 path = %path.display(),
                 "refusing symlink or reparse point for turn usage store"
             );
-            return LoadedTurnUsage {
-                partition_key: partition_key.to_owned(),
-                turns: BTreeMap::new(),
-                persist_blocked: true,
-            };
+            return LoadedTurnUsage::empty(partition_key, true);
         }
 
         match fs::read(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<PersistedTurnUsageFile>(&bytes) {
                     Ok(mut file)
-                        if file.version == SCHEMA_VERSION
-                            && file.partition_key == partition_key =>
+                        if file.partition_key == partition_key
+                            && file.version >= SCHEMA_VERSION
+                            && file.min_reader_version <= SCHEMA_VERSION =>
                     {
-                        file.turns.retain(|key, usage| {
-                            !key.trim().is_empty()
-                                && usage.turn_id.trim() == key.trim()
-                                && usage.call_count > 0
-                        });
-                        prune_to_cap(&mut file.turns, MAX_PERSISTED_TURNS);
+                        sanitize_turns(&mut file.turns);
                         LoadedTurnUsage {
                             partition_key: partition_key.to_owned(),
                             turns: file.turns,
-                            persist_blocked: false,
+                            // Preserve forward-compatible newer schema files
+                            // without downgrading or stripping future fields.
+                            persist_blocked: file.version > SCHEMA_VERSION,
                         }
+                    }
+                    Ok(file)
+                        if file.partition_key == partition_key
+                            && file.min_reader_version > SCHEMA_VERSION =>
+                    {
+                        tracing::warn!(
+                            target: "flowy.billing",
+                            path = %path.display(),
+                            version = file.version,
+                            min_reader_version = file.min_reader_version,
+                            "turn usage store requires newer app version; running read-only"
+                        );
+                        LoadedTurnUsage::empty(partition_key, true)
                     }
                     Ok(file) => {
                         tracing::warn!(
@@ -177,12 +219,9 @@ impl TurnUsageStore {
                             version = file.version,
                             "quarantining incompatible turn usage store file"
                         );
-                        self.quarantine_corrupt(&path, now_ms);
-                        LoadedTurnUsage {
-                            partition_key: partition_key.to_owned(),
-                            turns: BTreeMap::new(),
-                            persist_blocked: false,
-                        }
+                        let quarantined =
+                            self.quarantine_corrupt(&path, now_ms);
+                        LoadedTurnUsage::empty(partition_key, !quarantined)
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -191,21 +230,14 @@ impl TurnUsageStore {
                             path = %path.display(),
                             "quarantining corrupt turn usage store file"
                         );
-                        self.quarantine_corrupt(&path, now_ms);
-                        LoadedTurnUsage {
-                            partition_key: partition_key.to_owned(),
-                            turns: BTreeMap::new(),
-                            persist_blocked: false,
-                        }
+                        let quarantined =
+                            self.quarantine_corrupt(&path, now_ms);
+                        LoadedTurnUsage::empty(partition_key, !quarantined)
                     }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                LoadedTurnUsage {
-                    partition_key: partition_key.to_owned(),
-                    turns: BTreeMap::new(),
-                    persist_blocked: false,
-                }
+                LoadedTurnUsage::empty(partition_key, false)
             }
             Err(error) => {
                 tracing::warn!(
@@ -214,20 +246,48 @@ impl TurnUsageStore {
                     path = %path.display(),
                     "turn usage store unreadable; running read-only in memory"
                 );
-                LoadedTurnUsage {
-                    partition_key: partition_key.to_owned(),
-                    turns: BTreeMap::new(),
-                    persist_blocked: true,
-                }
+                LoadedTurnUsage::empty(partition_key, true)
             }
         }
     }
 
     /// Atomically persists `state` as compact JSON when persistence is allowed.
-    pub(in crate::app) fn save(
+    #[cfg(test)]
+    pub(super) fn save(&self, state: &mut LoadedTurnUsage) -> io::Result<()> {
+        let mut last_seq = self
+            .save_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let res = self.save_unlocked(state);
+        if res.is_ok() {
+            *last_seq = last_seq.saturating_add(1);
+        }
+        drop(last_seq);
+        res
+    }
+
+    /// Serializes disk writes across background and shutdown flush callers
+    /// using monotonic `seq`, skipping stale snapshots (`seq <= last_written`)
+    /// so an older OS thread can never overwrite newer durable state.
+    pub(super) fn save_sequenced(
         &self,
         state: &mut LoadedTurnUsage,
-    ) -> io::Result<()> {
+        seq: u64,
+    ) -> io::Result<bool> {
+        let mut last_seq = self
+            .save_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seq <= *last_seq {
+            return Ok(false);
+        }
+        self.save_unlocked(state)?;
+        *last_seq = seq;
+        drop(last_seq);
+        Ok(true)
+    }
+
+    fn save_unlocked(&self, state: &mut LoadedTurnUsage) -> io::Result<()> {
         if state.persist_blocked {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -241,14 +301,10 @@ impl TurnUsageStore {
                 "refusing to write turn usage store through symlink/reparse point",
             ));
         }
-        state.turns.retain(|key, usage| {
-            !key.trim().is_empty()
-                && usage.turn_id.trim() == key.trim()
-                && usage.call_count > 0
-        });
-        prune_to_cap(&mut state.turns, MAX_PERSISTED_TURNS);
+        sanitize_turns(&mut state.turns);
         let payload = PersistedTurnUsageFileRef {
             version: SCHEMA_VERSION,
+            min_reader_version: SCHEMA_VERSION,
             partition_key: &state.partition_key,
             turns: &state.turns,
         };
@@ -262,16 +318,16 @@ impl TurnUsageStore {
             || path_is_link_or_reparse(path)
     }
 
-    fn quarantine_corrupt(&self, path: &Path, now_ms: u64) {
+    fn quarantine_corrupt(&self, path: &Path, now_ms: u64) -> bool {
         if self.path_chain_is_unsafe(path) {
-            return;
+            return false;
         }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            return;
+            return false;
         };
         let Some(quarantine) = unique_quarantine_path(path, stem, now_ms)
         else {
-            return;
+            return false;
         };
         if let Err(error) = fs::rename(path, &quarantine) {
             tracing::warn!(
@@ -281,8 +337,19 @@ impl TurnUsageStore {
                 to = %quarantine.display(),
                 "could not quarantine corrupt turn usage store"
             );
+            return false;
         }
+        true
     }
+}
+
+fn sanitize_turns(turns: &mut BTreeMap<String, TurnCreditsUsage>) {
+    turns.retain(|key, usage| {
+        !key.trim().is_empty()
+            && usage.turn_id.trim() == key.trim()
+            && usage.call_count > 0
+    });
+    prune_to_cap(turns, MAX_PERSISTED_TURNS);
 }
 
 fn prune_to_cap(turns: &mut BTreeMap<String, TurnCreditsUsage>, cap: usize) {
@@ -549,5 +616,116 @@ mod tests {
         let _ = fs::remove_file(&billing_link);
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn turn_usage_store_prevents_full_cap_self_eviction_and_handles_future_schemas_safely()
+     {
+        let root = scratch_root("cap-and-schema");
+        let store = TurnUsageStore::new(root.clone());
+        let key = turn_usage_partition_key(
+            Some(10),
+            "cap@example.com",
+            "https://server.flowyaipc.com/claw",
+        );
+
+        // 1. At full cap, inserting an older turn_id below `oldest` must NOT thrash or claim dirty.
+        let mut loaded = store.load(&key, 9_000);
+        for ix in 1..=MAX_PERSISTED_TURNS {
+            let tid = format!("01a24e41-{ix:08}");
+            assert!(loaded.record_settled(sample_usage(&tid, 1, 10)));
+        }
+        assert_eq!(loaded.turns.len(), MAX_PERSISTED_TURNS);
+        assert!(
+            !loaded.record_settled(sample_usage("01a24e41-00000000", 1, 10)),
+            "older key below full-cap floor must return false without self-evicting"
+        );
+        assert!(
+            loaded.record_settled(sample_usage("01a24e41-99999999", 2, 20)),
+            "newer key above floor must insert and evict oldest"
+        );
+        assert_eq!(loaded.turns.len(), MAX_PERSISTED_TURNS);
+        assert!(!loaded.turns.contains_key("01a24e41-00000001"));
+        assert!(loaded.turns.contains_key("01a24e41-99999999"));
+
+        // 2. Forward-compatible newer schema (version=2, min_reader_version=1): loads turns read-only.
+        let path = store.path_for_partition(&key);
+        fs::create_dir_all(path.parent().expect("billing dir")).expect("mkdir");
+        let fwd_json = serde_json::json!({
+            "version": 2,
+            "min_reader_version": 1,
+            "partition_key": key,
+            "future_envelope_field": true,
+            "turns": {
+                "t-fwd": {
+                    "turn_id": "t-fwd",
+                    "call_count": 3,
+                    "credits_consumed": 50,
+                    "future_turn_field": "ignored",
+                    "calls": []
+                }
+            }
+        });
+        fs::write(&path, serde_json::to_vec(&fwd_json).unwrap())
+            .expect("write fwd");
+        let fwd_loaded = store.load(&key, 9_100);
+        assert!(
+            fwd_loaded.persist_blocked,
+            "newer compatible version must stay read-only"
+        );
+        assert_eq!(
+            fwd_loaded.turns.get("t-fwd").map(|u| u.credits_consumed),
+            Some(50)
+        );
+        assert!(
+            path.exists(),
+            "compatible newer file must not be quarantined"
+        );
+
+        // 3. Incompatible future schema (version=3, min_reader_version=2): read-only, NEVER quarantined!
+        let incompat_json = serde_json::json!({
+            "version": 3,
+            "min_reader_version": 2,
+            "partition_key": key,
+            "turns": {}
+        });
+        fs::write(&path, serde_json::to_vec(&incompat_json).unwrap())
+            .expect("write incompat");
+        let incompat_loaded = store.load(&key, 9_200);
+        assert!(
+            incompat_loaded.persist_blocked,
+            "incompatible future schema must stay read-only"
+        );
+        assert!(incompat_loaded.turns.is_empty());
+        assert!(
+            path.exists(),
+            "incompatible future schema file must NEVER be destroyed or quarantined"
+        );
+
+        // 4. Sequenced save fence: a stale lower sequence must skip cleanly and
+        //    never overwrite a newer durable snapshot on disk.
+        let fresh_store = TurnUsageStore::new(scratch_root("seq-fence"));
+        let mut snap_v1 = fresh_store.load(&key, 9_300);
+        snap_v1.record_settled(sample_usage("t-1", 1, 10));
+        let mut snap_v2 = snap_v1.clone();
+        snap_v2.record_settled(sample_usage("t-2", 2, 30));
+        assert!(
+            fresh_store
+                .save_sequenced(&mut snap_v2, 2)
+                .expect("newer seq=2 writes")
+        );
+        assert!(
+            !fresh_store
+                .save_sequenced(&mut snap_v1, 1)
+                .expect("stale seq=1 skips without error")
+        );
+        let reloaded = fresh_store.load(&key, 9_400);
+        assert!(
+            reloaded.turns.contains_key("t-2"),
+            "stale seq=1 background write must never clobber seq=2 durable state"
+        );
+        let _ = fs::remove_dir_all(&fresh_store.root);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
