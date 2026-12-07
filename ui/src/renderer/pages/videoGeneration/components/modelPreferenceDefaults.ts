@@ -5,8 +5,9 @@ import { isWan3VideoModel } from '@renderer/services/videoModelCapabilities';
 /** Preferred planning LLM catalog name (match id or display label). */
 const PREFERRED_LLM_MODEL_NAME = 'Deepseek-v4-pro';
 
-/** Image catalog: Seedream 5.0 Lite and Pro (match catalog `name`, fall back to id). */
+/** Image catalog: Seedream 5.0 Flash, Lite, and Pro (match catalog `name`, fall back to id). */
 const ALLOWED_IMAGE_MODEL_NAMES = [
+  'Doubao-seedream-5-0-flash',
   'Doubao-seedream-5-0-lite',
   'Doubao-seedream-5-0-pro',
 ] as const;
@@ -34,7 +35,7 @@ export function pickDefaultLlmModel(modelIds: string[]): string | undefined {
   return preferred ?? modelIds[0];
 }
 
-/** Keep Seedream 5.0 Lite / Pro entries (match catalog `name`, fall back to id). */
+/** Keep Seedream 5.0 Flash / Lite / Pro entries (match catalog `name`, fall back to id). */
 export function filterAllowedImageModels(imageModels: IMediaModelOption[]): IMediaModelOption[] {
   const needles = ALLOWED_IMAGE_MODEL_NAMES.map(normalizeModelKey);
   return imageModels.filter((m) => {

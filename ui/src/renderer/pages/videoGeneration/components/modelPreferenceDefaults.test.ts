@@ -28,13 +28,18 @@ describe('modelPreferenceDefaults', () => {
     ).toBe('AIPC-doubao-seedance-2-0-fast');
   });
 
-  test('filters Seedream 5.0 Lite and Pro image models', () => {
+  test('filters Seedream 5.0 Flash, Lite, and Pro image models', () => {
     const allowed = filterAllowedImageModels([
       { id: 'a', name: 'Doubao-seedream-5-0-lite' },
       { id: 'b', name: 'Other' },
       { id: 'c', name: 'Doubao-seedream-5-0-pro' },
+      { id: 'AIPC-doubao-seedream-5-0-flash-260128', name: 'Doubao-seedream-5-0-flash' },
     ]);
-    expect(allowed.map((m) => m.id)).toEqual(['a', 'c']);
+    expect(allowed.map((m) => m.id)).toEqual([
+      'a',
+      'c',
+      'AIPC-doubao-seedream-5-0-flash-260128',
+    ]);
   });
 
   test('prefers Deepseek-v4-pro for planning', () => {
