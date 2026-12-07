@@ -11,7 +11,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flowy_agent_core::CancelToken;
 use flowy_net::safe_http::{
@@ -21,9 +21,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
 use super::cache::TtlCache;
 use super::extract::{ExtractInput, ExtractLimits, extract_page};
+use super::providers::FetchProvider;
 use super::robots::{
     HostLimiter, HostPermitError, RobotsChecker, RobotsVerdict,
 };
+use super::routing::FetchRouter;
 use super::shell_detect::{SHELL_TEXT_CHARS, ShellReason, count_visible_chars};
 use super::types::{
     BlockReason, ExtractError, ExtractedPage, Extractor, FetchStatus,
@@ -175,6 +177,7 @@ impl fmt::Debug for FetchOutcome {
 /// Safe page retrieval with limits, `robots.txt` and a result cache.
 pub struct FetchService {
     client: SafeHttpClient,
+    providers: Option<FetchRouter>,
     robots: RobotsChecker,
     config: FetchConfig,
     global: Arc<Semaphore>,
@@ -195,6 +198,7 @@ impl FetchService {
         let hosts = Arc::new(HostLimiter::new(config.max_per_host));
         Self {
             robots: RobotsChecker::new(client.clone(), Arc::clone(&hosts)),
+            providers: None,
             global: Arc::new(Semaphore::new(config.max_concurrent.max(1))),
             parsing: Arc::new(Semaphore::new(config.max_parsing.max(1))),
             hosts,
@@ -202,6 +206,16 @@ impl FetchService {
             client,
             config,
         }
+    }
+
+    /// Production uses providers first; local-only construction stays useful
+    /// for direct transport tests and callers that need no cloud extraction.
+    pub(super) fn with_providers(
+        mut self,
+        providers: Vec<Arc<dyn FetchProvider>>,
+    ) -> Self {
+        self.providers = Some(FetchRouter::new(providers));
+        self
     }
 
     /// Fetch `request.url`, following redirects and short meta refreshes.
@@ -249,6 +263,20 @@ impl FetchService {
         request: &FetchRequest,
         cancel: &CancelToken,
     ) -> FetchOutcome {
+        if let Err(error) = self.client.precheck_url(&request.url) {
+            return FetchOutcome::Failed(failure_from(error));
+        }
+        if let Some(providers) = &self.providers
+            && let Some(outcome) = providers
+                .fetch(
+                    &request.url,
+                    Instant::now() + self.config.total_deadline,
+                    cancel,
+                )
+                .await
+        {
+            return outcome;
+        }
         let token = cancel.inner();
         let options = self.client.policy().page_options();
         let mut current = request.url.clone();

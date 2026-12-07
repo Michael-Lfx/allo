@@ -14,12 +14,17 @@ mod cache;
 pub mod envelope;
 pub mod extract;
 pub mod host;
+mod provider_reply;
+mod providers;
 pub mod robots;
+mod routing;
 pub mod service;
 pub mod shell_detect;
 pub mod tool;
 pub mod types;
 
+#[cfg(test)]
+mod provider_tests;
 #[cfg(test)]
 mod service_tests;
 #[cfg(test)]

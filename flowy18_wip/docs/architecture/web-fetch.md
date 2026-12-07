@@ -1,3 +1,73 @@
+# 供应商优先的网页提取 · 2026-12-07 修订
+
+> **状态**：已实现；三家公开 MCP 提取接口不需 API Key，受各自免费额度约束。
+> **核心原则**：模型继续只使用 `web_fetch`；宿主按 `Parallel → Exa → You.com → 本机` 依次取正文，共享原有 15 秒总时限。此修订按需求方明确要求取代下方历史方案的“纯本地抓取、不接云端提取”取舍；历史原文完整保留。
+
+## 1. 背景与目标
+
+天气会话中，搜索成功后，本机抓取遇到 403、404、超时，以及只能抽出页脚/新闻导航的页面。供应商提取作为优先路径，减少模型反复试站；它不保证任意站点都能访问，也不替代天气等领域的结构化 API。
+
+| 项目 | 本次行为 |
+| --- | --- |
+| 模型可见工具 | 保持 `web_fetch(url, max_chars?, start_index?)` |
+| 请求执行 | 三家固定远程提取源优先，本机抓取降级 |
+| 长页面 | 缓存完整提取结果，原有字符分页与会话隔离继续生效 |
+| 新鲜度 | 工具结果提醒供应商内容可能来自缓存；获取时间不能当成观测时间 |
+
+## 2. 全景与边界
+
+```mermaid
+flowchart TD
+    T["web_fetch 与联网总开关"] --> G["URL 与公网目标校验"]
+    G --> P["Parallel 提取"]
+    P -->|"失败或超时"| E["Exa 提取"]
+    E -->|"失败或超时"| Y["You.com 提取"]
+    Y -->|"失败或超时"| L["本机抓取与 robots 检查"]
+    P --> R["缓存、分页与不可信内容包装"]
+    E --> R
+    Y --> R
+    L --> R
+```
+
+供应商收到目标 URL，不收到本地文件、会话历史或凭据。URL 的协议、用户信息、长度、私有地址与本地 DNS 结果在委托前校验；远程源的抓取与重定向由其服务端负责，本机不能为远程跳转提供本机逐跳 IP 钉扎保证。本机降级继续完整执行原有逐跳安全检查和 robots 策略。
+
+## 3. 模块与结果契约
+
+| 模块 | 职责 |
+| --- | --- |
+| `crates/flowy-agent/src/web_tools/fetch/providers.rs` | 固定工具名、参数与 schema 检查，复用现有远程 MCP 传输；429 冷却 |
+| `crates/flowy-agent/src/web_tools/fetch/provider_reply.rs` | 只接受绑定目标 URL 的正文；拒绝错误、空正文、摘要冒充全文及超大响应 |
+| `crates/flowy-agent/src/web_tools/fetch/routing.rs` | 公网目标校验、共享 deadline、依序降级、取消立即终止 |
+| `crates/flowy-agent/src/web_tools/fetch/host.rs` | 生产路径注册三家提取器；构造期间不请求网络 |
+| `crates/flowy-agent/src/web_tools/fetch/envelope.rs` | 保留不可信边界，新增 `provider` 与供应商缓存时效提醒 |
+
+Parallel 调用 `web_fetch`，明确请求 `full_content=true` 并允许实时抓取；Exa 调用 `web_fetch_exa` 并提高默认全文长度；You.com 调用 `you-extract`，仅传 `url`，不承诺免费入口支持强制实时抓取。接口参数按仓库已有 `tools/list` 记录验证，协议变化会降级，不将未知错误文本视为网页。
+
+成功结果保留原有 `status`、`requested_url`、`final_url`、`title`、`content`、`truncated`、`total_chars`、`next_offset`、`extractor`；新增 `provider=parallel|exa|you|local`。远程协议没有可信的最终跳转链，因此远程结果的 `final_url` 使用其关联的请求 URL，不虚构重定向。日志只记来源、类别和耗时，不记 URL、页面正文或远程错误原文。
+
+每个未尝试的供应商与本机降级均分剩余预算；整次调用仍受 15 秒硬时限控制。单个来源失败只切换一次；限流后按 `Retry-After` 或默认 60 秒冷却（上限 300 秒），避免后续调用重复消耗已限流来源。
+
+## 4. 决策
+
+| 编号 | 选择 | 原因 |
+| --- | --- | --- |
+| D1 | 供应商优先，本机降级 | 按用户要求改善正文获取，保留独立本机路径 |
+| D2 | 共享 15 秒，不给每家完整超时 | 防止联网简单问答因多源串行等待继续变慢 |
+| D3 | 全文缓存后本机分页 | 防止 `next_offset` 每次重复调用收费来源或拿到不同版本 |
+| D4 | 不接浏览器、登录态或付费凭据配置 | 本轮只复用现有三家公开 MCP 入口 |
+
+## 5. 验收与验证
+
+`provider_tests.rs` 覆盖三家参数/已记录 schema、协议漂移、错误/摘要/异 URL 不能冒充正文、大小上限、限流冷却、首个成功立即停止、同会话分页缓存与跨会话隔离、慢源切换、取消、私有地址拒绝、不可信边界及脱敏。现有本机抓取集成测试继续运行；`live_fetch_provider_probe` 为显式忽略的真实接口探测，避免普通 CI 消耗公网免费额度。
+
+验证顺序：`cargo test -p flowy-agent --lib web_tools::fetch --locked` → `cargo test -p flowy-agent --locked` → `cargo check -p flowy-desktop --locked` → `cargo clippy -p flowy-agent --all-targets --locked -- -D warnings` 与 `bun scripts/check-fast.mjs`。
+
+---
+
+## 附录：2026-12-07 修订前完整历史原文
+
+以下逐字保留旧版技术方案。涉及抓取来源与供应商优先级的旧结论以本修订为准。
+
 # 联网工具 `web_fetch` · 技术方案
 
 > **状态**:🔧 部分实现(Phase 1–4 已实现;Phase 5 自动化已完成，真实站点手动验收待做;v4 删除 fake-ip 代理模式、代理设置页与白名单、审批卡片,见 §10)
