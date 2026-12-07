@@ -774,28 +774,299 @@ fn available_skill_listing_is_xml_escaped() {
 }
 
 #[test]
-fn shell_is_blocked_until_active_skill_scripts_are_enabled() {
+fn shell_allows_workspace_commands_even_when_skill_scripts_are_disabled() {
+    let cwd = Path::new("/work");
     let skill = installed_skill(false);
     let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
     let shell = args(shell_name(), json!({ "command": "echo hi" }));
     assert!(
-        shell_guard(std::slice::from_ref(&skill), &active, &shell).is_some()
+        shell_guard(cwd, std::slice::from_ref(&skill), &active, &shell)
+            .is_none()
     );
+
+    let workspace_glob = args(shell_name(), json!({ "command": "ls *.txt" }));
+    assert!(
+        shell_guard(
+            cwd,
+            std::slice::from_ref(&skill),
+            &active,
+            &workspace_glob
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn skill_scripts_require_active_skill_and_scripts_enabled() {
+    let cwd = Path::new("/work");
+    let skill = installed_skill(false);
+    let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
+    let run_script = args(
+        shell_name(),
+        json!({
+            "command": "python /work/skills/demo/scripts/quick_validate.py ./draft"
+        }),
+    );
+    let blocked =
+        shell_guard(cwd, std::slice::from_ref(&skill), &active, &run_script);
+    assert!(
+        blocked
+            .as_deref()
+            .is_some_and(|msg| msg.contains("does not have script permission")),
+        "expected script permission denial, got {blocked:?}"
+    );
+
     let mut enabled = skill;
     enabled.scripts_enabled = true;
-    assert!(shell_guard(&[enabled], &active, &shell).is_none());
+    assert!(
+        shell_guard(cwd, std::slice::from_ref(&enabled), &active, &run_script)
+            .is_none()
+    );
+
+    let empty_active = Arc::new(Mutex::new(HashSet::new()));
+    assert!(
+        shell_guard(cwd, &[enabled], &empty_active, &run_script).is_some(),
+        "inactive skill script must be blocked even when scripts_enabled is true"
+    );
+}
+
+#[test]
+fn skill_paths_outside_scripts_and_traversal_are_always_blocked() {
+    let cwd = Path::new("/work/project");
+    let mut skill = installed_skill(true);
+    skill.root = Path::new("/work/skills/demo").to_path_buf();
+    skill.skill_path = skill.root.join("SKILL.md");
+    let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
+
+    for command in [
+        "cat /work/skills/demo/SKILL.md",
+        "python /work/skills/demo/helper.py",
+        "python /work/skills/demo/scripts/../SKILL.md",
+        "python ../skills/demo/SKILL.md",
+        "cd /work/skills/demo/scripts",
+        "python --script=/work/skills/demo/SKILL.md",
+        "python \"/work/skills/demo/scripts/*.py\"",
+        "python /work/skills/demo/scripts/$TARGET",
+        "bash -c \"cat /work/skills/demo/SKILL.md\"",
+    ] {
+        let call = args(shell_name(), json!({ "command": command }));
+        assert!(
+            shell_guard(cwd, std::slice::from_ref(&skill), &active, &call)
+                .is_some(),
+            "expected command touching outside scripts/ or unresolvable path to be blocked: {command}"
+        );
+    }
+
+    let relative_ok = args(
+        shell_name(),
+        json!({
+            "command": "python ../skills/demo/scripts/quick_validate.py ./target"
+        }),
+    );
+    assert!(
+        shell_guard(cwd, std::slice::from_ref(&skill), &active, &relative_ok)
+            .is_none()
+    );
+
+    let key_value_ok = args(
+        shell_name(),
+        json!({
+            "command": "python --script=\"/work/skills/demo/scripts/quick_validate.py\""
+        }),
+    );
+    assert!(shell_guard(cwd, &[skill], &active, &key_value_ok).is_none());
+}
+
+#[test]
+fn shell_guard_blocks_skill_paths_hidden_by_quotes_directories_and_expansion() {
+    let cwd = Path::new("/work/project");
+    let mut skill = installed_skill(true);
+    skill.root = Path::new("/work/skills/demo").to_path_buf();
+    skill.skill_path = skill.root.join("SKILL.md");
+    let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
+
+    // Quote removal used to authorize the script path and skip the command
+    // that the same quoted word still contains.
+    let quoted_compound = if cfg!(windows) {
+        "python \"/work/skills/demo/scripts/quick_validate.py; Get-Content /work/skills/demo/SKILL.md\""
+    } else {
+        "python \"/work/skills/demo/scripts/quick_validate.py; cat /work/skills/demo/SKILL.md\""
+    };
+    // A directory the command creates inside scripts/ is not the workspace
+    // the guard started in. Parent-relative paths after the change must be
+    // judged from there, where `../..` reaches SKILL.md.
+    let changed_directory = if cfg!(windows) {
+        "New-Item -ItemType Directory /work/skills/demo/scripts/nested | Out-Null; Set-Location /work/skills/demo/scripts/nested; Get-Content ..\\..\\SKILL.md"
+    } else {
+        "mkdir -p /work/skills/demo/scripts/nested && cd /work/skills/demo/scripts/nested && cat ../../SKILL.md"
+    };
+    // Another quote layer used to fall through once the nesting bound was hit.
+    let deeply_nested = "bash -c \"bash -c \\\"bash -c \\\\\\\"cat /work/skills/demo/SKILL.md\\\\\\\"\\\"\"";
+    let path_option = if cfg!(windows) {
+        "Set-Location -Path /work/skills/demo/scripts/nested; Get-Content ..\\..\\SKILL.md"
+    } else {
+        "cd -P /work/skills/demo/scripts/nested && cat ../../SKILL.md"
+    };
+    let mut blocked = vec![
+        quoted_compound,
+        changed_directory,
+        path_option,
+        "python ~/skills/demo/SKILL.md",
+        "python ~/.flowy/skills/installed/demo/SKILL.md",
+        "python $HOME/skills/demo/SKILL.md",
+        deeply_nested,
+    ];
+    if cfg!(windows) {
+        blocked.push("Get-Content C:SKILL.md");
+        blocked.push("Get-Content C:..\\skills\\demo\\SKILL.md");
+        blocked.push("Get-Content $env:USERPROFILE\\skills\\demo\\SKILL.md");
+    }
+
+    for command in blocked {
+        let call = args(shell_name(), json!({ "command": command }));
+        assert!(
+            shell_guard(cwd, std::slice::from_ref(&skill), &active, &call)
+                .is_some(),
+            "expected hidden skill path to be blocked: {command}"
+        );
+    }
+
+    // The same directory change still allows the script that lives in scripts/.
+    let script_after_cd = if cfg!(windows) {
+        "New-Item -ItemType Directory /work/skills/demo/scripts/nested | Out-Null; Set-Location /work/skills/demo/scripts/nested; python ..\\quick_validate.py"
+    } else {
+        "mkdir -p /work/skills/demo/scripts/nested && cd /work/skills/demo/scripts/nested && python ../quick_validate.py"
+    };
+    let allowed = args(shell_name(), json!({ "command": script_after_cd }));
+    assert!(
+        shell_guard(cwd, std::slice::from_ref(&skill), &active, &allowed)
+            .is_none(),
+        "a script inside scripts/ stays allowed after changing into that directory"
+    );
+
+    // Home expansion is refused whenever a skill is installed, because the
+    // profile is where those skills are stored. With no skill in scope the
+    // guard has nothing to protect and stays out of the way.
+    let home = args(shell_name(), json!({ "command": "cat ~/notes.txt" }));
+    assert!(shell_guard(cwd, &[], &active, &home).is_none());
+    assert!(
+        shell_guard(cwd, std::slice::from_ref(&skill), &active, &home)
+            .is_some()
+    );
+
+    // From the skill root, `popd` returns to that root, and a word named `sl`
+    // is an argument rather than Set-Location. Both must still see SKILL.md.
+    let skill_cwd = Path::new("/work/skills/demo");
+    let pop_back = if cfg!(windows) {
+        "pushd /work/skills/demo/scripts/nested; popd; Get-Content .\\SKILL.md"
+    } else {
+        "pushd /work/skills/demo/scripts/nested; popd; cat ./SKILL.md"
+    };
+    let argument_named_cd = if cfg!(windows) {
+        "python sl C:\\work\\project; Get-Content .\\SKILL.md"
+    } else {
+        "python sl /work/project; cat ./SKILL.md"
+    };
+    for command in [pop_back, argument_named_cd] {
+        let call = args(shell_name(), json!({ "command": command }));
+        assert!(
+            shell_guard(
+                skill_cwd,
+                std::slice::from_ref(&skill),
+                &active,
+                &call
+            )
+            .is_some(),
+            "expected skill root file to stay blocked: {command}"
+        );
+    }
+}
+
+#[test]
+fn skill_shell_guard_handles_spaces_and_real_paths() {
+    let base = std::env::temp_dir().join(format!(
+        "flowy-agent-skill-shell-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let cwd = base.join("workspace");
+    let skill_root = base.join("my skills").join("demo");
+    let scripts_dir = skill_root.join("scripts");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&scripts_dir).unwrap();
+    let script_path = scripts_dir.join("quick_validate.py");
+    std::fs::write(&script_path, "print('ok')\n").unwrap();
+    std::fs::write(skill_root.join("SKILL.md"), "---\nname: demo\n---\n")
+        .unwrap();
+
+    let mut skill = installed_skill(true);
+    skill.root = skill_root.clone();
+    skill.skill_path = skill_root.join("SKILL.md");
+    let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
+
+    let quoted_ok = args(
+        shell_name(),
+        json!({ "command": format!("python \"{}\"", script_path.display()) }),
+    );
+    assert!(
+        shell_guard(&cwd, std::slice::from_ref(&skill), &active, &quoted_ok)
+            .is_none()
+    );
+
+    #[cfg(windows)]
+    {
+        let upper_slash = script_path
+            .display()
+            .to_string()
+            .replace('\\', "/")
+            .to_uppercase();
+        let case_ok = args(
+            shell_name(),
+            json!({ "command": format!("python \"{upper_slash}\"") }),
+        );
+        assert!(
+            shell_guard(&cwd, std::slice::from_ref(&skill), &active, &case_ok)
+                .is_none()
+        );
+    }
+
+    let skill_md_blocked = args(
+        shell_name(),
+        json!({
+            "command": format!("cat \"{}\"", skill.skill_path.display())
+        }),
+    );
+    assert!(shell_guard(&cwd, &[skill], &active, &skill_md_blocked).is_some());
+
+    let _ = std::fs::remove_dir_all(base);
 }
 
 #[test]
 fn auto_listed_skills_are_in_shell_scope() {
+    let cwd = Path::new("/work");
     let skill = installed_skill(false);
     let active = Arc::new(Mutex::new(skill_scope(
         std::slice::from_ref(&skill),
         Vec::new(),
     )));
-    let shell = args(shell_name(), json!({ "command": "echo hi" }));
     assert!(active.lock().unwrap().contains(&skill.id));
-    assert!(shell_guard(&[skill], &active, &shell).is_some());
+
+    let workspace_cmd = args(shell_name(), json!({ "command": "echo hi" }));
+    assert!(
+        shell_guard(cwd, std::slice::from_ref(&skill), &active, &workspace_cmd)
+            .is_none()
+    );
+
+    let skill_script = args(
+        shell_name(),
+        json!({
+            "command": "python /work/skills/demo/scripts/quick_validate.py"
+        }),
+    );
+    assert!(shell_guard(cwd, &[skill], &active, &skill_script).is_some());
 }
 
 #[test]

@@ -823,16 +823,17 @@ pub(super) fn tool_registry_with_attachments(
         )
     });
     registry.add_guard(file_guard);
-    let skills_for_shell = skills.to_vec();
-    let skill_shell_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
-        shell_guard(&skills_for_shell, &active, args)
-    });
-    registry.add_guard(skill_shell_guard);
     let shell_root = cwd.to_path_buf();
     let policy_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
         shell_policy_guard(&shell_root, args)
     });
     registry.add_guard(policy_guard);
+    let skills_for_shell = skills.to_vec();
+    let skill_shell_root = cwd.to_path_buf();
+    let skill_shell_guard: ToolGuard = Arc::new(move |args: &ToolCallArgs| {
+        shell_guard(&skill_shell_root, &skills_for_shell, &active, args)
+    });
+    registry.add_guard(skill_shell_guard);
     registry
 }
 
@@ -1007,24 +1008,1091 @@ pub(super) fn skill_scope(
     active
 }
 
+const MAX_SHELL_FRAGMENT_DEPTH: usize = 4;
+
+struct ResolvedSkillRoot<'a> {
+    skill: &'a InstalledSkill,
+    resolved_root: PathBuf,
+    resolved_scripts: PathBuf,
+    root_markers: Vec<String>,
+}
+
+impl<'a> ResolvedSkillRoot<'a> {
+    fn new(skill: &'a InstalledSkill) -> Self {
+        let resolved_root = normalize_local_path(&skill.root);
+        let resolved_scripts =
+            normalize_local_path(&skill.root.join("scripts"));
+        let mut root_markers = Vec::with_capacity(2);
+        for candidate in [skill.root.as_path(), resolved_root.as_path()] {
+            let marker = normalized_path_marker(candidate);
+            if !marker.is_empty() && !root_markers.contains(&marker) {
+                root_markers.push(marker);
+            }
+        }
+        Self {
+            skill,
+            resolved_root,
+            resolved_scripts,
+            root_markers,
+        }
+    }
+}
+
+struct ShellWord {
+    text: String,
+    unclosed_quote: bool,
+    has_expansion: bool,
+    /// Set when this word was separated from the previous one by whitespace
+    /// rather than by `;`, `|`, `&`, or another command boundary. A directory
+    /// change and its path argument arrive as two words in that case.
+    continues_command: bool,
+}
+
+enum FragmentDecision {
+    Unrelated,
+    AuthorizedSkillScript,
+    Deny(String),
+}
+
+enum ResolvedPathOutcome<'a> {
+    Clean {
+        final_path: PathBuf,
+        touched_skill: Option<&'a ResolvedSkillRoot<'a>>,
+    },
+    UnresolvableSkill(&'a InstalledSkill),
+    /// The shell can resolve this path to a place the guard cannot see.
+    Unresolvable,
+    Ignored,
+}
+
 pub(super) fn shell_guard(
+    cwd: &Path,
     skills: &[InstalledSkill],
     active: &Arc<Mutex<HashSet<SkillId>>>,
     args: &ToolCallArgs,
 ) -> Option<String> {
-    if !matches!(args.name.as_str(), "bash" | "powershell") {
+    if !matches!(args.name.as_str(), "bash" | "powershell") || skills.is_empty()
+    {
         return None;
     }
-    let active = lock(active);
-    let blocked = skills
-        .iter()
-        .find(|skill| active.contains(&skill.id) && !skill.scripts_enabled);
-    blocked.map(|skill| {
-        format!(
-            "skill \"{}\" does not have script permission; enable it in My Skills before using a shell",
-            skill.name
-        )
+    let command = args
+        .arguments
+        .get("command")
+        .and_then(serde_json::Value::as_str)?;
+    let is_powershell = args.name == "powershell";
+    let resolved_cwd = normalize_local_path(cwd);
+    let resolved_skills: Vec<ResolvedSkillRoot<'_>> =
+        skills.iter().map(ResolvedSkillRoot::new).collect();
+    let active_ids = lock(active);
+
+    check_shell_command_skill_paths(
+        command,
+        is_powershell,
+        &resolved_cwd,
+        &resolved_skills,
+        &active_ids,
+        0,
+    )
+}
+
+fn check_shell_command_skill_paths(
+    command: &str,
+    is_powershell: bool,
+    resolved_cwd: &Path,
+    resolved_skills: &[ResolvedSkillRoot<'_>],
+    active: &HashSet<SkillId>,
+    depth: usize,
+) -> Option<String> {
+    // Relative words are resolved against the directory that is current when
+    // that word runs. A later `cd` / `Set-Location` does not rewind earlier
+    // words: those already ran from the directory that was current then.
+    let mut bases = vec![resolved_cwd.to_path_buf()];
+    let mut pending_directory_change = false;
+    let mut pop_on_command_boundary = false;
+    for word in extract_shell_words(command, is_powershell) {
+        // `popd` takes effect at the next command. An argument (`popd +1`)
+        // makes the restored directory ambiguous, so the pushed directory
+        // stays current and later relative paths are still judged from it.
+        if pop_on_command_boundary && !word.continues_command {
+            pop_on_command_boundary = false;
+            if bases.len() > 1 {
+                bases.pop();
+            }
+        }
+        let takes_directory_argument =
+            pending_directory_change && word.continues_command;
+        if takes_directory_argument
+            && is_directory_option(&word.text, is_powershell)
+        {
+            continue;
+        }
+
+        let current_base = bases.last().cloned().unwrap_or_default();
+        if let Some(reason) = evaluate_shell_word(
+            &word,
+            is_powershell,
+            std::slice::from_ref(&current_base),
+            resolved_skills,
+            active,
+            depth,
+        ) {
+            return Some(reason);
+        }
+
+        if word.has_expansion || word.unclosed_quote {
+            pending_directory_change = false;
+            pop_on_command_boundary = false;
+            continue;
+        }
+        // The target is judged from the directory the command starts in, and
+        // only then becomes the directory later words run from. An argument
+        // that merely happens to be named `cd` does not move that directory.
+        if takes_directory_argument {
+            pending_directory_change = false;
+            apply_directory_target(&word, &mut bases);
+            continue;
+        }
+        pending_directory_change = false;
+        if word.continues_command {
+            continue;
+        }
+        if is_directory_pop_command(&word.text, is_powershell) {
+            pop_on_command_boundary = true;
+        } else if is_directory_change_command(&word.text, is_powershell) {
+            pending_directory_change = true;
+        } else if let Some(target) =
+            directory_change_target(&word.text, is_powershell)
+        {
+            apply_directory_target_text(target, &mut bases);
+        }
+    }
+    None
+}
+
+fn evaluate_shell_word(
+    word: &ShellWord,
+    is_powershell: bool,
+    bases: &[PathBuf],
+    resolved_skills: &[ResolvedSkillRoot<'_>],
+    active: &HashSet<SkillId>,
+    depth: usize,
+) -> Option<String> {
+    match check_candidate_fragment(
+        &word.text,
+        word.has_expansion,
+        word.unclosed_quote,
+        bases,
+        resolved_skills,
+        active,
+    ) {
+        FragmentDecision::Deny(reason) => return Some(reason),
+        FragmentDecision::AuthorizedSkillScript
+        | FragmentDecision::Unrelated => {}
+    }
+
+    if let Some((_, rhs)) = word.text.split_once('=')
+        && !rhs.is_empty()
+    {
+        let rhs_trimmed = strip_matching_quotes(rhs);
+        match check_candidate_fragment(
+            rhs_trimmed,
+            word.has_expansion || has_shell_expansion(rhs_trimmed),
+            word.unclosed_quote,
+            bases,
+            resolved_skills,
+            active,
+        ) {
+            FragmentDecision::Deny(reason) => return Some(reason),
+            FragmentDecision::AuthorizedSkillScript
+            | FragmentDecision::Unrelated => {}
+        }
+    }
+
+    // Quote removal leaves command separators inside the word. An authorized
+    // script path must not skip that nested command: `python "scripts/run.py;
+    // cat ../SKILL.md"` is still one quoted word. Once the nesting bound is
+    // reached the remainder is denied, so another quote layer cannot hide a
+    // skill path.
+    if contains_nested_shell_boundary(&word.text) {
+        if depth >= MAX_SHELL_FRAGMENT_DEPTH {
+            return Some(nested_shell_depth_error());
+        }
+        return check_shell_command_skill_paths(
+            &word.text,
+            is_powershell,
+            bases.last().map_or_else(|| Path::new(""), PathBuf::as_path),
+            resolved_skills,
+            active,
+            depth + 1,
+        );
+    }
+
+    None
+}
+
+/// Appends the directory a `cd` / `pushd` / `Set-Location` argument names.
+///
+/// The new base is the lexical join of the path onto the directory that is
+/// current when the command runs. Canonicalization happens later, per
+/// candidate, so a directory the command itself creates (`mkdir scripts &&
+/// cd scripts`) is still tracked. A target that cannot be one directory is
+/// ignored and the previous base stays current.
+fn apply_directory_target(word: &ShellWord, bases: &mut Vec<PathBuf>) {
+    if word.has_expansion || word.unclosed_quote {
+        return;
+    }
+    apply_directory_target_text(&word.text, bases);
+}
+
+fn apply_directory_target_text(target: &str, bases: &mut Vec<PathBuf>) {
+    let current = bases.last().cloned().unwrap_or_default();
+    let raw = strip_file_uri_prefix(target.trim());
+    if raw.is_empty()
+        || raw.contains('\0')
+        || crate::local_path::has_unc_or_device_prefix(raw)
+        || has_reserved_device_component(Path::new(raw))
+        || is_drive_relative_path(raw)
+        || raw.contains(char::is_whitespace)
+    {
+        return;
+    }
+    // Normalize so a rooted target (`/work/...`, `\work\...`) picks up the same
+    // drive prefix as the skill roots. A purely lexical join leaves the root
+    // without that prefix, and later relative paths then compare unequal.
+    let joined = normalize_local_path(&lexical_join(&current, Path::new(raw)));
+    if let Some(previous) = bases.last()
+        && same_local_path(previous, &joined)
+    {
+        return;
+    }
+    bases.push(joined);
+}
+
+/// Returns the path argument of a directory-changing command word.
+///
+/// Only a command and one path inside the same word are recognized. Options
+/// and extra arguments make the target ambiguous, so those words are skipped;
+/// a bare command is handled by [`is_directory_change_command`] and consumes
+/// the next word instead.
+fn directory_change_target(text: &str, is_powershell: bool) -> Option<&str> {
+    let (command, rest) = text.split_once(char::is_whitespace)?;
+    let rest = rest.trim();
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return None;
+    }
+    is_directory_change_command(command, is_powershell).then_some(rest)
+}
+
+fn command_name(text: &str) -> &str {
+    let name = text
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(text)
+        .trim_matches('"')
+        .trim_matches('\'');
+    name.strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name)
+}
+
+fn is_directory_change_command(text: &str, is_powershell: bool) -> bool {
+    if text.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = command_name(text);
+    if is_powershell {
+        name.eq_ignore_ascii_case("cd")
+            || name.eq_ignore_ascii_case("chdir")
+            || name.eq_ignore_ascii_case("pushd")
+            || name.eq_ignore_ascii_case("set-location")
+            || name.eq_ignore_ascii_case("sl")
+    } else {
+        name == "cd" || name == "pushd"
+    }
+}
+
+fn is_directory_pop_command(text: &str, is_powershell: bool) -> bool {
+    if text.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = command_name(text);
+    if is_powershell {
+        name.eq_ignore_ascii_case("popd")
+            || name.eq_ignore_ascii_case("pop-location")
+    } else {
+        name == "popd"
+    }
+}
+
+/// Options whose following argument is the directory, not another flag.
+fn is_directory_option(text: &str, is_powershell: bool) -> bool {
+    if is_powershell {
+        text.eq_ignore_ascii_case("-path")
+            || text.eq_ignore_ascii_case("-literalpath")
+    } else {
+        text == "-P" || text == "-L" || text == "--"
+    }
+}
+
+fn lexical_join(base: &Path, path: &Path) -> PathBuf {
+    let mut components = path.components().peekable();
+    let starts_with_prefix =
+        matches!(components.peek(), Some(std::path::Component::Prefix(_)));
+    let has_root_dir = path
+        .components()
+        .any(|component| matches!(component, std::path::Component::RootDir));
+    let mut current = if starts_with_prefix || has_root_dir {
+        PathBuf::new()
+    } else {
+        base.to_path_buf()
+    };
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => {
+                current.push(prefix.as_os_str());
+            }
+            std::path::Component::RootDir => {
+                current.push(component.as_os_str());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(
+                    current.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) {
+                    current.pop();
+                }
+            }
+            std::path::Component::Normal(part) => current.push(part),
+        }
+    }
+    current
+}
+
+fn check_candidate_fragment(
+    raw: &str,
+    has_expansion: bool,
+    unclosed_quote: bool,
+    bases: &[PathBuf],
+    resolved_skills: &[ResolvedSkillRoot<'_>],
+    active: &HashSet<SkillId>,
+) -> FragmentDecision {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return FragmentDecision::Unrelated;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return FragmentDecision::Unrelated;
+    }
+    let normalized_raw = strip_file_uri_prefix(trimmed);
+
+    // `~` and `~/...` expand to the user profile in both bash and PowerShell,
+    // and installed skills live under that profile. The expansion has an
+    // empty static prefix, so it never reaches the marker check below.
+    if starts_with_home_expansion(normalized_raw) {
+        return FragmentDecision::Deny(home_relative_skill_path_error());
+    }
+
+    let lexical_invalid = normalized_raw.contains('\0')
+        || crate::local_path::has_unc_or_device_prefix(normalized_raw)
+        || has_reserved_device_component(Path::new(normalized_raw))
+        || is_drive_relative_path(normalized_raw);
+    if lexical_invalid || has_expansion || unclosed_quote {
+        if let Some(skill) = find_suspicious_skill_reference(
+            normalized_raw,
+            bases,
+            resolved_skills,
+        ) {
+            return FragmentDecision::Deny(unresolvable_skill_path_error(
+                skill,
+            ));
+        }
+        if lexical_invalid {
+            return FragmentDecision::Deny(unresolved_shell_path_error(
+                normalized_raw,
+            ));
+        }
+        return FragmentDecision::Unrelated;
+    }
+
+    let path = Path::new(normalized_raw);
+    let mut attempts = Vec::with_capacity(bases.len().saturating_add(1));
+    for base in bases {
+        attempts.push(resolve_candidate_path(
+            path,
+            base,
+            resolved_skills,
+            false,
+        ));
+        #[cfg(windows)]
+        if is_rooted_without_prefix(path) && has_disk_prefix(base) {
+            attempts.push(resolve_candidate_path(
+                path,
+                base,
+                resolved_skills,
+                true,
+            ));
+        }
+    }
+
+    let mut authorized = false;
+    for outcome in attempts {
+        match evaluate_resolved_outcome(outcome, resolved_skills, active) {
+            FragmentDecision::Deny(reason) => {
+                return FragmentDecision::Deny(reason);
+            }
+            FragmentDecision::AuthorizedSkillScript => {
+                authorized = true;
+            }
+            FragmentDecision::Unrelated => {}
+        }
+    }
+
+    if authorized {
+        FragmentDecision::AuthorizedSkillScript
+    } else {
+        FragmentDecision::Unrelated
+    }
+}
+
+fn evaluate_resolved_outcome<'a>(
+    outcome: ResolvedPathOutcome<'a>,
+    resolved_skills: &'a [ResolvedSkillRoot<'a>],
+    active: &HashSet<SkillId>,
+) -> FragmentDecision {
+    match outcome {
+        ResolvedPathOutcome::Ignored => FragmentDecision::Unrelated,
+        ResolvedPathOutcome::Unresolvable => {
+            FragmentDecision::Deny(unresolved_shell_path_error(""))
+        }
+        ResolvedPathOutcome::UnresolvableSkill(skill) => {
+            FragmentDecision::Deny(unresolvable_skill_path_error(skill))
+        }
+        ResolvedPathOutcome::Clean {
+            final_path,
+            touched_skill,
+        } => {
+            if let Some(entry) = matching_skill(&final_path, resolved_skills) {
+                if !is_strictly_within(&entry.resolved_scripts, &final_path) {
+                    return FragmentDecision::Deny(
+                        outside_scripts_skill_error(entry.skill),
+                    );
+                }
+                if !entry.skill.scripts_enabled {
+                    return FragmentDecision::Deny(
+                        script_permission_disabled_error(entry.skill),
+                    );
+                }
+                if !active.contains(&entry.skill.id) {
+                    return FragmentDecision::Deny(
+                        inactive_skill_script_error(entry.skill),
+                    );
+                }
+                return FragmentDecision::AuthorizedSkillScript;
+            }
+            if let Some(entry) = touched_skill {
+                return FragmentDecision::Deny(unresolvable_skill_path_error(
+                    entry.skill,
+                ));
+            }
+            FragmentDecision::Unrelated
+        }
+    }
+}
+
+fn resolve_candidate_path<'a>(
+    path: &Path,
+    resolved_cwd: &Path,
+    resolved_skills: &'a [ResolvedSkillRoot<'a>],
+    anchor_rooted_to_cwd_prefix: bool,
+) -> ResolvedPathOutcome<'a> {
+    let mut components = path.components().peekable();
+    let starts_with_prefix =
+        matches!(components.peek(), Some(std::path::Component::Prefix(_)));
+    let has_root_dir = path
+        .components()
+        .any(|component| matches!(component, std::path::Component::RootDir));
+
+    // PowerShell drive-qualified relative form (`C:foo`, `C:..\skills`). The
+    // shell resolves it from the process's current directory on that drive,
+    // which this guard cannot know. Fail closed instead of ignoring it.
+    if starts_with_prefix && !has_root_dir {
+        if let Some(skill) =
+            find_marker_skill(&path.to_string_lossy(), resolved_skills)
+        {
+            return ResolvedPathOutcome::UnresolvableSkill(skill);
+        }
+        return ResolvedPathOutcome::Unresolvable;
+    }
+
+    let mut current = if starts_with_prefix {
+        PathBuf::new()
+    } else if has_root_dir {
+        if anchor_rooted_to_cwd_prefix {
+            match resolved_cwd.components().next() {
+                Some(std::path::Component::Prefix(prefix)) => {
+                    PathBuf::from(prefix.as_os_str())
+                }
+                _ => PathBuf::new(),
+            }
+        } else {
+            PathBuf::new()
+        }
+    } else {
+        resolved_cwd.to_path_buf()
+    };
+
+    let mut missing_depth: usize = 0;
+    let mut touched_skill = matching_skill(&current, resolved_skills);
+
+    for component in path.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => {
+                current.push(prefix.as_os_str());
+            }
+            std::path::Component::RootDir => {
+                current.push(component.as_os_str());
+                if missing_depth == 0
+                    && let Ok(canon) = std::fs::canonicalize(&current)
+                {
+                    current = crate::local_path::strip_verbatim_prefix(&canon);
+                }
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if missing_depth > 0 {
+                    current.pop();
+                    missing_depth -= 1;
+                } else if matches!(
+                    current.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) {
+                    current.pop();
+                    if let Ok(canon) = std::fs::canonicalize(&current) {
+                        current =
+                            crate::local_path::strip_verbatim_prefix(&canon);
+                    }
+                }
+            }
+            std::path::Component::Normal(part) => {
+                current.push(part);
+                if missing_depth == 0 {
+                    match std::fs::symlink_metadata(&current) {
+                        Ok(meta) => {
+                            if let Ok(canon) = std::fs::canonicalize(&current) {
+                                current =
+                                    crate::local_path::strip_verbatim_prefix(
+                                        &canon,
+                                    );
+                            } else if meta.file_type().is_symlink()
+                                || is_windows_reparse_point(&meta)
+                            {
+                                if let Some(entry) =
+                                    touched_skill.or_else(|| {
+                                        matching_skill(
+                                            &current,
+                                            resolved_skills,
+                                        )
+                                    })
+                                {
+                                    return ResolvedPathOutcome::UnresolvableSkill(
+                                        entry.skill,
+                                    );
+                                }
+                                return ResolvedPathOutcome::Ignored;
+                            } else {
+                                missing_depth = 1;
+                            }
+                        }
+                        Err(_) => {
+                            missing_depth = 1;
+                        }
+                    }
+                } else {
+                    missing_depth += 1;
+                }
+            }
+        }
+        if touched_skill.is_none() {
+            touched_skill = matching_skill(&current, resolved_skills);
+        }
+    }
+
+    ResolvedPathOutcome::Clean {
+        final_path: current,
+        touched_skill,
+    }
+}
+
+fn find_suspicious_skill_reference<'a>(
+    raw: &str,
+    bases: &[PathBuf],
+    resolved_skills: &'a [ResolvedSkillRoot<'a>],
+) -> Option<&'a InstalledSkill> {
+    if let Some(skill) = find_marker_skill(raw, resolved_skills) {
+        return Some(skill);
+    }
+    let prefix = static_prefix_before_expansion(raw);
+    if prefix.is_empty() {
+        return None;
+    }
+    let path = Path::new(prefix);
+    bases.iter().find_map(|base| {
+        match resolve_candidate_path(path, base, resolved_skills, false) {
+            ResolvedPathOutcome::UnresolvableSkill(skill) => Some(skill),
+            ResolvedPathOutcome::Clean {
+                final_path,
+                touched_skill,
+            } => matching_skill(&final_path, resolved_skills)
+                .or(touched_skill)
+                .map(|entry| entry.skill),
+            ResolvedPathOutcome::Unresolvable
+            | ResolvedPathOutcome::Ignored => None,
+        }
     })
+}
+
+fn find_marker_skill<'a>(
+    raw: &str,
+    resolved_skills: &'a [ResolvedSkillRoot<'a>],
+) -> Option<&'a InstalledSkill> {
+    let normalized = normalize_marker_text(raw);
+    resolved_skills
+        .iter()
+        .find(|entry| {
+            entry
+                .root_markers
+                .iter()
+                .any(|marker| contains_path_marker(&normalized, marker))
+        })
+        .map(|entry| entry.skill)
+}
+
+fn matching_skill<'a>(
+    candidate: &Path,
+    resolved_skills: &'a [ResolvedSkillRoot<'a>],
+) -> Option<&'a ResolvedSkillRoot<'a>> {
+    resolved_skills
+        .iter()
+        .filter(|entry| within(&entry.resolved_root, candidate))
+        .max_by_key(|entry| entry.resolved_root.as_os_str().len())
+}
+
+fn normalize_local_path(path: &Path) -> PathBuf {
+    crate::local_path::strip_verbatim_prefix(&resolve_deepest_ancestor(path))
+}
+
+fn normalized_path_marker(path: &Path) -> String {
+    normalize_marker_text(&path.to_string_lossy())
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn normalize_marker_text(raw: &str) -> String {
+    let slash = raw.replace('\\', "/");
+    #[cfg(windows)]
+    {
+        slash.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        slash
+    }
+}
+
+fn contains_path_marker(haystack: &str, marker: &str) -> bool {
+    if marker.is_empty() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(marker) {
+        let start = offset + pos;
+        let end = start + marker.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        let after_ok = haystack[end..].chars().next().is_none_or(|ch| {
+            matches!(
+                ch,
+                '/' | ' '
+                    | '\t'
+                    | '\n'
+                    | '\r'
+                    | '"'
+                    | '\''
+                    | ';'
+                    | '|'
+                    | '&'
+                    | ')'
+                    | ','
+                    | '$'
+                    | '*'
+                    | '?'
+                    | '%'
+                    | '{'
+                    | '['
+            )
+        });
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+        while !haystack.is_char_boundary(offset) {
+            offset += 1;
+        }
+    }
+    false
+}
+
+fn static_prefix_before_expansion(raw: &str) -> &str {
+    let cut = raw
+        .find(['$', '*', '?', '`', '{', '['])
+        .into_iter()
+        .chain(env_percent_expansion_start(raw))
+        .min();
+    let prefix = cut.map_or(raw, |idx| &raw[..idx]);
+    prefix.trim_end_matches(['/', '\\'])
+}
+
+fn env_percent_expansion_start(raw: &str) -> Option<usize> {
+    let first = raw.find('%')?;
+    let rest = &raw[first + 1..];
+    let second = rest.find('%')?;
+    (second > 0).then_some(first)
+}
+
+fn has_shell_expansion(raw: &str) -> bool {
+    raw.contains(['$', '*', '?', '`', '{', '}', '[', ']'])
+        || raw.contains('~')
+        || env_percent_expansion_start(raw).is_some()
+}
+
+/// A path the shell expands from a home directory before this guard can see it.
+///
+/// `~` and `~/...` do that in both bash and PowerShell. `$HOME`, `${HOME}`,
+/// `$env:USERPROFILE`, and `%USERPROFILE%` do it through the environment.
+/// Installed skills live under that profile, and the expanded text has no
+/// static prefix, so the marker check never sees it. A tilde later in a name
+/// (`file~1`) is a literal character and is not matched here.
+fn starts_with_home_expansion(raw: &str) -> bool {
+    if let Some(rest) = raw.strip_prefix('~') {
+        // `~+` and `~-` are bash's current and previous directories.
+        if rest.starts_with(['+', '-']) {
+            return false;
+        }
+        return true;
+    }
+    const HOME_PREFIXES: &[&str] = &[
+        "$home",
+        "${home}",
+        "$env:userprofile",
+        "$env:home",
+        "%userprofile%",
+        "%home%",
+    ];
+    let lower = raw.to_ascii_lowercase();
+    HOME_PREFIXES.iter().any(|prefix| {
+        let Some(rest) = lower.strip_prefix(prefix) else {
+            return false;
+        };
+        rest.is_empty() || rest.starts_with(['/', '\\'])
+    })
+}
+
+/// PowerShell drive-qualified relative path (`C:foo`, `C:..\skills`).
+///
+/// The shell resolves it from the process's current directory on that drive,
+/// which is not the workspace directory this guard tracked.
+fn is_drive_relative_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !matches!(bytes.get(2), Some(b'\\' | b'/'))
+}
+
+fn contains_nested_shell_boundary(raw: &str) -> bool {
+    raw.chars().any(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '\'' | '"' | ';' | '|' | '&' | '(' | ')' | '<' | '>' | ','
+            )
+    })
+}
+
+fn strip_matching_quotes(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        &raw[1..raw.len() - 1]
+    } else {
+        raw
+    }
+}
+
+fn strip_file_uri_prefix(raw: &str) -> &str {
+    let Some(prefix) = raw.get(..7) else {
+        return raw;
+    };
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return raw;
+    }
+    let rest = &raw[7..];
+    #[cfg(windows)]
+    {
+        if let Some(after_slash) = rest.strip_prefix('/') {
+            let bytes = after_slash.as_bytes();
+            if bytes.len() >= 2
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+            {
+                return after_slash;
+            }
+        }
+    }
+    rest
+}
+
+#[cfg(windows)]
+fn is_rooted_without_prefix(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::RootDir)
+    )
+}
+
+#[cfg(windows)]
+fn has_disk_prefix(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(_))
+    )
+}
+
+fn same_local_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let left = left
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        let right = right
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+        left == right
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn is_strictly_within(root: &Path, candidate: &Path) -> bool {
+    within(root, candidate) && !same_local_path(root, candidate)
+}
+
+fn extract_shell_words(command: &str, is_powershell: bool) -> Vec<ShellWord> {
+    let mut words = Vec::new();
+    let mut chars = command.chars().peekable();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut unclosed_quote = false;
+    let mut has_expansion = false;
+    let mut continues_command = false;
+
+    let flush = |words: &mut Vec<ShellWord>,
+                 current: &mut String,
+                 quoted: &mut bool,
+                 unclosed_quote: &mut bool,
+                 has_expansion: &mut bool,
+                 continues_command: &mut bool| {
+        if !current.is_empty() || *quoted {
+            let text = std::mem::take(current);
+            let expansion =
+                *has_expansion || env_percent_expansion_start(&text).is_some();
+            words.push(ShellWord {
+                text,
+                unclosed_quote: *unclosed_quote,
+                has_expansion: expansion,
+                continues_command: *continues_command,
+            });
+            *quoted = false;
+            *unclosed_quote = false;
+            *has_expansion = false;
+            *continues_command = false;
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        if ch.is_whitespace()
+            || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>' | ',')
+        {
+            // Whitespace keeps the next word in the same simple command, so
+            // `cd scripts` can be told apart from `cd; scripts`.
+            let continues_next =
+                ch.is_whitespace() && (!current.is_empty() || quoted);
+            flush(
+                &mut words,
+                &mut current,
+                &mut quoted,
+                &mut unclosed_quote,
+                &mut has_expansion,
+                &mut continues_command,
+            );
+            continues_command = continues_next;
+            continue;
+        }
+        match ch {
+            '\'' => {
+                quoted = true;
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '\'' {
+                        if is_powershell && chars.peek() == Some(&'\'') {
+                            chars.next();
+                            current.push('\'');
+                        } else {
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        if matches!(inner, '*' | '?') {
+                            has_expansion = true;
+                        }
+                        current.push(inner);
+                    }
+                }
+                if !closed {
+                    unclosed_quote = true;
+                }
+            }
+            '"' => {
+                quoted = true;
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '"' {
+                        closed = true;
+                        break;
+                    }
+                    if is_powershell && inner == '`' {
+                        if let Some(escaped) = chars.next() {
+                            current.push(escaped);
+                        }
+                        continue;
+                    }
+                    if !is_powershell && inner == '\\' {
+                        if let Some(&next) = chars.peek()
+                            && matches!(next, '"' | '\\' | '$' | '`')
+                        {
+                            chars.next();
+                            current.push(next);
+                            continue;
+                        }
+                        current.push('\\');
+                        continue;
+                    }
+                    if matches!(inner, '$' | '`' | '*' | '?') {
+                        has_expansion = true;
+                    }
+                    current.push(inner);
+                }
+                if !closed {
+                    unclosed_quote = true;
+                }
+            }
+            '`' if is_powershell => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                } else {
+                    has_expansion = true;
+                }
+            }
+            '\\' if !is_powershell => {
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                } else {
+                    current.push('\\');
+                }
+            }
+            other => {
+                if matches!(
+                    other,
+                    '$' | '*' | '?' | '`' | '{' | '}' | '[' | ']'
+                ) {
+                    has_expansion = true;
+                }
+                current.push(other);
+            }
+        }
+    }
+
+    flush(
+        &mut words,
+        &mut current,
+        &mut quoted,
+        &mut unclosed_quote,
+        &mut has_expansion,
+        &mut continues_command,
+    );
+    words
+}
+
+fn script_permission_disabled_error(skill: &InstalledSkill) -> String {
+    format!(
+        "skill \"{}\" does not have script permission; enable it in My Skills before running skill scripts",
+        skill.name
+    )
+}
+
+fn inactive_skill_script_error(skill: &InstalledSkill) -> String {
+    format!(
+        "skill \"{}\" is not active in this turn; activate it and enable script permission in My Skills before running skill scripts",
+        skill.name
+    )
+}
+
+fn outside_scripts_skill_error(skill: &InstalledSkill) -> String {
+    if !skill.scripts_enabled {
+        return script_permission_disabled_error(skill);
+    }
+    format!(
+        "skill \"{}\" only allows shell execution under scripts/; enable script permission in My Skills and target a file inside scripts/",
+        skill.name
+    )
+}
+
+fn unresolvable_skill_path_error(skill: &InstalledSkill) -> String {
+    format!(
+        "skill \"{}\" path could not be safely resolved to an authorized scripts/ file; enable script permission in My Skills and pass an explicit path inside scripts/",
+        skill.name
+    )
+}
+
+fn unresolved_shell_path_error(raw: &str) -> String {
+    let detail = if raw.is_empty() {
+        String::new()
+    } else {
+        format!(" ({raw})")
+    };
+    format!(
+        "shell path{detail} could not be safely resolved; pass an explicit path inside the workspace or an authorized skill scripts/ directory"
+    )
+}
+
+fn home_relative_skill_path_error() -> String {
+    "shell path expands from the home directory, where installed skills are stored; pass an explicit path inside the workspace or an authorized skill scripts/ directory".to_owned()
+}
+
+fn nested_shell_depth_error() -> String {
+    "shell command nests quoted commands too deeply to scan for skill paths; pass the skill script path directly instead of wrapping it in nested quotes".to_owned()
 }
 
 pub use flowy_agent_core::tools::{
