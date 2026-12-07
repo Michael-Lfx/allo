@@ -1,0 +1,485 @@
+//! Executable Skill capability provider.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use flowy_agent_core::{
+    PreToolDecision, ToolCallArgs, ToolDefinition, ToolExecutionResult,
+    ToolPolicyContext, ToolProvider, ToolProviderContext, ToolRegistry,
+    ToolRunContext, tools::pi_shell_definition_for_host,
+};
+use flowy_skills::{InstalledSkill, SkillId};
+use serde::Deserialize;
+use serde_json::json;
+
+const PROVIDER_ID: &str = "skills";
+const TOOL_NAME: &str = "skill_run_script";
+
+#[derive(Clone)]
+pub struct SkillToolProvider {
+    catalog: Arc<Mutex<Vec<InstalledSkill>>>,
+    data_root: PathBuf,
+}
+
+impl SkillToolProvider {
+    pub const fn new(
+        catalog: Arc<Mutex<Vec<InstalledSkill>>>,
+        data_root: PathBuf,
+    ) -> Self {
+        Self { catalog, data_root }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunScriptArgs {
+    skill_id: String,
+    script: String,
+    #[serde(default)]
+    arguments: Vec<String>,
+}
+
+impl ToolProvider for SkillToolProvider {
+    fn id(&self) -> &str {
+        PROVIDER_ID
+    }
+
+    fn version(&self) -> Option<&str> {
+        Some("skill-run-script-v1")
+    }
+
+    fn register_tools(
+        &self,
+        ctx: &ToolProviderContext<'_>,
+        registry: &ToolRegistry,
+    ) {
+        let active_skills: Vec<InstalledSkill> = {
+            let catalog = lock_catalog(&self.catalog);
+            catalog
+                .iter()
+                .filter(|skill| {
+                    skill.scripts_enabled
+                        && ctx
+                            .active_skill_ids
+                            .iter()
+                            .any(|id| skill_id_key(&skill.id) == id.as_str())
+                })
+                .cloned()
+                .collect()
+        };
+        if active_skills.is_empty() {
+            return;
+        }
+
+        let active_skills = Arc::new(active_skills);
+        let data_root = self.data_root.clone();
+        registry.register(Arc::new(
+            ToolDefinition::new(
+                TOOL_NAME,
+                "Run an executable file from an activated Skill's scripts/ directory.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "skill_id": {
+                            "type": "string",
+                            "description": "Exact owner/slug@version Skill identifier."
+                        },
+                        "script": {
+                            "type": "string",
+                            "description": "Script filename or path under the Skill scripts/ directory."
+                        },
+                        "arguments": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Arguments passed to the script."
+                        }
+                    },
+                    "required": ["skill_id", "script"],
+                    "additionalProperties": false
+                }),
+                move |args: ToolCallArgs, run_ctx: ToolRunContext| {
+                    let active_skills = Arc::clone(&active_skills);
+                    let data_root = data_root.clone();
+                    Box::pin(async move {
+                        execute_script(
+                            args,
+                            run_ctx,
+                            &active_skills,
+                            &data_root,
+                        )
+                        .await
+                    })
+                },
+            )
+            .with_exposure(flowy_agent_core::ToolExposure::Deferred)
+            .with_tags(["skill", "script", "execute"]),
+        ));
+    }
+
+    fn evaluate_pre_tool(
+        &self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        ctx: &ToolPolicyContext<'_>,
+    ) -> Option<PreToolDecision> {
+        if tool_name != TOOL_NAME {
+            return None;
+        }
+        let Some(skill_id) = args.get("skill_id").and_then(|v| v.as_str())
+        else {
+            return Some(deny("skill_id is required"));
+        };
+        let skill = {
+            let catalog = lock_catalog(&self.catalog);
+            catalog
+                .iter()
+                .find(|skill| skill_id_key(&skill.id) == skill_id)
+                .cloned()
+        };
+        let Some(skill) = skill else {
+            return Some(deny("the requested Skill is not installed"));
+        };
+        if !ctx.active_skill_ids.iter().any(|id| id == skill_id) {
+            return Some(deny(
+                "the requested Skill is not active in this turn",
+            ));
+        }
+        if !skill.scripts_enabled {
+            return Some(deny("Skill script permission is disabled"));
+        }
+        let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
+        if let Err(error) = resolve_script(&skill, script) {
+            return Some(deny(error));
+        }
+        Some(PreToolDecision::Ask {
+            target_summary: format!("{skill_id}/{script}"),
+            args_hash: String::new(),
+            risk_reason: "executes a local script from an installed Skill"
+                .into(),
+            command_preview: format!(
+                "{TOOL_NAME}(skill_id={skill_id}, script={script})"
+            ),
+        })
+    }
+
+    fn router_capability_hint(&self) -> Option<String> {
+        Some("ReadWrite Workers can run scripts from activated Skills after approval.".into())
+    }
+
+    fn worker_prompt_hint(
+        &self,
+        ctx: &ToolProviderContext<'_>,
+    ) -> Option<String> {
+        let has_active_script = {
+            let catalog = lock_catalog(&self.catalog);
+            catalog.iter().any(|skill| {
+                skill.scripts_enabled
+                    && ctx
+                        .active_skill_ids
+                        .iter()
+                        .any(|id| skill_id_key(&skill.id) == id.as_str())
+            })
+        };
+        has_active_script.then(|| "Use skill_run_script only for an activated Skill script under scripts/; script permission and approval are required.".into())
+    }
+}
+
+async fn execute_script(
+    args: ToolCallArgs,
+    run_ctx: ToolRunContext,
+    active_skills: &[InstalledSkill],
+    data_root: &Path,
+) -> ToolExecutionResult {
+    let parsed: RunScriptArgs = match serde_json::from_value(args.arguments) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return ToolExecutionResult::error(
+                "INVALID_ARGS",
+                error.to_string(),
+            );
+        }
+    };
+    let Some(skill) = active_skills
+        .iter()
+        .find(|skill| skill_id_key(&skill.id) == parsed.skill_id)
+    else {
+        return ToolExecutionResult::error(
+            "SKILL_INACTIVE",
+            "the requested Skill is not active in this turn",
+        );
+    };
+    let script = match resolve_script(skill, &parsed.script) {
+        Ok(path) => path,
+        Err(error) => {
+            return ToolExecutionResult::error("SCRIPT_DENIED", error);
+        }
+    };
+    let cwd = run_ctx
+        .cwd
+        .as_deref()
+        .map_or_else(|| skill.root.clone(), PathBuf::from);
+    let command = build_command(&script, &parsed.arguments);
+    let shell = pi_shell_definition_for_host(&cwd, data_root);
+    let shell_name = if cfg!(windows) { "powershell" } else { "bash" };
+    let shell_args = ToolCallArgs {
+        call_id: args.call_id,
+        name: shell_name.to_owned(),
+        arguments: json!({
+            "command": command,
+            "description": format!("Run {} Skill script", skill.name)
+        }),
+    };
+    (shell.execute)(shell_args, run_ctx).await
+}
+
+fn resolve_script(
+    skill: &InstalledSkill,
+    raw: &str,
+) -> Result<PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("script is required".into());
+    }
+    let raw_path = Path::new(raw);
+    let candidate = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else if raw_path.starts_with("scripts") {
+        skill.root.join(raw_path)
+    } else {
+        skill.root.join("scripts").join(raw_path)
+    };
+    let scripts_root = std::fs::canonicalize(skill.root.join("scripts"))
+        .map_err(|_| "Skill scripts directory is unavailable".to_owned())?;
+    let resolved = std::fs::canonicalize(&candidate)
+        .map_err(|_| "Skill script does not exist".to_owned())?;
+    if !resolved.starts_with(&scripts_root) || !resolved.is_file() {
+        return Err(
+            "script must resolve to a file under the Skill scripts/ directory"
+                .into(),
+        );
+    }
+    Ok(resolved)
+}
+
+fn build_command(script: &Path, arguments: &[String]) -> String {
+    let quoted_script = shell_quote(script.to_string_lossy().as_ref());
+    let interpreter = match script.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("py") => {
+            if cfg!(windows) {
+                "python"
+            } else {
+                "python3"
+            }
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("ps1") => {
+            "powershell -NoProfile -ExecutionPolicy Bypass -File"
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("sh") => "bash",
+        _ => "",
+    };
+    let mut command = if interpreter.is_empty() {
+        quoted_script
+    } else {
+        format!("{interpreter} {quoted_script}")
+    };
+    for argument in arguments {
+        command.push(' ');
+        command.push_str(&shell_quote(argument));
+    }
+    command
+}
+
+fn shell_quote(value: &str) -> String {
+    if cfg!(windows) {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn skill_id_key(id: &SkillId) -> String {
+    format!("{}/{}@{}", id.owner_handle, id.slug, id.version)
+}
+
+fn lock_catalog(
+    catalog: &Mutex<Vec<InstalledSkill>>,
+) -> std::sync::MutexGuard<'_, Vec<InstalledSkill>> {
+    catalog
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn deny(reason: impl Into<String>) -> PreToolDecision {
+    PreToolDecision::Deny {
+        reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowy_agent_core::{CancelToken, ToolCallArgs, ToolRunContext};
+    use flowy_agent_core::{SessionOrigin, ToolExposure, WorkAccessMode};
+    use flowy_skills::{InstallOrigin, parse_skill_id};
+    use serde_json::json;
+    use std::fs;
+
+    fn skill(root: &Path, enabled: bool) -> InstalledSkill {
+        InstalledSkill {
+            id: parse_skill_id("owner", "demo", "1.0.0").unwrap(),
+            name: "demo".into(),
+            description: "demo skill".into(),
+            argument_hint: None,
+            user_invocable: true,
+            disable_model_invocation: false,
+            root: root.to_path_buf(),
+            skill_path: root.join("SKILL.md"),
+            content: "body".into(),
+            auto_invoke: true,
+            scripts_enabled: enabled,
+            origin: InstallOrigin::Official,
+            latest_version: Some("1.0.0".into()),
+        }
+    }
+
+    #[test]
+    fn provider_only_mounts_active_enabled_skills() {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-skill-provider-{}", std::process::id()));
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/run.py"), "print('ok')").unwrap();
+        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)]));
+        let provider = SkillToolProvider::new(catalog, root.clone());
+        let registry = ToolRegistry::new_rejecting_duplicates();
+        let origin = SessionOrigin::Home;
+        let active = vec!["owner/demo@1.0.0".to_owned()];
+        provider.register_tools(
+            &ToolProviderContext {
+                session_id: "s1",
+                cwd: &root,
+                origin: &origin,
+                access_mode: WorkAccessMode::ReadWrite,
+                active_skill_ids: &active,
+            },
+            &registry,
+        );
+        let definition = registry.get(TOOL_NAME).unwrap();
+        assert_eq!(definition.exposure(), ToolExposure::Deferred);
+        let decision = provider.evaluate_pre_tool(
+            TOOL_NAME,
+            &json!({"skill_id":"owner/demo@1.0.0","script":"run.py"}),
+            &ToolPolicyContext {
+                session_id: "s1",
+                cwd: &root,
+                origin: &origin,
+                active_skill_ids: &active,
+            },
+        );
+        assert!(matches!(decision, Some(PreToolDecision::Ask { .. })));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn provider_denies_inactive_and_outside_scripts_paths() {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-skill-provider-deny-{}", std::process::id()));
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("scripts/run.py"), "print('ok')").unwrap();
+        fs::write(root.join("SKILL.md"), "body").unwrap();
+        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)]));
+        let provider = SkillToolProvider::new(catalog, root.clone());
+        let origin = SessionOrigin::Home;
+        let inactive = provider.evaluate_pre_tool(
+            TOOL_NAME,
+            &json!({"skill_id":"owner/demo@1.0.0","script":"run.py"}),
+            &ToolPolicyContext {
+                session_id: "s1",
+                cwd: &root,
+                origin: &origin,
+                active_skill_ids: &[],
+            },
+        );
+        assert!(matches!(inactive, Some(PreToolDecision::Deny { .. })));
+        let active = vec!["owner/demo@1.0.0".to_owned()];
+        let outside = provider.evaluate_pre_tool(
+            TOOL_NAME,
+            &json!({"skill_id":"owner/demo@1.0.0","script":"../SKILL.md"}),
+            &ToolPolicyContext {
+                session_id: "s1",
+                cwd: &root,
+                origin: &origin,
+                active_skill_ids: &active,
+            },
+        );
+        assert!(matches!(outside, Some(PreToolDecision::Deny { .. })));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn provider_executes_an_active_skill_script_through_pi_shell() {
+        let root = std::env::temp_dir()
+            .join(format!("flowy-skill-provider-run-{}", std::process::id()));
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        let script_name = if cfg!(windows) { "run.ps1" } else { "run.sh" };
+        let script = root.join("scripts").join(script_name);
+        if cfg!(windows) {
+            fs::write(&script, "Write-Output 'skill-ok'").unwrap();
+        } else {
+            fs::write(&script, "printf 'skill-ok\\n'").unwrap();
+        }
+        let catalog = Arc::new(Mutex::new(vec![skill(&root, true)]));
+        let provider = SkillToolProvider::new(catalog, root.clone());
+        let registry = ToolRegistry::new_rejecting_duplicates();
+        let origin = SessionOrigin::Home;
+        let active = vec!["owner/demo@1.0.0".to_owned()];
+        provider.register_tools(
+            &ToolProviderContext {
+                session_id: "s1",
+                cwd: &root,
+                origin: &origin,
+                access_mode: WorkAccessMode::ReadWrite,
+                active_skill_ids: &active,
+            },
+            &registry,
+        );
+        let definition = registry.get(TOOL_NAME).unwrap();
+        let result = (definition.execute)(
+            ToolCallArgs {
+                call_id: "call-1".into(),
+                name: TOOL_NAME.into(),
+                arguments: json!({
+                    "skill_id": "owner/demo@1.0.0",
+                    "script": script_name
+                }),
+            },
+            ToolRunContext {
+                signal: CancelToken::new(),
+                agent_id: Some("s1".into()),
+                cwd: Some(root.display().to_string()),
+                todos: None,
+                submission_id: None,
+                session_origin: origin,
+                output_root: None,
+                artifact_delivery_available: false,
+            },
+        )
+        .await;
+        match result {
+            ToolExecutionResult::Success { content, .. } => {
+                let text = content
+                    .into_iter()
+                    .map(|block| match block {
+                        flowy_agent_core::ContentBlock::Text { text } => text,
+                        _ => String::new(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(text.contains("skill-ok"), "unexpected output: {text}");
+            }
+            ToolExecutionResult::Error { .. } => {
+                panic!("expected script success, got an error")
+            }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}

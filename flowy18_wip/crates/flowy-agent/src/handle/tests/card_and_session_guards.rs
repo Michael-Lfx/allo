@@ -948,6 +948,7 @@ fn unconsumed_tool_approval_expires_and_user_denied_blocks_all_non_readonly_tool
         session_id: sid,
         cwd: root.clone(),
         origin: flowy_agent_core::SessionOrigin::Home,
+        active_skill_ids: Vec::new(),
         state: Arc::clone(&state),
         registry: super::ToolRegistry::new(),
         providers: Vec::new(),

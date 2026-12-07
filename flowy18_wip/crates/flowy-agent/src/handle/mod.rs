@@ -704,7 +704,7 @@ struct AgentRuntime {
     state: Arc<HostState>,
     engine: Arc<Mutex<Option<Arc<Engine>>>>,
     config: Mutex<LlmConfig>,
-    skills: Mutex<Vec<InstalledSkill>>,
+    skills: Arc<Mutex<Vec<InstalledSkill>>>,
     process_nonce: String,
     next_provider_registration_id: AtomicU64,
     providers: Mutex<Vec<RegisteredProvider>>,
@@ -796,7 +796,8 @@ impl AgentHandle {
             .build()
             .expect("tokio runtime for agent harness");
         let rt_handle = runtime.handle().clone();
-        let state = Arc::new(HostState::new(store_root, None));
+        let state = Arc::new(HostState::new(store_root.clone(), None));
+        let skills = Arc::new(Mutex::new(Vec::new()));
         let engine = Arc::new(Mutex::new(None));
         let owner = Arc::new(RuntimeOwner {
             state: Arc::clone(&state),
@@ -815,19 +816,23 @@ impl AgentHandle {
         } else {
             format!("fallback-{}-{}", std::process::id(), next_stamp())
         };
-        Self {
+        let handle = Self {
             inner: Arc::new(AgentRuntime {
                 runtime: rt_handle,
                 state,
                 engine,
                 config: Mutex::new(config),
-                skills: Mutex::new(Vec::new()),
+                skills: Arc::clone(&skills),
                 process_nonce,
                 next_provider_registration_id: AtomicU64::new(1),
                 providers: Mutex::new(Vec::new()),
             }),
             _runtime: owner,
-        }
+        };
+        handle.register_tool_provider(Arc::new(
+            crate::skill_tools::SkillToolProvider::new(skills, store_root),
+        ));
+        handle
     }
 
     pub fn replace_skill_catalog(&self, skills: Vec<InstalledSkill>) {

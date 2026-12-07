@@ -189,6 +189,7 @@ pub(super) struct PreToolHookSpec {
     pub(super) staging_output: Option<PathBuf>,
     pub(super) cwd: PathBuf,
     pub(super) origin: SessionOrigin,
+    pub(super) active_skill_ids: Vec<String>,
     pub(super) state: Arc<super::HostState>,
     pub(super) registry: ToolRegistry,
     pub(super) providers: Vec<RegisteredProvider>,
@@ -231,6 +232,7 @@ pub(super) struct PreStagedWorkerProviders {
     pub(super) cwd_key: String,
     pub(super) origin: SessionOrigin,
     pub(super) access_mode: WorkAccessMode,
+    pub(super) active_skill_ids: Vec<String>,
     pub(super) provider_signatures: Vec<(String, u64)>,
     pub(super) staged: StagedProviders,
 }
@@ -243,12 +245,14 @@ impl PreStagedWorkerProviders {
         cwd_key: &str,
         origin: &SessionOrigin,
         access_mode: WorkAccessMode,
+        active_skill_ids: &[String],
         providers: &[RegisteredProvider],
     ) -> bool {
         self.session_id == session_id
             && self.cwd_key == cwd_key
             && &self.origin == origin
             && self.access_mode == access_mode
+            && self.active_skill_ids == active_skill_ids
             && self.provider_signatures.len() == providers.len()
             && self.provider_signatures.iter().zip(providers.iter()).all(
                 |((sid, reg_id), entry)| {
@@ -441,6 +445,7 @@ pub(super) fn build_pre_tool_hook(
         staging_output,
         cwd,
         origin,
+        active_skill_ids,
         state,
         registry,
         providers,
@@ -571,6 +576,7 @@ pub(super) fn build_pre_tool_hook(
                 session_id: &session_id,
                 cwd: &cwd,
                 origin: &origin,
+                active_skill_ids: &active_skill_ids,
             };
             let current_binding =
                 mounted_provenance.get(tool_name).map(|prov| {

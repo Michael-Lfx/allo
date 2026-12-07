@@ -235,6 +235,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             staging_output: None,
             cwd: root.to_path_buf(),
             origin: flowy_agent_core::SessionOrigin::Home,
+            active_skill_ids: Vec::new(),
             state: Arc::clone(&handle.inner.state),
             registry: flowy_agent_core::ToolRegistry::new(),
             providers: Vec::new(),

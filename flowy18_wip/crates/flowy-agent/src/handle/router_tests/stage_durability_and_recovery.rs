@@ -2098,6 +2098,7 @@ fn stage3_tool_admission_denies_when_effect_journal_cannot_be_written() {
             staging_output: None,
             cwd: root.to_path_buf(),
             origin: flowy_agent_core::SessionOrigin::Home,
+            active_skill_ids: Vec::new(),
             state: Arc::clone(&handle.inner.state),
             registry: flowy_agent_core::ToolRegistry::new(),
             providers: Vec::new(),
