@@ -1584,6 +1584,21 @@ pub async fn retrieve_lesson_reference_sources(
                 continue;
             };
             let title = entry.title.clone();
+            // 同一篇文章已收过（两个检索词命中同一正身条目）：不再取第二遍
+            // ——8 KB 的片段预算不养重复（2026-12-07 真机：写偏斜/引用计数
+            // 两课各白占 8 KB）。
+            if accepted_direct_titles.contains(&normalize_for_match(&title)) {
+                wiki_log.push(serde_json::json!({
+                    "term": term,
+                    "lang": WikiLang::En.as_str(),
+                    "found": true,
+                    "title": title,
+                    "matched_via": matched_via,
+                    "kept": false,
+                    "reason": "duplicate_article",
+                }));
+                continue;
+            }
             let extract_key = format!(
                 "wiki-extract:{}:{}",
                 WikiLang::En.as_str(),
@@ -1729,6 +1744,18 @@ pub async fn retrieve_lesson_reference_sources(
                     continue;
                 };
                 let title = entry.title.clone();
+                if accepted_direct_titles.contains(&normalize_for_match(&title)) {
+                    wiki_log.push(serde_json::json!({
+                        "term": term,
+                        "lang": WikiLang::Zh.as_str(),
+                        "found": true,
+                        "title": title,
+                        "matched_via": matched_via,
+                        "kept": false,
+                        "reason": "duplicate_article",
+                    }));
+                    continue;
+                }
                 let extract_key = format!(
                     "wiki-extract:{}:{}",
                     WikiLang::Zh.as_str(),
@@ -3034,6 +3061,76 @@ mod tests {
             .contains("challenge"));
         assert_eq!(rows[1]["status"], "cooldown");
         assert_eq!(rows[1]["lesson_id"], "lesson-cool-2");
+        reset_pacing_for_tests();
+    }
+
+    /// 同一条目被两个检索词命中：只注入一次（`duplicate_article`）——
+    /// 2026-12-07 真机：写偏斜「write skew」与「snapshot isolation」都命中
+    /// 《Snapshot isolation》，白占第二份 8 KB。
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn duplicate_article_is_injected_once() {
+        reset_pacing_for_tests();
+        struct SameArticleWiki;
+        #[async_trait::async_trait]
+        impl EncyclopediaLookup for SameArticleWiki {
+            async fn search(
+                &self,
+                _lang: WikiLang,
+                term: &str,
+                _timeout: Duration,
+            ) -> Result<Vec<EncyclopediaSearchHit>, String> {
+                Ok(vec![EncyclopediaSearchHit {
+                    title: "Shared topic".into(),
+                    snippet: format!("the article about {term}"),
+                }])
+            }
+            async fn extract(
+                &self,
+                _lang: WikiLang,
+                _title: &str,
+                _timeout: Duration,
+            ) -> Result<String, String> {
+                Ok("Shared topic body: one article, two terms.".to_owned())
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tiers: Vec<(String, String)> = vec![
+            ("写偏斜".to_owned(), "进阶".to_owned()),
+            ("可串行化".to_owned(), "进阶".to_owned()),
+        ];
+        let aliases: Vec<(String, Vec<String>)> = vec![
+            ("写偏斜".to_owned(), vec!["write skew".to_owned()]),
+            ("可串行化".to_owned(), vec!["serializable".to_owned()]),
+        ];
+        let input = LessonSourceInput {
+            lesson_id: "lesson-dup",
+            course_id: "course-1",
+            course_title: "并发控制",
+            course_goal: "理解事务隔离",
+            learner_basis: "",
+            lesson_title: "写偏斜",
+            teaches_tiers: &tiers,
+            aliases: &aliases,
+        };
+        let pages = canned_pages_factory();
+        let deps = LessonSourceDeps {
+            // 搜索臂走挑战页（百科通道独立——本测试只关心百科去重）。
+            search: Some(&BlockedSearch),
+            wiki: Some(&SameArticleWiki),
+            page_fetcher: &pages,
+            data_dir: Some(dir.path()),
+            clock: system_clock(),
+        };
+        let fragments = retrieve_lesson_reference_sources(&input, &deps).await;
+        assert_eq!(fragments.len(), 1, "同一篇文章只注入一次");
+        let rows = journal_rows(dir.path());
+        let wiki = rows[0]["wiki"].as_array().expect("wiki rows");
+        let duplicates = wiki
+            .iter()
+            .filter(|row| row["reason"] == "duplicate_article")
+            .count();
+        assert_eq!(duplicates, 1, "第二个检索词标 duplicate_article：{wiki:?}");
         reset_pacing_for_tests();
     }
 
