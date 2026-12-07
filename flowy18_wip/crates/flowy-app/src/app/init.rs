@@ -87,8 +87,10 @@ impl FlowyApp {
                 )
             })
         };
-        let cloud_sync =
-            cx.new(|_| runtime::cloud_sync::CloudSyncRuntime::new());
+        let cloud_sync = {
+            let root = store_root.clone();
+            cx.new(|_| runtime::cloud_sync::CloudSyncRuntime::new(root))
+        };
         let ota = {
             let root = store_root.clone();
             cx.new(|_| runtime::ota::OtaController::new(root))

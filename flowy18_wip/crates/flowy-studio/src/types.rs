@@ -29,6 +29,34 @@ pub struct TierView {
     pub selected: bool,
 }
 
+/// Priority tier for cloud per-turn credit attribution lookups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnUsageSyncPriority {
+    /// Current Single-Session Board, newly settled turn, or explicit row click.
+    Foreground,
+    /// Global Board historical backfill (strictly preempted by `Foreground`).
+    Background,
+}
+
+/// One tracked turn candidate queued for `/credits/usageByTurn` reconciliation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnUsageSyncItem {
+    pub turn_id: String,
+    pub is_active: bool,
+    pub observed_llm_calls: usize,
+    pub is_aborted_or_errored: bool,
+    pub force_refresh: bool,
+}
+
+/// Declarative intent emitted by `StudioPanel` asking the host billing runtime
+/// to synchronize one or more tracked turns against local store + cloud API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnUsageSyncRequest {
+    pub priority: TurnUsageSyncPriority,
+    pub retry_failed: bool,
+    pub items: Vec<TurnUsageSyncItem>,
+}
+
 #[derive(Clone, Debug)]
 pub enum StudioEvent {
     Notice(Option<&'static str>),
@@ -82,10 +110,9 @@ pub enum StudioEvent {
     },
     /// Explicitly retries the automatic daily check-in for a Flowy JWT user.
     RetryDailyCheckin,
-    /// Fetches per-turn cloud credit usage (`GET /credits/usageByTurn`) for one turn.
-    FetchTurnUsage {
-        turn_id: String,
-    },
+    /// Synchronizes one or more tracked turns against local `TurnUsageStore`
+    /// and `GET /credits/usageByTurn` using bounded priority scheduling.
+    SyncTurnUsage(TurnUsageSyncRequest),
     /// Forwards shell navigation button clicks from the embedded top bar to the host shell.
     ShellNav(flowy_ui::ShellNavCommand),
 }

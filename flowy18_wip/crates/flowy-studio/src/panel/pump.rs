@@ -628,6 +628,7 @@ impl StudioPanel {
         self.credits = crate::CreditsViewState::Unavailable;
         self.board_credits
             .reset_for_mode(crate::BillingMode::SignedOut);
+        self.prev_active_turn_ids.clear();
         self.pending_card_selected.clear();
         self.work_actions
             .update(cx, crate::work_action_runner::WorkActionRunner::reset);

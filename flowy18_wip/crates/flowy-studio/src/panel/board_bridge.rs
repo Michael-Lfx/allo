@@ -1,8 +1,45 @@
 //! `StudioPanel` bridge to `Entity<flowy_board::BoardView>` (snapshot sync,
 //! global/session navigation, and `BoardEvent` dispatch).
 
-use super::{StudioEvent, StudioPanel, StudioSurface};
+use std::collections::BTreeSet;
+
+use super::{
+    StudioEvent, StudioPanel, StudioSurface, TurnUsageSyncItem,
+    TurnUsageSyncPriority, TurnUsageSyncRequest,
+};
 use gpui::Context;
+
+/// Hard upper bound on uncached historical settled turns queued per Global
+/// Board open so heavy accounts never burst hundreds of background requests.
+const MAX_BACKGROUND_BACKFILL_TURNS: usize = 60;
+
+fn collect_session_turn_sync_items(
+    index: &flowy_agent::SessionTurnUsageIndex,
+    cache: &crate::TurnUsageCache,
+    exclude: &BTreeSet<String>,
+    retry_failed: bool,
+) -> Vec<TurnUsageSyncItem> {
+    let mut items = Vec::new();
+    for tid in &index.tracked_turn_ids {
+        if exclude.contains(tid) {
+            continue;
+        }
+        let is_active = index.is_turn_active(tid);
+        let observed = index.observed_calls_for_turn(tid);
+        if cache.needs_fetch(tid, is_active, observed, retry_failed) {
+            items.push(TurnUsageSyncItem {
+                turn_id: tid.clone(),
+                is_active,
+                observed_llm_calls: observed,
+                is_aborted_or_errored: index
+                    .aborted_or_errored_turn_ids
+                    .contains(tid),
+                force_refresh: false,
+            });
+        }
+    }
+    items
+}
 
 impl StudioPanel {
     pub(crate) fn board_state<'a>(
@@ -183,12 +220,123 @@ impl StudioPanel {
         if self.board_credits.billing_mode.supports_full_billing() {
             cx.emit(StudioEvent::RefreshBoardCredits { dim, month });
         }
+        self.sync_visible_board_turn_usage(false, cx);
         self.sync_board_view(cx);
         cx.notify();
     }
 
+    /// Emits a bounded [`StudioEvent::SyncTurnUsage`] request for the currently
+    /// visible Progress Board scope (Single-Session Foreground or Global
+    /// Background capped at newest 60 uncached settled turns).
+    pub fn sync_visible_board_turn_usage(
+        &self,
+        retry_failed: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.surface != StudioSurface::Board
+            || !self.board_credits.billing_mode.supports_full_billing()
+        {
+            return;
+        }
+        let empty_exclude = BTreeSet::new();
+        if let Some(sid) = self.board_state(cx).selected_session_id() {
+            if let Some(group) = self
+                .board_snapshot
+                .sessions
+                .iter()
+                .find(|g| g.session_id == sid)
+            {
+                let items = collect_session_turn_sync_items(
+                    &group.turn_usage_index,
+                    &self.board_credits.turn_usage,
+                    &empty_exclude,
+                    retry_failed,
+                );
+                self.emit_turn_usage_sync(
+                    TurnUsageSyncPriority::Foreground,
+                    retry_failed,
+                    items,
+                    cx,
+                );
+            }
+            return;
+        }
+        let items = self.collect_global_background_turn_sync_items();
+        self.emit_turn_usage_sync(
+            TurnUsageSyncPriority::Background,
+            false,
+            items,
+            cx,
+        );
+    }
+
+    fn collect_global_background_turn_sync_items(
+        &self,
+    ) -> Vec<TurnUsageSyncItem> {
+        let mut items = Vec::new();
+        let mut seen = BTreeSet::new();
+        let cache = &self.board_credits.turn_usage;
+        for group in &self.board_snapshot.sessions {
+            let idx = &group.turn_usage_index;
+            for tid in idx.tracked_turn_ids.iter().rev() {
+                if items.len() >= MAX_BACKGROUND_BACKFILL_TURNS {
+                    return items;
+                }
+                if idx.is_turn_active(tid) || !seen.insert(tid.as_str()) {
+                    continue;
+                }
+                let observed = idx.observed_calls_for_turn(tid);
+                if cache.needs_fetch(tid, false, observed, false) {
+                    items.push(TurnUsageSyncItem {
+                        turn_id: tid.clone(),
+                        is_active: false,
+                        observed_llm_calls: observed,
+                        is_aborted_or_errored: idx
+                            .aborted_or_errored_turn_ids
+                            .contains(tid),
+                        force_refresh: false,
+                    });
+                }
+            }
+        }
+        items
+    }
+
+    fn emit_turn_usage_sync(
+        &self,
+        priority: TurnUsageSyncPriority,
+        retry_failed: bool,
+        items: Vec<TurnUsageSyncItem>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.board_credits.billing_mode.supports_full_billing()
+            || items.is_empty()
+        {
+            return;
+        }
+        cx.emit(StudioEvent::SyncTurnUsage(TurnUsageSyncRequest {
+            priority,
+            retry_failed,
+            items,
+        }));
+    }
+
+    fn find_turn_sync_metadata(&self, turn_id: &str) -> (bool, usize, bool) {
+        for group in &self.board_snapshot.sessions {
+            let idx = &group.turn_usage_index;
+            if idx.tracked_turn_ids.iter().any(|tid| tid == turn_id) {
+                return (
+                    idx.is_turn_active(turn_id),
+                    idx.observed_calls_for_turn(turn_id),
+                    idx.aborted_or_errored_turn_ids.contains(turn_id),
+                );
+            }
+        }
+        (false, 0, false)
+    }
+
     /// Enters Single-Session scope, scrolls to top, and requests any missing
-    /// per-turn cloud credits for tracked turns when JWT is signed in.
+    /// or provisional per-turn cloud credits when JWT is signed in.
     pub(crate) fn enter_board_session(
         &mut self,
         session_id: String,
@@ -197,38 +345,9 @@ impl StudioPanel {
         if self.popover == super::ActivePopover::BoardScope {
             self.close_all_popovers();
         }
-        let exists = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .any(|g| g.session_id == session_id);
-        if !exists {
-            self.refresh_board_snapshot(cx);
-        }
-        let tracked_to_fetch: Vec<String> = self
-            .board_snapshot
-            .sessions
-            .iter()
-            .find(|g| g.session_id == session_id)
-            .map_or_default(|group| {
-                group
-                    .turn_usage_index
-                    .tracked_turn_ids
-                    .iter()
-                    .filter(|tid| {
-                        !self.board_credits.turn_usage.contains_key(*tid)
-                            && !self
-                                .board_credits
-                                .turn_usage_loading
-                                .contains(*tid)
-                            && !self
-                                .board_credits
-                                .turn_usage_errors
-                                .contains(*tid)
-                    })
-                    .cloned()
-                    .collect()
-            });
+        // Always refresh before reading `tracked_turn_ids` so newly created
+        // turns are never missed on cached session entries.
+        self.refresh_board_snapshot(cx);
 
         if !self
             .board_snapshot
@@ -244,11 +363,7 @@ impl StudioPanel {
 
         self.update_board_state(cx, |state| state.enter_session(session_id));
         self.clear_preview_state(cx);
-        if self.board_credits.billing_mode.supports_full_billing() {
-            for turn_id in tracked_to_fetch {
-                cx.emit(StudioEvent::FetchTurnUsage { turn_id });
-            }
-        }
+        self.sync_visible_board_turn_usage(true, cx);
         self.sync_board_view(cx);
         cx.notify();
     }
@@ -298,7 +413,20 @@ impl StudioPanel {
                 cx.emit(StudioEvent::RetryDailyCheckin);
             }
             BoardEvent::FetchTurnUsage { turn_id } => {
-                cx.emit(StudioEvent::FetchTurnUsage { turn_id });
+                let (is_active, observed_llm_calls, is_aborted_or_errored) =
+                    self.find_turn_sync_metadata(&turn_id);
+                self.emit_turn_usage_sync(
+                    TurnUsageSyncPriority::Foreground,
+                    true,
+                    vec![TurnUsageSyncItem {
+                        turn_id,
+                        is_active,
+                        observed_llm_calls,
+                        is_aborted_or_errored,
+                        force_refresh: true,
+                    }],
+                    cx,
+                );
             }
             BoardEvent::OpenSessionMenu {
                 session_id,
@@ -590,6 +718,93 @@ impl StudioPanel {
             );
         self.refresh_trace_cache(cx);
         self.last_board_refresh = Some(std::time::Instant::now());
+        self.reconcile_turn_usage_after_snapshot(cx);
+    }
+
+    pub(crate) fn reconcile_turn_usage_after_snapshot(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut curr_active = BTreeSet::new();
+        for group in &self.board_snapshot.sessions {
+            curr_active
+                .extend(group.turn_usage_index.active_turn_ids.iter().cloned());
+        }
+        let newly_settled: BTreeSet<String> = self
+            .prev_active_turn_ids
+            .difference(&curr_active)
+            .cloned()
+            .collect();
+        self.prev_active_turn_ids = curr_active;
+
+        if !self.board_credits.billing_mode.supports_full_billing() {
+            return;
+        }
+
+        // Trigger 1: Any turn exiting `active_turn_ids` anywhere (Chat/Home/Board)
+        // immediately syncs and persists as `Settled`.
+        if !newly_settled.is_empty() {
+            let mut settled_items = Vec::new();
+            for group in &self.board_snapshot.sessions {
+                let idx = &group.turn_usage_index;
+                for tid in &idx.tracked_turn_ids {
+                    if newly_settled.contains(tid) {
+                        settled_items.push(TurnUsageSyncItem {
+                            turn_id: tid.clone(),
+                            is_active: false,
+                            observed_llm_calls: idx
+                                .observed_calls_for_turn(tid),
+                            is_aborted_or_errored: idx
+                                .aborted_or_errored_turn_ids
+                                .contains(tid),
+                            force_refresh: true,
+                        });
+                    }
+                }
+            }
+            self.emit_turn_usage_sync(
+                TurnUsageSyncPriority::Foreground,
+                true,
+                settled_items,
+                cx,
+            );
+        }
+
+        // Triggers 3 & 4: While viewing Progress Board, sync newly arrived or
+        // mid-flight updated turns for Single-Session (Foreground) or bounded
+        // historical backfill for Global Board (Background).
+        if self.surface != StudioSurface::Board {
+            return;
+        }
+        if let Some(sid) = self.board_state(cx).selected_session_id() {
+            if let Some(group) = self
+                .board_snapshot
+                .sessions
+                .iter()
+                .find(|g| g.session_id == sid)
+            {
+                let items = collect_session_turn_sync_items(
+                    &group.turn_usage_index,
+                    &self.board_credits.turn_usage,
+                    &newly_settled,
+                    false,
+                );
+                self.emit_turn_usage_sync(
+                    TurnUsageSyncPriority::Foreground,
+                    false,
+                    items,
+                    cx,
+                );
+            }
+        } else {
+            let items = self.collect_global_background_turn_sync_items();
+            self.emit_turn_usage_sync(
+                TurnUsageSyncPriority::Background,
+                false,
+                items,
+                cx,
+            );
+        }
     }
 
     /// Cached count of sessions waiting for explicit user approval or recovery.
