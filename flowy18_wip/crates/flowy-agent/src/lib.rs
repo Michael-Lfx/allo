@@ -24,6 +24,7 @@ mod projection;
 mod publish_tool;
 mod semantic_verify;
 mod session_attachments;
+mod skill_tools;
 mod title;
 mod verify;
 pub mod web_tools;

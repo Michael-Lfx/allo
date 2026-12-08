@@ -1559,6 +1559,9 @@ impl AgentHandle {
         }
         let current_cwd = self.inner.resolve_session_cwd(session_id, record);
         let current_cwd_key = normalize_cwd_key(&current_cwd);
+        let active_skill_ids = pre_staged
+            .as_ref()
+            .map_or_else(Vec::new, |pre| pre.active_skill_ids.clone());
         if binding.cwd_key != current_cwd_key {
             return Err("session working directory changed");
         }
@@ -1568,6 +1571,7 @@ impl AgentHandle {
                 &current_cwd_key,
                 &record.origin,
                 record.access_mode,
+                &active_skill_ids,
                 &providers,
             )
         }) {
@@ -1578,6 +1582,7 @@ impl AgentHandle {
                 cwd: &current_cwd,
                 origin: &record.origin,
                 access_mode: record.access_mode,
+                active_skill_ids: &active_skill_ids,
             };
             let fresh = stage_tool_providers(&providers, &ctx);
             *pre_staged = Some(PreStagedWorkerProviders {
@@ -1585,6 +1590,7 @@ impl AgentHandle {
                 cwd_key: current_cwd_key,
                 origin: record.origin.clone(),
                 access_mode: record.access_mode,
+                active_skill_ids,
                 provider_signatures: providers
                     .iter()
                     .map(|p| {

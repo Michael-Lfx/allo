@@ -18,6 +18,10 @@ pub struct ToolProviderContext<'a> {
     pub cwd: &'a Path,
     pub origin: &'a SessionOrigin,
     pub access_mode: WorkAccessMode,
+    /// Stable `owner/slug@version` keys for skills activated in this turn.
+    /// Providers may use this to expose only capabilities explicitly brought
+    /// into the current worker scope.
+    pub active_skill_ids: &'a [String],
 }
 
 /// Per-call context supplied to [`ToolProvider::evaluate_pre_tool`].
@@ -26,6 +30,7 @@ pub struct ToolPolicyContext<'a> {
     pub session_id: &'a str,
     pub cwd: &'a Path,
     pub origin: &'a SessionOrigin,
+    pub active_skill_ids: &'a [String],
 }
 
 /// Extension interface for registering domain, automation, MCP, or skill tools

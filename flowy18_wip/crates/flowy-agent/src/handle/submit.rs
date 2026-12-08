@@ -109,6 +109,7 @@ impl AgentRuntime {
             cwd: &cwd,
             origin: &core_session.origin,
             access_mode: core_session.access_mode,
+            active_skill_ids: &[],
         };
         let staged = stage_tool_providers(&providers, &ctx);
         Some(PreStagedWorkerProviders {
@@ -116,6 +117,7 @@ impl AgentRuntime {
             cwd_key,
             origin: core_session.origin,
             access_mode: core_session.access_mode,
+            active_skill_ids: Vec::new(),
             provider_signatures,
             staged,
         })
@@ -207,7 +209,7 @@ impl AgentRuntime {
             pending_claim,
             reply_to_object_id,
             mut resumed,
-            pre_staged,
+            mut pre_staged,
         } = req;
         let text = text.trim();
         let bypass_busy_queue =
@@ -510,6 +512,15 @@ impl AgentRuntime {
             .map(|prepared| prepared.submission().clone());
         let mut prompt = compiled_skill.prompt;
         let active_skills = compiled_skill.active_skills;
+        let active_skill_ids: Vec<String> = active_skills
+            .iter()
+            .map(|skill| {
+                format!(
+                    "{}/{}@{}",
+                    skill.owner_handle, skill.slug, skill.version
+                )
+            })
+            .collect();
         let inherited_skills = compiled_skill.inherited_skills;
         let has_override_prompt = resumed
             .as_ref()
@@ -1015,6 +1026,44 @@ impl AgentRuntime {
             } else {
                 self.tool_providers()
             };
+            if scoped_target_lock.is_none()
+                && pre_staged.as_ref().is_some_and(|pre| {
+                    !pre.matches(
+                        &id,
+                        &cwd_key,
+                        &core_session.origin,
+                        core_session.access_mode,
+                        &active_skill_ids,
+                        &providers,
+                    )
+                })
+            {
+                let provider_ctx = ToolProviderContext {
+                    session_id: &id,
+                    cwd: &cwd,
+                    origin: &core_session.origin,
+                    access_mode: core_session.access_mode,
+                    active_skill_ids: &active_skill_ids,
+                };
+                let staged = stage_tool_providers(&providers, &provider_ctx);
+                pre_staged = Some(PreStagedWorkerProviders {
+                    session_id: id.clone(),
+                    cwd_key: cwd_key.clone(),
+                    origin: core_session.origin.clone(),
+                    access_mode: core_session.access_mode,
+                    active_skill_ids: active_skill_ids.clone(),
+                    provider_signatures: providers
+                        .iter()
+                        .map(|entry| {
+                            (
+                                entry.provider.id().trim().to_owned(),
+                                entry.registration_id,
+                            )
+                        })
+                        .collect(),
+                    staged,
+                });
+            }
             let mounted = if scoped_target_lock.is_some() {
                 super::guards::MountedProviders::default()
             } else if let Some(pre) = pre_staged.as_ref().filter(|pre| {
@@ -1023,6 +1072,7 @@ impl AgentRuntime {
                     &cwd_key,
                     &core_session.origin,
                     core_session.access_mode,
+                    &active_skill_ids,
                     &providers,
                 )
             }) {
@@ -1033,6 +1083,7 @@ impl AgentRuntime {
                     cwd: &cwd,
                     origin: &core_session.origin,
                     access_mode: core_session.access_mode,
+                    active_skill_ids: &active_skill_ids,
                 };
                 mount_tool_providers(
                     &run_config.registry,
@@ -1112,6 +1163,7 @@ impl AgentRuntime {
                     staging_output: dependency_staging_output,
                     cwd: cwd.clone(),
                     origin: core_session.origin.clone(),
+                    active_skill_ids,
                     state: Arc::clone(state),
                     registry: run_config.registry.clone(),
                     providers,

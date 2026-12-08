@@ -415,6 +415,7 @@ fn provider_shadowing_reserved_tools_and_delivery_forgery_fail_closed() {
         cwd: &dir.0,
         origin: &SessionOrigin::Home,
         access_mode: WorkAccessMode::ReadWrite,
+        active_skill_ids: &[],
     };
     let _mounted =
         super::guards::mount_tool_providers(&registry, &providers, &ctx);
@@ -538,6 +539,7 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
         cwd: &dir.0,
         origin: &SessionOrigin::Home,
         access_mode: WorkAccessMode::ReadWrite,
+        active_skill_ids: &[],
     };
     let mounted =
         super::guards::mount_tool_providers(&registry, &providers, &ctx);
@@ -552,6 +554,7 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
             session_id: sid.clone(),
             cwd: dir.0.clone(),
             origin: SessionOrigin::Home,
+            active_skill_ids: Vec::new(),
             state: Arc::clone(&handle.inner.state),
             registry,
             providers,
@@ -732,19 +735,22 @@ fn register_tool_provider_hot_swap_and_unregister_are_idempotent() {
         },
     );
     handle.register_tool_provider(Arc::new(NamedProvider("   ")));
-    assert_eq!(handle.registered_tool_provider_ids(), Vec::<String>::new());
+    assert_eq!(handle.registered_tool_provider_ids(), vec!["skills"]);
 
     handle.register_tool_provider(Arc::new(NamedProvider("mcp-a")));
     handle.register_tool_provider(Arc::new(NamedProvider("mcp-b")));
     handle.register_tool_provider(Arc::new(NamedProvider("mcp-a")));
     assert_eq!(
         handle.registered_tool_provider_ids(),
-        vec!["mcp-a", "mcp-b"]
+        vec!["skills", "mcp-a", "mcp-b"]
     );
 
     assert!(handle.unregister_tool_provider("mcp-a"));
     assert!(!handle.unregister_tool_provider("mcp-a"));
-    assert_eq!(handle.registered_tool_provider_ids(), vec!["mcp-b"]);
+    assert_eq!(
+        handle.registered_tool_provider_ids(),
+        vec!["skills", "mcp-b"]
+    );
     assert!(!handle.unregister_tool_provider("   "));
 }
 
