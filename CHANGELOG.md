@@ -5,6 +5,11 @@ at a high level rather than a complete commit log.
 
 ## Unreleased
 
+## v1.7.7 - 2026-12-08
+
+- An expired cloud sign-in stops the remaining board requests and asks you to sign in again. An API-key session is left signed in.
+- Workspace shell commands still run when skill-script permission is off. Commands that reach into a skill stay blocked, including quoted commands and directory changes.
+
 ## v1.7.6 - 2026-12-07
 
 - Video generation can use Doubao Seedream 5.0 Flash alongside Seedream 5.0 Lite and Pro.
