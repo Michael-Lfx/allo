@@ -54,10 +54,32 @@ await fs.writeFile(path.join(marketDir, "team-a", "agents", "lead.md"), "You lea
 await fs.writeFile(path.join(marketDir, "team-a", "agents", "writer.md"), "You write.\n");
 await fs.writeFile(path.join(marketDir, "team-a", "skills", "hello", "SKILL.md"), "---\nname: hello\n---\n");
 
+// The market ships its own category dictionary (`categories.json` — the index
+// market shape, doc `30` §6.1). `store/list` must join it: `category_id` is the
+// raw reference, `category` is the resolved row, a miss is `null`.
+await fs.writeFile(
+  path.join(marketDir, "categories.json"),
+  JSON.stringify({
+    schema_version: 1,
+    market: "connectors",
+    taxonomy: [
+      { id: "office-collaboration", zh: "办公协同", en: "Office & Collaboration" },
+      { id: "finance-tax", zh: "金融与财税", en: "Finance & Tax", description_zh: "证券、基金、财报" },
+    ],
+  }),
+);
+
 await fs.mkdir(path.join(marketDir, "solo", "agents"), { recursive: true });
 await fs.writeFile(
   path.join(marketDir, "solo", "expert-pack.json"),
-  JSON.stringify({ name: "solo", version: "1.0.0", pack_format: 4 }),
+  JSON.stringify({
+    name: "solo",
+    version: "1.0.0",
+    pack_format: 4,
+    // A declared reference that the dictionary resolves, and one it does not:
+    // the second must stay `category_id`-only (`43` D1 — never guessed).
+    category_id: "finance-tax",
+  }),
 );
 await fs.writeFile(path.join(marketDir, "solo", "agents", "solo.md"), "You are solo.\n");
 
@@ -112,7 +134,7 @@ check("store/list marks installed", teamItem?.installed === true && Boolean(team
 // ---- expert packs -----------------------------------------------------------
 const agentId = installed.result?.resources?.personas?.[0]?.id;
 const pack = await rpc(socket, "agent/export", { agent_id: agentId });
-check("agent/export pack_format 4", pack.result?.pack_format === 4, JSON.stringify(pack.error));
+check("agent/export pack_format 5", pack.result?.pack_format === 5, JSON.stringify(pack.error));
 check("agent/export persona body", pack.result?.persona?.instructions?.includes("You lead the team"));
 check("agent/export provenance digest", /^[0-9a-f]{64}$/.test(pack.result?.provenance?.content_digest ?? ""));
 check("agent/export skills by reference", pack.result?.skills?.[0]?.name === "hello" || pack.result?.skills?.length === 1);
@@ -140,12 +162,76 @@ const badZip = await rpc(socket, "market/add", {
 });
 check("market/add zip rejects a bad digest", badZip.error?.code === "invalid_params" && /digest mismatch/i.test(badZip.error?.message ?? ""), JSON.stringify(badZip.error));
 
+// ---- category dictionary (connector classification, doc `43` / `44`) --------
+const soloItem = afterInstall.result?.items?.find((i) => i.id === "demo/solo");
+check(
+  "store/list carries the raw category_id",
+  soloItem?.category_id === "finance-tax",
+  JSON.stringify(soloItem),
+);
+check(
+  "store/list joins the market dictionary",
+  soloItem?.category?.id === "finance-tax" && soloItem?.category?.name?.zh === "金融与财税",
+  JSON.stringify(soloItem?.category),
+);
+
+const categories = await rpc(socket, "store/categories", {});
+const finance = categories.result?.items?.find((c) => c.id === "finance-tax");
+check(
+  "store/categories serves declared names, not the id",
+  finance?.name?.zh === "金融与财税" && finance?.name?.en === "Finance & Tax",
+  JSON.stringify(finance),
+);
+check(
+  "store/categories keeps a declared category with zero entries",
+  categories.result?.items?.some((c) => c.id === "office-collaboration"),
+  JSON.stringify(categories.result?.items),
+);
+
+// A reference the dictionary does not declare must never come back wearing the
+// id as its display name (`43` D1: never guessed, never invented). This market
+// ships no `categories.json`, so `ghost` is the miss path.
+const orphanDir = path.join(workspace, "orphan-market");
+await fs.mkdir(path.join(orphanDir, "ghost", "agents"), { recursive: true });
+await fs.writeFile(
+  path.join(orphanDir, "ghost", "expert-pack.json"),
+  JSON.stringify({ name: "ghost", version: "1.0.0", pack_format: 5, category_id: "no-such-category" }),
+);
+await fs.writeFile(path.join(orphanDir, "ghost", "agents", "ghost.md"), "You are a ghost.\n");
+const orphan = await rpc(socket, "market/add", {
+  name: "orphan",
+  source_kind: "directory",
+  source: orphanDir,
+});
+check("market/add orphan market", orphan.result?.entry_count === 1, JSON.stringify(orphan.error));
+
+const orphanList = await rpc(socket, "store/list", {});
+const ghostItem = orphanList.result?.items?.find((i) => i.id === "orphan/ghost");
+check(
+  "an unresolvable category_id stays raw and category stays null",
+  ghostItem?.category_id === "no-such-category" && ghostItem?.category === null,
+  JSON.stringify(ghostItem),
+);
+
+const orphanCategories = await rpc(socket, "store/categories", {});
+const ghostCategory = orphanCategories.result?.items?.find((c) => c.id === "no-such-category");
+check(
+  "an undeclared category id is never given the id as its name",
+  ghostCategory !== undefined && !ghostCategory?.name?.zh && !ghostCategory?.name?.en,
+  JSON.stringify(ghostCategory),
+);
+
 // ---- cascade removal --------------------------------------------------------
 const removed = await rpc(socket, "market/remove", { marketplace_id: "demo" });
 check("market/remove cascades installs", removed.result?.snapshots?.length === 1, JSON.stringify(removed.error));
 
 const afterRemove = await rpc(socket, "store/list", {});
-check("store/list after removal", afterRemove.result?.items?.length === 1, JSON.stringify(afterRemove.error));
+check(
+  "store/list after removal keeps the other markets",
+  !afterRemove.result?.items?.some((i) => i.marketplace_id === "demo")
+    && afterRemove.result?.items?.some((i) => i.marketplace_id === "orphan"),
+  JSON.stringify(afterRemove.error),
+);
 
 socket.close();
 await host.close();

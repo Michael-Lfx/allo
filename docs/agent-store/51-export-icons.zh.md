@@ -395,7 +395,7 @@ fn declared_avatar(value: &serde_json::Value, assets: &[AppServerExpertAssetRef]
 | 文档 | doc 05 头部与资产面章节、doc 07 导出章节、doc 38 的 F2 状态、doc 32 的 `pack_format` 历史 | 主仓 |
 | 跨仓 | `content/docs/{zh-CN,en-US}/typescript-sdk.md` 的指纹示例与方法数、`changelog.md`、`upgrade.md` | `bun run check:release-sync` |
 
-`pack_format` 的历史将变成：`1` = doc 32 形状；`2` = doc 38 插件级资产；`3` = doc 44 展示元数据；**`4` = 技能 / 连接器图标引用**。
+`pack_format` 的历史将变成：`1` = doc 32 形状；`2` = doc 38 插件级资产；`3` = doc 44 展示元数据；**`4` = 技能 / 连接器图标引用**；`5` = 连接器分类（`connectors[].tags` / `connectors[].category_id`，`fp-23`，doc `44` 的最后一个缺口）。
 
 ### 3.6 实施顺序与落点
 

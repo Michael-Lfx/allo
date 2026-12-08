@@ -9,7 +9,16 @@ import { promises as fs } from "node:fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-export const PACK_FORMAT = 4;
+/**
+ * The artifact-contract version this host writes (doc `32` §4.4 — independent of
+ * the wire fingerprint, which only says whether a client can talk to the host at
+ * all).
+ *
+ * `5` adds the category metadata on `connectors[]` (`tags` / `category_id`),
+ * matching the two fields `3` gave the pack itself; `4` added the per-entity
+ * icons, `2` the plugin-level assets.
+ */
+export const PACK_FORMAT = 5;
 
 /**
  * Build one pack from an installed snapshot.
@@ -62,6 +71,12 @@ export async function exportPack(store, { snapshotId, agentId = null } = {}) {
       name: connector.name,
       enabled: connector.enabled !== false,
       icon: null,
+      // The connector component's own category declaration travels with the
+      // pack (`pack_format 5`), raw for the same reason the pack's own
+      // `category_id` is: resolving it needs `store/categories` on the
+      // *consuming* host (doc `44`).
+      category_id: connector.category_id ?? null,
+      tags: connector.tags ?? null,
     })),
     assets,
     avatar,

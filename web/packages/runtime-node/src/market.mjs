@@ -20,6 +20,88 @@ const execFileAsync = promisify(execFileCallback);
 
 const MANIFEST_NAMES = ["store.json", "index.json", "market.json"];
 
+/**
+ * The category dictionary a market root ships (doc `30` §6.1 / doc `43` §3.3).
+ *
+ * Two shapes, in the same precedence the Rust host uses:
+ *
+ * 1. `manifest.json` — an experts market's top-level `categories[]`, each
+ *    `{id, name: {en, zh}, description: {en, zh}}`.
+ * 2. `categories.json` — an index market's taxonomy, `{taxonomy: [{id, zh,
+ *    en, description_zh?, description_en?}]}`.
+ *
+ * Deliberately **not** merged across markets: a dictionary belongs to the
+ * market that wrote it, and two vocabularies that share an id with different
+ * names would make the filter bar lie. The union is the caller's job.
+ *
+ * A missing or malformed file is an empty dictionary, never an error — the raw
+ * `category_id` on an entry stays honest whether or not anything resolves it.
+ */
+async function readCategoryDictionary(root) {
+  const readJson = async (file) => {
+    try {
+      return JSON.parse(await fs.readFile(file, "utf8"));
+    } catch {
+      return null;
+    }
+  };
+
+  const localized = (value) => {
+    if (!value) return null;
+    if (typeof value === "string") return { zh: value, en: null };
+    const zh = typeof value.zh === "string" ? value.zh : null;
+    const en = typeof value.en === "string" ? value.en : null;
+    return zh || en ? { zh, en } : null;
+  };
+
+  for (const candidate of [path.join(root, "manifest.json"), path.join(root, "categories.json")]) {
+    if (!existsSync(candidate)) continue;
+    const raw = await readJson(candidate);
+    if (!raw) continue;
+    const rows = Array.isArray(raw) ? raw : (raw.categories ?? raw.taxonomy ?? []);
+    const items = [];
+    for (const row of rows) {
+      const id = row?.id ?? row?.categoryId ?? row?.category_id;
+      if (!id) continue;
+      const name = localized(row.name) ?? {
+        zh: typeof row.zh === "string" ? row.zh : null,
+        en: typeof row.en === "string" ? row.en : null,
+      };
+      if (!name.zh && !name.en) continue;
+      const description =
+        localized(row.description) ??
+        (typeof row.description_zh === "string" || typeof row.description_en === "string"
+          ? { zh: row.description_zh ?? null, en: row.description_en ?? null }
+          : null);
+      items.push({ id: String(id), name, ...(description ? { description } : {}) });
+    }
+    if (items.length) return items;
+  }
+  return [];
+}
+
+/** The market-level tag vocabulary (`marketplace.json` top-level `tags_*`). */
+async function readMarketplaceTags(root) {
+  const file = path.join(root, ".codebuddy-skill", "marketplace.json");
+  if (!existsSync(file)) return [];
+  let raw;
+  try {
+    raw = JSON.parse(await fs.readFile(file, "utf8"));
+  } catch {
+    return [];
+  }
+  const zh = Array.isArray(raw?.tags_zh) ? raw.tags_zh : [];
+  const en = Array.isArray(raw?.tags_en) ? raw.tags_en : [];
+  const out = [];
+  for (let i = 0; i < Math.max(zh.length, en.length); i++) {
+    const pair = { zh: zh[i] ?? null, en: en[i] ?? null };
+    // Only fully paired rows travel: an unmatched locale renders a half label
+    // in a filter list (doc `43` §3.1).
+    if (pair.zh && pair.en) out.push(pair);
+  }
+  return out;
+}
+
 export class Markets {
   constructor(store, { assetBase = "http" } = {}) {
     this.store = store;
@@ -199,7 +281,12 @@ export class Markets {
     const items = [];
     for (const record of Object.values(this.state)) {
       if (!record.enabled) continue;
+      // `category_id` is the raw reference; `category` is the dictionary join,
+      // done here so the row carries what the Rust host's `store/list` carries
+      // (`43` D1 / doc `44` D4). A miss is `null`, never guessed from the id.
+      const dictionary = new Map((record.categories ?? []).map((row) => [row.id, row]));
       for (const entry of record.entries) {
+        const categoryId = entry.category_id ?? null;
         const install = Object.values(this.store.state.installs).find(
           (candidate) => candidate.marketplace_id === record.marketplace_id && candidate.entry_name === entry.name,
         );
@@ -221,6 +308,9 @@ export class Markets {
           installed_version: install ? (this.store.state.snapshots[install.snapshot_id]?.version ?? null) : null,
           blocked_reason: entry.blocked_reason ?? null,
           required_connectors: [],
+          category_id: categoryId,
+          category: categoryId ? (dictionary.get(categoryId) ?? null) : null,
+          tags: entry.tags ?? null,
           avatar_url: entry.avatar_path
             ? this.assetUrl(record.marketplace_id, entry.name, entry.avatar_path, entry.local_path)
             : null,
@@ -249,6 +339,12 @@ export class Markets {
       record.entries = await probeDirectory(root);
       if (record.entries.length === 0) warnings.push(`no entries found under ${root}`);
     }
+    // The dictionary and the tag vocabulary belong to the market root, not to
+    // one entry: read them once per refresh so `store/categories` never has to
+    // re-walk a tree it already has (`43` §3.3 — the Rust host memoizes the
+    // same two files on their file stamps).
+    record.categories = await readCategoryDictionary(root);
+    record.marketplace_tags = await readMarketplaceTags(root);
     record.resolved_revision = `dir:${digestOfEntries(record.entries)}`;
   }
 
@@ -307,6 +403,8 @@ export class Markets {
     } else {
       record.entries = await probeDirectory(liveDir);
     }
+    record.categories = await readCategoryDictionary(liveDir);
+    record.marketplace_tags = await readMarketplaceTags(liveDir);
     record.resolved_revision = `zip:sha256:${archiveDigest}`;
   }
 
@@ -347,6 +445,8 @@ export class Markets {
       record.entries = await probeDirectory(probeRoot);
       if (record.entries.length === 0) warnings.push(`no entries found in ${owner}/${repo}`);
     }
+    record.categories = await readCategoryDictionary(probeRoot);
+    record.marketplace_tags = await readMarketplaceTags(probeRoot);
     record.resolved_revision = `github:${owner}/${repo}@${ref || "HEAD"}:sha256:${digest}`;
   }
 
@@ -380,6 +480,8 @@ export class Markets {
       record.entries = await probeDirectory(liveDir);
       if (record.entries.length === 0) warnings.push(`no entries found in ${url}`);
     }
+    record.categories = await readCategoryDictionary(liveDir);
+    record.marketplace_tags = await readMarketplaceTags(liveDir);
     // `resolved_revision` is the commit, so a client can tell whether the market
     // actually moved (same contract as the Rust `git` source).
     record.resolved_revision = `git:${head}`;
@@ -479,6 +581,15 @@ async function resolveManifestEntry(base, entry) {
   const avatarPath =
     declaredAvatar && localPath && existsSync(path.join(localPath, declaredAvatar)) ? declaredAvatar : null;
 
+  // `category_id` is the raw reference a classification travels as; `category`
+  // is the same reference when an older manifest spells it as an object. The
+  // manifest row wins over the pack — the market decides what an entry is, the
+  // pack only describes itself.
+  const categoryId =
+    (typeof entry.category_id === "string" && entry.category_id) ||
+    (typeof pack.category_id === "string" && pack.category_id) ||
+    null;
+
   return {
     avatar_path: avatarPath,
     name: entry.name,
@@ -487,6 +598,7 @@ async function resolveManifestEntry(base, entry) {
     description: entry.description ?? pack.description ?? null,
     keywords: entry.keywords ?? [],
     category: entry.category ?? null,
+    ...(categoryId ? { category_id: categoryId } : {}),
     localized: entry.localized ?? null,
     strict: entry.strict ?? null,
     blocked_reason: entry.blocked_reason ?? null,
@@ -511,6 +623,10 @@ export async function probeDirectory(root) {
       ...emptyEntry(row.name ?? row.id),
       kind: "connector",
       description: row.description ?? null,
+      // An index row may carry the category itself (the `index` market shape,
+      // see `_refreshIndex`): keep it, so the connector's classification is the
+      // market's own rather than something this host invented.
+      ...(row.category_id ? { category_id: row.category_id } : {}),
       local_path: path.join(root, ".codebuddy-connector", row.path ?? ""),
     }));
   }

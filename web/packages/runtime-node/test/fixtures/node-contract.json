@@ -1,14 +1,14 @@
 {
-  "protocol": "fp-22",
+  "protocol": "fp-23",
   "source": "Node host (web/packages/runtime-node)",
-  "recorded_at": "2026-12-05T02:41:46.417Z",
+  "recorded_at": "2026-12-08T09:51:50.383Z",
   "calls": [
     {
       "label": "capabilities",
       "method": "initialize",
       "kind": "result",
       "body": {
-        "protocol_version": "fp-22",
+        "protocol_version": "fp-23",
         "server": {
           "name": "flowy-agent-store",
           "version": "0.1.0-node"
@@ -130,6 +130,9 @@
             "installed_version": null,
             "blocked_reason": null,
             "required_connectors": [],
+            "category_id": null,
+            "category": null,
+            "tags": null,
             "avatar_url": null,
             "items": []
           }
@@ -173,7 +176,7 @@
         "resources": {
           "snapshot_id": "<SNAPSHOT>",
           "version": "2.0.0",
-          "pack_format": 4,
+          "pack_format": 5,
           "root": "<DATA>\\store\\snapshots\\<SNAPSHOT>",
           "content_digest": "b331d7b84c2ec3c0041c43b7f43d6e78810c79797210c1780db04af3f561621f",
           "personas": [
@@ -234,7 +237,7 @@
       "method": "agent/export",
       "kind": "result",
       "body": {
-        "pack_format": 4,
+        "pack_format": 5,
         "kind": "agent",
         "id": "<AGENT>",
         "version": "2.0.0",

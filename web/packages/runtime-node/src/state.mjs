@@ -74,7 +74,9 @@ export class Store {
       id: snapshotId,
       name: pack.name ?? path.basename(src),
       version: pack.version ?? "0.0.0",
-      pack_format: pack.pack_format ?? 4,
+      // A directory with no manifest declares no format, so the snapshot is
+      // labelled with the one this host writes today (`export.mjs`).
+      pack_format: pack.pack_format ?? 5,
       imported_at: new Date().toISOString(),
       content_digest: await digestTree(root, files),
     };
@@ -229,12 +231,22 @@ export async function detectComponents(root) {
   if (existsSync(packPath)) {
     const pack = JSON.parse(await fs.readFile(packPath, "utf8"));
     for (const connector of pack.connectors ?? []) {
-      connectors.push({
+      const component = {
         id: connector.id ?? connector.name,
         name: connector.name ?? connector.id,
         mcp_server_id: connector.mcp_server_id ?? null,
         enabled: connector.enabled !== false,
-      });
+      };
+      // Category metadata is the component's own declaration, carried **raw**:
+      // resolving it needs `store/categories`, which only the host that owns the
+      // market dictionary can do (`fp-23`, doc `50` §3.1 / doc `44`).
+      //
+      // Written only when the pack declares it. `undefined` (no declaration) and
+      // an explicit empty list are different answers, so neither is defaulted
+      // here (`50` INV-3).
+      if (typeof connector.category_id === "string") component.category_id = connector.category_id;
+      if (Array.isArray(connector.tags)) component.tags = connector.tags;
+      connectors.push(component);
     }
   }
 

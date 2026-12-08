@@ -1,4 +1,4 @@
-// The Node implementation of the Agent Store host (fp-22 app-server surface).
+// The Node implementation of the Agent Store host (fp-23 app-server surface).
 //
 // Scope: the SDK contract — resource management (import / install / resources),
 // the read faces (skills / agents / teams / connectors) and the MCP call proxy.
@@ -19,7 +19,7 @@ import { SecretStore } from "./secrets.mjs";
 import { detectComponents, Store } from "./state.mjs";
 import { attachWebSocket } from "./ws-server.mjs";
 
-export const PROTOCOL_VERSION = "fp-22";
+export const PROTOCOL_VERSION = "fp-23";
 export const SERVER_NAME = "flowy-agent-store";
 export const SERVER_VERSION = "0.1.0-node";
 
@@ -485,13 +485,34 @@ function buildMethods(store, mcp, markets, secrets, oauth) {
   // answer: `capabilities.models` stays false so a client knows not to ask.
   methods.set("models/list", () => []);
 
+  // The dictionary the markets declare — NOT the set of ids their entries
+  // happen to reference. The difference matters: a filter bar that only knows
+  // ids cannot render a category with zero entries, and an id is not a name.
+  // Markets are unioned by id (first declaration wins), matching the Rust
+  // reader's "a market that ships a vocabulary is authoritative" rule.
   methods.set("store/categories", () => {
     const seen = new Map();
+    const tags = [];
     for (const item of markets.storeItems()) {
-      if (!item.category_id) continue;
-      seen.set(item.category_id, { id: item.category_id, name: { zh: item.category_id, en: item.category_id } });
+      if (!item.category_id || seen.has(item.category_id)) continue;
+      if (item.category) seen.set(item.category_id, item.category);
+      // No dictionary claimed this id: keep it visible, but say so by leaving
+      // the name absent instead of echoing the id back as if it were a label.
+      else seen.set(item.category_id, { id: item.category_id, name: {} });
     }
-    return { items: [...seen.values()], fetched_at: Date.now() };
+    for (const record of Object.values(markets.state)) {
+      if (!record.enabled) continue;
+      for (const row of record.categories ?? []) {
+        if (seen.has(row.id)) continue;
+        seen.set(row.id, row);
+      }
+      for (const pair of record.marketplace_tags ?? []) tags.push(pair);
+    }
+    return {
+      items: [...seen.values()],
+      ...(tags.length ? { marketplace_tags: tags } : {}),
+      fetched_at: Date.now(),
+    };
   });
 
   methods.set("store/install-entry", (params) =>
@@ -608,6 +629,54 @@ function buildMethods(store, mcp, markets, secrets, oauth) {
 
   // ---- connector management -------------------------------------------------
 
+  /**
+   * The installed **component** behind a registered MCP server, when one exists.
+   *
+   * `connector/list` / `connector/get` read the runtime registry (`mcp.servers`),
+   * but category metadata belongs to the *component* the package's
+   * `expert-pack.json` declares — recorded per install by `state.mjs`. The two
+   * sets only overlap for a connector that came from a package; one registered
+   * by hand (`connector/register`) has no component and therefore no category.
+   *
+   * Matching is by id first (the strict identity), then by name or the pack's
+   * `mcp_server_id`, because a package may key the component one way and the
+   * runtime registry another.
+   */
+  const findConnectorComponent = (connectorId, config) => {
+    const components = [];
+    for (const install of Object.values(store.state.installs)) {
+      components.push(...(install.connectors ?? []));
+    }
+    const exact = components.find((component) => component.id === connectorId);
+    if (exact) return exact;
+    const aliases = new Set([connectorId, config?.name].filter((value) => typeof value === "string"));
+    return (
+      components.find(
+        (component) => aliases.has(component.id) || aliases.has(component.name) ||
+          (component.mcp_server_id && aliases.has(component.mcp_server_id)),
+      ) ?? null
+    );
+  };
+
+  /**
+   * The category fields of a registered connector, taken from its installed
+   * component: `tags` / `category_id`, both **raw** — the caller resolves them
+   * through `store/categories`, exactly like `agent/list` and `team/list`
+   * (`fp-23`, doc `50` §3.1 / doc `44`).
+   *
+   * Keys stay **absent** when the component declares nothing. Writing `[]` or
+   * `null` instead would claim "declared, empty", which is a different answer
+   * (`50` INV-3).
+   */
+  const connectorCategory = (connectorId, config) => {
+    const component = findConnectorComponent(connectorId, config);
+    if (!component) return {};
+    const fields = {};
+    if (typeof component.category_id === "string") fields.category_id = component.category_id;
+    if (Array.isArray(component.tags)) fields.tags = component.tags;
+    return fields;
+  };
+
   methods.set("connector/register", async (params) => {
     // Two shapes on the wire: the client's `ConnectorRegistration`
     // (`{ name, transport }`) and the loose `{ connector_id, command }` this
@@ -667,6 +736,7 @@ function buildMethods(store, mcp, markets, secrets, oauth) {
       // Env *keys* only: the values are credentials and never leave the host.
       env_keys: Object.keys(config.env ?? {}),
       status: mcp.isConnected(connectorId) ? "connected" : "disconnected",
+      ...connectorCategory(connectorId, config),
     };
   });
 
@@ -785,6 +855,7 @@ function buildMethods(store, mcp, markets, secrets, oauth) {
         auth_transport: "none",
         enabled: true,
         status: "unknown",
+        ...connectorCategory(id, config),
       });
     }
     return items;
@@ -797,7 +868,7 @@ function buildMethods(store, mcp, markets, secrets, oauth) {
     return { is_error: result?.isError === true, result };
   });
 
-  // MCP management extras (not part of the frozen fp-22 core, but the SDK's
+  // MCP management extras (not part of the frozen fp-23 core, but the SDK's
   // "MCP 管理" face needs them).
   methods.set("mcp/tools", async ({ connector_id: connectorId }) => {
     const client = await mcp.client(connectorId);

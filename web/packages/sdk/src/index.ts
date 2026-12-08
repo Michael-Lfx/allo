@@ -7,7 +7,7 @@
  * it owns is reachable as `host` / `handshake` / `close()`.
  *
  * No native binary is involved: the host is `@flowy-agent-store/runtime-node`,
- * which speaks the same `fp-22` contract on the same loopback URL. That keeps
+ * which speaks the same `fp-23` contract on the same loopback URL. That keeps
  * the wire shape (and therefore `@flowy-agent-store/client`) unchanged while
  * removing the process, the per-platform executable and the readiness handshake.
  */

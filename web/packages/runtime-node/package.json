@@ -1,6 +1,6 @@
 {
   "name": "@flowy-agent-store/runtime-node",
-  "version": "0.1.0-beta.15",
+  "version": "0.1.0-beta.16",
   "private": true,
   "type": "module",
   "description": "Node implementation of the Agent Store SDK host: resources, installs and the MCP call proxy (fp-22).",

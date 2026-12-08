@@ -85,7 +85,7 @@ await new Promise((resolve, reject) => {
   socket.addEventListener("open", resolve);
   socket.addEventListener("error", reject);
 });
-await rpc(socket, "initialize", { protocol_version: "fp-22", client: { name: "sources-smoke", version: "1" } });
+await rpc(socket, "initialize", { protocol_version: "fp-23", client: { name: "sources-smoke", version: "1" } });
 await rpc(socket, "initialized", {});
 
 if (gitAvailable) {

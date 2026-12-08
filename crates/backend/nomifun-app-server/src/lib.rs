@@ -275,7 +275,14 @@ use tokio::sync::mpsc;
 /// consumer's JSON is unchanged; no method is added or removed, so the documented
 /// split stays `56 / 83`. The artifact contract moves with it
 /// (`pack_format 3 → 4`).
-pub const PROTOCOL_VERSION: &str = "fp-22";
+///
+/// **`fp-23` keeps the two hosts in step while the Node host takes the connector
+/// category face** (doc `50` / doc `44`): there `AppServerConnectorSummary` gains
+/// `category_id` and `AppServerExpertConnectorRef` gains `tags` / `category_id`
+/// (`pack_format 4 → 5`). No method is added or removed, so the documented split
+/// stays `56 / 83`. This side only moves the fingerprint — the handshake compares
+/// it for strict equality, so an un-bumped host would refuse the Node one.
+pub const PROTOCOL_VERSION: &str = "fp-23";
 const CONNECTION_HEADER: &str = "x-app-server-connection-id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

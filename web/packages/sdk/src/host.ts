@@ -2,7 +2,7 @@
  * Start the Agent Store host **in this process**.
  *
  * The SDK no longer spawns a runtime binary: `@flowy-agent-store/runtime-node`
- * is the host, it speaks the same `fp-22` contract on the same loopback URL,
+ * is the host, it speaks the same `fp-23` contract on the same loopback URL,
  * and it costs ~220 KB instead of a 142 MiB executable per platform.
  *
  * What the binary used to bring, and where it lives now:

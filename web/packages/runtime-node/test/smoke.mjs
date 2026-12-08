@@ -48,9 +48,18 @@ await fs.writeFile(
 await fs.writeFile(path.join(packDir, "skills", "hello", "notes.md"), "reference notes\n");
 await fs.mkdir(path.join(packDir, "agents"), { recursive: true });
 await fs.writeFile(path.join(packDir, "agents", "lead.md"), "You are the lead.\n");
+// One connector **component** that declares its category (`fp-23`): the read
+// faces join that declaration onto the registered MCP server of the same id.
+const PACK_CONNECTOR = {
+  id: "cat-conn",
+  name: "cat_conn",
+  enabled: true,
+  category_id: "04-DataAI",
+  tags: [{ zh: "数据", en: "Data" }],
+};
 await fs.writeFile(
   path.join(packDir, "expert-pack.json"),
-  JSON.stringify({ name: "demo-pack", version: "1.2.3", pack_format: 4, connectors: [] }),
+  JSON.stringify({ name: "demo-pack", version: "1.2.3", pack_format: 5, connectors: [PACK_CONNECTOR] }),
 );
 
 const host = await createHost({ dataDir: path.join(dataDir, "host"), port: 0 });
@@ -60,8 +69,8 @@ await new Promise((resolve, reject) => {
   socket.addEventListener("error", reject);
 });
 
-const init = await rpc(socket, "initialize", { protocol_version: "fp-22", client: { name: "smoke", version: "1" } });
-check("initialize fp-22", init.result?.protocol_version === "fp-22");
+const init = await rpc(socket, "initialize", { protocol_version: "fp-23", client: { name: "smoke", version: "1" } });
+check("initialize fp-23", init.result?.protocol_version === "fp-23");
 check("capabilities.resources", init.result?.capabilities?.resources === true);
 await rpc(socket, "initialized", {});
 
@@ -80,6 +89,14 @@ check("resources.skills has hello", manifest?.skills?.some((s) => s.name === "he
 check("resources.personas has lead", manifest?.personas?.some((p) => p.name === "lead"));
 check("resources.content_digest", typeof manifest?.content_digest === "string" && /^[0-9a-f]{64}$/.test(manifest.content_digest));
 
+// The connector component keeps its declared category (`fp-23`). The mirror
+// case — nothing declared, so no keys at all — is asserted on connector/list
+// below, because that is the face a client actually reads.
+const connectorComponents = manifest?.connectors ?? [];
+const catComponent = connectorComponents.find((c) => c.id === "cat-conn");
+check("resources.connectors carries category_id", catComponent?.category_id === "04-DataAI", JSON.stringify(catComponent));
+check("resources.connectors carries tags", catComponent?.tags?.[0]?.en === "Data", JSON.stringify(catComponent));
+
 const skills = await rpc(socket, "skill/list", {});
 const hello = (Array.isArray(skills.result) ? skills.result : skills.result?.items)?.find((s) => s.name === "hello");
 check("skill/list lists hello", Boolean(hello));
@@ -96,6 +113,34 @@ check("skill/file rejects path escape", escape.error?.code === "invalid_params",
 
 const agents = await rpc(socket, "agent/list", {});
 check("agent/list lists the persona", (Array.isArray(agents.result) ? agents.result : agents.result?.items)?.some((a) => a.id?.includes("lead")));
+
+// ---- connector category face (`fp-23`) --------------------------------------
+// Registered under the component's id, so `connector/list|get` can join the
+// category the pack declared onto the runtime registry.
+await rpc(socket, "connector/register", { connector_id: "cat-conn", name: "cat_conn", command: [process.execPath, "-e", ""] });
+// Registered by hand: no installed component, so no category to join.
+await rpc(socket, "connector/register", { connector_id: "plain-conn", name: "plain", command: [process.execPath, "-e", ""] });
+
+const connectors = await rpc(socket, "connector/list", {});
+const catEntry = (connectors.result ?? []).find((c) => c.id === "cat-conn");
+const plainEntry = (connectors.result ?? []).find((c) => c.id === "plain-conn");
+check("connector/list joins category_id", catEntry?.category_id === "04-DataAI", JSON.stringify(catEntry));
+check("connector/list joins tags", catEntry?.tags?.[0]?.zh === "数据", JSON.stringify(catEntry));
+check(
+  "connector/list omits category for an unaffiliated connector",
+  plainEntry !== undefined && !("category_id" in plainEntry) && !("tags" in plainEntry),
+  JSON.stringify(plainEntry),
+);
+
+const catDetail = await rpc(socket, "connector/get", { connector_id: "cat-conn" });
+check("connector/get joins category_id", catDetail.result?.category_id === "04-DataAI", JSON.stringify(catDetail.result));
+check("connector/get joins tags", catDetail.result?.tags?.[0]?.en === "Data", JSON.stringify(catDetail.result));
+
+// The same declaration travels with an exported pack (`pack_format 5`).
+const pack = await rpc(socket, "agent/export", { agent_id: agents.result?.find?.((a) => a.id?.includes("lead"))?.id });
+check("agent/export writes pack_format 5", pack.result?.pack_format === 5, JSON.stringify(pack.error));
+check("agent/export carries connector category_id", pack.result?.connectors?.[0]?.category_id === "04-DataAI", JSON.stringify(pack.result?.connectors));
+check("agent/export carries connector tags", pack.result?.connectors?.[0]?.tags?.[0]?.en === "Data", JSON.stringify(pack.result?.connectors));
 
 const runGet = await rpc(socket, "run/get", { run_id: "x" });
 check("run/get unsupported_operation", runGet.error?.code === "unsupported_operation", JSON.stringify(runGet.error));

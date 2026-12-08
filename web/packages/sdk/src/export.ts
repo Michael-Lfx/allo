@@ -9,7 +9,11 @@
  * size, digest}`, doc 38). Since `pack_format 3` the pack also carries the
  * market **display metadata** (`tags` / `category_id`, doc 44): it rides into
  * `expert-pack.json` verbatim, so a consumer can restore the market's category
- * structure (resolving the id needs that host's `store.categories()`).
+ * structure (resolving the id needs that host's `store.categories()`). Since
+ * `pack_format 5` the same pair also appears on `connectors[]`, so a runtime
+ * that rebuilds the connector list from the pack keeps that structure too.
+ * Nothing here reads either field — the pack is written byte-for-byte as the
+ * host exported it, so a new optional field needs no code change in this file.
  * "Export the team" therefore means: walk the pack,
  * fetch every referenced skill through `skill/files` + `skill/file`, fetch
  * every asset through `import/assets` + `import/asset`, and write the whole

@@ -63,7 +63,7 @@ result.danglingSkills;       // 声明了但本机取不到的技能：{ id, err
 
 ```text
 <dir>/
-  expert-pack.json           # 线上 pack 逐字节
+  expert-pack.json           # 线上 pack 逐字节（pack_format 5：connectors[] 带 tags / category_id）
   persona.md                 # 仅 agent 形态（团没有自己的 persona）
   members/<id>/persona.md    # 仅 team 形态，每个成员一个
   skills/<name>/…            # 团包级技能与成员声明合并去重后的技能字节
@@ -177,7 +177,9 @@ const manifest = await harness.store.resources(snapshotId);
 // manifest.skills[]     —— { id, name, path, icon? }，path 是相对 root 的技能目录
 // manifest.personas[]   —— { id, name, path }，persona Markdown（相对 root）
 // manifest.assets[]     —— { path, kind, size, digest }（相对 root）
-// manifest.connectors[] —— { id, name, mcp_server_id?, enabled }
+// manifest.connectors[] —— { id, name, mcp_server_id?, enabled, category_id?, tags? }
+//                          category_id / tags 是连接器组件自己的声明（原生引用，
+//                          解析走 store.categories()），没声明就两个键都不出现
 
 const skillDir = path.join(manifest.root, manifest.skills[0].path);
 const skillMd = await readFile(path.join(skillDir, "SKILL.md"), "utf8");

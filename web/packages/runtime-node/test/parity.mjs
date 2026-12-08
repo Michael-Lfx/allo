@@ -54,7 +54,7 @@ async function connect(baseUrl) {
     socket.addEventListener("open", resolve);
     socket.addEventListener("error", reject);
   });
-  const init = await rpc(socket, "initialize", { protocol_version: "fp-22", client: { name: "parity", version: "1" } });
+  const init = await rpc(socket, "initialize", { protocol_version: "fp-23", client: { name: "parity", version: "1" } });
   await rpc(socket, "initialized", {});
   return { socket, init };
 }
@@ -139,7 +139,7 @@ async function transcript(target, ctx) {
     return outcome.body;
   };
 
-  await step("capabilities", "initialize", { protocol_version: "fp-22", client: { name: "parity", version: "1" } });
+  await step("capabilities", "initialize", { protocol_version: "fp-23", client: { name: "parity", version: "1" } });
   await step("market/add", "market/add", { name: "demo", source_kind: "directory", source: ctx.marketDir });
   await step("market/list", "market/list");
   await step("store/list", "store/list");
@@ -229,7 +229,7 @@ async function recordRust() {
     const calls = await transcript(rust, { dataDir, marketDir, ids: new Map() });
     rust.socket.close();
     const fixture = {
-      protocol: "fp-22",
+      protocol: "fp-23",
       source: "Rust host (apps/agent-store, store-core profile)",
       recorded_at: new Date().toISOString(),
       calls,
@@ -245,9 +245,9 @@ async function recordRust() {
 
 async function freeze() {
   const calls = await withNodeHost(transcript);
-  const fixture = {
-    protocol: "fp-22",
-    source: "Node host (web/packages/runtime-node)",
+    const fixture = {
+      protocol: "fp-23",
+      source: "Node host (web/packages/runtime-node)",
     recorded_at: new Date().toISOString(),
     calls,
   };

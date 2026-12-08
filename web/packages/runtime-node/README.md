@@ -1,6 +1,6 @@
 # `@flowy-agent-store/runtime-node`
 
-The Agent Store SDK host, implemented in Node — same fp-22 wire contract, same
+The Agent Store SDK host, implemented in Node — same fp-23 wire contract, same
 on-disk layout, **no native binary**.
 
 | | Rust host (`flowy-agent-store.exe`) | Node host (this package) |
@@ -17,11 +17,11 @@ SDK 调用方只需要「资源管理 + MCP client + MCP 管理」。Rust 侧做
 
 Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 
-## 已实现（对齐 fp-22）
+## 已实现（对齐 fp-23）
 
 | 方法 | 说明 |
 | --- | --- |
-| `initialize` / `initialized` | `fp-22`、`capabilities`（`team_runtime`/`run_notifications`/`approvals`/`artifacts` = false） |
+| `initialize` / `initialized` | `fp-23`、`capabilities`（`team_runtime`/`run_notifications`/`approvals`/`artifacts` = false） |
 | `import/run` | 从本地 pack 目录导入为不可变快照（含 `expert-pack.json`） |
 | `install/run` | 技能按**硬链接**落地（零额外字节），agent 记路径、不建 Preset；返回 `resources` |
 | `install/status` / `install/uninstall` | 组件投影与卸载（只清行） |
@@ -30,7 +30,7 @@ Node 版直接把这一层删掉，而不是在单体上继续做条件编译。
 | `skill/list` / `skill/get` / `skill/files` / `skill/file` | 目录清单、单实体详情、逐文件 sha256、base64 读面（含路径逃逸拒绝） |
 | `models/list` | 本宿主不跑 agent，返回空目录（`capabilities.models` 仍为 false） |
 | `agent/list` / `team/list` | 已安装实体投影 |
-| `connector/list` / `get` / `register` / `status` / `test` | 连接器注册（持久化到 state）与连通性自检 |
+| `connector/list` / `get` / `register` / `status` / `test` | 连接器注册（持久化到 state）与连通性自检；`list` / `get` 另外从**已安装组件**（`installs[*].connectors`）按 id / name 关联出 `category_id` / `tags`（`fp-23`，关联不到就两个键都不写） |
 | `connector/credential` `get`/`set`/`clear` | AES-256-GCM 加密存储；读面只给键名与 `configured`，值永不出宿主；存好的凭据注入 MCP 子进程 env |
 | `connector/auth` `start`/`status`/`logout` | OAuth 授权码 + PKCE，回调走本机 loopback 单次监听，令牌落到凭据库 |
 | `connector/call` / `mcp/tools` | MCP stdio 客户端：`initialize` → `tools/list` → `tools/call` |

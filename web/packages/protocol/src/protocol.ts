@@ -93,8 +93,16 @@
  * declaration answers that through `credential.mode` (`34` §6.1), and a client
  * must never pick an auth affordance from a shape. No method changes, so the
  * documented route split stays `56 / 83`.
+ * **`fp-23` closes the connector category face** (doc `50` / doc `44`):
+ * `ConnectorSummary` gains `category_id` (and fills the `tags` it already had
+ * from the installed component, not only from the market index row), so the
+ * installed connector list shows the same organization structure as agents and
+ * teams; `ExpertConnectorRef` gains `tags` / `category_id`, which travels as
+ * `pack_format 5`. Raw references only — resolution stays on
+ * `store/categories`, exactly like `AgentSummary` / `TeamSummary`. No method
+ * changes, so the documented route split stays `57 / 84`.
  */
-export const APP_SERVER_PROTOCOL_VERSION = "fp-22";
+export const APP_SERVER_PROTOCOL_VERSION = "fp-23";
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -1044,8 +1052,27 @@ export interface ConnectorSummary {
    * whose language is unreliable (210 of 283 rows carry English there).
    */
   display_description?: LocalizedText | null;
-  /** Localized tags from the index row (`fp-18`, doc `50` §3.1). */
+  /**
+   * Localized tags.
+   *
+   * Two sources, same field: the market index row's `tags_zh` / `tags_en`
+   * (`fp-18`, doc `50` §3.1) for a connector a market publishes, and — since
+   * `fp-23` — the **installed component's own declaration** for a connector
+   * that came from a package, so `connector/list` shows what the pack carries.
+   * Absent when neither declares any: "no declaration" is not "no tags".
+   */
   tags?: LocalizedText[] | null;
+  /**
+   * Raw category reference (`fp-23`, doc `44` / doc `50` §3.1), e.g.
+   * `04-DataAI`.
+   *
+   * Raw on purpose, same rule as `AgentSummary` / `TeamSummary`: the entity
+   * face never carries a resolved category object. Join it against
+   * `store/categories()` on the host that produced it — only that host owns the
+   * market's dictionary. Absent for a connector no package or index row puts in
+   * a category.
+   */
+  category_id?: string | null;
   /**
    * Prompt examples from the index row's `examples_zh` / `examples_en`
    * (`fp-18`, doc `50` §3.1).
@@ -1879,9 +1906,12 @@ export interface TeamDetail extends TeamSummary {
  * `category_id`, doc `44`) so the market's organization structure travels with
  * the pack; **`4` adds the per-entity icons** (`skills[].icon` /
  * `connectors[].icon`, doc `51`), so a consumer can render a complete card list
- * without guessing file names or reading the market.
+ * without guessing file names or reading the market; **`5` adds the category
+ * metadata on `connectors[]`** (`tags` / `category_id`), so a runtime that
+ * rebuilds the connector list from a pack keeps the market's organization
+ * structure — the same two fields `pack_format 3` gave the pack itself.
  */
-export const APP_SERVER_EXPERT_PACK_FORMAT = 4;
+export const APP_SERVER_EXPERT_PACK_FORMAT = 5;
 
 export type ExpertPackKind = "agent" | "team";
 
@@ -1983,6 +2013,21 @@ export interface ExpertConnectorRef {
    * never name bytes you cannot fetch (doc `51` INV-2, `pack_format 4`).
    */
   icon?: string | null;
+  /**
+   * Localized tags from the connector component's own declaration
+   * (`pack_format 5`). Present on the connectors a pack actually lists — a
+   * connector's category is its own metadata, unlike the snapshot-scoped
+   * `assets`.
+   */
+  tags?: LocalizedText[] | null;
+  /**
+   * Raw category reference from the connector component (e.g. `04-DataAI`,
+   * `pack_format 5`).
+   *
+   * Raw for the same reason as {@link ExpertPack.category_id}: joining the
+   * dictionary needs `store.categories()` on the *consuming* host.
+   */
+  category_id?: string | null;
 }
 
 /** A declaration, never a permission boundary (doc 32 §5 R9). */
