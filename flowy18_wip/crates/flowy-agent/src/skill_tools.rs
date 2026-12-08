@@ -6,7 +6,11 @@ use std::sync::{Arc, Mutex};
 use flowy_agent_core::{
     PreToolDecision, ToolCallArgs, ToolDefinition, ToolExecutionResult,
     ToolPolicyContext, ToolProvider, ToolProviderContext, ToolRegistry,
-    ToolRunContext, tools::pi_shell_definition_for_host,
+    ToolRunContext,
+    tools::{
+        SandboxAvailability, detect_sandbox_availability,
+        pi_shell_definition_for_host,
+    },
 };
 use flowy_skills::{InstalledSkill, SkillId};
 use serde::Deserialize;
@@ -154,8 +158,7 @@ impl ToolProvider for SkillToolProvider {
         Some(PreToolDecision::Ask {
             target_summary: format!("{skill_id}/{script}"),
             args_hash: String::new(),
-            risk_reason: "executes a local script from an installed Skill"
-                .into(),
+            risk_reason: script_risk_reason(&detect_sandbox_availability()),
             command_preview: format!(
                 "{TOOL_NAME}(skill_id={skill_id}, script={script})"
             ),
@@ -315,9 +318,27 @@ fn deny(reason: impl Into<String>) -> PreToolDecision {
     }
 }
 
+fn script_risk_reason(sandbox: &SandboxAvailability) -> String {
+    match sandbox {
+        SandboxAvailability::Enforced { backend } => format!(
+            "executes a local Skill script inside the OS sandbox ({}): \
+             only the workspace is writable, credential paths are masked, \
+             network is allowed",
+            backend.as_str()
+        ),
+        SandboxAvailability::Degraded { .. } => {
+            "executes a local Skill script WITHOUT an OS sandbox: it runs \
+             with your user permissions and can access files outside the \
+             workspace and the network"
+                .into()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flowy_agent_core::tools::SandboxBackend;
     use flowy_agent_core::{CancelToken, ToolCallArgs, ToolRunContext};
     use flowy_agent_core::{SessionOrigin, ToolExposure, WorkAccessMode};
     use flowy_skills::{InstallOrigin, parse_skill_id};
@@ -375,8 +396,40 @@ mod tests {
                 active_skill_ids: &active,
             },
         );
-        assert!(matches!(decision, Some(PreToolDecision::Ask { .. })));
+        let Some(PreToolDecision::Ask { risk_reason, .. }) = decision else {
+            panic!("expected skill script approval");
+        };
+        assert_eq!(
+            risk_reason,
+            script_risk_reason(&detect_sandbox_availability())
+        );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn script_risk_reason_reflects_sandbox_posture() {
+        let enforced = script_risk_reason(&SandboxAvailability::Enforced {
+            backend: SandboxBackend::LinuxBubblewrap,
+        });
+        assert!(
+            enforced.contains("sandbox"),
+            "enforced reason must mention the sandbox: {enforced}"
+        );
+        assert!(
+            enforced.contains(SandboxBackend::LinuxBubblewrap.as_str()),
+            "enforced reason must name the backend: {enforced}"
+        );
+
+        let degraded = script_risk_reason(&SandboxAvailability::Degraded {
+            platform: "windows",
+            planned_backend: SandboxBackend::WindowsAppContainer,
+            binary_detected: false,
+            reason: "os_sandbox_not_enabled_yet",
+        });
+        assert!(
+            degraded.contains("WITHOUT an OS sandbox"),
+            "degraded reason must warn that no OS sandbox applies: {degraded}"
+        );
     }
 
     #[test]
