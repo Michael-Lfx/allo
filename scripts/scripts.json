@@ -1,12 +1,33 @@
 {
   "groups": [
-    { "id": "dev",   "title": "开发（热重载）" },
-    { "id": "build", "title": "构建（出制品）" },
-    { "id": "serve", "title": "运行（组装好的应用）" },
-    { "id": "test",  "title": "测试" },
-    { "id": "check", "title": "静态检查 / 门禁" },
-    { "id": "gen",   "title": "代码生成" },
-    { "id": "maint", "title": "维护 / 工具" }
+    {
+      "id": "dev",
+      "title": "开发（热重载）"
+    },
+    {
+      "id": "build",
+      "title": "构建（出制品）"
+    },
+    {
+      "id": "serve",
+      "title": "运行（组装好的应用）"
+    },
+    {
+      "id": "test",
+      "title": "测试"
+    },
+    {
+      "id": "check",
+      "title": "静态检查 / 门禁"
+    },
+    {
+      "id": "gen",
+      "title": "代码生成"
+    },
+    {
+      "id": "maint",
+      "title": "维护 / 工具"
+    }
   ],
   "scripts": {
     "setup:git-hooks": {
@@ -103,7 +124,7 @@
     },
     "check:dead-css": {
       "group": "check",
-      "desc": "扫描不会生成有效 CSS 的 UnoCSS 工具类并维护只减不增的基线"
+      "desc": "扫描 CSS 工具类死代码（check-dead-css-utilities.mjs）"
     },
     "check:button-layout-contract": {
       "group": "check",
@@ -117,62 +138,221 @@
       "group": "dev",
       "desc": "用 ImageMagick 重新压缩首页示例封面并仅在更小时替换"
     },
-    "dev":           { "group": "dev",   "desc": "启动桌面应用开发（tauri dev，热重载）" },
-    "dev:web":       { "group": "dev",   "desc": "启动 Web 全栈开发（后端 API + 前端 vite）" },
-    "dev:ui":        { "group": "dev",   "desc": "仅启动前端开发服务器（纯 vite，无后端）" },
-    "dev:peladnclaw": { "group": "dev", "desc": "启动 allo 的 Peladn Claw 渠道桌面版（Tauri + React，登录渠道 Peladn）" },
-    "ensure:voice-companion": { "group": "dev", "desc": "为源码检出构建/校验本地 voice-companion 守护进程（缺失或过期时自动构建，失败只告警）" },
-    "build":         { "group": "build", "desc": "为当前操作系统打桌面安装包" },
-    "build:fast":    { "group": "build", "desc": "快速构建可直接运行的 debug 桌面二进制（不打安装包）" },
-    "build:win":     { "group": "build", "desc": "打 Windows 安装包（NSIS），汇总到 dist/desktop/" },
-    "build:mac":     { "group": "build", "desc": "打 macOS 安装包（.dmg，默认 Apple Silicon），汇总到 dist/desktop/" },
-    "build:linux":   { "group": "build", "desc": "打 Linux 安装包（.deb/.AppImage/.rpm），汇总到 dist/desktop/" },
-    "build:signed":  { "group": "build", "desc": "打桌面包并签名+公证（仅 macOS）" },
-    "build:updater": { "group": "build", "desc": "打桌面包并产出自更新 .sig 制品" },
-    "build:unibuddy": { "group": "build", "desc": "构建 UniBuddy 品牌 UI，并为当前操作系统打桌面安装包" },
-    "build:peladnclaw": { "group": "build", "desc": "构建 Peladn Claw 品牌 UI，使用 PeladnClaw 独立更新渠道打当前系统的桌面安装包" },
-    "build:inspect": { "group": "build", "desc": "只读检查构建目录占用与活跃开发会话（支持 --flowy18 / --worktrees / --prune-temp）" },
-    "build:inspect:all": { "group": "build", "desc": "只读盘点根仓、flowy18_wip、worktree 与 Temp 构建缓存占用" },
-    "build:gc": { "group": "build", "desc": "显式回收可证明不再使用的历史构建产物（支持 --flowy18 / --worktrees / --prune-temp）" },
-    "build:gc:all": { "group": "build", "desc": "显式安全回收根仓、flowy18_wip 与空闲 worktree 过期增量/产物（跳过活跃会话，清 Temp 需另加 --prune-temp）" },
-    "build:clean": { "group": "build", "desc": "显式清理构建缓存并提示下一次会冷编译" },
-    "make:latest":   { "group": "build", "desc": "扫描本机更新产物，生成/合并自动更新清单 latest.json" },
-    "upload:modelscope": { "group": "build", "desc": "上传 dist/desktop/ 签名更新产物 + latest.json 到 ModelScope（需 MODELSCOPE_TOKEN）" },
-    "rollback:modelscope": { "group": "maint", "desc": "回滚 ModelScope 上的桌面发布指针（需 MODELSCOPE_TOKEN）" },
-    "verify:modelscope": { "group": "maint", "desc": "校验 ModelScope 桌面发布清单与制品（需 MODELSCOPE_TOKEN）" },
-    "verify:voice-package": { "group": "maint", "desc": "Verify final release installers contain the voice daemon, target architecture, licenses, and bundled rg." },
-    "release:mac":   { "group": "build", "desc": "一键 macOS 发版：自动判定追加/首发；首发用 -Version 打版本号 + -NotesFile/-Notes 建 Release；-DryRun 只预检" },
-    "release:win":   { "group": "build", "desc": "一键 Windows 发版：自动判定追加/首发；指纹可用时自动 Authenticode；-Signed/-NoSigned；-DryRun 只预检" },
-    "release:linux": { "group": "build", "desc": "一键 Linux 发版：自动判定追加/首发；首发用 -Version 打版本号 + -NotesFile/-Notes 建 Release；-DryRun 只预检" },
-    "build:ui":      { "group": "build", "desc": "前端生产构建 → ui/dist" },
-    "docker:prebuilt": { "group": "build", "desc": "用已有 ui/dist + nomifun-web release 二进制快速构建 Docker 运行时镜像" },
-    "serve:web":     { "group": "serve", "desc": "启动 Web 服务器，托管已构建的前端" },
-    "agent-store:dev": { "group": "dev", "desc": "Agent Store 单二进制开发：构建 web/dist + cargo run --features static-webui（debug 从磁盘读前端）" },
-    "agent-store:build": { "group": "build", "desc": "构建 agent-store release 单文件（内嵌 web/dist）——仅作 parity 参考宿主，不再分发" },
-    "test":          { "group": "test",  "desc": "运行全部 Rust 测试（含 doctest）" },
-    "test:fast":     { "group": "test",  "desc": "用 nextest 快速跑 Rust 测试（日常）" },
-    "test:crate":    { "group": "test",  "desc": "运行单个 Rust crate：bun run test:crate <crate> [cargo 参数]" },
-    "test:core":     { "group": "test",  "desc": "运行不含 desktop-only feature 的 Rust workspace" },
-    "test:desktop":  { "group": "test",  "desc": "运行桌面壳测试，不监听或打包 ui/dist 资源" },
-    "test:browser":  { "group": "test",  "desc": "运行 browser-use 门控的 Rust 测试（browser-platform 全量 + gateway/ai-agent/nomi-agent/app 开启 --features browser-use；crate/core 车道会静默跳过这些）" },
-    "test:ui":       { "group": "test",  "desc": "运行前端单元测试（bun test，收集 ui/src 下全部 *.test.ts/tsx）" },
-    "check":         { "group": "check", "desc": "聚合仓级门禁：错误面板契约 + 进程运行时边界 + 浏览器平台边界 + 市场清单 + 协议指纹 + 跨仓发布同步 + 脚本登记（ui/ 的前端检查已移出此链，脚本保留、按需手动跑）" },
-    "typecheck":     { "group": "check", "desc": "前端 TypeScript 类型检查（tsc --noEmit）" },
-    "typecheck:auth": { "group": "check", "desc": "登录/认证相关前端类型检查（窄范围，CI 必过）" },
-    "test:auth":     { "group": "test", "desc": "登录/认证前端冒烟与契约测试" },
-    "check:i18n":    { "group": "check", "desc": "校验 i18n 类型与 locale 键是否一致" },
-    "check:theme":   { "group": "check", "desc": "校验预设 CSS 主题契约" },
-    "check:motion":  { "group": "check", "desc": "校验动效 token、侧栏宽度过渡、减弱动效兜底与市场卡片 hover" },
-    "check:icons":   { "group": "check", "desc": "校验 @icon-park/react 导入禁别名/禁命名空间（别名会被图标包装插件改写成非法代码，tsc 抓不到）" },
-    "check:css-scope": { "group": "check", "desc": "校验画布子系统 CSS 全部挂在 .oc-root 作用域（禁裸 :root/html/body/*、禁全量 tailwind 与全局 antd reset）" },
-    "check:dead-css": { "group": "check", "desc": "扫描 CSS 工具类死代码（check-dead-css-utilities.mjs）" },
-    "gen:i18n":      { "group": "gen",   "desc": "由 locale 重新生成 i18n 类型声明" },
-    "clean":         { "group": "maint", "desc": "深度回收构建空间（debug 产物 + flycheck + 旧安装包）" },
-    "worktree:inspect": { "group": "maint", "desc": "只读盘点全部 git worktree、孤儿目录、未合入提交与关联构建缓存占用" },
-    "worktree:prune":   { "group": "maint", "desc": "Fail-Closed 安全清理已合入/干净的过期 worktree（规避 Windows node_modules/junction 卡死）" },
-    "seed:dev":      { "group": "maint", "desc": "用生产数据目录播种 dev 数据目录" },
-    "reset:dev":     { "group": "maint", "desc": "为 dev 数据目录写入显式 factory reset 请求（迁移校验失败无法启动时一键恢复，下次启动重建空数据集）" },
-    "bump":          { "group": "maint", "desc": "统一改版本号：根 Cargo.toml(真源) + package.json + ui + Cargo.lock，可选 --tag 提交并打 tag" },
-    "help":          { "group": "maint", "desc": "打印脚本目录（--check 校验登记 / --readme 生成 README 表）" }
+    "dev": {
+      "group": "dev",
+      "desc": "启动桌面应用开发（tauri dev，热重载）"
+    },
+    "dev:web": {
+      "group": "dev",
+      "desc": "启动 Web 全栈开发（后端 API + 前端 vite）"
+    },
+    "dev:ui": {
+      "group": "dev",
+      "desc": "仅启动前端开发服务器（纯 vite，无后端）"
+    },
+    "dev:peladnclaw": {
+      "group": "dev",
+      "desc": "启动 allo 的 Peladn Claw 渠道桌面版（Tauri + React，登录渠道 Peladn）"
+    },
+    "ensure:voice-companion": {
+      "group": "dev",
+      "desc": "为源码检出构建/校验本地 voice-companion 守护进程（缺失或过期时自动构建，失败只告警）"
+    },
+    "build": {
+      "group": "build",
+      "desc": "为当前操作系统打桌面安装包"
+    },
+    "build:fast": {
+      "group": "build",
+      "desc": "快速构建可直接运行的 debug 桌面二进制（不打安装包）"
+    },
+    "build:win": {
+      "group": "build",
+      "desc": "打 Windows 安装包（NSIS），汇总到 dist/desktop/"
+    },
+    "build:mac": {
+      "group": "build",
+      "desc": "打 macOS 安装包（.dmg，默认 Apple Silicon），汇总到 dist/desktop/"
+    },
+    "build:linux": {
+      "group": "build",
+      "desc": "打 Linux 安装包（.deb/.AppImage/.rpm），汇总到 dist/desktop/"
+    },
+    "build:signed": {
+      "group": "build",
+      "desc": "打桌面包并签名+公证（仅 macOS）"
+    },
+    "build:updater": {
+      "group": "build",
+      "desc": "打桌面包并产出自更新 .sig 制品"
+    },
+    "build:unibuddy": {
+      "group": "build",
+      "desc": "构建 UniBuddy 品牌 UI，并为当前操作系统打桌面安装包"
+    },
+    "build:peladnclaw": {
+      "group": "build",
+      "desc": "构建 Peladn Claw 品牌 UI，使用 PeladnClaw 独立更新渠道打当前系统的桌面安装包"
+    },
+    "build:inspect": {
+      "group": "build",
+      "desc": "只读检查构建目录占用与活跃开发会话（支持 --flowy18 / --worktrees / --prune-temp）"
+    },
+    "build:inspect:all": {
+      "group": "build",
+      "desc": "只读盘点根仓、flowy18_wip、worktree 与 Temp 构建缓存占用"
+    },
+    "build:gc": {
+      "group": "build",
+      "desc": "显式回收可证明不再使用的历史构建产物（支持 --flowy18 / --worktrees / --prune-temp）"
+    },
+    "build:gc:all": {
+      "group": "build",
+      "desc": "显式安全回收根仓、flowy18_wip 与空闲 worktree 过期增量/产物（跳过活跃会话，清 Temp 需另加 --prune-temp）"
+    },
+    "build:clean": {
+      "group": "build",
+      "desc": "显式清理构建缓存并提示下一次会冷编译"
+    },
+    "make:latest": {
+      "group": "build",
+      "desc": "扫描本机更新产物，生成/合并自动更新清单 latest.json"
+    },
+    "upload:modelscope": {
+      "group": "build",
+      "desc": "上传 dist/desktop/ 签名更新产物 + latest.json 到 ModelScope（需 MODELSCOPE_TOKEN）"
+    },
+    "rollback:modelscope": {
+      "group": "maint",
+      "desc": "回滚 ModelScope 上的桌面发布指针（需 MODELSCOPE_TOKEN）"
+    },
+    "verify:modelscope": {
+      "group": "maint",
+      "desc": "校验 ModelScope 桌面发布清单与制品（需 MODELSCOPE_TOKEN）"
+    },
+    "verify:voice-package": {
+      "group": "maint",
+      "desc": "Verify final release installers contain the voice daemon, target architecture, licenses, and bundled rg."
+    },
+    "release:mac": {
+      "group": "build",
+      "desc": "一键 macOS 发版：自动判定追加/首发；首发用 -Version 打版本号 + -NotesFile/-Notes 建 Release；-DryRun 只预检"
+    },
+    "release:win": {
+      "group": "build",
+      "desc": "一键 Windows 发版：自动判定追加/首发；指纹可用时自动 Authenticode；-Signed/-NoSigned；-DryRun 只预检"
+    },
+    "release:linux": {
+      "group": "build",
+      "desc": "一键 Linux 发版：自动判定追加/首发；首发用 -Version 打版本号 + -NotesFile/-Notes 建 Release；-DryRun 只预检"
+    },
+    "build:ui": {
+      "group": "build",
+      "desc": "前端生产构建 → ui/dist"
+    },
+    "docker:prebuilt": {
+      "group": "build",
+      "desc": "用已有 ui/dist + nomifun-web release 二进制快速构建 Docker 运行时镜像"
+    },
+    "serve:web": {
+      "group": "serve",
+      "desc": "启动 Web 服务器，托管已构建的前端"
+    },
+    "test": {
+      "group": "test",
+      "desc": "运行全部 Rust 测试（含 doctest）"
+    },
+    "test:fast": {
+      "group": "test",
+      "desc": "用 nextest 快速跑 Rust 测试（日常）"
+    },
+    "test:crate": {
+      "group": "test",
+      "desc": "运行单个 Rust crate：bun run test:crate <crate> [cargo 参数]"
+    },
+    "test:core": {
+      "group": "test",
+      "desc": "运行不含 desktop-only feature 的 Rust workspace"
+    },
+    "test:desktop": {
+      "group": "test",
+      "desc": "运行桌面壳测试，不监听或打包 ui/dist 资源"
+    },
+    "test:browser": {
+      "group": "test",
+      "desc": "运行 browser-use 门控的 Rust 测试（browser-platform 全量 + gateway/ai-agent/nomi-agent/app 开启 --features browser-use；crate/core 车道会静默跳过这些）"
+    },
+    "test:ui": {
+      "group": "test",
+      "desc": "运行前端单元测试（bun test，收集 ui/src 下全部 *.test.ts/tsx）"
+    },
+    "check": {
+      "group": "check",
+      "desc": "聚合仓级门禁：错误面板契约 + 进程运行时边界 + 浏览器平台边界 + 市场清单 + 协议指纹 + 跨仓发布同步 + 脚本登记（ui/ 的前端检查已移出此链，脚本保留、按需手动跑）"
+    },
+    "typecheck": {
+      "group": "check",
+      "desc": "前端 TypeScript 类型检查（tsc --noEmit）"
+    },
+    "typecheck:auth": {
+      "group": "check",
+      "desc": "登录/认证相关前端类型检查（窄范围，CI 必过）"
+    },
+    "test:auth": {
+      "group": "test",
+      "desc": "登录/认证前端冒烟与契约测试"
+    },
+    "check:i18n": {
+      "group": "check",
+      "desc": "校验 i18n 类型与 locale 键是否一致"
+    },
+    "check:theme": {
+      "group": "check",
+      "desc": "校验预设 CSS 主题契约"
+    },
+    "check:motion": {
+      "group": "check",
+      "desc": "校验动效 token、侧栏宽度过渡、减弱动效兜底与市场卡片 hover"
+    },
+    "check:icons": {
+      "group": "check",
+      "desc": "校验 @icon-park/react 导入禁别名/禁命名空间（别名会被图标包装插件改写成非法代码，tsc 抓不到）"
+    },
+    "check:css-scope": {
+      "group": "check",
+      "desc": "校验画布子系统 CSS 全部挂在 .oc-root 作用域（禁裸 :root/html/body/*、禁全量 tailwind 与全局 antd reset）"
+    },
+    "gen:i18n": {
+      "group": "gen",
+      "desc": "由 locale 重新生成 i18n 类型声明"
+    },
+    "clean": {
+      "group": "maint",
+      "desc": "深度回收构建空间（debug 产物 + flycheck + 旧安装包）"
+    },
+    "worktree:inspect": {
+      "group": "maint",
+      "desc": "只读盘点全部 git worktree、孤儿目录、未合入提交与关联构建缓存占用"
+    },
+    "worktree:prune": {
+      "group": "maint",
+      "desc": "Fail-Closed 安全清理已合入/干净的过期 worktree（规避 Windows node_modules/junction 卡死）"
+    },
+    "seed:dev": {
+      "group": "maint",
+      "desc": "用生产数据目录播种 dev 数据目录"
+    },
+    "reset:dev": {
+      "group": "maint",
+      "desc": "为 dev 数据目录写入显式 factory reset 请求（迁移校验失败无法启动时一键恢复，下次启动重建空数据集）"
+    },
+    "bump": {
+      "group": "maint",
+      "desc": "统一改版本号：根 Cargo.toml(真源) + package.json + ui + Cargo.lock，可选 --tag 提交并打 tag"
+    },
+    "help": {
+      "group": "maint",
+      "desc": "打印脚本目录（--check 校验登记 / --readme 生成 README 表）"
+    }
   }
 }

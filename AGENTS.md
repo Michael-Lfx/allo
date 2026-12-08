@@ -66,7 +66,6 @@ Run the smallest check that covers your change. See
 | Change type | Minimum check |
 | --- | --- |
 | Frontend TypeScript (`ui/`) | `bun run typecheck` |
-| Agent Store frontend (`web/`) | `cd web && bun run typecheck && bun run test` |
 | Frontend checks (`ui/`) | covered by `bun run check` (`check:i18n` / `check:theme` / `check:icons` / …) |
 | Rust compile | `cargo check -p <crate>` |
 | Rust behavior | `cargo test -p <crate>` |
@@ -85,9 +84,16 @@ Broad pre-PR pass: `cargo check --workspace && bun run check`
 > the repo-level gates (error-surface contract ·
 > support-surface contract · process runtime boundary · browser platform
 > boundary · windows-console-hide) and the Agent Store gates (market manifest ·
-> protocol fingerprint · cross-repo release sync), then the script registry. The
-> Agent Store frontend (`web/`) is **not** in this chain — run
-> `cd web && bun run typecheck && bun run test` by hand when you work in `web/`.
+> protocol fingerprint · cross-repo release sync), then the script registry.
+>
+> The Agent Store SDK and its frontend live in the separate
+> [`agent-store-sdk`](../agent-store-sdk) repo (moved 2026-12-08): four npm
+> packages + the WebUI. That repo owns the **protocol fingerprint authority** and
+> the **release version authority**; this repo only mirrors them — `lib.rs`'s
+> `PROTOCOL_VERSION` must equal the SDK's `APP_SERVER_PROTOCOL_VERSION`, and the
+> docs site's `release.json` must equal the SDK's package version. Both guards
+> here read the SDK checkout (`AGENT_STORE_SDK_DIR`, default `../agent-store-sdk`)
+> and degrade to an in-repo check, with a printed warning, when it is absent.
 
 ## High-Risk Areas
 

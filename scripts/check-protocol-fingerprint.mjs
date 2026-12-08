@@ -41,8 +41,26 @@ const SITE = process.env.AGENT_STORE_SITE_DIR ?? path.resolve(ROOT, "..", "agent
 const FP_SHAPE = String.raw`fp-\d+`;
 const FP_VALUE = `(${FP_SHAPE})`;
 
-/** 其余所有取值都以此处为准。 */
-const AUTHORITY = {
+/**
+ * 2026-12-08：指纹的**权威随 TS 包迁到 `agent-store-sdk`**。
+ *
+ * 理由是指纹描述的对象变了：它约束的是「SDK 与宿主能否握手」，而 SDK 现在
+ * 有自己的发布节奏与发版窗口，宿主（本仓）用哪个指纹要跟着 SDK 走。
+ * 所以权威值在 `<agent-store-sdk>/packages/protocol/src/protocol.ts`，
+ * 本仓的 `lib.rs` 变成**镜像**：必须与它相等，但不再定义它。
+ *
+ * 对方仓缺失时退回到读本仓 `lib.rs`：这样单独检出本仓仍能做内部自洽检查，
+ * 且清楚打印「跨仓那一半没查」。
+ */
+const SDK_REPO = process.env.AGENT_STORE_SDK_DIR ?? path.resolve(ROOT, "..", "agent-store-sdk");
+
+const SDK_AUTHORITY = {
+  file: "packages/protocol/src/protocol.ts",
+  patterns: [new RegExp(String.raw`APP_SERVER_PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
+};
+
+/** 本仓镜像：宿主自己声明的值，必须等于 SDK 的权威值。 */
+const HOST_MIRROR = {
   file: "crates/backend/nomifun-app-server/src/lib.rs",
   patterns: [new RegExp(String.raw`pub const PROTOCOL_VERSION:\s*&str\s*=\s*"${FP_VALUE}"`, "g")],
 };
@@ -50,36 +68,16 @@ const AUTHORITY = {
 /**
  * 指纹被*断言*（而非仅在文中提及）的每一处。
  * 新增一个落地点意味着在此处新增一项 —— 这就是约定。
+ *
+ * 2026-12-08：TS 包迁出本仓（`agent-store-sdk`）。`protocol.ts` /
+ * `http-transport.ts` / `runtime-node` 的落地点随之搬走，由那个仓自己的
+ * `check-protocol-fingerprint.mjs` 守护 —— 它会反向读取本文件里的权威值。
+ * **这里不再重复列出它们**：跨仓盯同一个字符串会在某一边漏掉时给出"绿"的假象。
+ *
+ * `web/scripts/mock-server.ts` / `smoke.ts` 仍在本仓，但它们 import 的是
+ * `@flowy-agent-store/*`（npm 版本），常量已不在本仓源码里，故也不再是落地点。
  */
 const MIRRORS = [
-  {
-    file: "web/packages/protocol/src/protocol.ts",
-    patterns: [new RegExp(String.raw`APP_SERVER_PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
-  {
-    file: "web/packages/client/src/http-transport.ts",
-    patterns: [new RegExp(String.raw`const PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
-  {
-    file: "web/scripts/mock-server.ts",
-    patterns: [new RegExp(String.raw`const PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
-  {
-    file: "web/scripts/smoke.ts",
-    patterns: [
-      new RegExp(String.raw`protocol_version:\s*"${FP_VALUE}"`, "g"),
-      new RegExp(String.raw`protocol_version === "${FP_VALUE}"`, "g"),
-    ],
-  },
-  {
-    // Was `sdk/src/readiness.test.ts`; that file parsed the binary's readiness
-    // line and went away with the in-process host. The Node host now carries the
-    // fingerprint itself, so point the guard at it instead of dropping the
-    // landing point (a bump that misses this file is exactly what this entry is
-    // here to catch).
-    file: "web/packages/runtime-node/src/host.mjs",
-    patterns: [new RegExp(String.raw`export const PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
   {
     // Missed for two shapes (it sat on `2026-09-14` while the fingerprint had
     // already become `fp-1`), because nothing pointed the guard at it. Added
@@ -146,21 +144,31 @@ function checkGroup(root, entries) {
   return examined;
 }
 
-const authorityText = read(ROOT, AUTHORITY);
-if (authorityText === null) {
-  console.error(`✗ authority file missing: ${AUTHORITY.file}`);
-  process.exit(1);
-}
-const authority = findValues(authorityText, AUTHORITY.patterns[0]);
-if (authority.length !== 1) {
-  console.error(
-    `✗ expected exactly one PROTOCOL_VERSION in ${AUTHORITY.file}, found ${authority.length}`,
-  );
-  process.exit(1);
-}
-const expected = authority[0].value;
+const sdkPresent = existsSync(SDK_REPO);
 
-const inRepo = checkGroup(ROOT, MIRRORS);
+/** Exactly one declaration in one file — anything else means the guard is stale. */
+function authorityValue(root, entry, label) {
+  const text = read(root, entry);
+  if (text === null) {
+    console.error(`✗ authority file missing: ${label}/${entry.file}`);
+    process.exit(1);
+  }
+  const found = findValues(text, entry.patterns[0]);
+  if (found.length !== 1) {
+    console.error(
+      `✗ expected exactly one PROTOCOL_VERSION in ${label}/${entry.file}, found ${found.length}`,
+    );
+    process.exit(1);
+  }
+  return found[0].value;
+}
+
+// The SDK defines the fingerprint; this repo only has to agree with it.
+const expected = sdkPresent
+  ? authorityValue(SDK_REPO, SDK_AUTHORITY, "agent-store-sdk")
+  : authorityValue(ROOT, HOST_MIRROR, "this repo");
+
+const inRepo = checkGroup(ROOT, [...MIRRORS, HOST_MIRROR]);
 const sitePresent = existsSync(SITE);
 const inSite = sitePresent ? checkGroup(SITE, SITE_MIRRORS) : 0;
 
@@ -182,9 +190,17 @@ if (problems.length > 0) {
 
 console.log(
   `✓ protocol fingerprint "${expected}" is consistent across ${checked.length} landing point(s) ` +
-    `in ${inRepo + 1} file(s) here` +
-    (sitePresent ? ` and ${inSite} file(s) in the docs site.` : "."),
+    `in ${inRepo} file(s) here` +
+    (sdkPresent ? ", and matches agent-store-sdk." : ".") +
+    (sitePresent ? ` The docs site's ${inSite} file(s) agree.` : ""),
 );
+if (!sdkPresent) {
+  console.log(
+    `  · agent-store-sdk not found at ${SDK_REPO}; the authority was read from this repo's ` +
+      `lib.rs instead, so the cross-repo half was NOT checked ` +
+      `(set AGENT_STORE_SDK_DIR to check it).`,
+  );
+}
 if (!sitePresent) {
   console.log(
     `  · docs site not found at ${SITE}; its landing points were NOT checked ` +

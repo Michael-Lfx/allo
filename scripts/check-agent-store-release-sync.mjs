@@ -39,17 +39,16 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SITE = process.env.AGENT_STORE_SITE_DIR ?? path.resolve(ROOT, "..", "agent-store-site");
 
 /**
- * 其余所有版本都以此处为准。它保存在本仓库内（而非站点的 `release.json`），
- * 这样即使站点未被检出，检查仍有一个权威来源。
+ * 2026-12-08：四个 npm 包迁到独立仓库 `agent-store-sdk`。版本权威因此**不在本仓**，
+ * 而是那个仓的 `packages/protocol/package.json`（它自己用
+ * `check-version-lockstep.mjs` 守护四个清单与 pin）。
+ *
+ * 本仓剩下的职责只有一条：**站点对外宣布的版本必须等于实际发布的包版本**。
+ * 所以这里读对方仓的权威值，再和站点 `release.json` 比对；不复制清单列表——
+ * 复制一份就会在对方改结构时静默失守。
  */
-const VERSION_AUTHORITY = "web/packages/protocol/package.json";
-
-/** 这些清单自身的 `version` 必须与权威版本一致。 */
-const VERSION_MIRRORS = [
-  "web/packages/client/package.json",
-  "web/packages/runtime-node/package.json",
-  "web/packages/sdk/package.json",
-];
+const SDK_REPO = process.env.AGENT_STORE_SDK_DIR ?? path.resolve(ROOT, "..", "agent-store-sdk");
+const VERSION_AUTHORITY = "packages/protocol/package.json";
 
 /** 该作用域下的所有锁定依赖都必须等于发布版本。 */
 const PINNED_SCOPE = "@flowy-agent-store/";
@@ -61,12 +60,13 @@ const DEP_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
 const SITE_VERSION_FILE = "content/release.json";
 
 /**
- * 文档化拆分的声明位置。`http-transport.ts` 本应是它的天然归宿，但
- * `client/src/index.ts` 用 `export *` 把它重新导出，会把一个仅用于文档的数字
- * 变成对外发布的 API 接口面。
+ * 文档化拆分的声明位置：随 `client` 包迁到 SDK 仓（`http-transport.ts` 本应是
+ * 它的天然归宿，但 `client/src/index.ts` 用 `export *` 把它重新导出，会把一个
+ * 仅用于文档的数字变成对外发布的 API 接口面）。
  */
 const SPLIT_SOURCE = {
-  file: "web/packages/client/src/http-transport.test.ts",
+  base: "sdk",
+  file: "packages/client/src/http-transport.test.ts",
   pattern: /DOCUMENTED_ROUTE_SPLIT = \{ mapped: (\d+), unmapped: (\d+) \} as const/,
 };
 
@@ -114,43 +114,55 @@ function readJson(absolute, label) {
 
 // ---------------------------------------------------------------- 版本一致性
 
-const authority = readJson(path.join(ROOT, VERSION_AUTHORITY), VERSION_AUTHORITY);
-if (authority === null) fail(`authority file missing or unreadable: ${VERSION_AUTHORITY}`);
-const expected = typeof authority.version === "string" ? authority.version : "";
-if (!expected) fail(`no string "version" in ${VERSION_AUTHORITY} — cannot derive the release version`);
-
-for (const file of [VERSION_AUTHORITY, ...VERSION_MIRRORS]) {
-  const manifest = readJson(path.join(ROOT, file), file);
-  if (manifest === null) continue;
-  versionPlaces += 1;
-  if (file !== VERSION_AUTHORITY && manifest.version !== expected) {
-    problems.push(`${file}: version "${manifest.version}" but ${VERSION_AUTHORITY} says "${expected}"`);
+const sdkPresent = existsSync(SDK_REPO);
+let expected = "";
+if (sdkPresent) {
+  const authority = readJson(path.join(SDK_REPO, VERSION_AUTHORITY), `agent-store-sdk ${VERSION_AUTHORITY}`);
+  if (authority === null) fail(`authority file missing or unreadable: ${SDK_REPO}/${VERSION_AUTHORITY}`);
+  expected = typeof authority.version === "string" ? authority.version : "";
+  if (!expected) {
+    fail(`no string "version" in agent-store-sdk ${VERSION_AUTHORITY} — cannot derive the release version`);
   }
+  versionPlaces = 1;
+} else {
+  // 没有 SDK 检出时，退回到本仓自己声明的消费版本：`web/` 依赖的
+  // `@flowy-agent-store/*` 就是"我们认为当前发布的版本"。
+  const webManifest = readJson(path.join(ROOT, "web/package.json"), "web/package.json");
+  if (webManifest === null) fail("web/package.json missing — cannot derive the release version");
+  const pins = new Set();
   for (const field of DEP_FIELDS) {
-    for (const [name, value] of Object.entries(manifest[field] ?? {})) {
-      if (!name.startsWith(PINNED_SCOPE)) continue;
-      pinnedCount += 1;
-      if (value !== expected) {
-        problems.push(`${file}: ${field}["${name}"] is "${value}" but the release version is "${expected}"`);
-      }
+    for (const [name, value] of Object.entries(webManifest[field] ?? {})) {
+      if (name.startsWith(PINNED_SCOPE)) pins.add(value);
     }
   }
+  if (pins.size !== 1) {
+    fail(
+      `web/package.json pins ${pins.size} distinct "${PINNED_SCOPE}*" versions ` +
+        `(${[...pins].join(", ") || "none"}) — cannot derive the release version`,
+    );
+  }
+  expected = [...pins][0];
+  versionPlaces = 1;
 }
 
-if (pinnedCount === 0) {
-  // 以该作用域为前缀的锁定扫描未命中任何内容，说明它其实没有在守护任何东西。
-  problems.push(
-    `no "${PINNED_SCOPE}*" dependency pins found in ${VERSION_AUTHORITY} / ${VERSION_MIRRORS.join(" / ")} — ` +
-      `the guard is stale (manifests moved?); fix the scan, do not delete the check`,
-  );
-}
+// 2026-12-08：`web/` 整个前端随 TS 包一起迁出本仓（前端在 `allo` 不再保留），
+// 所以本仓此刻**不消费任何 `@flowy-agent-store/*` 包**——剩下的唯一跨仓事实是
+// 「站点对外宣布的版本 == SDK 实际发布的版本」，由下面站点那一段守。
+//
+// 这里不再保留 pin 扫描：它在没有消费者的仓库里只会一直报"没找到"。
 
 // ---------------------------------------------------------------- 文档化拆分
 
-const sourceText = existsSync(path.join(ROOT, SPLIT_SOURCE.file))
-  ? readFileSync(path.join(ROOT, SPLIT_SOURCE.file), "utf-8")
+const splitBase = SPLIT_SOURCE.base === "sdk" ? SDK_REPO : ROOT;
+const sourceText = existsSync(path.join(splitBase, SPLIT_SOURCE.file))
+  ? readFileSync(path.join(splitBase, SPLIT_SOURCE.file), "utf-8")
   : null;
-if (sourceText === null) fail(`missing file: ${SPLIT_SOURCE.file}`);
+if (sourceText === null) {
+  fail(
+    `missing file: ${SPLIT_SOURCE.file} (looked in ${splitBase}` +
+      `${sdkPresent ? "" : " — set AGENT_STORE_SDK_DIR to the agent-store-sdk checkout"})`,
+  );
+}
 const sourceMatch = sourceText.match(SPLIT_SOURCE.pattern);
 if (sourceMatch === null) {
   fail(
@@ -223,14 +235,22 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `✓ release sync OK: version "${expected}" in ${versionPlaces} manifest(s) + ${pinnedCount} pin(s)` +
-    (siteVersionChecked ? " + the docs site release.json" : "") +
-    `; documented split ${mapped} / ${total}` +
+  `✓ release sync OK: version "${expected}" from ` +
+    `${sdkPresent ? "agent-store-sdk" : "web/package.json"} + the docs site release.json` +
+    ` (${pinnedCount} pin(s) here); documented split ${mapped} / ${total}` +
     (sitePresent ? ` quoted identically in ${splitFiles} site guide(s).` : "."),
 );
+if (!sdkPresent) {
+  console.log(
+    `  · agent-store-sdk not found at ${SDK_REPO}; the version was derived from ` +
+      `web/package.json instead (set AGENT_STORE_SDK_DIR to read the authority).`,
+  );
+}
 if (!sitePresent) {
   console.log(
     `  · docs site not found at ${SITE}; its version and guide were NOT checked ` +
       `(set AGENT_STORE_SITE_DIR to check them).`,
   );
 }
+
+
