@@ -10,6 +10,8 @@
  * Idempotent unless ENSURE_BUNDLED_RG_FORCE=1 or the on-disk binary's
  * recorded target does not match the requested target.
  * Uses the host `tar` (available on modern Windows / macOS / Linux).
+ * Downloads with `curl --retry` and never forwards GITHUB_TOKEN; bun fetch
+ * is only the fallback, and it retries a closed socket on its own.
  */
 import { access, chmod, copyFile, mkdir, readdir, rm, stat, writeFile, readFile } from "node:fs/promises";
 import { createWriteStream } from "node:fs";
@@ -19,6 +21,7 @@ import { pipeline } from "node:stream/promises";
 import { spawnSync } from "node:child_process";
 
 const RG_VERSION = "15.2.0";
+const DOWNLOAD_ATTEMPTS = 5;
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const outDir = join(root, "apps", "desktop", "resources", "bin");
@@ -139,17 +142,107 @@ async function pathExists(path) {
   }
 }
 
+/**
+ * Public GitHub release URLs 302 to a CDN. Actions always injects GITHUB_TOKEN;
+ * forwarding it (or Accept: application/octet-stream) makes that CDN reset the
+ * socket — bun then throws "The socket connection was closed unexpectedly".
+ */
+export function releaseDownloadHeaders() {
+  return { "User-Agent": "allo/ensure-bundled-rg" };
+}
+
+export function isTransientDownloadError(error) {
+  const message = `${error?.message || error}`.toLowerCase();
+  return (
+    message.includes("socket connection was closed") ||
+    message.includes("connection closed") ||
+    message.includes("connection reset") ||
+    message.includes("econnreset") ||
+    message.includes("etimedout") ||
+    message.includes("timed out") ||
+    message.includes("timeout") ||
+    message.includes("network") ||
+    message.includes("fetch failed") ||
+    message.includes("epipe") ||
+    message.includes("eai_again") ||
+    /\bhttp 429\b/.test(message) ||
+    /\bhttp 5\d\d\b/.test(message)
+  );
+}
+
+export function curlDownloadArgs(url, dest, attempts = DOWNLOAD_ATTEMPTS) {
+  return [
+    "--fail",
+    "--location",
+    "--silent",
+    "--show-error",
+    "--retry",
+    String(attempts),
+    "--retry-all-errors",
+    "--retry-delay",
+    "2",
+    "--connect-timeout",
+    "20",
+    "--max-time",
+    "180",
+    "--user-agent",
+    "allo/ensure-bundled-rg",
+    "--output",
+    dest,
+    url,
+  ];
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function downloadWithFetch(url, dest, options = {}) {
+  const attempts = options.attempts ?? DOWNLOAD_ATTEMPTS;
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const wait = options.sleep ?? sleep;
+  const headers = options.headers ?? releaseDownloadHeaders();
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await fetchImpl(url, { headers, redirect: "follow" });
+      if (!res.ok || !res.body) {
+        const error = new Error(`download failed HTTP ${res.status} for ${url}`);
+        error.permanent = res.status !== 429 && res.status < 500;
+        throw error;
+      }
+      await pipeline(res.body, createWriteStream(dest));
+      return;
+    } catch (error) {
+      lastError = error;
+      await rm(dest, { force: true });
+      const retry = !error?.permanent && attempt < attempts && isTransientDownloadError(error);
+      if (!retry) throw error;
+      const delayMs = 1000 * 2 ** (attempt - 1);
+      console.warn(
+        `[ensure-bundled-rg] download attempt ${attempt}/${attempts} failed (${error.message}); retrying in ${delayMs}ms`,
+      );
+      await wait(delayMs);
+    }
+  }
+  throw lastError;
+}
+
+function curlAvailable() {
+  const probe = spawnSync("curl", ["--version"], { encoding: "utf8" });
+  return probe.status === 0;
+}
+
 async function download(url, dest) {
-  const headers = { "User-Agent": "allo/ensure-bundled-rg" };
-  if (process.env.GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-    headers.Accept = "application/octet-stream";
+  if (curlAvailable()) {
+    await rm(dest, { force: true });
+    const result = spawnSync("curl", curlDownloadArgs(url, dest), { encoding: "utf8" });
+    if (result.status === 0) return;
+    await rm(dest, { force: true });
+    const detail = (result.stderr || result.stdout || "").trim() || String(result.status);
+    console.warn(`[ensure-bundled-rg] curl download failed (${detail}); falling back to fetch`);
   }
-  const res = await fetch(url, { headers });
-  if (!res.ok || !res.body) {
-    throw new Error(`download failed HTTP ${res.status} for ${url}`);
-  }
-  await pipeline(res.body, createWriteStream(dest));
+  await downloadWithFetch(url, dest);
 }
 
 async function findFile(dir, targetName) {
