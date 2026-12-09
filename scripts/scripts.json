@@ -76,11 +76,7 @@
     },
     "check:fingerprint": {
       "group": "check",
-      "desc": "Verify the App Server protocol fingerprint is identical at every landing point, here and in the docs site."
-    },
-    "check:release-sync": {
-      "group": "check",
-      "desc": "Verify the release version is locked across the four npm manifests and the docs site, and that the documented route-table split matches the site guide."
+      "desc": "Verify the App Server protocol fingerprint is identical at every landing point in this repo."
     },
     "check:release-product-profiles": {
       "group": "check",
@@ -92,11 +88,7 @@
     },
     "release:check": {
       "group": "check",
-      "desc": "Agent Store release gate: repo gates + web typecheck/tests + App Server protocol tests (docs/agent-store/25)."
-    },
-    "release:check:site": {
-      "group": "check",
-      "desc": "Agent Store release gate, docs-site half: docs-sync + market gates + typecheck in the sibling agent-store-site checkout."
+      "desc": "Agent Store release gate: repo gates + App Server protocol tests (docs/agent-store/25)."
     },
     "check:ux-baseline": {
       "group": "check",

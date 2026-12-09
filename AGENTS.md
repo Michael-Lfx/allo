@@ -84,16 +84,15 @@ Broad pre-PR pass: `cargo check --workspace && bun run check`
 > the repo-level gates (error-surface contract ·
 > support-surface contract · process runtime boundary · browser platform
 > boundary · windows-console-hide) and the Agent Store gates (market manifest ·
-> protocol fingerprint · cross-repo release sync), then the script registry.
+> protocol fingerprint), then the script registry.
 >
-> The Agent Store SDK and its frontend live in the separate
-> [`agent-store-sdk`](../agent-store-sdk) repo (moved 2026-12-08): four npm
-> packages + the WebUI. That repo owns the **protocol fingerprint authority** and
-> the **release version authority**; this repo only mirrors them — `lib.rs`'s
-> `PROTOCOL_VERSION` must equal the SDK's `APP_SERVER_PROTOCOL_VERSION`, and the
-> docs site's `release.json` must equal the SDK's package version. Both guards
-> here read the SDK checkout (`AGENT_STORE_SDK_DIR`, default `../agent-store-sdk`)
-> and degrade to an in-repo check, with a printed warning, when it is absent.
+> The Agent Store SDK and the docs site are **independent repos**
+> (`agent-store-sdk`, `agent-store-site`) and this repo has no relationship with
+> either: no sibling checkout, no path into them, no cross-repo guard. Every gate
+> here is self-contained — `check:fingerprint` compares this repo's landing points
+> against this repo's `lib.rs`, and nothing else. Bumping the fingerprint or the
+> release version is that repo's job, done against its own authority; doing it
+> here only means editing `lib.rs`.
 
 ## High-Risk Areas
 

@@ -1,6 +1,18 @@
 # Agent Store 发版操作手册 (Release Runbook) · 技术方案
 
-> **状态**：✅ 现行操作规范（Beta 发版执行依据，覆盖 `0.1.0-beta.N`）
+> **⚠️ 2026-12-09 变更（本文已迁出，先读这条）**：四包与站点已各自成为独立仓库，
+> **本仓（`allo`）不再参与 npm 发布，也不再与 `agent-store-sdk` / `agent-store-site`
+> 有任何代码或门禁上的关联**（不检出兄弟仓、不跨仓比对）。
+>
+> - npm 四包与发布脚本：`agent-store-sdk`（`packages/*`、`scripts/publish-packages.ts`）
+> - 版本锁步与文档计数：那个仓的 `bun run check:release-sync`（本仓已无此命令）
+> - 站点：`agent-store-site`（版本号在它的 `content/release.json`）
+>
+> 下文正文保留为**历史记录**：它写的是「四包还在本仓时」的流程，其中的
+> `web/packages/*`、`web/scripts/*`、`check:release-sync`、`check:fingerprint` 的站点半边
+> **均已不存在**。要看现行发布流程，请到 `agent-store-sdk`。
+
+> **状态**：📜 历史归档（原为 Beta 发版执行依据；现由 `agent-store-sdk` 承接）
 > **最近核对**：2026-11-12（以 `0.1.0-beta.15` 三出口全流程实证为基线）
 > **适用范围**：Agent Store npm 四包 + 站点仓 GitHub Release 资产 + 官网双语文档站上线
 > **前置阅读**：[`09-release-readiness.md`](file:///c:/workspace/allo/docs/agent-store/09-release-readiness.md)、[`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md)、[`18-marketplace-spec.zh.md`](file:///c:/workspace/allo/docs/agent-store/18-marketplace-spec.zh.md)
