@@ -15,7 +15,7 @@
  *
  * 纯 node:fs，无第三方依赖；非 TTY 或设置 NO_COLOR 时自动降级为无色。
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -60,7 +60,33 @@ function alignmentProblems() {
     problems.push(`scripts.json 有说明但 package.json 无脚本: ${orphanDesc.join(', ')}`);
   if (badGroup.length)
     problems.push(`scripts.json 脚本 group 未在 groups 定义: ${badGroup.join(', ')}`);
+  for (const stale of staleCiReferences(new Set(inPkg))) problems.push(stale);
   return problems;
+}
+
+/**
+ * CI 的 `Repo-level gates` 是一份**手写的**脚本清单，它不会跟着 `check` 聚合键走。
+ * 于是删掉一个脚本时，聚合 `check` 变绿、CI 变红（2026-12-09 的
+ * `check:release-sync` 就是这样漏掉的）。这里把两者的漂移变成**本地**就能发现的
+ * 问题：工作流里 `bun run <name>` 引用的每个名字都必须是 package.json 的脚本。
+ *
+ * 跳过 `bun run --cwd <dir> …`（那是在别的 workspace 里跑）与 `bun run a/file.mjs`
+ * （那是跑文件，不是跑脚本名）。
+ */
+function staleCiReferences(inPkg) {
+  const dir = join(ROOT, '.github', 'workflows');
+  if (!existsSync(dir)) return [];
+  const missing = new Set();
+  for (const name of readdirSync(dir).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'))) {
+    const text = readFileSync(join(dir, name), 'utf-8');
+    for (const match of text.matchAll(/bun run ([A-Za-z][A-Za-z0-9:_-]*)(?![A-Za-z0-9:_.\/])/g)) {
+      const before = text.slice(Math.max(0, match.index - 24), match.index);
+      if (before.includes('--cwd')) continue;
+      if (!inPkg.has(match[1])) missing.add(`${name}: bun run ${match[1]}`);
+    }
+  }
+  if (missing.size === 0) return [];
+  return [`工作流引用了 package.json 里没有的脚本: ${[...missing].join(', ')}`];
 }
 
 /** 按 groups 顺序分组；组内按 scripts.json 键序。 */
