@@ -50,11 +50,9 @@ const SITE = process.env.AGENT_STORE_SITE_DIR ?? path.resolve(ROOT, "..", "agent
 const SDK_REPO = process.env.AGENT_STORE_SDK_DIR ?? path.resolve(ROOT, "..", "agent-store-sdk");
 const VERSION_AUTHORITY = "packages/protocol/package.json";
 
-/** 该作用域下的所有锁定依赖都必须等于发布版本。 */
-const PINNED_SCOPE = "@flowy-agent-store/";
-
-/** 锁定依赖可能藏身的依赖字段。 */
-const DEP_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
+// 2026-12-08：本仓不再有 `@flowy-agent-store/*` 的消费者，pin 扫描一并移除
+// （它在没有消费者的仓库里只会一直报"没找到"）。锁定关系由 SDK 仓的
+// `check-version-lockstep.mjs` 守护。
 
 /** 站点对外公布的版本（落地页的下载链接会读取它）。 */
 const SITE_VERSION_FILE = "content/release.json";
@@ -91,8 +89,11 @@ const SPLIT_MIRRORS = [
 
 const problems = [];
 let versionPlaces = 0;
-let pinnedCount = 0;
 let splitFiles = 0;
+/** True when the SDK checkout is missing and the version could not be compared. */
+let uncheckedAuthority = false;
+/** True when the SDK checkout is missing and the documented split could not be read. */
+let uncheckedSplit = false;
 
 function fail(message) {
   console.error(`✗ ${message}`);
@@ -125,24 +126,23 @@ if (sdkPresent) {
   }
   versionPlaces = 1;
 } else {
-  // 没有 SDK 检出时，退回到本仓自己声明的消费版本：`web/` 依赖的
-  // `@flowy-agent-store/*` 就是"我们认为当前发布的版本"。
-  const webManifest = readJson(path.join(ROOT, "web/package.json"), "web/package.json");
-  if (webManifest === null) fail("web/package.json missing — cannot derive the release version");
-  const pins = new Set();
-  for (const field of DEP_FIELDS) {
-    for (const [name, value] of Object.entries(webManifest[field] ?? {})) {
-      if (name.startsWith(PINNED_SCOPE)) pins.add(value);
-    }
-  }
-  if (pins.size !== 1) {
+  // 没有 SDK 检出：本仓已经不消费任何 `@flowy-agent-store/*` 包，因此**没有任何
+  // 本仓内的来源**能推出发布版本。
+  //
+  // 不能在这里 `fail`（CI 不总会检出兄弟仓），也不能编一个兜底值（那会在版本
+  // 漂移时给出"绿"的假象）。退而求其次：拿站点 `release.json` 当作被检查对象，
+  // 只做结构校验，并明确报告"版本权威这一半没查"。
+  const siteRelease = readJson(path.join(SITE, SITE_VERSION_FILE), `docs site ${SITE_VERSION_FILE}`);
+  if (siteRelease === null) {
     fail(
-      `web/package.json pins ${pins.size} distinct "${PINNED_SCOPE}*" versions ` +
-        `(${[...pins].join(", ") || "none"}) — cannot derive the release version`,
+      `cannot derive the release version: agent-store-sdk not found at ${SDK_REPO} ` +
+        `(set AGENT_STORE_SDK_DIR) and no docs site release.json to fall back on`,
     );
   }
-  expected = [...pins][0];
-  versionPlaces = 1;
+  expected = typeof siteRelease.version === "string" ? siteRelease.version : "";
+  if (!expected) fail(`docs site ${SITE_VERSION_FILE}: no string "version" — cannot derive the release version`);
+  versionPlaces = 0;
+  uncheckedAuthority = true;
 }
 
 // 2026-12-08：`web/` 整个前端随 TS 包一起迁出本仓（前端在 `allo` 不再保留），
@@ -154,25 +154,34 @@ if (sdkPresent) {
 // ---------------------------------------------------------------- 文档化拆分
 
 const splitBase = SPLIT_SOURCE.base === "sdk" ? SDK_REPO : ROOT;
+// The constant lives in the SDK repo now, so without that checkout there is
+// nothing to compare the guides against. Skip the split half (loudly) instead of
+// inventing a number — the site guides are still parsed below, just not graded.
+let mapped = null;
+let total = null;
 const sourceText = existsSync(path.join(splitBase, SPLIT_SOURCE.file))
   ? readFileSync(path.join(splitBase, SPLIT_SOURCE.file), "utf-8")
   : null;
+
 if (sourceText === null) {
-  fail(
-    `missing file: ${SPLIT_SOURCE.file} (looked in ${splitBase}` +
-      `${sdkPresent ? "" : " — set AGENT_STORE_SDK_DIR to the agent-store-sdk checkout"})`,
-  );
+  if (sdkPresent) {
+    fail(
+      `missing file: ${SPLIT_SOURCE.file} (looked in ${splitBase}) — ` +
+        `the SDK checkout exists but the constant is gone; fix the guard`,
+    );
+  }
+  uncheckedSplit = true;
+} else {
+  const sourceMatch = sourceText.match(SPLIT_SOURCE.pattern);
+  if (sourceMatch === null) {
+    fail(
+      `${SPLIT_SOURCE.file}: no DOCUMENTED_ROUTE_SPLIT — the guard is stale ` +
+        `(constant renamed or moved?); fix the pattern, do not delete the check`,
+    );
+  }
+  mapped = Number(sourceMatch[1]);
+  total = mapped + Number(sourceMatch[2]);
 }
-const sourceMatch = sourceText.match(SPLIT_SOURCE.pattern);
-if (sourceMatch === null) {
-  fail(
-    `${SPLIT_SOURCE.file}: no DOCUMENTED_ROUTE_SPLIT — the guard is stale ` +
-      `(constant renamed or moved?); fix the pattern, do not delete the check`,
-  );
-}
-const mapped = Number(sourceMatch[1]);
-const unmapped = Number(sourceMatch[2]);
-const total = mapped + unmapped;
 
 // ---------------------------------------------------------------- 文档站点
 
@@ -210,6 +219,9 @@ if (sitePresent) {
       continue;
     }
     splitFiles += 1;
+    // Without the SDK the expected split is unknown; the pattern still has to
+    // match (that half is checkable), so a reworded guide is caught either way.
+    if (mapped === null) continue;
     for (const match of matches) {
       const line = text.slice(0, match.index).split("\n").length;
       if (Number(match[1]) !== mapped || Number(match[2]) !== total) {
@@ -224,8 +236,10 @@ if (sitePresent) {
 
 // ---------------------------------------------------------------- 报告
 
+const splitLabel = mapped === null ? "<unknown>" : `${mapped} / ${total}`;
+
 if (problems.length > 0) {
-  console.error(`✗ release sync mismatch (release version "${expected}", documented split ${mapped} / ${total}):`);
+  console.error(`✗ release sync mismatch (release version "${expected}", documented split ${splitLabel}):`);
   for (const problem of problems) console.error(`  - ${problem}`);
   console.error(
     "\nBoth repositories carry these facts: bump them together (docs/agent-store/25-release-runbook.zh.md). " +
@@ -234,16 +248,23 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
+const versionSource = sdkPresent ? "agent-store-sdk (the authority)" : "the docs site (authority unchecked)";
 console.log(
-  `✓ release sync OK: version "${expected}" from ` +
-    `${sdkPresent ? "agent-store-sdk" : "web/package.json"} + the docs site release.json` +
-    ` (${pinnedCount} pin(s) here); documented split ${mapped} / ${total}` +
+  `✓ release sync OK: version "${expected}" from ${versionSource}` +
+    (sitePresent && sdkPresent ? `, matching the docs site release.json` : "") +
+    `; documented split ${splitLabel}` +
     (sitePresent ? ` quoted identically in ${splitFiles} site guide(s).` : "."),
 );
 if (!sdkPresent) {
   console.log(
-    `  · agent-store-sdk not found at ${SDK_REPO}; the version was derived from ` +
-      `web/package.json instead (set AGENT_STORE_SDK_DIR to read the authority).`,
+    `  · agent-store-sdk not found at ${SDK_REPO}; the release version could NOT be ` +
+      `verified against the authority (set AGENT_STORE_SDK_DIR to check it).`,
+  );
+}
+if (uncheckedSplit) {
+  console.log(
+    `  · documented split not compared (its declared value lives in agent-store-sdk); ` +
+      `the guides were still parsed for a stale pattern.`,
   );
 }
 if (!sitePresent) {
