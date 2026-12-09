@@ -39,10 +39,12 @@ use crate::config::{AppConfig, load_or_create_data_encryption_key};
 /// 生产实现——转发到 companion 服务，由 store 层按事件 id 幂等去重（重复
 /// 结算事件绝不二次入账），入账对象 = 生效默认伙伴（花名册空 = 滞后容忍，
 /// 返回成功让学习账继续走）。
+#[cfg(feature = "runtime")]
 struct LearningCompanionXpBridge {
     companions: Arc<nomifun_companion::CompanionService>,
 }
 
+#[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 impl nomifun_learning::CompanionXpSink for LearningCompanionXpBridge {
     async fn grant_learning_xp(
@@ -543,13 +545,14 @@ impl Default for BrowserPlatformShutdown {
 }
 
 impl BrowserPlatformShutdown {
-    #[cfg(not(feature = "browser-use"))]
+    #[cfg(all(not(feature = "browser-use"), feature = "gateway"))]
     fn gateway_only(
         gateway: Option<Arc<nomifun_gateway::GatewayMcpServer>>,
     ) -> Self {
         Self::gateway_only_early(gateway)
     }
 
+    #[cfg(feature = "gateway")]
     fn gateway_only_early(
         gateway: Option<Arc<nomifun_gateway::GatewayMcpServer>>,
     ) -> Self {
@@ -1162,7 +1165,9 @@ pub struct AppServices {
     pub execution_conversation_boundary: Arc<dyn ExecutionConversationBoundary>,
     /// Singleton requirement service (shares its repo + WS emitter with the
     /// nomi native-tool sink). The router state attaches a `ConversationService`
-    /// to a clone of this for AutoWork config persistence.
+    /// to a clone of this for AutoWork config persistence. Absent in the
+    /// `store-core` profile, which hosts no Requirements runtime.
+    #[cfg(feature = "runtime")]
     pub requirement_service: Arc<nomifun_requirement::RequirementService>,
     /// Late-bound OS/system toast sink. Empty until a desktop (or future web)
     /// host attaches a platform notifier; webhooks are independent of this slot.
@@ -1189,6 +1194,7 @@ pub struct AppServices {
     /// failure than refusing to boot the desktop over a robot file. The accept
     /// loop is attached during router assembly, where the `ConversationService`
     /// the sessions dispatch through exists.
+    #[cfg(feature = "runtime")]
     pub robot: Option<Arc<crate::robot_wiring::RobotServices>>,
     pub acp_session_sync: Arc<AcpSessionSyncService>,
     /// Raw JWT secret string, used only for authentication/session signing.
@@ -1255,8 +1261,10 @@ pub struct AppServices {
     /// main process. `None` when the server failed to start. Its presence drives
     /// `AutoWorkRunnerDeps::requirement_mcp_enabled` so the ACP verdict gate stays
     /// in lock-step with whether the declaration tools are actually injected.
+    #[cfg(feature = "runtime")]
     pub requirement_mcp_config: Option<RequirementMcpConfig>,
     /// Requirement MCP server instance kept alive for the app lifetime.
+    #[cfg(feature = "runtime")]
     pub(crate) _requirement_mcp_server: Option<nomifun_requirement::RequirementMcpServer>,
     /// Process-private Platform Gateway issuer (port, root secret, binary path,
     /// installation owner). It is non-serializable; only short-lived signed
@@ -1266,6 +1274,7 @@ pub struct AppServices {
     /// Platform Gateway MCP server instance kept alive for the app lifetime.
     /// Its deps are late-wired from `create_router` via
     /// [`AppServices::inject_gateway_deps`] once the module services exist.
+    #[cfg(feature = "gateway")]
     pub(crate) _gateway_mcp_server: Option<Arc<nomifun_gateway::GatewayMcpServer>>,
     /// Knowledge MCP server instance kept alive for the app lifetime. Its
     /// presence (surfaced to the agent factory as `knowledge_mcp_config`) gates
@@ -1276,12 +1285,15 @@ pub struct AppServices {
     /// Singleton companion service (nomi desktop companion). Built before the agent
     /// factory so the factory can register the companion memory tools for
     /// companion_session conversations; the router reuses this same instance.
+    #[cfg(feature = "runtime")]
     pub companion_service: Arc<nomifun_companion::CompanionService>,
     /// Wallpaper scene library (disk + HTTP). Independent of CSS skins.
     pub appearance_service: Arc<nomifun_appearance::AppearanceService>,
     /// 客服独立域 CRUD service (agents / notes / bindings).
+    #[cfg(feature = "runtime")]
     pub customer_service_service: Arc<nomifun_customer_service::CustomerServiceService>,
     /// 客服无状态并发回合执行器 (channel seam target).
+    #[cfg(feature = "runtime")]
     pub cs_dialogue_engine: Arc<nomifun_customer_service::CsDialogueEngine>,
     /// Singleton 创意工坊 (Creative Workshop) service — canvas/asset CRUD +
     /// on-disk canvas docs / asset binaries under `{data_dir}/workshop/`. Shared
@@ -1305,12 +1317,16 @@ pub struct AppServices {
     /// De-identified insights contribution pipeline.
     pub insights_service: Arc<nomifun_insights::InsightsService>,
     /// Flowy media generation settings, credits, and workflow history.
+    #[cfg(feature = "runtime")]
     pub media_service: Arc<nomifun_media::MediaApiService>,
     /// ViMax video-generation sessions / plan / render.
+    #[cfg(feature = "runtime")]
     pub vimax_service: Arc<nomifun_vimax::VimaxApiService>,
     /// News briefing sessions (cited beats; not a ViMax workflow).
+    #[cfg(feature = "runtime")]
     pub briefing_service: Arc<nomifun_briefing::BriefingApiService>,
     /// Video-generation Canvas mode (open-ai-canvas port) — independent of Workshop.
+    #[cfg(feature = "runtime")]
     pub video_canvas_service: Arc<nomifun_canvas::CanvasService>,
     /// Flowy cloud account (email OTP login, whoami).
     pub cloud_service: Arc<nomifun_cloud::CloudService>,
@@ -1987,6 +2003,9 @@ impl AppServices {
         }
 
         self._boot_reconciliation_authority = Some(authority);
+        // Requirement attachments have no delete journal in a profile without
+        // the Requirements runtime.
+        #[cfg(feature = "runtime")]
         if let Err(error) = self.requirement_service.recover_pending_attachment_deletes().await {
             return Err(RetainedAppServicesStartupError::new(
                 self,
@@ -2174,6 +2193,7 @@ impl AppServices {
     /// Wire the dependency bundle into the Platform Gateway MCP server.
     /// Called from `create_router` after `build_module_states` (the
     /// `ConversationService` / `CronService` instances live there).
+    #[cfg(feature = "gateway")]
     pub(crate) async fn inject_gateway_deps(&self, deps: Arc<nomifun_gateway::GatewayDeps>) {
         if let Some(server) = &self._gateway_mcp_server {
             server.set_deps(deps).await;
@@ -2602,11 +2622,20 @@ impl AppServices {
         // drops rare in the first place.
         let event_bus = Arc::new(BroadcastEventBus::new(1024));
 
+        // Late-bound OS/system toast slot. Host-attached and independent of the
+        // Requirements runtime, so it exists in every profile.
+        let system_notifier_slot = Arc::new(nomifun_notify::SystemNotifierSlot::new());
+
         // Requirement service + sink. Built before the agent factory because the
         // factory needs the sink to register the nomi native requirement tools.
+        // Runtime-only: the `store-core` profile hosts no Requirements runtime,
+        // so the service, its MCP issuer and their sinks are all compiled out
+        // (doc `53` §3.6).
+        #[cfg(feature = "runtime")]
         let requirement_repo: Arc<dyn nomifun_db::IRequirementRepository> = Arc::new(
             nomifun_db::SqliteRequirementRepository::new(database.pool().clone()),
         );
+        #[cfg(feature = "runtime")]
         let requirement_emitter = nomifun_requirement::RequirementEventEmitter::new(
             event_bus.clone(),
             authoritative_user_id.clone(),
@@ -2619,43 +2648,52 @@ impl AppServices {
         // clone from this instance, propagating the notifier field). The repos
         // share the same pool as `build_webhook_state`, so they read the same
         // `webhooks` / `tag_settings` tables.
+        #[cfg(feature = "runtime")]
         let webhook_repo_for_notifier: Arc<dyn nomifun_db::IWebhookRepository> = Arc::new(
             nomifun_db::SqliteWebhookRepository::new(database.pool().clone()),
         );
+        #[cfg(feature = "runtime")]
         let tag_setting_repo_for_notifier: Arc<dyn nomifun_db::ITagSettingRepository> = Arc::new(
             nomifun_db::SqliteTagSettingRepository::new(database.pool().clone()),
         );
+        #[cfg(feature = "runtime")]
         let webhook_notifier = nomifun_webhook::CompletionNotifierImpl::new(
             tag_setting_repo_for_notifier,
             webhook_repo_for_notifier,
             Arc::new(nomifun_webhook::DefaultWebhookSender::new()),
         )
         .into_arc();
-        let system_notifier_slot = Arc::new(nomifun_notify::SystemNotifierSlot::new());
+        #[cfg(feature = "runtime")]
         let settings_repo_for_notifier: Arc<dyn nomifun_db::ISettingsRepository> =
             Arc::new(SqliteSettingsRepository::new(database.pool().clone()));
+        #[cfg(feature = "runtime")]
         let system_notifier = nomifun_notify::SystemCompletionNotifier::new(
             system_notifier_slot.clone(),
             settings_repo_for_notifier,
         )
         .into_arc();
+        #[cfg(feature = "runtime")]
         let completion_notifier = nomifun_requirement::FanOutCompletionNotifier::new(vec![
             webhook_notifier,
             system_notifier,
         ])
         .into_arc();
+        #[cfg(feature = "runtime")]
         let attachment_repo: Arc<dyn nomifun_db::IAttachmentRepository> = Arc::new(
             nomifun_db::SqliteAttachmentRepository::new(database.pool().clone()),
         );
+        #[cfg(feature = "runtime")]
         let attachment_store = Arc::new(nomifun_requirement::AttachmentStore::new(
             data_dir.clone(),
             attachment_repo,
         ));
+        #[cfg(feature = "runtime")]
         let requirement_service = Arc::new(
             nomifun_requirement::RequirementService::new(requirement_repo, requirement_emitter)
                 .with_completion_notifier(completion_notifier)
                 .with_attachment_store(attachment_store),
         );
+        #[cfg(feature = "runtime")]
         let requirement_sink =
             nomifun_requirement::RequirementServiceSink::into_arc(requirement_service.clone());
 
@@ -2665,6 +2703,7 @@ impl AppServices {
         // Failure is non-fatal — ACP sessions then keep the tool-free contract
         // and `requirement_mcp_enabled` stays false. Wired to the SAME singleton
         // the sink/AutoWork runner use (held as a Weak).
+        #[cfg(feature = "runtime")]
         let (requirement_mcp_server, requirement_mcp_config) =
             match nomifun_requirement::RequirementMcpServer::start().await {
                 Ok(srv) => {
@@ -2685,6 +2724,7 @@ impl AppServices {
         // carry the connection config; the deps bundle is late-wired from
         // `create_router` (the conversation/cron services are built there).
         // Failure is non-fatal — flagged sessions then lack the desktop tools.
+        #[cfg(feature = "gateway")]
         let (gateway_mcp_server, gateway_mcp_config) =
             match nomifun_gateway::GatewayMcpServer::start().await {
                 Ok(srv) => {
@@ -2701,12 +2741,18 @@ impl AppServices {
                     (None, None)
                 }
             };
+        // No gateway in this build (`store-core`): no issuer, no tools.
+        #[cfg(not(feature = "gateway"))]
+        let gateway_mcp_config: Option<GatewayMcpConfig> = None;
         // Register the first long-lived ingress immediately. Any later
         // composition failure must quiesce Gateway before the database closes;
         // waiting until the final AppServices struct exists leaves a large
         // unsafe window in which Drop is the only shutdown signal.
+        #[cfg(feature = "gateway")]
         let browser_platform_shutdown =
             BrowserPlatformShutdown::gateway_only_early(gateway_mcp_server.clone());
+        #[cfg(not(feature = "gateway"))]
+        let browser_platform_shutdown = BrowserPlatformShutdown::default();
         startup_cleanup_authority
             .install_browser_platform(browser_platform_shutdown.clone())
             .await;
@@ -3099,6 +3145,7 @@ impl AppServices {
         // tools injected as a stdio bridge, scoped to the terminal's own id +
         // owner_kind=terminal. Unknown CLIs/shell are unaffected (apply_enhancement
         // skips rendering for them). Mirrors the knowledge MCP wiring above.
+        #[cfg(feature = "runtime")]
         if let Some(cfg) = requirement_mcp_config.clone() {
             terminal_service.with_requirement_mcp_config(cfg);
         }
@@ -3151,7 +3198,9 @@ impl AppServices {
         // Companion service (nomi companion): built BEFORE the agent factory so the
         // factory gets the companion memory sink (recall/save memory tools for
         // companion_session conversations). The companion router state reuses this same
-        // instance via `services.companion_service`.
+        // instance via `services.companion_service`. Runtime-only: the
+        // `store-core` profile hosts no companion (doc `53` §3.6).
+        #[cfg(feature = "runtime")]
         let companion_completer: Arc<dyn nomifun_companion::learner::CompanionCompleter> =
             Arc::new(nomifun_companion::learner::LiveCompanionCompleter {
                 provider_repo: provider_repo.clone() as Arc<dyn nomifun_db::IProviderRepository>,
@@ -3160,6 +3209,7 @@ impl AppServices {
                 workspace: data_dir.clone(),
             });
         let provider_lifecycle = Arc::new(nomifun_common::ProviderLifecycleBarrier::new());
+        #[cfg(feature = "runtime")]
         let companion_service = nomifun_companion::CompanionService::start_with_provider_lifecycle(
             &data_dir,
             event_bus.clone(),
@@ -3173,6 +3223,7 @@ impl AppServices {
         .map_err(|e| anyhow::anyhow!("companion service start failed: {e}"))?;
 
         // R4: 空 roster 幂等创建一个名为 Flowy、使用 Bolt 外观的伙伴；已有伙伴不重复建
+        #[cfg(feature = "runtime")]
         if let Some(flowy) = companion_service.ensure_default_companion().await
             .map_err(|e| anyhow::anyhow!("default companion initialization failed: {e}"))? {
             tracing::info!(companion_id = %flowy.companion_id, "default companion 'Flowy' (bolt) durably created and visible");
@@ -3183,7 +3234,8 @@ impl AppServices {
 
         // 学习结算入账桥（j05 统一账）：学习线 XP 结算落账后授予生效默认
         // 伙伴（事件 id 幂等去重在 companion store 层；companion 写失败不
-        // 回滚学习账，余额滞后由学习线真相兜底）。
+        // 回滚学习账，余额滞后由学习线真相兜底）。无伙伴的 profile 不挂桥。
+        #[cfg(feature = "runtime")]
         learning_service.set_companion_xp_sink(Arc::new(LearningCompanionXpBridge {
             companions: companion_service.clone(),
         }));
@@ -3192,14 +3244,17 @@ impl AppServices {
         // service + the stateless concurrent dialogue engine. The engine's
         // LLM turns go through the generic one-shot entry whose tool table is
         // fixed at construction to three read-only tools — no workspace mount,
-        // no runtime registry, no Conversation.
+        // no runtime registry, no Conversation. Runtime-only in the app graph.
+        #[cfg(feature = "runtime")]
         let customer_service_repo: Arc<dyn nomifun_db::ICustomerServiceRepository> =
             Arc::new(nomifun_db::SqliteCustomerServiceRepository::new(
                 database.pool().clone(),
             ));
+        #[cfg(feature = "runtime")]
         let customer_service_service = Arc::new(
             nomifun_customer_service::CustomerServiceService::new(customer_service_repo.clone()),
         );
+        #[cfg(feature = "runtime")]
         let cs_dialogue_engine = Arc::new(nomifun_customer_service::CsDialogueEngine::new(
             customer_service_repo,
             knowledge_service.clone(),
@@ -3318,6 +3373,8 @@ impl AppServices {
         // Headless seed: bind a Remote access token to the default companion so an
         // operator can configure the front door via env on a headless server.
         // (Desktop mints per-companion tokens via /api/webui/companions/{id}/access-token.)
+        // Companion-bound, so absent from the `store-core` profile.
+        #[cfg(feature = "runtime")]
         if let Ok(seed) = std::env::var("NOMIFUN_COMPANION_TOKEN") {
             let seed = seed.trim();
             if !seed.is_empty() && companion_token_validator.resolve(seed).is_none() {
@@ -3436,6 +3493,9 @@ impl AppServices {
         // response are live the moment a listener comes up; the accept loop is
         // attached during router assembly. A failure is domain-local: the
         // desktop boots without robot support rather than not at all.
+        // Robot sessions are companion conversations, so the `store-core`
+        // profile builds no gateway at all.
+        #[cfg(feature = "runtime")]
         let robot = match crate::robot_wiring::RobotServices::build(
             &data_dir,
             authoritative_user_id.as_ref(),
@@ -3620,6 +3680,29 @@ impl AppServices {
             }
         }
 
+        // Companion seams for the agent factory. The `store-core` profile hosts
+        // no companion, so every seam degrades to `None` with the same field
+        // types (doc `53` §3.6).
+        #[cfg(feature = "runtime")]
+        let (companion_sink, companion_skill_sink, companion_prompt, companion_summon) = (
+            Some(companion_service.memory_sink()),
+            Some(companion_service.skill_sink()),
+            Some(companion_service.clone() as Arc<dyn nomifun_ai_agent::CompanionPromptProvider>),
+            Some(companion_service.clone() as Arc<dyn nomifun_ai_agent::CompanionSummonProvider>),
+        );
+        #[cfg(not(feature = "runtime"))]
+        let (
+            companion_sink,
+            companion_skill_sink,
+            companion_prompt,
+            companion_summon,
+        ): (
+            Option<Arc<dyn nomifun_ai_agent::CompanionMemorySink>>,
+            Option<Arc<dyn nomifun_ai_agent::CompanionSkillSink>>,
+            Option<Arc<dyn nomifun_ai_agent::CompanionPromptProvider>>,
+            Option<Arc<dyn nomifun_ai_agent::CompanionSummonProvider>>,
+        ) = (None, None, None, None);
+
         let factory = build_agent_factory(AgentFactoryDeps {
             // Cloned: the same policy is kept on `AppServices` so the host's
             // resolved policy is inspectable (doctor/logs) without rebuilding it.
@@ -3653,7 +3736,10 @@ impl AppServices {
             data_dir: data_dir.clone(),
             work_dir: work_dir.clone(),
             backend_binary_path: backend_binary_path.clone(),
+            #[cfg(feature = "runtime")]
             requirement_mcp_config: requirement_mcp_config.clone(),
+            #[cfg(not(feature = "runtime"))]
+            requirement_mcp_config: None,
             // Scoped knowledge-search MCP. Populated only when the server started
             // above; the assembler further gates injection on bound bases, so a
             // session without mounts never sees the tool. Independent of the
@@ -3677,18 +3763,24 @@ impl AppServices {
             )) as Arc<dyn nomifun_db::ISettingsRepository>),
             mcp_server_repo: Some(mcp_server_repo),
             mcp_oauth_service: Some(mcp_oauth_service),
+            #[cfg(feature = "runtime")]
             requirement_sink: Some(requirement_sink),
+            #[cfg(not(feature = "runtime"))]
+            requirement_sink: None,
             // Native cron tools: agent schedules/lists/deletes its own recurring
             // prompts. The closure resolves the process CronService lazily (it is
             // registered at startup in router/state.rs, after this factory is
             // built), so by the time a conversation runs the agent the service is
             // present. (Phase 4 platform synergy)
+            #[cfg(feature = "cron")]
             cron_sink_factory: Some(Arc::new(|user_id: &str, conversation_id: &str| {
                 nomifun_cron::sink::cron_sink_for(
                     user_id.to_string(),
                     conversation_id.to_string(),
                 )
             })),
+            #[cfg(not(feature = "cron"))]
+            cron_sink_factory: None,
             // G3 meeting tools: same MeetingSession as HTTP / tray. Capture start
             // is Desktop-only (`capture_allowed`); headless/web still get list/get/
             // search but meeting.start rejects.
@@ -3732,10 +3824,10 @@ impl AppServices {
                             + Sync,
                     >)
             },
-            companion_sink: Some(companion_service.memory_sink()),
+            companion_sink,
             // Companion self-evolved skill auto-use (`companion_skill` tool + per-turn
             // when_to_use injection). Only registered for companion sessions (factory gates).
-            companion_skill_sink: Some(companion_service.skill_sink()),
+            companion_skill_sink,
             // Live knowledge_search sink: registers the retrieval tool over the
             // shared KnowledgeService. The field's declared type
             // `Option<Arc<dyn KnowledgeRetrievalSink>>` drives the unsized
@@ -3757,15 +3849,11 @@ impl AppServices {
             learning_course: Some(Arc::new(nomifun_ai_agent::LiveLearningCourseSink {
                 service: learning_service.clone(),
             })),
-            companion_prompt: Some(
-                companion_service.clone() as Arc<dyn nomifun_ai_agent::CompanionPromptProvider>
-            ),
+            companion_prompt,
             // In-session companion summon (spec §设计 B): skills + selected
             // memories of one companion loaded read-only into work sessions
             // whose `extra.summon` is present (factory gates authority).
-            companion_summon: Some(
-                companion_service.clone() as Arc<dyn nomifun_ai_agent::CompanionSummonProvider>
-            ),
+            companion_summon,
             // SSH remote sessions: the factory dials through the one process pool,
             // so a runtime rebuilt by a model switch rejoins the conversation's
             // existing link instead of opening (and abandoning) a second one.
@@ -3788,22 +3876,28 @@ impl AppServices {
         let runtime_registry_delete_hook: Arc<dyn OnConversationDelete> = runtime_registry_concrete;
         let conversation_runtime_state = Arc::new(ConversationRuntimeStateService::default());
 
+        #[cfg(feature = "runtime")]
         let media_service = Arc::new(
             nomifun_media::MediaApiService::new(data_dir.clone())
                 .map_err(|e| anyhow::anyhow!("Failed to open media service: {e}"))?,
         );
+        #[cfg(feature = "runtime")]
         let vimax_service = Arc::new(
             nomifun_vimax::VimaxApiService::new(data_dir.clone())
                 .map_err(|e| anyhow::anyhow!("Failed to open vimax service: {e}"))?,
         );
-        let briefing_api = nomifun_briefing::BriefingApiService::new(data_dir.clone())
-            .map_err(|e| anyhow::anyhow!("Failed to open briefing service: {e}"))?;
-        briefing_api.attach_voice(
-            model_invoke_service.clone(),
-            Arc::new(SqliteClientPreferenceRepository::new(database.pool().clone())),
-            Arc::new(SqliteProviderModelRepository::new(database.pool().clone())),
-        );
-        let briefing_service = Arc::new(briefing_api);
+        #[cfg(feature = "runtime")]
+        let briefing_service = {
+            let briefing_api = nomifun_briefing::BriefingApiService::new(data_dir.clone())
+                .map_err(|e| anyhow::anyhow!("Failed to open briefing service: {e}"))?;
+            briefing_api.attach_voice(
+                model_invoke_service.clone(),
+                Arc::new(SqliteClientPreferenceRepository::new(database.pool().clone())),
+                Arc::new(SqliteProviderModelRepository::new(database.pool().clone())),
+            );
+            Arc::new(briefing_api)
+        };
+        #[cfg(feature = "runtime")]
         let video_canvas_service = nomifun_canvas::CanvasService::new(data_dir.clone());
         let cloud_service = Arc::new(
             nomifun_cloud::CloudService::new_with_host(
@@ -3910,6 +4004,7 @@ impl AppServices {
             agent_registry,
             conversation_repo,
             execution_conversation_boundary,
+            #[cfg(feature = "runtime")]
             requirement_service,
             system_notifier_slot,
             terminal_service,
@@ -3919,6 +4014,7 @@ impl AppServices {
             meeting_listen,
             _meeting_event_fanout,
             _meeting_listen_fanout,
+            #[cfg(feature = "runtime")]
             robot,
             acp_session_sync: acp_agent_service,
             jwt_secret_raw: secret,
@@ -3938,14 +4034,20 @@ impl AppServices {
             local_trust_secret,
             app_version,
             skill_paths,
+            #[cfg(feature = "runtime")]
             requirement_mcp_config,
+            #[cfg(feature = "runtime")]
             _requirement_mcp_server: requirement_mcp_server,
             gateway_mcp_config,
+            #[cfg(feature = "gateway")]
             _gateway_mcp_server: gateway_mcp_server,
             _knowledge_mcp_server: knowledge_mcp_server,
+            #[cfg(feature = "runtime")]
             companion_service,
             appearance_service,
+            #[cfg(feature = "runtime")]
             customer_service_service,
+            #[cfg(feature = "runtime")]
             cs_dialogue_engine,
             workshop_service,
             creation_service,
@@ -3954,9 +4056,13 @@ impl AppServices {
             learning_service,
             poi_service,
             insights_service,
+            #[cfg(feature = "runtime")]
             media_service,
+            #[cfg(feature = "runtime")]
             vimax_service,
+            #[cfg(feature = "runtime")]
             briefing_service,
+            #[cfg(feature = "runtime")]
             video_canvas_service,
             cloud_service,
             #[cfg(feature = "browser-use")]
@@ -5178,7 +5284,7 @@ mod tests {
             .unwrap();
     }
 
-    #[cfg(not(feature = "browser-use"))]
+    #[cfg(all(not(feature = "browser-use"), feature = "gateway"))]
     #[tokio::test]
     async fn default_platform_shutdown_waits_for_gateway_only() {
         let server = Arc::new(

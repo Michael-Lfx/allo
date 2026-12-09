@@ -490,6 +490,7 @@ pub struct DesktopServer {
     /// stops its accept loop and loopback MCP front, and the LAN listener's
     /// status is projected into its endpoint advertiser (the OTA response is the
     /// only channel that can tell a device where to connect).
+    #[cfg(feature = "runtime")]
     robot: Option<Arc<crate::robot_wiring::RobotServices>>,
     /// Clone of the database pool used by the embedded router. Closing this
     /// clone closes the shared pool, so fatal listener failures cannot leave
@@ -837,6 +838,7 @@ impl DesktopServer {
             runtime: Handle::current(),
             terminal_service,
             ssh_pool,
+            #[cfg(feature = "runtime")]
             robot: services.robot.clone(),
             database: services.database.clone(),
             _keep_alive: keep_alive.clone(),
@@ -857,6 +859,7 @@ impl DesktopServer {
         });
         server.spawn_loopback(loopback);
         server.spawn_link(link_identity);
+        #[cfg(feature = "runtime")]
         server.spawn_robot_endpoint_projection();
         // Tail of startup: the backend is ready and the app-shell source has
         // been resolved, so re-opening LAN serving here is the earliest moment
@@ -895,6 +898,7 @@ impl DesktopServer {
     /// So the advertiser follows the LAN listener specifically: LAN off means no
     /// reachable endpoint, and the OTA response then carries an empty websocket
     /// URL instead of one that dials nowhere.
+    #[cfg(feature = "runtime")]
     fn spawn_robot_endpoint_projection(self: &Arc<Self>) {
         let Some(robot) = self.robot.clone() else {
             return;
@@ -1226,11 +1230,13 @@ impl DesktopServer {
         // pure in-process tasks with nothing durable to write, so this is
         // unconditional and cannot fail. Live sessions end with their own
         // sockets when the listener closes.
+        #[cfg(feature = "runtime")]
         if let Some(robot) = &self.robot {
             robot.shutdown();
         }
 
         // Stop the voice companion daemon if running under Flowy whole-tree supervision
+        #[cfg(feature = "runtime")]
         if let Some(companion) = crate::voice_companion_manager::VoiceCompanionProcessManager::global() {
             let companion_result = tokio::time::timeout(
                 std::time::Duration::from_secs(3),
@@ -1251,7 +1257,9 @@ impl DesktopServer {
         }
 
         // Pause video-generation jobs so restart does not show a false "running" state.
-        // Checkpoints on disk remain; the UI offers "从断点继续".
+        // Checkpoints on disk remain; the UI offers "从断点继续". The media family
+        // (ViMax / briefing) exists only on the runtime surface (doc `53` §3.6).
+        #[cfg(feature = "runtime")]
         if let Some(vimax) = self
             ._keep_alive
             .services()
@@ -1274,6 +1282,7 @@ impl DesktopServer {
             }
         }
 
+        #[cfg(feature = "runtime")]
         if let Some(briefing) = self
             ._keep_alive
             .services()

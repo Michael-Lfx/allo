@@ -13,6 +13,7 @@ pub mod app_server_entry_assets;
 pub mod app_server_expert_export;
 pub mod app_server_importer;
 pub mod app_server_installer;
+pub mod app_server_resource_manifest;
 pub mod app_server_skill_files;
 pub mod app_server_snapshot_assets;
 pub mod app_server_marketplace;
@@ -33,6 +34,7 @@ mod browser_lane_provider;
 pub mod browser_resource;
 mod browser_inventory_events;
 mod provider_deletion;
+#[cfg(feature = "runtime")]
 mod robot_wiring;
 mod meeting_notes_wiring;
 mod router;
@@ -51,9 +53,13 @@ pub mod cli;
 pub mod commands;
 pub mod desktop;
 pub mod meeting_tray;
+#[cfg(feature = "runtime")]
 pub mod voice_companion_manager;
+#[cfg(feature = "runtime")]
 pub(crate) mod voice_tasks;
+#[cfg(feature = "runtime")]
 pub(crate) mod voice_task_runtime;
+#[cfg(feature = "runtime")]
 pub mod voice_dialogue;
 // Public because a non-desktop host (`nomifun-web`) has to publish its own
 // LAN-reachable address to the robot endpoint advertiser.

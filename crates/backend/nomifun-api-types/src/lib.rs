@@ -85,6 +85,8 @@ pub use app_server::{
     AppServerCompatibilityTriple, AppServerConfigMcpRejectionView, AppServerConfigMcpServerView,
     AppServerConfigMcpView, AppServerConfigMemoryView, AppServerConfigProviderView,
     AppServerConfigView, AppServerMcpSourceView,
+    AppServerResourceConnector, AppServerResourceManifest, AppServerResourcePersona,
+    AppServerResourceSkill,
     AppServerConnectorDetail, AppServerConnectorCallResult, AppServerConnectorProbeResult,
     AppServerConnectorCredential, AppServerConnectorRegistration, AppServerConnectorStatus,
     AppServerConnectorStatusView,

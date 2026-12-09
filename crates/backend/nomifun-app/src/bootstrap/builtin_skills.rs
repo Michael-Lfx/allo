@@ -9,6 +9,13 @@ use tracing::warn;
 /// the same binary. When `NOMIFUN_BUILTIN_SKILLS_PATH` is set, skip
 /// materialization — the override path is the source of truth in that mode.
 pub(super) async fn materialize_builtin_skills(data_dir: &Path) -> Result<()> {
+    // The `store-core` profile runs no agent, so the builtin corpus has no
+    // consumer there (doc `53` §3.7): shipping or materializing it would only
+    // add ~8.2 MB of dead files. Same answer for any build without the
+    // `builtin-skills` feature — an empty corpus must never replace a tree.
+    if cfg!(feature = "store-core") || !cfg!(feature = "builtin-skills") {
+        return Ok(());
+    }
     let skip = std::env::var(nomifun_extension::BUILTIN_SKILLS_ENV_VAR)
         .map(|v| !v.is_empty())
         .unwrap_or(false);

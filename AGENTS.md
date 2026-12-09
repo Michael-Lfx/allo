@@ -66,7 +66,6 @@ Run the smallest check that covers your change. See
 | Change type | Minimum check |
 | --- | --- |
 | Frontend TypeScript (`ui/`) | `bun run typecheck` |
-| Agent Store frontend (`web/`) | `cd web && bun run typecheck && bun run test` |
 | Frontend checks (`ui/`) | covered by `bun run check` (`check:i18n` / `check:theme` / `check:icons` / …) |
 | Rust compile | `cargo check -p <crate>` |
 | Rust behavior | `cargo test -p <crate>` |
@@ -85,9 +84,15 @@ Broad pre-PR pass: `cargo check --workspace && bun run check`
 > the repo-level gates (error-surface contract ·
 > support-surface contract · process runtime boundary · browser platform
 > boundary · windows-console-hide) and the Agent Store gates (market manifest ·
-> protocol fingerprint · cross-repo release sync), then the script registry. The
-> Agent Store frontend (`web/`) is **not** in this chain — run
-> `cd web && bun run typecheck && bun run test` by hand when you work in `web/`.
+> protocol fingerprint), then the script registry.
+>
+> The Agent Store SDK and the docs site are **independent repos**
+> (`agent-store-sdk`, `agent-store-site`) and this repo has no relationship with
+> either: no sibling checkout, no path into them, no cross-repo guard. Every gate
+> here is self-contained — `check:fingerprint` compares this repo's landing points
+> against this repo's `lib.rs`, and nothing else. Bumping the fingerprint or the
+> release version is that repo's job, done against its own authority; doing it
+> here only means editing `lib.rs`.
 
 ## High-Risk Areas
 

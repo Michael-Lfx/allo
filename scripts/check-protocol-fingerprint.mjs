@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
- * 协议指纹守护脚本 —— 对应 `web/AGENTS.md` 第 5 节。
+ * 协议指纹守护脚本。
  *
- * 指纹（`nomifun-app-server` 中的 `PROTOCOL_VERSION`、
- * `protocol.ts` 中的 `APP_SERVER_PROTOCOL_VERSION`）在握手阶段做**严格相等**
+ * 指纹（`nomifun-app-server` 中的 `PROTOCOL_VERSION`）在握手阶段做**严格相等**
  * 比较，因此某个落地点停留在旧值上并非无关紧要的偏差：那份 fixture、mock 或
  * SDK 构建将根本无法连接。第 5 节第 1 步要求在每次变更后全仓库 grep 旧值，
  * 而这正是那种一旦负责改动的人离手就会腐烂的步骤。
@@ -19,8 +18,9 @@
  *    重写），守护脚本会静默地什么都不检查并报告成功——这正是比没有守护更糟的
  *    唯一情形。每个模式都必须命中，否则本脚本以非零状态退出。
  *
- * 文档站点位于独立仓库，通常不随本仓库一起检出；它缺失时其落地点会被跳过并
- * 打印提示，而不使构建失败。显式设置 `AGENT_STORE_SITE_DIR` 即可对其做检查。
+ * 2026-12-09：本仓**只守自己**。TS SDK 与文档站点是各自独立的仓库，不再被
+ * 检出、不再被读取——跨仓比对会在兄弟仓缺席时给出"绿"的假象，而且把三个仓
+ * 的提交节奏绑在一起。SDK 侧的落地点由 `agent-store-sdk` 自己的守护脚本负责。
  *
  *   bun run check:fingerprint
  */
@@ -29,7 +29,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SITE = process.env.AGENT_STORE_SITE_DIR ?? path.resolve(ROOT, "..", "agent-store-site");
 
 /**
  * 指纹当前的形态：`fp-<n>`，一个单纯的计数器。
@@ -41,7 +40,7 @@ const SITE = process.env.AGENT_STORE_SITE_DIR ?? path.resolve(ROOT, "..", "agent
 const FP_SHAPE = String.raw`fp-\d+`;
 const FP_VALUE = `(${FP_SHAPE})`;
 
-/** 其余所有取值都以此处为准。 */
+/** 本仓所有取值都以此处为准。 */
 const AUTHORITY = {
   file: "crates/backend/nomifun-app-server/src/lib.rs",
   patterns: [new RegExp(String.raw`pub const PROTOCOL_VERSION:\s*&str\s*=\s*"${FP_VALUE}"`, "g")],
@@ -53,32 +52,6 @@ const AUTHORITY = {
  */
 const MIRRORS = [
   {
-    file: "web/packages/protocol/src/protocol.ts",
-    patterns: [new RegExp(String.raw`APP_SERVER_PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
-  {
-    file: "web/packages/client/src/http-transport.ts",
-    patterns: [new RegExp(String.raw`const PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
-  {
-    file: "web/scripts/mock-server.ts",
-    patterns: [new RegExp(String.raw`const PROTOCOL_VERSION\s*=\s*"${FP_VALUE}"`, "g")],
-  },
-  {
-    file: "web/scripts/smoke.ts",
-    patterns: [
-      new RegExp(String.raw`protocol_version:\s*"${FP_VALUE}"`, "g"),
-      new RegExp(String.raw`protocol_version === "${FP_VALUE}"`, "g"),
-    ],
-  },
-  {
-    file: "web/packages/sdk/src/readiness.test.ts",
-    patterns: [
-      new RegExp(String.raw`"protocol_version":"${FP_VALUE}"`, "g"),
-      new RegExp(String.raw`protocol_version:\s*"${FP_VALUE}"`, "g"),
-    ],
-  },
-  {
     // Missed for two shapes (it sat on `2026-09-14` while the fingerprint had
     // already become `fp-1`), because nothing pointed the guard at it. Added
     // when `fp-2` landed, per the convention above.
@@ -86,18 +59,6 @@ const MIRRORS = [
     patterns: [new RegExp(String.raw`const PROTOCOL_VERSION\s*=\s*process\.argv\[3\]\s*\|\|\s*"${FP_VALUE}"`, "g")],
   },
 ];
-
-/** 文档站点仓库中的落地点（独立的检出目录，存在时才检查）。 */
-const SITE_MIRRORS = ["content/docs/zh-CN/typescript-sdk.md", "content/docs/en-US/typescript-sdk.md"].map(
-  (file) => ({
-    file,
-    site: true,
-    // 表格行的形态为：`APP_SERVER_PROTOCOL_VERSION` | … `"2026-09-21"` …
-    // 这里用构造函数（而非正则字面量）创建，以保证 `FP_SHAPE` 是形态的唯一
-    // 定义：在字面量内部 `${…}` 不会被插值，而是被原样匹配。
-    patterns: [new RegExp('`APP_SERVER_PROTOCOL_VERSION`[^\\n]*?`"(' + FP_SHAPE + ')"`', "g")],
-  }),
-);
 
 /** 每个被模式命中取值，附带从 1 开始的行号。 */
 function findValues(text, pattern) {
@@ -109,20 +70,20 @@ function findValues(text, pattern) {
   return found;
 }
 
-function read(root, entry) {
-  const absolute = path.join(root, entry.file);
+function read(entry) {
+  const absolute = path.join(ROOT, entry.file);
   return existsSync(absolute) ? readFileSync(absolute, "utf-8") : null;
 }
 
 const problems = [];
 const checked = [];
 
-function checkGroup(root, entries) {
+function checkGroup(entries) {
   let examined = 0;
   for (const entry of entries) {
-    const text = read(root, entry);
+    const text = read(entry);
     if (text === null) {
-      if (!entry.site) problems.push(`missing file: ${entry.file}`);
+      problems.push(`missing file: ${entry.file}`);
       continue;
     }
     examined += 1;
@@ -144,23 +105,23 @@ function checkGroup(root, entries) {
   return examined;
 }
 
-const authorityText = read(ROOT, AUTHORITY);
-if (authorityText === null) {
-  console.error(`✗ authority file missing: ${AUTHORITY.file}`);
-  process.exit(1);
+/** 恰好一条声明才算可靠——多于或少于都说明守护脚本已经陈旧。 */
+function authorityValue(entry) {
+  const text = read(entry);
+  if (text === null) {
+    console.error(`✗ authority file missing: ${entry.file}`);
+    process.exit(1);
+  }
+  const found = findValues(text, entry.patterns[0]);
+  if (found.length !== 1) {
+    console.error(`✗ expected exactly one PROTOCOL_VERSION in ${entry.file}, found ${found.length}`);
+    process.exit(1);
+  }
+  return found[0].value;
 }
-const authority = findValues(authorityText, AUTHORITY.patterns[0]);
-if (authority.length !== 1) {
-  console.error(
-    `✗ expected exactly one PROTOCOL_VERSION in ${AUTHORITY.file}, found ${authority.length}`,
-  );
-  process.exit(1);
-}
-const expected = authority[0].value;
 
-const inRepo = checkGroup(ROOT, MIRRORS);
-const sitePresent = existsSync(SITE);
-const inSite = sitePresent ? checkGroup(SITE, SITE_MIRRORS) : 0;
+const expected = authorityValue(AUTHORITY);
+const inRepo = checkGroup([...MIRRORS, AUTHORITY]);
 
 for (const { file, line, value } of checked) {
   if (value !== expected) {
@@ -172,7 +133,7 @@ if (problems.length > 0) {
   console.error(`✗ protocol fingerprint mismatch (expected "${expected}"):`);
   for (const problem of problems) console.error(`  - ${problem}`);
   console.error(
-    "\nEvery landing point must carry the same value (web/AGENTS.md §5). " +
+    "\nEvery landing point must carry the same value (docs/agent-store §protocol-fingerprint). " +
       "If this was a deliberate bump, update the landing point — not this guard.",
   );
   process.exit(1);
@@ -180,13 +141,5 @@ if (problems.length > 0) {
 
 console.log(
   `✓ protocol fingerprint "${expected}" is consistent across ${checked.length} landing point(s) ` +
-    `in ${inRepo + 1} file(s) here` +
-    (sitePresent ? ` and ${inSite} file(s) in the docs site.` : "."),
+    `in ${inRepo} file(s).`,
 );
-if (!sitePresent) {
-  console.log(
-    `  · docs site not found at ${SITE}; its landing points were NOT checked ` +
-      `(set AGENT_STORE_SITE_DIR to check them).`,
-  );
-}
-

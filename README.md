@@ -483,7 +483,7 @@ fails on the webkit2gtk link — build on the target architecture's machine/cont
 | `bun run release:linux` | 一键 Linux 发版：自动判定追加/首发；首发用 -Version 打版本号 + -NotesFile/-Notes 建 Release；-DryRun 只预检 |
 | `bun run build:ui` | 前端生产构建 → ui/dist |
 | `bun run docker:prebuilt` | 用已有 ui/dist + nomifun-web release 二进制快速构建 Docker 运行时镜像 |
-| `bun run agent-store:build` | 构建 agent-store release 单文件（内嵌 web/dist）并复制到 cli/agent-store.exe |
+| `bun run agent-store:build` | 构建 agent-store release 单文件（内嵌 web/dist）——仅作 parity 参考宿主，不再分发 |
 | **运行（组装好的应用）** | |
 | `bun run serve:web` | 启动 Web 服务器，托管已构建的前端 |
 | **测试** | |

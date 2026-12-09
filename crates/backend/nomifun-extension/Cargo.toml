@@ -3,6 +3,16 @@ name = "nomifun-extension"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["builtin-skills"]
+# Embed the builtin Skills corpus (~8.2 MB of `SKILL.md` trees + assets) into
+# the binary and materialize it to `{data_dir}/builtin-skills/` at startup.
+#
+# On by default for every agent-hosting build. The Agent Store `store-core`
+# profile turns it off: that host runs no agent, so the corpus has no consumer
+# there — neither in the binary nor on disk (doc `53` §3.7).
+builtin-skills = []
+
 [dependencies]
 nomifun-common.workspace = true
 nomifun-api-types.workspace = true

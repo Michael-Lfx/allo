@@ -22,7 +22,7 @@ use nomifun_api_types::{
     AppServerMarketplaceRemoveResult, AppServerMarketplaceSummary,
     AppServerModelList,
     AppServerOAuthStartResult, AppServerOAuthStatusView,
-    AppServerSkillDetail, AppServerSkillFileList, AppServerSkillSummary,
+    AppServerResourceManifest, AppServerSkillDetail, AppServerSkillFileList, AppServerSkillSummary,
     AppServerStoreInstallResult,
     AppServerStoreCategoriesResponse, AppServerStoreItem, AppServerStoreList, AppServerTeamDetail,
     AppServerTeamSummary,
@@ -128,6 +128,22 @@ pub trait SnapshotAssetProvider: Send + Sync {
     /// One asset's bytes, addressed by its snapshot-relative `path`.
     async fn read(&self, snapshot_id: &str, path: &str)
     -> Result<SkillFileBytes, SkillFileError>;
+}
+
+/// Install-state convenience: the resolved local view of an installed snapshot
+/// (`store/resources`, doc `53` §3.3).
+///
+/// This is a **read-only** seam. It publishes where the installed bytes already
+/// are — the immutable snapshot directory — instead of copying them, so a
+/// caller that runs its own agent can consume skills, personas, assets and
+/// connector registrations in place.
+///
+/// `not_found` when the snapshot was never imported, or when none of its
+/// components is installed: the manifest describes the *installed* view, not the
+/// catalogue.
+#[async_trait]
+pub trait ResourceManifestProvider: Send + Sync {
+    async fn manifest(&self, snapshot_id: &str) -> Result<AppServerResourceManifest, AppError>;
 }
 
 /// Largest single asset file the snapshot-asset face will serve.
@@ -858,6 +874,7 @@ impl FakeInstallProvider {
                 warnings: vec![],
                 errors: vec![],
                 outcomes: vec![],
+                resources: None,
             },
             status: AppServerInstallStatus {
                 snapshot_id: "snap-demo".into(),
@@ -1293,6 +1310,7 @@ impl FakeStoreProvider {
                 previous_version: None,
                 previous_snapshot_id: None,
                 released_count: 0,
+                resources: None,
             },
             categories: AppServerStoreCategoriesResponse {
                 fetched_at: 0,

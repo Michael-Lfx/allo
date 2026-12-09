@@ -1,5 +1,6 @@
 //! HTTP router assembly for the application.
 
+#[cfg(feature = "runtime")]
 pub mod companion_token_routes;
 #[cfg(feature = "browser-use")]
 pub(crate) mod browser_management;

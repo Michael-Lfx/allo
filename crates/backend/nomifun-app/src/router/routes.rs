@@ -19,31 +19,43 @@ use nomifun_auth::{
     security_headers_middleware, trust_resolve_middleware,
 };
 use nomifun_channel::channel_routes;
+#[cfg(feature = "runtime")]
 use nomifun_companion::{companion_public_routes, companion_routes};
 use nomifun_appearance::{appearance_public_routes, appearance_routes};
+#[cfg(feature = "runtime")]
 use nomifun_customer_service::customer_service_routes;
 use nomifun_workshop::{workshop_public_routes, workshop_routes};
 use nomifun_creation::creation_routes;
+#[cfg(feature = "runtime")]
 use nomifun_canvas::{video_canvas_public_routes, video_canvas_routes};
 use nomifun_conversation::{conversation_ops_routes, conversation_routes};
+#[cfg(feature = "cron")]
 use nomifun_cron::cron_routes;
 use nomifun_extension::{extension_routes, hub_routes, skill_icon_routes, skill_routes};
 use nomifun_file::file_routes;
+#[cfg(feature = "runtime")]
 use nomifun_idmm::idmm_routes;
 use nomifun_knowledge::knowledge_routes;
 use nomifun_learning::learning_routes;
 use nomifun_poi::poi_routes;
 use nomifun_insights::insights_routes;
+#[cfg(feature = "runtime")]
 use nomifun_media::media_routes;
+#[cfg(feature = "runtime")]
 use nomifun_vimax::vimax_routes;
+#[cfg(feature = "runtime")]
 use nomifun_briefing::briefing_routes;
 use nomifun_cloud::cloud_routes;
 use nomifun_mcp::mcp_routes;
+#[cfg(feature = "runtime")]
 use nomifun_office::{office_proxy_routes, office_routes};
 use nomifun_agent_execution::{agent_execution_routes, agent_execution_template_routes};
-use nomifun_app_server::{AgentRuntimeAdapter, AppServerRouterState, app_server_routes};
+use nomifun_app_server::{AppServerRouterState, app_server_routes};
+#[cfg(feature = "runtime")]
+use nomifun_app_server::AgentRuntimeAdapter;
 use nomifun_db::IPluginSnapshotRepository;
 use nomifun_realtime::{UserEventEnvelope, WebSocketManager, WsHandlerState, ws_upgrade_handler};
+#[cfg(feature = "runtime")]
 use nomifun_requirement::requirement_routes;
 use nomifun_shell::shell_routes;
 use nomifun_system::{connection_test_routes, system_routes};
@@ -340,6 +352,7 @@ pub async fn create_router(services: &AppServices) -> Router {
     // conversation-service / terminal-driver attachments the gateway's
     // autowork + idmm tools need, and share the live loop maps with the REST
     // routes so a gateway toggle and a UI toggle act on the same state.
+    #[cfg(feature = "gateway")]
     let gateway_deps = Arc::new(nomifun_gateway::GatewayDeps {
         authoritative_user_id: services.authoritative_user_id.clone(),
         conversation_service: states.conversation.service.clone(),
@@ -411,7 +424,9 @@ pub async fn create_router(services: &AppServices) -> Router {
         #[cfg(feature = "computer-use")]
         computer_registry: Some(nomifun_gateway::computer_registry::ComputerRegistry::new()),
     });
+    #[cfg(feature = "gateway")]
     services.inject_gateway_deps(gateway_deps.clone()).await;
+    #[cfg(feature = "gateway")]
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis(),
         "startup: gateway MCP deps injected"
@@ -464,6 +479,7 @@ pub async fn create_router(services: &AppServices) -> Router {
     {
         let mgr = chan_mgr.clone();
         let factory = chan_factory.clone();
+        #[cfg(feature = "runtime")]
         let companion_service = services.companion_service.clone();
         tokio::spawn(async move {
             // Self-heal ghost owner bindings BEFORE restoring: a channel row
@@ -474,21 +490,27 @@ pub async fn create_router(services: &AppServices) -> Router {
             // longer in the roster so they become adoptable again. The roster is
             // scanned into memory at service construction, so an empty list
             // here means the owner really is gone.
-            let live_companions: std::collections::HashSet<String> = companion_service
-                .list_companions()
-                .await
-                .into_iter()
-                .map(|c| c.companion_id)
-                .filter(|id| !id.is_empty())
-                .collect();
-            // Safety valve: never mass-unbind on an ambiguous "no owners at all"
-            // signal. If the user genuinely has zero companions, there is
-            // nothing to reconcile against — skip rather than risk unbinding
-            // every row.
-            if live_companions.is_empty() {
-                tracing::info!("reconcile_orphaned_owners: empty roster, skipping to avoid mass-unbind");
-            } else {
-                mgr.reconcile_orphaned_owners(&live_companions).await;
+            //
+            // Owner binding is a companion concept, so the `store-core` profile
+            // (no companion runtime) skips this reconciliation entirely.
+            #[cfg(feature = "runtime")]
+            {
+                let live_companions: std::collections::HashSet<String> = companion_service
+                    .list_companions()
+                    .await
+                    .into_iter()
+                    .map(|c| c.companion_id)
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                // Safety valve: never mass-unbind on an ambiguous "no owners at all"
+                // signal. If the user genuinely has zero companions, there is
+                // nothing to reconcile against — skip rather than risk unbinding
+                // every row.
+                if live_companions.is_empty() {
+                    tracing::info!("reconcile_orphaned_owners: empty roster, skipping to avoid mass-unbind");
+                } else {
+                    mgr.reconcile_orphaned_owners(&live_companions).await;
+                }
             }
 
             if let Err(e) = mgr.restore_plugins(&factory).await {
@@ -538,6 +560,11 @@ pub async fn create_router(services: &AppServices) -> Router {
     // app), not in `create_router_with_states`, so test harnesses that call that
     // directly are unaffected. The LAN listener's host_guard (DNS-rebind) still
     // wraps it at the listener level.
+    //
+    // `store-core` hosts mount none of these three: the remote front door is a
+    // projection of the gateway registry, and that host runs no gateway (doc
+    // `53` §3.6).
+    #[cfg(feature = "gateway")]
     let router = router.nest(
         "/mcp",
         nomifun_public::public_mcp_router(
@@ -548,6 +575,7 @@ pub async fn create_router(services: &AppServices) -> Router {
     );
     // Curated "agent" profile endpoint — a tight do-work tool list for external
     // task-delegation agents (sibling of /mcp to avoid the catch-all conflict).
+    #[cfg(feature = "gateway")]
     let router = router.nest(
         "/mcp-agent",
         nomifun_public::public_mcp_router(
@@ -558,6 +586,7 @@ pub async fn create_router(services: &AppServices) -> Router {
     );
     // REST /v1 adapter (human/script-facing), same registry + instance token,
     // also scoped via nest. Supports ?profile=agent.
+    #[cfg(feature = "gateway")]
     let router = router.nest(
         "/v1",
         nomifun_public::public_rest_router(
@@ -793,7 +822,10 @@ pub fn create_router_with_all_state(
     // LAN robot gateway. Assembled here because this is where the
     // `ConversationService` the robot sessions dispatch through exists; the two
     // faces are mounted separately below because they belong in different
-    // middleware groups.
+    // middleware groups. Robot sessions dispatch through the companion
+    // runtime, so the `store-core` profile (no agent runtime) has no robot
+    // gateway at all.
+    #[cfg(feature = "runtime")]
     let robot_faces = services.robot.as_ref().map(|robot| {
         crate::robot_wiring::mount(
             robot,
@@ -808,6 +840,7 @@ pub fn create_router_with_all_state(
     // Per-companion Remote access-token mint/revoke/status endpoints. Local-trust
     // gated (the desktop webview's own per-boot secret) — merged into the pre-CSRF
     // section alongside the auth routes so it never falls under cookie-CSRF.
+    #[cfg(feature = "runtime")]
     let companion_token_state = crate::router::companion_token_routes::CompanionTokenRouterState {
         companion_service: services.companion_service.clone(),
         provider_repo: services.provider_repo.clone(),
@@ -867,7 +900,12 @@ pub fn create_router_with_all_state(
         &instance_owner_state,
     );
 
-    // Voice models management (desktop settings & voice companion model distribution)
+    // Voice models management (desktop settings & voice companion model
+    // distribution) plus the voice-companion daemon bridge. Both are agent
+    // runtime surfaces — the `store-core` profile runs no voice session and
+    // distributes no models (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
+    let voice_models_authenticated = {
     let voice_models_dir = std::env::var("VOICE_COMPANION_MODEL_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| services.data_dir.join("models"));
@@ -924,6 +962,8 @@ pub fn create_router_with_all_state(
         &auth_mw_state,
         &instance_owner_state,
     );
+    voice_models_authenticated
+    };
 
     // Unified agent listing/refresh/test routes + developer-mode eval lab.
     let agent_authenticated = protect_instance_owner(
@@ -1007,10 +1047,12 @@ pub fn create_router_with_all_state(
     );
 
     // Cron routes protected by auth middleware
+    #[cfg(feature = "cron")]
     let cron_authenticated = cron_routes(states.cron)
         .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
     // Requirements Platform routes protected by auth middleware
+    #[cfg(feature = "runtime")]
     let requirement_authenticated = protect_instance_owner(
         requirement_routes(states.requirement),
         &auth_mw_state,
@@ -1018,6 +1060,7 @@ pub fn create_router_with_all_state(
     );
 
     // IDMM (Intelligent Decision-Making Mode) routes protected by auth middleware
+    #[cfg(feature = "runtime")]
     let idmm_authenticated = protect_instance_owner(
         idmm_routes(states.idmm),
         &auth_mw_state,
@@ -1025,6 +1068,7 @@ pub fn create_router_with_all_state(
     );
 
     // Companion (nomi) routes protected by auth middleware
+    #[cfg(feature = "runtime")]
     let companion_authenticated = protect_instance_owner(
         companion_routes(states.companion.clone()),
         &auth_mw_state,
@@ -1039,6 +1083,7 @@ pub fn create_router_with_all_state(
 
     // 客服独立域 (customer-service domain) — roster/bindings/notes/dialogues
     // REST surface. Protected by auth middleware.
+    #[cfg(feature = "runtime")]
     let customer_service_authenticated = protect_instance_owner(
         customer_service_routes(states.customer_service.clone()),
         &auth_mw_state,
@@ -1080,21 +1125,25 @@ pub fn create_router_with_all_state(
     let insights_authenticated = insights_routes(states.insights)
         .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
+    #[cfg(feature = "runtime")]
     let media_authenticated = media_routes(states.media)
         .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
+    #[cfg(feature = "runtime")]
     let vimax_authenticated = protect_instance_owner(
         vimax_routes(states.vimax),
         &auth_mw_state,
         &instance_owner_state,
     );
 
+    #[cfg(feature = "runtime")]
     let briefing_authenticated = protect_instance_owner(
         briefing_routes(states.briefing),
         &auth_mw_state,
         &instance_owner_state,
     );
 
+    #[cfg(feature = "runtime")]
     let video_canvas_authenticated = protect_instance_owner(
         video_canvas_routes(states.video_canvas.clone()),
         &auth_mw_state,
@@ -1152,8 +1201,17 @@ pub fn create_router_with_all_state(
         ));
     // Shared Agent Store Installer: used by the `installs` capability and by
     // marketplace remove-cascade (uninstalls snapshots imported from a market).
+    //
+    // The profile is a compile-time decision (doc `53` §3.6): the `store-core`
+    // host registers resources for a caller-owned agent, every other host keeps
+    // the Preset + copied-skill behaviour.
+    let install_profile = if cfg!(feature = "store-core") {
+        crate::app_server_installer::InstallProfile::StoreCore
+    } else {
+        crate::app_server_installer::InstallProfile::Full
+    };
     let installer: std::sync::Arc<dyn nomifun_app_server::InstallProvider> = std::sync::Arc::new(
-        crate::app_server_installer::AppServerInstallProvider::new(
+        crate::app_server_installer::AppServerInstallProvider::new_with_profile(
             import_root.clone(),
             states.skill.skill_paths.user_skills_dir.clone(),
             plugin_snapshot_repository.clone(),
@@ -1163,6 +1221,7 @@ pub fn create_router_with_all_state(
             std::sync::Arc::new(crate::app_server_installer::AppServerMcpRegistrar::new(
                 states.mcp.config_service.clone(),
             )),
+            install_profile,
         ),
     );
     // `[import].strict_dependencies` (`16` R23 / `17` §7): one policy for every
@@ -1185,9 +1244,16 @@ pub fn create_router_with_all_state(
         );
     let app_server_state = AppServerRouterState {
         registry: app_server_registry,
+            // The agent/team execution surface is a `store-core` exclusion: the
+            // host runs no agent, and each field is absent from the narrowed
+            // App Server (doc `53` §3.6).
+            #[cfg(feature = "runtime")]
             runtime: Some(AgentRuntimeAdapter::new(states.agent_execution.clone())),
+            #[cfg(feature = "runtime")]
             conversation_service: Some(app_server_conversation.service.clone()),
+            #[cfg(feature = "runtime")]
             conversation_runtime_registry: Some(app_server_conversation.runtime_registry.clone()),
+            #[cfg(feature = "runtime")]
             preset_service: Some(states.preset.service.clone()),
             idempotency: Some(Arc::new(nomifun_db::SqliteAppServerIdempotencyRepository::new(
                 services.database.pool().clone(),
@@ -1304,6 +1370,16 @@ pub fn create_router_with_all_state(
             // Agent Store Installer (roadmap Phase 2): materializes snapshot
             // components into the runtime (skills root / Presets / MCP config).
             installs: Some(installer.clone()),
+            // Resolved local view of an installed snapshot (doc `53` §3.3):
+            // publishes where the installed bytes already are instead of
+            // copying them for a caller that runs its own agent.
+            resources: Some(Arc::new(
+                crate::app_server_resource_manifest::AppServerResourceManifests::new(
+                    import_root.clone(),
+                    plugin_snapshot_repository.clone(),
+                    Some(snapshot_assets.clone()),
+                ),
+            )),
             // Agent Store Marketplaces (roadmap Phase 2): directory catalogs
             // discovered on the trusted host; entries import through the same
             // snapshot pipeline with provenance linkage.
@@ -1348,6 +1424,7 @@ pub fn create_router_with_all_state(
             )),
             // The same facade every other host surface uses: `team/run` materializes
             // the Team template and reverse-maps the Leader's execution here.
+            #[cfg(feature = "runtime")]
             engine: Some(states.agent_execution.clone()),
             // Winget-style unified store: aggregated items over all enabled
             // marketplaces with install state + one-click install.
@@ -1390,6 +1467,10 @@ pub fn create_router_with_all_state(
         nomifun_app_server::start_marketplace_auto_update(&app_server_state);
         // k02: 学习域自动维护回合（findings 水位消费 + 先修补后挂载）。默认
         // 开、间隔 360 分钟；`NOMI_LEARNING_AUTO_MAINTENANCE=off` 不注册。
+        //
+        // Maintenance drives agent turns, which the `store-core` profile has no
+        // runtime for (doc `53` §3.6), so it is compiled out with that surface.
+        #[cfg(feature = "runtime")]
         nomifun_app_server::start_learning_auto_maintenance(
             services.learning_service.clone(),
             services.database.pool().clone(),
@@ -1421,6 +1502,7 @@ pub fn create_router_with_all_state(
     );
 
     // Office routes protected by auth middleware
+    #[cfg(feature = "runtime")]
     let office_authenticated = protect_instance_owner(
         office_routes(states.office.clone()),
         &auth_mw_state,
@@ -1501,12 +1583,14 @@ pub fn create_router_with_all_state(
     // Office iframe GETs cannot carry the app auth header. Authenticated start
     // mints a high-entropy, in-memory session capability in the URL path; these
     // routes accept only that revocable capability and never a caller-owned port.
+    #[cfg(feature = "runtime")]
     let office_proxy = office_proxy_routes(states.office);
     let public_assets = asset_routes(AssetRouterState::default());
     // Figure-image serving — exempt from auth: `<img>`/`new Image()` can't carry
     // the local-trust header, so the desktop webview would 403 every figure
     // thumbnail and the desktop companion would render blank. GET-only, opaque
     // unguessable ids; listing/creation stay authenticated. See `companion_public_routes`.
+    #[cfg(feature = "runtime")]
     let companion_public = companion_public_routes(states.companion);
     let appearance_public = appearance_public_routes(states.appearance);
 
@@ -1516,6 +1600,7 @@ pub fn create_router_with_all_state(
     // preview and canvas gallery thumbnail. GET-only, opaque bare UUIDv7 asset
     // and canvas ids; listing/upload/mutation stay authenticated.
     let workshop_public = workshop_public_routes(states.workshop);
+    #[cfg(feature = "runtime")]
     let video_canvas_public = video_canvas_public_routes(states.video_canvas);
 
     // WebSocket upgrade route — exempt from CSRF (no cookie-based
@@ -1627,7 +1712,6 @@ pub fn create_router_with_all_state(
         .route("/health", get(health_check))
         .merge(auth_routes(auth_state))
         .merge(nomifun_link::routes(link))
-        .merge(crate::router::companion_token_routes::companion_token_routes(companion_token_state))
         .merge(system_authenticated)
         .merge(computer_permissions_authenticated)
         .merge(knowledge_registration_read_authenticated)
@@ -1637,7 +1721,6 @@ pub fn create_router_with_all_state(
         .merge(remote_agent_authenticated)
         .merge(ssh_host_authenticated)
         .merge(meeting_authenticated)
-        .merge(voice_models_authenticated)
         .merge(agent_authenticated)
         .merge(model_failover_authenticated)
         .merge(connection_test_authenticated)
@@ -1648,22 +1731,13 @@ pub fn create_router_with_all_state(
         .merge(skill_authenticated)
         .merge(presentation_authenticated)
         .merge(channel_authenticated)
-        .merge(cron_authenticated)
-        .merge(requirement_authenticated)
-        .merge(idmm_authenticated)
-        .merge(companion_authenticated)
         .merge(appearance_authenticated)
-        .merge(customer_service_authenticated)
         .merge(workshop_authenticated)
         .merge(creation_authenticated)
         .merge(knowledge_authenticated)
         .merge(learning_authenticated)
         .merge(poi_authenticated)
         .merge(insights_authenticated)
-        .merge(media_authenticated)
-        .merge(vimax_authenticated)
-        .merge(briefing_authenticated)
-        .merge(video_canvas_authenticated)
         .merge(cloud_authenticated)
         .merge(expert_install_authenticated)
         .merge(webhook_authenticated)
@@ -1672,12 +1746,38 @@ pub fn create_router_with_all_state(
         .merge(app_server_authenticated)
         .merge(secret_authenticated)
         .merge(terminal_authenticated)
-        .merge(office_authenticated)
         .merge(shell_authenticated)
         .merge(preset_authenticated);
 
+    #[cfg(feature = "cron")]
+    let router = router.merge(cron_authenticated);
+
+    // Media family (media generation / ViMax / video canvas / news briefing /
+    // office document proxy): agent-runtime surfaces, so the `store-core`
+    // profile serves none of these route groups (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
+    let router = router
+        .merge(media_authenticated)
+        .merge(vimax_authenticated)
+        .merge(briefing_authenticated)
+        .merge(video_canvas_authenticated)
+        .merge(office_authenticated);
+
+    // Agent-runtime domains (requirements / smart decision / companion /
+    // customer service). The `store-core` profile hosts resources only, so none
+    // of these route groups exist there (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
+    let router = router
+        .merge(crate::router::companion_token_routes::companion_token_routes(companion_token_state))
+        .merge(requirement_authenticated)
+        .merge(idmm_authenticated)
+        .merge(companion_authenticated)
+        .merge(customer_service_authenticated)
+        .merge(voice_models_authenticated);
+
     // Robot management face (owner-only), same group and same gates as the SSH
     // host book: the desktop UI is talking, not a device.
+    #[cfg(feature = "runtime")]
     let router = match robot_faces.as_ref() {
         Some(faces) => router.merge(protect_instance_owner(
             faces.admin.clone(),
@@ -1706,14 +1806,21 @@ pub fn create_router_with_all_state(
             csrf_middleware,
         ))
     };
+    // Companion figure-image serving is part of the companion runtime domain;
+    // the `store-core` profile has no companion drawings to serve.
+    #[cfg(feature = "runtime")]
+    let router = router.merge(companion_public);
+
+    // Office iframe proxy and video-canvas asset serving are part of the media
+    // family; the `store-core` profile serves neither (doc `53` §3.6).
+    #[cfg(feature = "runtime")]
+    let router = router.merge(office_proxy).merge(video_canvas_public);
+
     let router = router
     .merge(ws_routes)
-    .merge(office_proxy)
     .merge(public_assets)
-    .merge(companion_public)
     .merge(appearance_public)
     .merge(workshop_public)
-    .merge(video_canvas_public)
     .merge(app_server_public)
     .merge(skill_icon_public);
 
@@ -1722,6 +1829,7 @@ pub fn create_router_with_all_state(
     // by its own OTA response and has neither a cookie nor a session, so
     // cookie-CSRF has nothing to protect and would only reject it. It still
     // inherits the security headers, the body limit and the access log below.
+    #[cfg(feature = "runtime")]
     let router = match robot_faces {
         Some(faces) => router.nest("/robot", faces.device),
         None => router,

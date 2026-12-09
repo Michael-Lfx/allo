@@ -35,6 +35,18 @@ pub struct MaterializeOutcome {
     pub skills: Vec<InstalledSkillLocation>,
 }
 
+/// How a skill tree reaches the managed root.
+///
+/// `Copy` is the desktop default: the managed tree is an independent artifact
+/// the user may edit. `LinkOrCopy` is the Agent Store `store-core` default
+/// (doc `53` §3.3): the snapshot is the only byte source, and the managed tree
+/// is a directory of hard links — same layout, same readers, no second copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterializeMode {
+    Copy,
+    LinkOrCopy,
+}
+
 /// Installer configuration: where the immutable snapshot cache lives and the
 /// runtime skills root under which managed skills go.
 #[derive(Debug, Clone)]
@@ -64,6 +76,35 @@ impl InstallerService {
         &self,
         snapshot_id: &str,
     ) -> Result<MaterializeOutcome, InstallError> {
+        self.materialize_skills_with(snapshot_id, MaterializeMode::Copy)
+            .await
+    }
+
+    /// Materialize with **hard links** where the filesystem allows it, falling
+    /// back to a copy per file.
+    ///
+    /// The `store-core` profile uses this (doc `53` §3.3): a caller that runs
+    /// its own agent consumes the installed bytes in place, so a second
+    /// physical copy has no reader. Links keep the exact directory layout the
+    /// skill scanner and `skill/files` already expect — no second scan root —
+    /// while adding no bytes. `remove_dir_all` on uninstall only drops the
+    /// links; the immutable snapshot keeps the data.
+    ///
+    /// Cross-volume, non-NTFS or permission-denied cases fall back to `copy`
+    /// per file, so the outcome is always a complete tree.
+    pub async fn materialize_skills_linked(
+        &self,
+        snapshot_id: &str,
+    ) -> Result<MaterializeOutcome, InstallError> {
+        self.materialize_skills_with(snapshot_id, MaterializeMode::LinkOrCopy)
+            .await
+    }
+
+    async fn materialize_skills_with(
+        &self,
+        snapshot_id: &str,
+        mode: MaterializeMode,
+    ) -> Result<MaterializeOutcome, InstallError> {
         let snapshot_dir = self.config.snapshot_root.join(snapshot_id);
         if !snapshot_dir.is_dir() {
             return Err(InstallError::SnapshotMissing(snapshot_id.to_owned()));
@@ -87,7 +128,7 @@ impl InstallerService {
                     "skill".to_owned()
                 };
                 let target_dir = managed_root.join(&slug);
-                copy_dir_into(&snapshot_dir, &target_dir)?;
+                copy_dir_into(&snapshot_dir, &target_dir, mode)?;
                 outcome.skills.push(InstalledSkillLocation {
                     component_id: None,
                     slug,
@@ -106,7 +147,7 @@ impl InstallerService {
                 continue;
             }
             let target_dir = managed_root.join(&slug);
-            copy_dir_into(&source_dir, &target_dir)?;
+            copy_dir_into(&source_dir, &target_dir, mode)?;
             outcome.skills.push(InstalledSkillLocation {
                 component_id: None, // filled by the adapter from component rows
                 slug,
@@ -237,7 +278,7 @@ pub enum InstallError {
 /// Recursively copy `source` (a directory) into `target`, creating `target`
 /// as needed. Refuses symlinks — the snapshot cache is a plain-copy mirror,
 /// so any link inside it is treated as hostile (walk.rs policy).
-fn copy_dir_into(source: &Path, target: &Path) -> Result<(), InstallError> {
+fn copy_dir_into(source: &Path, target: &Path, mode: MaterializeMode) -> Result<(), InstallError> {
     std::fs::create_dir_all(target)
         .map_err(|error| InstallError::Io(format!("create {}: {error}", target.display())))?;
     for entry in std::fs::read_dir(source)
@@ -253,12 +294,40 @@ fn copy_dir_into(source: &Path, target: &Path) -> Result<(), InstallError> {
         }
         let dest = target.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_into(&path, &dest)?;
+            copy_dir_into(&path, &dest, mode)?;
         } else if file_type.is_file() {
-            std::fs::copy(&path, &dest)
-                .map_err(|error| InstallError::Io(format!("copy {} -> {}: {error}", path.display(), dest.display())))?;
+            place_file(&path, &dest, mode)?;
         }
     }
+    Ok(())
+}
+
+/// Place one file at `target`, linking instead of copying when asked.
+///
+/// A link cannot overwrite an existing path, and a stale managed copy would
+/// otherwise keep the previous bytes, so the destination is removed first in
+/// link mode. Any link failure (cross-volume, non-NTFS, policy) falls back to a
+/// copy: the tree must be complete either way.
+fn place_file(
+    source: &Path,
+    target: &Path,
+    mode: MaterializeMode,
+) -> Result<(), InstallError> {
+    if mode == MaterializeMode::LinkOrCopy {
+        match std::fs::symlink_metadata(target) {
+            Ok(metadata) if metadata.is_file() => {
+                std::fs::remove_file(target).map_err(|error| {
+                    InstallError::Io(format!("replace {}: {error}", target.display()))
+                })?;
+            }
+            Ok(_) | Err(_) => {}
+        }
+        if std::fs::hard_link(source, target).is_ok() {
+            return Ok(());
+        }
+    }
+    std::fs::copy(source, target)
+        .map_err(|error| InstallError::Io(format!("copy {} -> {}: {error}", source.display(), target.display())))?;
     Ok(())
 }
 
@@ -271,6 +340,40 @@ mod tests {
             snapshot_root: temp.path().join("agent-store-imports"),
             skills_root: temp.path().join("skills"),
         }
+    }
+
+    #[tokio::test]
+    async fn linked_materialization_shares_bytes_with_the_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        // Some filesystems cannot hard-link (rare in CI temp dirs). The
+        // documented behaviour there is a copy, so skip the sharing assertion.
+        let probe = temp.path().join("probe");
+        let probe_link = temp.path().join("probe-link");
+        std::fs::write(&probe, b"probe").unwrap();
+        if std::fs::hard_link(&probe, &probe_link).is_err() {
+            return;
+        }
+        std::fs::remove_file(&probe_link).unwrap();
+
+        let snapshot_id = nomifun_common::generate_id();
+        let snapshot_dir = temp.path().join("agent-store-imports").join(&snapshot_id);
+        let skill_dir = snapshot_dir.join("skills").join("demo");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nname: demo\n---\nbody").unwrap();
+
+        let service = InstallerService::new(config(&temp));
+        let outcome = service.materialize_skills_linked(&snapshot_id).await.unwrap();
+        assert_eq!(outcome.skills.len(), 1);
+
+        let managed = outcome.skills[0].location.join("SKILL.md");
+        assert!(managed.is_file());
+        // Same underlying file: a write through the managed path is visible at
+        // the snapshot path. That is what "no second copy" means in practice.
+        std::fs::write(&managed, "changed").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(),
+            "changed"
+        );
     }
 
     #[tokio::test]

@@ -1,5 +1,11 @@
 # Agent Store SDK 封装与工程化技术方案（对标 Codex SDK）
 
+> **2026-12-05 重大变更**：SDK 不再分发/拉起 Rust 二进制。宿主改用同进程的
+> `@flowy-agent-store/runtime-node`（fp-22 同一契约、目录布局一致、0 运行依赖），
+> `launchHarness` 改为 `startHost()` + 回环 WS 连接；`bin` / `AGENT_STORE_BIN` /
+> 平台 `runtime-*` 包 / 就绪行解析全部移除。本文中"以独立 Rust 二进制为自承载运行时"
+> 的路径已被取代，保留作为历史决策记录——现行结论见 doc `53` §6.4 的"另一条路线"。
+>
 > 状态：设计规范（已校准）  
 > 适用范围：`web/packages/*`、`apps/agent-store` 二进制分发及外包消费面  
 > 关联设计：[`00-architecture-decision.md`](file:///c:/workspace/allo/docs/agent-store/00-architecture-decision.md)、[`05-flowy-agent-store-app-server-protocol.md`](file:///c:/workspace/allo/docs/agent-store/05-flowy-agent-store-app-server-protocol.md)、[`07-typescript-sdk.md`](file:///c:/workspace/allo/docs/agent-store/07-typescript-sdk.md)、[`10-public-contracts.md`](file:///c:/workspace/allo/docs/agent-store/10-public-contracts.md)、[`25-release-runbook.zh.md`](file:///c:/workspace/allo/docs/agent-store/25-release-runbook.zh.md)  

@@ -7,9 +7,11 @@
 pub mod agent_store;
 pub mod catalog;
 pub mod skill_admin;
+#[cfg(feature = "runtime")]
 mod team_run;
 pub mod workspace_resolver;
 
+#[cfg(feature = "runtime")]
 pub use team_run::TeamRunRequest;
 
 pub use agent_store::{
@@ -26,6 +28,7 @@ pub use catalog::{
     MAX_SKILL_FILE_BYTES,
     MAX_SNAPSHOT_ASSET_BYTES, MAX_SNAPSHOT_ASSET_ENTRIES,
     SkillCatalogProvider, SkillFileBytes, SkillFileError, SkillFileProvider, SnapshotAssetProvider,
+    ResourceManifestProvider,
     StoreProvider,
     TeamCatalogProvider,
 };
@@ -59,7 +62,7 @@ use nomifun_db::models::AppServerWorkspaceRow;
 use axum::{
     Extension, Router,
     extract::{
-        Json, Path, Query, State, WebSocketUpgrade,
+        Json, Path, State, WebSocketUpgrade,
         rejection::JsonRejection,
         ws::{Message, WebSocket},
     },
@@ -67,7 +70,9 @@ use axum::{
     response::{IntoResponse, Redirect},
     routing::{delete, get, post},
 };
+#[cfg(feature = "runtime")]
 pub use nomifun_agent_execution::AgentRuntimeAdapter;
+#[cfg(feature = "runtime")]
 use nomifun_agent_execution::{
     AgentExecutionEngine, AgentRunPlan, AgentRunReceipt, AgentRunResult, AgentRunSteerRequest,
     AgentRunView, TeamRunReceipt,
@@ -91,16 +96,28 @@ use nomifun_api_types::{
     AppServerMarketplaceSummary, AppServerMarketSettings, AppServerMarketSettingsPatch,
     AppServerMarketSweepFailure, AppServerMarketSweepReport, AppServerModelList,
     AppServerOAuthStartResult, AppServerOAuthStatusView,
+    AppServerResourceManifest,
     AppServerSkillDeleteResult, AppServerSkillDetail, AppServerSkillFileList, AppServerSkillSummary,
     AppServerStoreInstallResult,
     AppServerStoreCategoriesResponse, AppServerStoreList, AppServerTeamDetail, AppServerTeamSummary,
-    AnswerExecutionDecisionRequest, CreateProviderRequest, ListMessagesQuery, McpServerId, MessageResponse,
+    CreateProviderRequest, McpServerId, MessageResponse,
     PresetOverrides, PresetSource,
-    PresetTarget, SendMessageRequest, UpdateProviderModelRequest,
+    UpdateProviderModelRequest,
 };
+// Imported only by the agent/team conversation surface (doc `53` §3.6).
+#[cfg(feature = "runtime")]
+use nomifun_api_types::{
+    AnswerExecutionDecisionRequest, ListMessagesQuery, PresetTarget, SendMessageRequest,
+};
+#[cfg(feature = "runtime")]
 use nomifun_conversation::{AppServerChatBindings, ConversationService, IdempotentMessageDelivery};
+#[cfg(feature = "runtime")]
+use axum::extract::Query;
+#[cfg(feature = "runtime")]
 use nomifun_preset::PresetService;
-use nomifun_realtime::{BroadcastEventBus, UserEventEnvelope};
+#[cfg(feature = "runtime")]
+use nomifun_realtime::UserEventEnvelope;
+use nomifun_realtime::BroadcastEventBus;
 use nomifun_system::{ProviderModelService, ProviderService};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
@@ -258,7 +275,14 @@ use tokio::sync::mpsc;
 /// consumer's JSON is unchanged; no method is added or removed, so the documented
 /// split stays `56 / 83`. The artifact contract moves with it
 /// (`pack_format 3 → 4`).
-pub const PROTOCOL_VERSION: &str = "fp-21";
+///
+/// **`fp-23` keeps the two hosts in step while the Node host takes the connector
+/// category face** (doc `50` / doc `44`): there `AppServerConnectorSummary` gains
+/// `category_id` and `AppServerExpertConnectorRef` gains `tags` / `category_id`
+/// (`pack_format 4 → 5`). No method is added or removed, so the documented split
+/// stays `56 / 83`. This side only moves the fingerprint — the handshake compares
+/// it for strict equality, so an un-bumped host would refuse the Node one.
+pub const PROTOCOL_VERSION: &str = "fp-23";
 const CONNECTION_HEADER: &str = "x-app-server-connection-id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,12 +409,19 @@ pub struct CapabilityAvailability {
     /// this provider emits packs with an empty `assets` list. One bit covers the
     /// byte face and the pack's list because they are the same provider.
     pub snapshot_assets: bool,
+    /// `store/resources` readiness — the installed-resource **manifest** seam
+    /// (doc `53` §3.3). Independent of `installs`: a read-only host can publish
+    /// where installed bytes are without running the install pipeline.
+    pub resources: bool,
 }
 
 impl CapabilityAvailability {
     pub fn from_state(state: &AppServerRouterState) -> Self {
         Self {
+            #[cfg(feature = "runtime")]
             runtime: state.runtime.is_some(),
+            #[cfg(not(feature = "runtime"))]
+            runtime: false,
             events: state.event_bus.is_some(),
             skills: state.skills.is_some(),
             skill_files: state.skill_files.is_some(),
@@ -402,11 +433,15 @@ impl CapabilityAvailability {
             marketplaces: state.markets.is_some(),
             agents: state.agent_catalog.is_some(),
             teams: state.team_catalog.is_some(),
+            #[cfg(feature = "runtime")]
             team_runtime: state.team_catalog.is_some() && state.engine.is_some(),
+            #[cfg(not(feature = "runtime"))]
+            team_runtime: false,
             store: state.store.is_some(),
             models: state.models.is_some(),
             expert_export: state.expert_packs.is_some(),
             snapshot_assets: state.snapshot_assets.is_some(),
+            resources: state.resources.is_some(),
         }
     }
 }
@@ -626,6 +661,10 @@ pub struct Capabilities {
     /// [`CapabilityAvailability::snapshot_assets`]. The pack's `assets` list and
     /// the byte face share this bit because they share the provider.
     pub snapshot_assets: bool,
+    /// `store/resources` readiness — see [`CapabilityAvailability::resources`].
+    /// Independent of `installs`; a client that only sees `installs: true` must
+    /// not assume the manifest is available.
+    pub resources: bool,
 }
 
 impl Capabilities {
@@ -655,6 +694,7 @@ impl Capabilities {
             models: availability.models,
             expert_export: availability.expert_export,
             snapshot_assets: availability.snapshot_assets,
+            resources: availability.resources,
         }
     }
 }
@@ -830,6 +870,7 @@ impl IntoResponse for AppServerError {
 }
 
 #[derive(Debug, Clone)]
+#[cfg(feature = "runtime")]
 enum IdempotencyRecord {
     AgentRun {
         fingerprint: String,
@@ -860,7 +901,9 @@ pub const DEFAULT_CONNECTION_TTL: std::time::Duration =
 #[derive(Clone)]
 pub struct AppServerRegistry {
     connections: Arc<RwLock<HashMap<String, ConnectionState>>>,
+    #[cfg(feature = "runtime")]
     idempotency: Arc<RwLock<HashMap<String, IdempotencyRecord>>>,
+    #[cfg(feature = "runtime")]
     idempotency_gate: Arc<tokio::sync::Mutex<()>>,
     /// Idle TTL for connection tokens; `None` disables expiry.
     connection_ttl: Option<std::time::Duration>,
@@ -870,7 +913,9 @@ impl Default for AppServerRegistry {
     fn default() -> Self {
         Self {
             connections: Arc::default(),
+            #[cfg(feature = "runtime")]
             idempotency: Arc::default(),
+            #[cfg(feature = "runtime")]
             idempotency_gate: Arc::default(),
             connection_ttl: Some(DEFAULT_CONNECTION_TTL),
         }
@@ -993,6 +1038,7 @@ impl AppServerRegistry {
         state.mark_initialized()
     }
 
+    #[cfg(feature = "runtime")]
     pub fn ready_idempotency_context(
         &self,
         connection_id: &str,
@@ -1016,10 +1062,12 @@ impl AppServerRegistry {
         Ok((context.principal.principal_id().to_owned(), client_id.to_owned()))
     }
 
+    #[cfg(feature = "runtime")]
     pub async fn idempotency_lock(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.idempotency_gate.clone().lock_owned().await
     }
 
+    #[cfg(feature = "runtime")]
     pub fn existing_idempotent_run(
         &self,
         scope: &str,
@@ -1040,6 +1088,7 @@ impl AppServerRegistry {
     }
 
     /// Same contract as [`Self::existing_idempotent_run`] for the `team/run` scope.
+    #[cfg(feature = "runtime")]
     pub fn existing_idempotent_team_run(
         &self,
         scope: &str,
@@ -1059,6 +1108,7 @@ impl AppServerRegistry {
         }
     }
 
+    #[cfg(feature = "runtime")]
     pub fn remember_idempotent_team_run(
         &self,
         scope: &str,
@@ -1085,6 +1135,7 @@ impl AppServerRegistry {
         Ok(receipt)
     }
 
+    #[cfg(feature = "runtime")]
     pub fn remember_idempotent_run(
         &self,
         scope: &str,
@@ -1111,6 +1162,7 @@ impl AppServerRegistry {
         Ok(receipt)
     }
 
+    #[cfg(feature = "runtime")]
     pub fn existing_idempotent_cancel(
         &self,
         scope: &str,
@@ -1130,6 +1182,7 @@ impl AppServerRegistry {
         }
     }
 
+    #[cfg(feature = "runtime")]
     pub fn remember_idempotent_cancel(
         &self,
         scope: &str,
@@ -1212,12 +1265,16 @@ pub struct AppServerRouterState {
     pub registry: AppServerRegistry,
     /// Preset-backed Agent Execution adapter. This remains separate from
     /// interactive chat, which owns durable Conversation rows directly.
+    #[cfg(feature = "runtime")]
     pub runtime: Option<AgentRuntimeAdapter>,
     /// Shared production Conversation module for persistent, preset-optional
     /// Nomi chat. It is deliberately injected as one deep module so App Server
     /// never reaches into repositories or agent factories itself.
+    #[cfg(feature = "runtime")]
     pub conversation_service: Option<ConversationService>,
+    #[cfg(feature = "runtime")]
     pub conversation_runtime_registry: Option<Arc<dyn nomifun_ai_agent::AgentRuntimeRegistry>>,
+    #[cfg(feature = "runtime")]
     pub preset_service: Option<Arc<PresetService>>,
     /// Durable response receipts. Production must inject this repository when
     /// an idempotency key is accepted.
@@ -1289,6 +1346,10 @@ pub struct AppServerRouterState {
     /// Agent Store Installer provider (roadmap Phase 2). `None` keeps the
     /// `installs` capability off.
     pub installs: Option<Arc<dyn InstallProvider>>,
+    /// Resolved local view of an installed snapshot (`store/resources`, doc
+    /// `53` §3.3). `None` keeps the method answering `unsupported_operation`;
+    /// the rest of the install surface is unaffected.
+    pub resources: Option<Arc<dyn ResourceManifestProvider>>,
     /// Agent Store Marketplace provider (roadmap Phase 2). `None` keeps the
     /// `marketplaces` capability off.
     pub markets: Option<Arc<dyn MarketplaceProvider>>,
@@ -1312,6 +1373,7 @@ pub struct AppServerRouterState {
     /// not part of the run *projection* the adapter owns. `None` keeps `team/run`
     /// off (`runtime_unavailable`) while `agent/run` keeps working through
     /// `runtime`.
+    #[cfg(feature = "runtime")]
     pub engine: Option<Arc<AgentExecutionEngine>>,
     /// Unified store catalog (winget-style): aggregated items over all enabled
     /// marketplaces with install state + one-click install. `None` keeps the
@@ -1330,9 +1392,13 @@ impl Default for AppServerRouterState {
     fn default() -> Self {
         Self {
             registry: AppServerRegistry::default(),
+            #[cfg(feature = "runtime")]
             runtime: None,
+            #[cfg(feature = "runtime")]
             conversation_service: None,
+            #[cfg(feature = "runtime")]
             conversation_runtime_registry: None,
+            #[cfg(feature = "runtime")]
             preset_service: None,
             idempotency: None,
             run_mappings: None,
@@ -1353,10 +1419,12 @@ impl Default for AppServerRouterState {
             connector_credentials: None,
             imports: None,
             installs: None,
+            resources: None,
             markets: None,
             agent_catalog: None,
             team_catalog: None,
             expert_packs: None,
+            #[cfg(feature = "runtime")]
             engine: None,
             store: None,
             models: None,
@@ -1366,7 +1434,7 @@ impl Default for AppServerRouterState {
 }
 
 pub fn app_server_routes(state: AppServerRouterState) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/api/app-server/initialize", post(initialize))
         .route("/api/app-server/initialized", post(initialized))
         .route("/api/app-server/ping", post(ping))
@@ -1375,14 +1443,27 @@ pub fn app_server_routes(state: AppServerRouterState) -> Router {
         .route(
             "/api/app-server/workspaces/{workspace_id}",
             delete(workspace_delete),
-        )
+        );
+
+    // Agent/team execution and chat (doc `53` §3.6). Registered only when the
+    // `runtime` feature is on; without it the WebSocket method names still exist
+    // in the dispatch table and answer `unsupported_operation`, so a client sees
+    // the documented refusal rather than a 404 (I6: never delete a method).
+    #[cfg(feature = "runtime")]
+    let router = router
         .route("/api/app-server/conversations", post(conversation_create).get(conversation_list))
-        .route("/api/app-server/conversations/{conversation_id}", get(conversation_get).delete(conversation_delete))
+        .route(
+            "/api/app-server/conversations/{conversation_id}",
+            get(conversation_get).delete(conversation_delete),
+        )
         .route(
             "/api/app-server/conversations/{conversation_id}/messages",
             get(conversation_messages).post(conversation_send),
         )
-        .route("/api/app-server/conversations/{conversation_id}/cancel", post(conversation_cancel))
+        .route(
+            "/api/app-server/conversations/{conversation_id}/cancel",
+            post(conversation_cancel),
+        )
         .route("/api/app-server/agent/run", post(agent_run))
         .route("/api/app-server/team/run", post(team_run))
         .route("/api/app-server/run/{run_id}", get(run_get))
@@ -1394,7 +1475,9 @@ pub fn app_server_routes(state: AppServerRouterState) -> Router {
         .route(
             "/api/app-server/run/{run_id}/answer-decision",
             post(run_answer_decision),
-        )
+        );
+
+    let router = router
         // Agent Store Skill catalog
         .route("/api/app-server/skills", get(list_skills_route))
         .route("/api/app-server/skills/{skill_id}", get(get_skill_route))
@@ -1469,6 +1552,11 @@ pub fn app_server_routes(state: AppServerRouterState) -> Router {
             "/api/app-server/installs/{snapshot_id}/uninstall",
             post(install_uninstall_route),
         )
+        // Resolved local view of one installed snapshot (doc `53` §3.3).
+        .route(
+            "/api/app-server/installs/{snapshot_id}/resources",
+            get(resource_manifest_route),
+        )
         // Agent Store Marketplaces (roadmap Phase 2)
         .route("/api/app-server/markets", post(market_add_route).get(market_list_route))
         .route("/api/app-server/markets/{marketplace_id}", get(market_get_route))
@@ -1503,7 +1591,9 @@ pub fn app_server_routes(state: AppServerRouterState) -> Router {
             "/api/app-server/store/{marketplace_id}/entries/{entry_name}/update",
             post(store_update_entry_route),
         )
-        .with_state(state)
+        .with_state(state);
+
+    router
 }
 
 /// Public (no-login) display-asset routes for the Agent Store: snapshot
@@ -2424,6 +2514,55 @@ async fn get_import_impl(
 
 // --- install seam (roadmap Phase 2) ----------------------------------------
 
+/// `store/resources` provider accessor (doc `53` §3.3). Separate from
+/// [`install_provider`] on purpose: the manifest is a read-only view and a host
+/// may expose it without the install pipeline (and vice versa).
+fn resource_provider(
+    state: &AppServerRouterState,
+) -> Result<Arc<dyn ResourceManifestProvider>, AppServerError> {
+    state.resources.clone().ok_or_else(|| {
+        AppServerError::new(
+            "unsupported_operation",
+            "resource manifest is not enabled on this App Server",
+            StatusCode::SERVICE_UNAVAILABLE,
+            false,
+        )
+    })
+}
+
+async fn resource_manifest_impl(
+    state: &AppServerRouterState,
+    snapshot_id: &str,
+) -> Result<AppServerResourceManifest, AppServerError> {
+    resource_provider(state)?
+        .manifest(snapshot_id)
+        .await
+        .map_err(AppServerError::from)
+}
+
+/// Best-effort manifest for an install reply (doc `53` §3.3).
+///
+/// An install that succeeded must never be reported as failed because this
+/// follow-up read had no answer — the caller can re-read `store/resources`.
+/// Only a wired provider is consulted; a failure is logged, not propagated.
+async fn manifest_after_install(
+    state: &AppServerRouterState,
+    snapshot_id: &str,
+) -> Option<AppServerResourceManifest> {
+    let provider = state.resources.clone()?;
+    match provider.manifest(snapshot_id).await {
+        Ok(manifest) => Some(manifest),
+        Err(error) => {
+            tracing::warn!(
+                snapshot_id,
+                error = %error,
+                "resource manifest unavailable after install"
+            );
+            None
+        }
+    }
+}
+
 fn install_provider(
     state: &AppServerRouterState,
 ) -> Result<Arc<dyn InstallProvider>, AppServerError> {
@@ -2441,7 +2580,15 @@ async fn install_impl(
     state: &AppServerRouterState,
     request: AppServerInstallRequest,
 ) -> Result<AppServerInstallResult, AppServerError> {
-    install_provider(state)?.install(request).await.map_err(AppServerError::from)
+    let mut result = install_provider(state)?
+        .install(request)
+        .await
+        .map_err(AppServerError::from)?;
+    // Doc `53` §3.3: the install reply carries where the bytes now are, so the
+    // caller does not have to follow up with a second round trip.
+    let snapshot_id = result.snapshot_id.clone();
+    result.resources = manifest_after_install(state, &snapshot_id).await;
+    Ok(result)
 }
 
 async fn install_status_impl(
@@ -2954,6 +3101,7 @@ async fn run_learning_repair_followup_mount(
 /// m2 之后同一条臂还承载**修补后重挂**：结构修补 `applied` 后登记的课程被
 /// `spawn` 成一个全量重挂回合（同样仅挂载、不 await）——两种意图共用信号与
 /// 唤醒分支，各有一张登记表。
+#[cfg(feature = "runtime")]
 pub fn start_learning_auto_maintenance(
     service: std::sync::Arc<nomifun_learning::LearningService>,
     pool: nomifun_db::sqlx::SqlitePool,
@@ -3596,10 +3744,13 @@ async fn store_install_entry_impl(
     marketplace_id: &str,
     entry_name: &str,
 ) -> Result<AppServerStoreInstallResult, AppServerError> {
-    store_provider(state)?
+    let mut result = store_provider(state)?
         .install_entry(marketplace_id, entry_name)
         .await
-        .map_err(AppServerError::from)
+        .map_err(AppServerError::from)?;
+    let snapshot_id = result.snapshot_id.clone();
+    result.resources = manifest_after_install(state, &snapshot_id).await;
+    Ok(result)
 }
 
 async fn store_update_entry_impl(
@@ -3607,10 +3758,13 @@ async fn store_update_entry_impl(
     marketplace_id: &str,
     entry_name: &str,
 ) -> Result<AppServerStoreInstallResult, AppServerError> {
-    store_provider(state)?
+    let mut result = store_provider(state)?
         .update_entry(marketplace_id, entry_name)
         .await
-        .map_err(AppServerError::from)
+        .map_err(AppServerError::from)?;
+    let snapshot_id = result.snapshot_id.clone();
+    result.resources = manifest_after_install(state, &snapshot_id).await;
+    Ok(result)
 }
 
 async fn list_agents_impl(
@@ -3885,6 +4039,18 @@ async fn install_status_route(
 ) -> Result<Json<AppServerInstallStatus>, AppServerError> {
     state.registry.require_ready(connection_id(&headers)?, &user.id)?;
     Ok(Json(install_status_impl(&state, &snapshot_id).await?))
+}
+
+/// `GET /api/app-server/installs/{snapshot_id}/resources` — the HTTP binding of
+/// `store/resources` (doc `53` §3.3). Same impl as the WebSocket method.
+async fn resource_manifest_route(
+    State(state): State<AppServerRouterState>,
+    headers: HeaderMap,
+    Extension(user): Extension<CurrentUser>,
+    Path(snapshot_id): Path<String>,
+) -> Result<Json<AppServerResourceManifest>, AppServerError> {
+    state.registry.require_ready(connection_id(&headers)?, &user.id)?;
+    Ok(Json(resource_manifest_impl(&state, &snapshot_id).await?))
 }
 
 async fn install_disable_route(
@@ -4333,6 +4499,7 @@ async fn connector_auth_logout_route(
     Ok(Json(serde_json::json!({ "connector_id": connector_id, "logged_out": true })))
 }
 
+#[cfg(feature = "runtime")]
 async fn agent_run(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -4351,6 +4518,7 @@ async fn agent_run(
 /// The HTTP arm mirrors `agent_run` exactly — same connection readiness gate, same
 /// idempotency scope shape, one method name difference — because a Team Run is the
 /// same kind of side effect (one durable run) with a different trigger.
+#[cfg(feature = "runtime")]
 async fn team_run(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -4372,6 +4540,7 @@ async fn team_run(
 /// and only a *successful* run is remembered — a refusal (uninstalled member,
 /// disabled Connector, Leader that never delegated) is re-attempted rather than
 /// replayed, so a caller that fixes the cause is not stuck with a cached error.
+#[cfg(feature = "runtime")]
 async fn execute_team_run(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -4421,6 +4590,7 @@ async fn execute_team_run(
     Ok(receipt)
 }
 
+#[cfg(feature = "runtime")]
 async fn execute_agent_run(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -4892,6 +5062,7 @@ struct ConversationMessagesQuery {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg(feature = "runtime")]
 pub struct ConversationView {
     pub conversation_id: String,
     pub name: String,
@@ -5026,6 +5197,7 @@ pub struct ConversationSendReceipt {
     pub result_error_retryable: Option<bool>,
 }
 
+#[cfg(feature = "runtime")]
 fn conversation_service(state: &AppServerRouterState) -> Result<&ConversationService, AppServerError> {
     state.conversation_service.as_ref().ok_or_else(|| {
         AppServerError::new(
@@ -5037,6 +5209,7 @@ fn conversation_service(state: &AppServerRouterState) -> Result<&ConversationSer
     })
 }
 
+#[cfg(feature = "runtime")]
 fn conversation_runtime_registry(
     state: &AppServerRouterState,
 ) -> Result<&Arc<dyn nomifun_ai_agent::AgentRuntimeRegistry>, AppServerError> {
@@ -5076,6 +5249,7 @@ fn conversation_extra_reasoning_effort(extra: &serde_json::Value) -> Option<Stri
 /// Project a conversation together with its workspace lineage and the latest
 /// measured context occupancy (best-effort: a missing usage row or a read
 /// failure simply leaves `context_usage` absent).
+#[cfg(feature = "runtime")]
 async fn project_conversation_view(
     state: &AppServerRouterState,
     conversation: nomifun_api_types::ConversationResponse,
@@ -5094,6 +5268,7 @@ async fn project_conversation_view(
     project_conversation(conversation, workspace_id, context_usage)
 }
 
+#[cfg(feature = "runtime")]
 fn project_conversation(
     conversation: nomifun_api_types::ConversationResponse,
     workspace_id: Option<String>,
@@ -5156,6 +5331,7 @@ fn project_message(message: MessageResponse) -> Option<ConversationMessageView> 
     })
 }
 
+#[cfg(feature = "runtime")]
 fn project_delivery(conversation_id: &str, delivery: IdempotentMessageDelivery) -> ConversationSendReceipt {
     ConversationSendReceipt {
         conversation_id: conversation_id.to_owned(),
@@ -5203,6 +5379,7 @@ async fn resolved_chat_workspace(
     Ok(resolved)
 }
 
+#[cfg(feature = "runtime")]
 async fn create_conversation_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -5274,6 +5451,7 @@ async fn create_conversation_for_user(
 ///
 /// Everything is frozen at creation: `ConversationService::update` refuses preset / skill / MCP
 /// keys afterwards, so **changing the expert means creating another conversation**.
+#[cfg(feature = "runtime")]
 async fn app_server_chat_bindings_for_agent(
     state: &AppServerRouterState,
     agent_id: Option<&str>,
@@ -5487,6 +5665,7 @@ fn conversation_model_options(state: &AppServerRouterState) -> ConversationModel
 /// Apply a public model/name/reasoning-effort update to an existing App Server
 /// chat. The Nomi runtime is recycled at the next turn boundary when the model
 /// or effort changed.
+#[cfg(feature = "runtime")]
 async fn update_conversation_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6228,6 +6407,7 @@ async fn ensure_agent_store_provider(
     Ok(created.provider_id)
 }
 
+#[cfg(feature = "runtime")]
 async fn get_conversation_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6240,6 +6420,7 @@ async fn get_conversation_for_user(
     project_conversation_view(state, conversation).await
 }
 
+#[cfg(feature = "runtime")]
 async fn list_conversation_messages_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6274,6 +6455,7 @@ async fn list_conversation_messages_for_user(
     })
 }
 
+#[cfg(feature = "runtime")]
 async fn send_conversation_message_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6347,6 +6529,7 @@ async fn send_conversation_message_for_user(
 ///
 /// 残余窗口（如实记录，`29` §5.2）：落库与 turn 准入不在同一个 preparation gate 之下，所以
 /// 内部错误仍可能造成"配置已切换、消息未发出"。可预期拒绝已全部前置。
+#[cfg(feature = "runtime")]
 async fn apply_send_preferences(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6580,6 +6763,7 @@ fn validate_attachment_path(
     Ok((trimmed.to_owned(), canonical))
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_create(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6598,6 +6782,7 @@ struct ConversationListQuery {
     limit: Option<u32>,
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_list(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6616,6 +6801,7 @@ async fn conversation_list(
     Ok(Json(views))
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_get(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6626,6 +6812,7 @@ async fn conversation_get(
     Ok(Json(get_conversation_for_user(&state, &user, &conversation_id).await?))
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_messages(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6639,6 +6826,7 @@ async fn conversation_messages(
     ))
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_send(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6653,6 +6841,7 @@ async fn conversation_send(
     ))
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_cancel(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6675,6 +6864,7 @@ async fn conversation_cancel(
 /// Shared deletion path for App Server chats: verify marker + ownership, then
 /// delegate to the authoritative `ConversationService::delete` (which owns
 /// stop/orphan fences, retained-execution refusal and dependent-row cleanup).
+#[cfg(feature = "runtime")]
 async fn delete_conversation_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6691,6 +6881,7 @@ async fn delete_conversation_for_user(
         .map_err(AppServerError::from)
 }
 
+#[cfg(feature = "runtime")]
 async fn conversation_delete(
     State(state): State<AppServerRouterState>,
     headers: HeaderMap,
@@ -6705,6 +6896,7 @@ async fn conversation_delete(
     })))
 }
 
+#[cfg(feature = "runtime")]
 async fn get_run_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6728,6 +6920,7 @@ async fn get_run_for_user(
     Ok(view)
 }
 
+#[cfg(feature = "runtime")]
 async fn run_get(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6740,6 +6933,7 @@ async fn run_get(
     Ok(Json(view))
 }
 
+#[cfg(feature = "runtime")]
 async fn run_result(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6764,6 +6958,7 @@ async fn run_result(
 
 /// `GET /api/app-server/run/:run_id/plan` — the HTTP binding of the `run/plan`
 /// WS arm (W4 / W6, D-W6-1). Same executor, same owner scope, no extra policy.
+#[cfg(feature = "runtime")]
 async fn run_plan(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6778,6 +6973,7 @@ async fn run_plan(
 
 /// Shared by the HTTP handler and the WS arm: resolve the public run id inside
 /// the caller's owner scope, project the plan, then hand the **public** id back.
+#[cfg(feature = "runtime")]
 async fn get_run_plan_for_user(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6810,6 +7006,7 @@ struct RunEventsQuery {
     limit: Option<i64>,
 }
 
+#[cfg(feature = "runtime")]
 async fn run_events(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6839,6 +7036,7 @@ async fn run_events(
     Ok(Json(events))
 }
 
+#[cfg(feature = "runtime")]
 async fn run_cancel(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6861,6 +7059,7 @@ async fn run_cancel(
     Ok(Json(view))
 }
 
+#[cfg(feature = "runtime")]
 async fn run_steer(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6887,6 +7086,7 @@ pub struct AnswerDecisionRequest {
     pub expected_attempt_version: i64,
 }
 
+#[cfg(feature = "runtime")]
 async fn run_answer_decision(
     State(state): State<AppServerRouterState>,
     Path(run_id): Path<String>,
@@ -6913,6 +7113,7 @@ async fn run_answer_decision(
     Ok(Json(view))
 }
 
+#[cfg(feature = "runtime")]
 async fn execute_cancel_run(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -6974,6 +7175,7 @@ async fn execute_cancel_run(
     Ok(view)
 }
 
+#[cfg(feature = "runtime")]
 async fn execute_steer_run(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -7006,6 +7208,7 @@ async fn execute_steer_run(
 /// `run_id` to the internal execution id inside the caller's owner scope. The
 /// desktop confirmation route's `always_allow` flag deliberately has no
 /// counterpart here.
+#[cfg(feature = "runtime")]
 async fn execute_answer_decision(
     state: &AppServerRouterState,
     user: &CurrentUser,
@@ -7047,6 +7250,7 @@ struct CancelFingerprintRequest<'a> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(feature = "runtime")]
 pub struct AgentRunRequest {
     /// `agent_id` is the public protocol name; `preset_id` remains accepted for
     /// compatibility with the initial runtime spike.
@@ -7119,6 +7323,7 @@ pub struct WorkspaceRef {
     pub id: String,
 }
 
+#[cfg(feature = "runtime")]
 impl AgentRunRequest {
     fn normalized_goal(&self) -> Result<String, AppServerError> {
         if !self.goal.trim().is_empty() {
@@ -7373,6 +7578,10 @@ async fn handle_websocket(socket: WebSocket, state: AppServerRouterState, user: 
         CapabilityAvailability::from_state(&state),
     );
     let subscriptions = Arc::new(RwLock::new(WsSubscriptions::default()));
+    // The event fan-out exists to service conversation/run subscriptions, which
+    // are runtime-only (doc `53` §3.6). Without the feature there is nothing to
+    // forward, so the task is not spawned at all.
+    #[cfg(feature = "runtime")]
     let event_task = state.event_bus.clone().map(|event_bus| {
         tokio::spawn(forward_app_server_events(
             event_bus.subscribe_user(),
@@ -7383,6 +7592,12 @@ async fn handle_websocket(socket: WebSocket, state: AppServerRouterState, user: 
             outbound_tx.clone(),
         ))
     });
+    #[cfg(not(feature = "runtime"))]
+    let event_task: Option<tokio::task::JoinHandle<()>> = None;
+    // Subscriptions only exist for the runtime surface; keep the binding used
+    // so the no-runtime build stays warning-free.
+    #[cfg(not(feature = "runtime"))]
+    let _ = &subscriptions;
 
     while let Some(message) = socket_receiver.next().await {
         let message = match message {
@@ -7722,6 +7937,7 @@ fn project_conversation_notification(
     ))
 }
 
+#[cfg(feature = "runtime")]
 async fn forward_app_server_events(
     mut receiver: tokio::sync::broadcast::Receiver<UserEventEnvelope>,
     state: AppServerRouterState,
@@ -7862,6 +8078,7 @@ async fn forward_app_server_events(
     }
 }
 
+#[cfg_attr(not(feature = "runtime"), allow(unused_variables))]
 async fn dispatch_connection_request(
     state: &AppServerRouterState,
     connection: &ConnectionState,
@@ -7906,6 +8123,7 @@ async fn dispatch_connection_request(
                 })?,
             ))
         }
+        #[cfg(feature = "runtime")]
         "conversation/delete" => {
             let params = parse_ws_params::<WsConversationQuery>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -7953,6 +8171,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode workspace revoke result: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/create" => {
             state.registry.require_ready(connection.connection_id(), &user.id)?;
             let params = parse_ws_params::<ConversationCreateRequest>(params)?;
@@ -7961,6 +8180,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode conversation: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/model-options" => {
             state.registry.require_ready(connection.connection_id(), &user.id)?;
             let options = conversation_model_options(state);
@@ -7968,6 +8188,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode model options: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/update" => {
             state.registry.require_ready(connection.connection_id(), &user.id)?;
             let params = parse_ws_params::<ConversationUpdateRequest>(params)?;
@@ -7976,6 +8197,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode conversation: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/list" => {
             state.registry.require_ready(connection.connection_id(), &user.id)?;
             let params = parse_ws_params::<ConversationListQuery>(params)?;
@@ -7991,6 +8213,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode conversations: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/get" => {
             let params = parse_ws_params::<WsConversationQuery>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -7999,6 +8222,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode conversation: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/messages" => {
             let params = parse_ws_params::<WsConversationMessages>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8013,6 +8237,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode messages: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/send" => {
             let params = parse_ws_params::<WsConversationSend>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8034,6 +8259,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode conversation send receipt: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/cancel" => {
             let params = parse_ws_params::<WsConversationQuery>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8051,6 +8277,7 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode conversation: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        #[cfg(feature = "runtime")]
         "conversation/subscribe" => {
             let params = parse_ws_params::<WsConversationQuery>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8062,6 +8289,7 @@ async fn dispatch_connection_request(
                 .insert(params.conversation_id.clone());
             Ok(ws_response(request_id, serde_json::json!({"conversation_id": params.conversation_id, "subscribed": true})))
         }
+        #[cfg(feature = "runtime")]
         "conversation/unsubscribe" => {
             let params = parse_ws_params::<WsConversationQuery>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8073,6 +8301,7 @@ async fn dispatch_connection_request(
             subscriptions.conversation_sequences.remove(&params.conversation_id);
             Ok(ws_response(request_id, serde_json::json!({"conversation_id": params.conversation_id, "subscribed": false})))
         }
+        #[cfg(feature = "runtime")]
         "agent/run" => {
             let (principal_id, client_id) = state.registry.ready_idempotency_context(connection.connection_id(), &user.id)?;
             let params = parse_ws_params::<AgentRunRequest>(params)?;
@@ -8089,6 +8318,7 @@ async fn dispatch_connection_request(
                 })?,
             ))
         }
+        #[cfg(feature = "runtime")]
         "team/run" => {
             let (principal_id, client_id) = state.registry.ready_idempotency_context(connection.connection_id(), &user.id)?;
             let params = parse_ws_params::<TeamRunRequest>(params)?;
@@ -8105,6 +8335,7 @@ async fn dispatch_connection_request(
                 })?,
             ))
         }
+        #[cfg(feature = "runtime")]
         "run/get" => {
             let params = parse_ws_params::<WsRunQuery>(params)?;
             let view = ws_get_run(state, connection, user, &params.run_id).await?;
@@ -8117,6 +8348,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/result" => {
             let params = parse_ws_params::<WsRunQuery>(params)?;
             let result = ws_get_result(state, connection, user, &params.run_id).await?;
@@ -8129,6 +8361,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/plan" => {
             // W4 / W6（D-W6-1）：计划与步骤的权威快照。与 `run/get` 同一条 owner
             // 解析路径，HTTP 臂共用 `get_run_plan_for_user`。
@@ -8143,6 +8376,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/events" => {
             let params = parse_ws_params::<WsRunEvents>(params)?;
             let events = ws_list_events(state, connection, user, params).await?;
@@ -8155,6 +8389,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/cancel" => {
             let params = parse_ws_params::<WsCancelRun>(params)?;
             let view = ws_cancel_run(state, connection, user, params).await?;
@@ -8167,6 +8402,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/steer" => {
             let params = parse_ws_params::<WsSteerRun>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8186,6 +8422,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/answer-decision" => {
             let params = parse_ws_params::<WsAnswerDecision>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8212,6 +8449,7 @@ async fn dispatch_connection_request(
                 )
             })?))
         }
+        #[cfg(feature = "runtime")]
         "run/subscribe" => {
             let params = parse_ws_params::<WsRunSubscription>(params)?;
             let _ = ws_get_run(state, connection, user, &params.run_id).await?;
@@ -8225,6 +8463,7 @@ async fn dispatch_connection_request(
                 serde_json::json!({"run_id": params.run_id, "subscribed": true}),
             ))
         }
+        #[cfg(feature = "runtime")]
         "run/unsubscribe" => {
             let params = parse_ws_params::<WsRunSubscription>(params)?;
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8593,6 +8832,16 @@ async fn dispatch_connection_request(
                 AppServerError::new("internal_error", format!("failed to encode store update: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
         }
+        // Resolved local view of one installed snapshot (doc `53` §3.3). Read
+        // only: it publishes where the installed bytes already are.
+        "store/resources" => {
+            state.registry.require_ready(connection.connection_id(), &user.id)?;
+            let params = parse_ws_params::<WsSnapshotQuery>(params)?;
+            let manifest = resource_manifest_impl(state, &params.snapshot_id).await?;
+            Ok(ws_response(request_id, serde_json::to_value(manifest).map_err(|error| {
+                AppServerError::new("internal_error", format!("failed to encode resource manifest: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
+            })?))
+        }
         // ---------------- Agent Store Importer (05 §4.4; same impls as the HTTP routes) ----------------
         "import/run" => {
             state.registry.require_ready(connection.connection_id(), &user.id)?;
@@ -8753,6 +9002,23 @@ async fn dispatch_connection_request(
             Ok(ws_response(request_id, serde_json::to_value(settings).map_err(|error| {
                 AppServerError::new("internal_error", format!("failed to encode market settings: {error}"), StatusCode::INTERNAL_SERVER_ERROR, true)
             })?))
+        }
+        // Without the `runtime` feature the agent/team methods are compiled out;
+        // name them here so a caller gets the documented `unsupported_operation`
+        // (I6: never delete a method) instead of the generic "unknown method".
+        #[cfg(not(feature = "runtime"))]
+        "agent/run" | "team/run" | "conversation/create" | "conversation/model-options"
+        | "conversation/update" | "conversation/list" | "conversation/get"
+        | "conversation/messages" | "conversation/send" | "conversation/cancel"
+        | "conversation/subscribe" | "conversation/unsubscribe" | "conversation/delete"
+        | "run/get" | "run/result" | "run/plan" | "run/events" | "run/cancel"
+        | "run/steer" | "run/answer-decision" | "run/subscribe" | "run/unsubscribe" => {
+            Err(AppServerError::new(
+                "unsupported_operation",
+                "the agent runtime surface is not enabled on this App Server (store-core profile)",
+                StatusCode::SERVICE_UNAVAILABLE,
+                false,
+            ))
         }
         _ => Err(AppServerError::from(ProtocolError::InvalidRequest(
             "unknown App Server method".into(),
@@ -9158,6 +9424,7 @@ struct WsAnswerDecision {
     expected_attempt_version: i64,
 }
 
+#[cfg(feature = "runtime")]
 async fn ws_get_run(
     state: &AppServerRouterState,
     connection: &ConnectionState,
@@ -9178,6 +9445,7 @@ async fn ws_get_run(
     Ok(view)
 }
 
+#[cfg(feature = "runtime")]
 async fn ws_get_plan(
     state: &AppServerRouterState,
     connection: &ConnectionState,
@@ -9190,6 +9458,7 @@ async fn ws_get_plan(
     get_run_plan_for_user(state, user, run_id).await
 }
 
+#[cfg(feature = "runtime")]
 async fn ws_get_result(
     state: &AppServerRouterState,
     connection: &ConnectionState,
@@ -9210,6 +9479,7 @@ async fn ws_get_result(
     Ok(result)
 }
 
+#[cfg(feature = "runtime")]
 async fn ws_list_events(
     state: &AppServerRouterState,
     connection: &ConnectionState,
@@ -9232,6 +9502,7 @@ async fn ws_list_events(
     Ok(events)
 }
 
+#[cfg(feature = "runtime")]
 async fn ws_cancel_run(
     state: &AppServerRouterState,
     connection: &ConnectionState,
@@ -9292,6 +9563,49 @@ mod tests {
     use nomifun_realtime::UserEventSink;
     use std::sync::atomic::Ordering;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn resource_manifest_face_is_closed_without_a_provider() {
+        let bare = AppServerRouterState::default();
+        let error = resource_manifest_impl(&bare, "snap-1")
+            .await
+            .expect_err("without a provider the method must be closed");
+        assert_eq!(error.code, "unsupported_operation");
+    }
+
+    #[tokio::test]
+    async fn resource_manifest_face_serves_the_provider_projection() {
+        struct Fake;
+
+        #[async_trait::async_trait]
+        impl ResourceManifestProvider for Fake {
+            async fn manifest(
+                &self,
+                snapshot_id: &str,
+            ) -> Result<AppServerResourceManifest, nomifun_common::AppError> {
+                Ok(AppServerResourceManifest {
+                    snapshot_id: snapshot_id.to_owned(),
+                    version: "1.2.0".to_owned(),
+                    pack_format: nomifun_api_types::APP_SERVER_EXPERT_PACK_FORMAT,
+                    root: format!("C:\\data\\agent-store-imports\\{snapshot_id}"),
+                    content_digest: "sha256:abc".to_owned(),
+                    personas: vec![],
+                    skills: vec![],
+                    assets: vec![],
+                    assets_truncated: false,
+                    connectors: vec![],
+                })
+            }
+        }
+
+        let state = AppServerRouterState {
+            resources: Some(Arc::new(Fake)),
+            ..Default::default()
+        };
+        let manifest = resource_manifest_impl(&state, "snap-9").await.expect("manifest");
+        assert_eq!(manifest.snapshot_id, "snap-9");
+        assert_eq!(manifest.root, "C:\\data\\agent-store-imports\\snap-9");
+    }
 
     #[tokio::test]
     async fn maintenance_tick_guard_swallows_panic_and_reports_cause() {
@@ -13213,6 +13527,7 @@ model = "mimo-v2.5-free"
                     previous_version: Some("1.0.0".into()),
                     previous_snapshot_id: Some("snap-old".into()),
                     released_count: 1,
+                    resources: None,
                 })
             }
             async fn auto_update_candidates(
@@ -13765,6 +14080,81 @@ model = "mimo-v2.5-free"
         assert_eq!(denied.code, "unsupported_operation");
         let denied_status = install_status_impl(&bare, "snap-demo").await.unwrap_err();
         assert_eq!(denied_status.code, "unsupported_operation");
+    }
+
+    #[tokio::test]
+    async fn install_reply_carries_the_resource_manifest_when_wired() {
+        struct ManifestOnly;
+
+        #[async_trait::async_trait]
+        impl ResourceManifestProvider for ManifestOnly {
+            async fn manifest(
+                &self,
+                snapshot_id: &str,
+            ) -> Result<AppServerResourceManifest, nomifun_common::AppError> {
+                Ok(AppServerResourceManifest {
+                    snapshot_id: snapshot_id.into(),
+                    version: "1.0.0".into(),
+                    pack_format: nomifun_api_types::APP_SERVER_EXPERT_PACK_FORMAT,
+                    root: "/data/agent-store-imports/x".into(),
+                    content_digest: "sha256:x".into(),
+                    personas: vec![],
+                    skills: vec![],
+                    assets: vec![],
+                    assets_truncated: false,
+                    connectors: vec![],
+                })
+            }
+        }
+
+        let state = AppServerRouterState {
+            installs: Some(Arc::new(crate::catalog::FakeInstallProvider::new())),
+            resources: Some(Arc::new(ManifestOnly)),
+            ..Default::default()
+        };
+        let result = install_impl(
+            &state,
+            nomifun_api_types::AppServerInstallRequest {
+                snapshot_id: "snap-demo".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.resources.expect("manifest").snapshot_id, "snap-demo");
+    }
+
+    #[tokio::test]
+    async fn install_reply_stays_ok_when_the_manifest_read_fails() {
+        struct ManifestFails;
+
+        #[async_trait::async_trait]
+        impl ResourceManifestProvider for ManifestFails {
+            async fn manifest(
+                &self,
+                snapshot_id: &str,
+            ) -> Result<AppServerResourceManifest, nomifun_common::AppError> {
+                Err(nomifun_common::AppError::NotFound(format!(
+                    "snapshot {snapshot_id} is not installed"
+                )))
+            }
+        }
+
+        let state = AppServerRouterState {
+            installs: Some(Arc::new(crate::catalog::FakeInstallProvider::new())),
+            resources: Some(Arc::new(ManifestFails)),
+            ..Default::default()
+        };
+        // A failed follow-up read must not turn a successful install into an
+        // error (doc `53` §3.3): the caller can re-read `store/resources`.
+        let result = install_impl(
+            &state,
+            nomifun_api_types::AppServerInstallRequest {
+                snapshot_id: "snap-demo".into(),
+            },
+        )
+        .await
+        .expect("install stays successful");
+        assert!(result.resources.is_none());
     }
 
     #[tokio::test]

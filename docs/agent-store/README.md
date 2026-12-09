@@ -1,8 +1,8 @@
 # Agent Store 体系全景与工程文档导航总览（Master Documentation Portal）
 
-> 状态：导航总览（全目录 53 份文档：49 份编号方案 + 4 份总纲/索引）
+> 状态：导航总览（全目录 54 份文档：50 份编号方案 + 4 份总纲/索引）
 >
-> 当前版本：`0.1.0-beta.15` | 协议契约指纹：`fp-21` | 核心方法计数：双端映射 56 / 仅 WebSocket 27（合计 83 个协议方法）
+> 当前版本：`0.1.0-beta.15` | 协议契约指纹：`fp-22` | 核心方法计数：双端映射 57 / 仅 WebSocket 27（合计 84 个协议方法）
 >
 > 核心原则：**系统唯一的执行底盘为 Allo；所有对外接口收敛至 App Server Protocol v1；运行时严格保证版本不可变冻结与零凭据泄漏；所有技术方案均配备清晰架构图、决策矩阵与历史底稿归档。**
 
@@ -49,6 +49,7 @@ flowchart TD
         A35["35-SDK导出助手"]
         A49["49-目录检索与使用提示"]
         A50["50-四类实体多语言展示"]
+        A53["53-SDK存储复用与瘦身"]
     end
 
     subgraph D4["4. 研发计划与工程门禁"]
@@ -98,7 +99,7 @@ flowchart TD
 | [`00-architecture-decision.md`](file:///c:/workspace/allo/docs/agent-store/00-architecture-decision.md) | 系统 5 层拓扑、AD-01~10 核心决策、Phase 0 验证阶梯 | 🧊 核心基线 |
 | [`01-domain-model.md`](file:///c:/workspace/allo/docs/agent-store/01-domain-model.md) | 实体拓扑 ER 图、三层映射状态机、资源生命周期收敛 | 🧊 核心基线 |
 | [`04-flowy-agent-store-runtime-adapter.md`](file:///c:/workspace/allo/docs/agent-store/04-flowy-agent-store-runtime-adapter.md) | 8 步装配流水线、分段提示词注入、Leader planned DAG 编排 | 🧊 核心基线 |
-| [`05-flowy-agent-store-app-server-protocol.md`](file:///c:/workspace/allo/docs/agent-store/05-flowy-agent-store-app-server-protocol.md) | 统一协议 v1、双模传输（WS/HTTP）、`fp-21` 指纹、双端映射 56 / 仅 WebSocket 27（合计 83 协议方法） | ✅ 现行规范 |
+| [`05-flowy-agent-store-app-server-protocol.md`](file:///c:/workspace/allo/docs/agent-store/05-flowy-agent-store-app-server-protocol.md) | 统一协议 v1、双模传输（WS/HTTP）、`fp-22` 指纹、双端映射 57 / 仅 WebSocket 27（合计 84 协议方法） | ✅ 现行规范 |
 | [`06-connector-oauth-security.md`](file:///c:/workspace/allo/docs/agent-store/06-connector-oauth-security.md) | 进出站双向鉴权隔离、401 互斥静默刷新、STDIO 沙箱 | 🧊 核心基线 |
 | [`07-typescript-sdk.md`](file:///c:/workspace/allo/docs/agent-store/07-typescript-sdk.md) | Monorepo 多包拓扑、WS 握手状态机、`launchHarness` 进程托管 | ✅ 现行规范 |
 | [`08-flowy-web-integration.md`](file:///c:/workspace/allo/docs/agent-store/08-flowy-web-integration.md) | 主进程/渲染进程安全边界、弱通知+权威重读同步模型 | 🧊 核心基线 |
@@ -123,7 +124,7 @@ flowchart TD
 | 文档编号与标题 | 核心技术要点 | 现行状态 |
 | :--- | :--- | :--- |
 | [`11-webui-production-readiness.md`](file:///c:/workspace/allo/docs/agent-store/11-webui-production-readiness.md) | 生产化差距清单、`HttpOnly` Cookie 交换、多标签 Broadcast 总线 | 📋 设计规范 |
-| [`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md) | npm 跨平台 `optionalDependencies` 原生分发、回环 WS 进程绑定 | 🔧 推进中 |
+| [`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md) | npm 跨平台 `optionalDependencies` 原生分发、回环 WS 进程绑定 | ⚠️ 已被取代（2026-12-05：SDK 改为同进程 Node 宿主，不再分发二进制；见 doc 53 §6.4） |
 | [`19-webui-codex-alignment.zh.md`](file:///c:/workspace/allo/docs/agent-store/19-webui-codex-alignment.zh.md) | Codex 交互骨架 4 层体系、命令面板、审批卡、计划树、Git 快照回退 | ✅ 关键闭环 |
 | [`22-webui-productionization.zh.md`](file:///c:/workspace/allo/docs/agent-store/22-webui-productionization.zh.md) | 四组生产化路线（安全/可观测/功能/协议对齐）、杜绝假保护红线 | 📋 已立项 |
 | [`28-webui-composer-connector-switch-plan.zh.md`](file:///c:/workspace/allo/docs/agent-store/28-webui-composer-connector-switch-plan.zh.md) | 连接器退出 `@` 提及、输入区抽屉式开关、行内 OAuth 发起 | ✅ 已落地 |
@@ -170,6 +171,8 @@ flowchart TD
 
 | [`51-export-icons.zh.md`](file:///c:/workspace/allo/docs/agent-store/51-export-icons.zh.md) | 导出面图标补齐（专家/专家团/技能/连接器）：市场 `icons/` 与 entry 目录是**兄弟关系**、`copy_tree` 带不到 ⇒ 安装期按实体类型固化进不可变快照（插件/团 `avatars/`、单技能 `assets/icon.<ext>`、单连接器 `avatars/connectors/`），路径写进组件 payload `avatar`（作者声明优先、永不覆盖）；导出面只加 `skills[].icon` / `connectors[].icon`（纯路径字符串），字节仍走 `skill/file` 与 `import/asset`；`pack_format 3 → 4`、指纹 `fp-18 → fp-19`；D1~D12 决策、TC-IM/TC-EX/TC-SDK 用例、连接器图标的**可达性边界**（§3.3.5） | 🔧 已实施（2026-10-26；`nomifun-importer` 64+32 / `nomifun-app` 111 / `nomifun-app-server` 192 / `web` 586 全绿；指纹门 10 落点 + 站点 2 文件；真机 EXI-001~EXI-005 PASS；已随 `0.1.0-beta.14` 发布） |
 | [`52-skill-connector-dependency.zh.md`](file:///c:/workspace/allo/docs/agent-store/52-skill-connector-dependency.zh.md) | 技能与连接器依赖：本机 1543 条技能中 1024 条来自连接器包却可单装（装完无 MCP 工具）；采集端按来源路径发布 `requires_connectors`、宿主 `StoreItem.required_connectors` 透出（`fp-20 → fp-21`）、附属技能**可见不可单装**并引导装连接器、依赖不可用继承 `available=false`、`SkillSummary.required_connectors` 复用 `50` 的导入期戳字段链路填充（连接器带来的技能也标，见 §3.5）；**SDK 面优先**（`protocol` 加 `required_connectors`、`client` 加 `dependencies()`、拦截复用 `item_blocked`，WebUI 只消费）；D1~D8 决策、SCD-001~SCD-012 验收 | 🔧 已实施主体（2026-10-30；collector 12 tests / importer 65+32 / web 591 passed；指纹 `fp-21`；已随 `0.1.0-beta.14` 发布 2026-11-09） |
+
+| [`53-sdk-storage-reuse-and-runtime-trimming.zh.md`](file:///c:/workspace/allo/docs/agent-store/53-sdk-storage-reuse-and-runtime-trimming.zh.md) | SDK 存储复用、资源清单与运行时瘦身：回应业务方三问（安装后能否复用 dataDir、内置技能是否必要、212 MB runtime 能否瘦身）；确立「快照为唯一字节源、安装只登记不复制、清单只给路径不给副本、`store-core` profile 不建 Preset 不编译 agent runtime、桌面端零回归」；新增 `store/resources`（`fp-21 → fp-22`）与 `install` 结果的 `resources` 字段、导出改 `hard_link`/跨卷回退、`runtime_ref` 扩展 `snapshot` 形态；D1~D9 决策、RM-001~RM-010 验收、S1~S7 分片；附录含 PE 节区实测、内置技能 20 项清单与首启成本读数 | 🔧 S1–S5、S6（部分）已实施（2026-11-19；`store/resources` + 资源清单 + install 结果 `resources` + `store-core` profile：技能零字节硬链接、专家不建 Preset、内置语料剥离、Gateway/Remote 移出、app-server `runtime` 面拆分、`nomifun-cron` 源侧裁剪、`companion`/`idmm`/`requirement`/`customer-service` 四个运行面域退出装配、`notify`/`webhook` 对 `requirement` 改可选（依赖图收敛，0 字节）、`nomifun-voice-models` 可选化、媒体族五域（`media`/`vimax`/`canvas`/`briefing`/`office`）随 `runtime` 退出装配、导出零拷贝物化 `materializeInstalled`（`.text` 159.8 → 105.75 MB，file 221.4 → 142.2 MB）；指纹 `fp-22`，方法 57 / 84；S6 剩余仅宿主引擎层 `ai-agent`/`conversation`/`learning`/`agent-execution`/`channel` 的「公共层 / 运行面」两层装配重构未做） |
 
 ### 2.6 早期历史总纲（Historical Foundations）
 作为项目早期立项时的总设计与路线纲要，历史正文已全部规整归档至文末附录，保留追溯价值。

@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::error::CronError;
 use crate::types::CronJob;
 
+#[cfg(feature = "runtime")]
 pub(crate) fn build_cron_trigger_artifact(
     conversation_id: &str,
     job: &CronJob,

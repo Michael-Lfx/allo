@@ -122,6 +122,7 @@ pub fn parse_robot_advertise(raw: &str) -> Result<Option<RobotAdvertiseAddr>> {
 /// One shot, not a subscription: unlike the desktop's toggleable LAN listener,
 /// a server host's listener is up for the whole process lifetime, so there is
 /// nothing to follow. Call it once the real port is known.
+#[cfg(feature = "runtime")]
 pub fn publish_robot_endpoint(
     services: &AppServices,
     bound_port: u16,

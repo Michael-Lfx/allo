@@ -145,7 +145,13 @@ pub category_id: Option<String>,
 
 - **`skill/get` 的 tags 依赖 `assets` provider 被接线**：未接线 `AppServerEntryAssets` 的宿主（测试替身、极简宿主）技能面 tags 恒空——与头像字段的既有行为一致，不是新缺口；
 - **`store/categories` 与 pack 的解析**：pack 只带 `category_id`，外部 runtime 若要显示分类名，需要自己持有等价字典（本仓的字典在 `store/categories`，跨宿主不通用）；
-- **连接器面未加 tags**：`connector/list` 的消费方（抽屉开关）目前不展示标签，且**连接器市场索引里根本没有标签数据**——实测 `connectors.json` 228 行的键集（`id`/`name`/`name_en`/`description*`/`source`/`auth_mode`/`type`/`examples_*`/`visible_in`/`version`/…）**无一 tag 字段**，连接器也没有 `plugin.json`。所以这不是「留待有需求时再加」，而是**没有数据源**。（本轮修正：原措辞写了「数据侧已具备」，与实测不符。若将来市场补上，`read_index` 已经在读 `tags_zh`/`tags_en`，无需改代码。）
+- ~~**连接器面未加 tags**~~ → **前提已改变（`fp-23`）**：本轮当时的结论是「连接器市场索引里根本没有标签数据……是没有数据源」，实测依据是 `connectors.json` 228 行的键集无一 tag 字段。该结论的**前提已不成立**——生产端（market-collect）现在会给连接器条目的 market index 行发布 `category_id` / `tags_zh` / `tags_en`。补齐后的口径：
+  - **数据源已补**：生产端发布 `tags_*` / `category_id`（索引行），宿主导入期把它落到连接器组件的 payload；
+  - **Node 宿主已暴露**：`connector/list` / `connector/get` 给出 `tags` + `category_id`，取自**已安装组件**（`installs[*].connectors`）的声明，而不是运行时注册表本身——注册表里的 id 关联不到组件时**两个键都不写**（不存在 ≠ 空数组，见 `50` INV-3）；
+  - **仍不给解析后的 `category`**：与 `AgentSummary` / `TeamSummary` 同一口径，连接器只带原始引用，解析走 `store/categories()`；
+  - pack 面同步：`ExpertConnectorRef` 加同名字段，`pack_format 4 → 5`。
+  
+  仍**未**做的部分：`connector/list` 的消费方（抽屉开关）尚未渲染这两个字段——这是 UI 侧的事，不是数据缺口。
 
 ---
 

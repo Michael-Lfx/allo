@@ -1,12 +1,31 @@
 # Agent Store 发版操作手册 (Release Runbook) · 技术方案
 
-> **状态**：✅ 现行操作规范（Beta 发版执行依据，覆盖 `0.1.0-beta.N`）
+> **⚠️ 2026-12-09 变更（本文已迁出，先读这条）**：四包与站点已各自成为独立仓库，
+> **本仓（`allo`）不再参与 npm 发布，也不再与 `agent-store-sdk` / `agent-store-site`
+> 有任何代码或门禁上的关联**（不检出兄弟仓、不跨仓比对）。
+>
+> - npm 四包与发布脚本：`agent-store-sdk`（`packages/*`、`scripts/publish-packages.ts`）
+> - 版本锁步与文档计数：那个仓的 `bun run check:release-sync`（本仓已无此命令）
+> - 站点：`agent-store-site`（版本号在它的 `content/release.json`）
+>
+> 下文正文保留为**历史记录**：它写的是「四包还在本仓时」的流程，其中的
+> `web/packages/*`、`web/scripts/*`、`check:release-sync`、`check:fingerprint` 的站点半边
+> **均已不存在**。要看现行发布流程，请到 `agent-store-sdk`。
+
+> **状态**：📜 历史归档（原为 Beta 发版执行依据；现由 `agent-store-sdk` 承接）
 > **最近核对**：2026-11-12（以 `0.1.0-beta.15` 三出口全流程实证为基线）
 > **适用范围**：Agent Store npm 四包 + 站点仓 GitHub Release 资产 + 官网双语文档站上线
 > **前置阅读**：[`09-release-readiness.md`](file:///c:/workspace/allo/docs/agent-store/09-release-readiness.md)、[`12-sdk-packaging.md`](file:///c:/workspace/allo/docs/agent-store/12-sdk-packaging.md)、[`18-marketplace-spec.zh.md`](file:///c:/workspace/allo/docs/agent-store/18-marketplace-spec.zh.md)
 > **一句话原则**：**一次发版同时覆盖 npm 四包、GitHub Release 与站点三个出口；严守 7 条不变量与 S0~S8 顺序流水线，用同一份 EXE 与版本锁步杜绝破损发布。**
 >
 > **正文与附录**：正文回答「今天怎么发」；文末附录逐字保留重构前底稿（含旧版本号与已退役做法），仅用于追溯，不随正文更新。两者冲突时以正文为准。
+>
+> **⚠️ 2026-12-05 变更（发版前必读）**：SDK 不再分发/拉起 Rust 二进制。
+> npm 侧改为四包 `protocol` / `client` / **`runtime-node`** / `sdk`（不含 `runtime-<platform>-<arch>`），
+> 发布脚本 `web/scripts/publish-packages.ts` 已按此顺序重写，`@flowy-agent-store/runtime` 目录已删除。
+> 因此正文中所有「构建/记录 `agent-store.exe` 哈希」「runtime 包内嵌 EXE」「先发 runtime 再发 sdk」的步骤
+> **对 npm 出口作废**；GitHub Release / 站点下载是否继续提供 Rust 桌面产物，需单独决策，不在本条范围内。
+> 版本锁步门禁（`bun run check:release-sync`）已改为校验 `runtime-node` 清单。
 
 ---
 
@@ -16,7 +35,7 @@ Agent Store 由 Rust 引擎可执行程序、四个互相依赖的 npm 包、双
 
 1. **二义性二进制**：npm runtime 包内的 EXE 与 Release ZIP 内的 EXE 若分别构建，用户会拿到行为不同的底层。判据是两者 SHA-256 完全相同。
 2. **先宣称上线、后上传资产**：站点 `release.json` 驱动首页下载直链；资产未就绪就发站，首页立即 404。
-3. **发布顺序与时间窗**：`sdk` 依赖 `runtime-win32-x64`；先发 sdk 或中途失败，`npm i` 会静默装成「无二进制」。
+3. **发布顺序与时间窗**：`sdk` 依赖 `runtime-node`；顺序必须是 protocol → client → runtime-node → sdk，先发 sdk 会装到缺依赖的版本。
 4. **注册表 CDN 滞后**：发布后 `npm view` 可能返回旧值或假 404，误判会导致重复发布与版本污染。
 
 ### 1.1 旧做法 vs 现行做法
@@ -31,7 +50,7 @@ Agent Store 由 Rust 引擎可执行程序、四个互相依赖的 npm 包、双
 
 ---
 
-## 2. 方案全景与三大出口
+## 2. 方案全景与出口（2026-12-05 起：仅 npm 一个出口）
 
 ### 2.1 端到端拓扑
 
@@ -45,17 +64,17 @@ flowchart TD
     subgraph OutNPM ["出口一：npm 官方注册表"]
         N1["protocol"]
         N2["client"]
-        N3["runtime-win32-x64（内嵌 EXE）"]
+        N3["runtime-node（纯 JS 宿主，无二进制）"]
         N4["sdk（集成套件）"]
     end
 
-    subgraph OutRelease ["出口二：GitHub Release（站点仓）"]
+    subgraph OutRelease ["出口二：GitHub Release（已退役 2026-12-05）"]
         ZIP["flowy-agent-store-v版本-windows-x86_64.zip"]
         SUM["SHA256SUMS.txt"]
         NOTES["RELEASE_NOTES.md"]
     end
 
-    subgraph OutSite ["出口三：官网与双语文档站"]
+    subgraph OutSite ["出口三：官网与双语文档站（仅文档，不再提供二进制下载）"]
         SITE["EdgeOne 双语站点"]
         DOCS["API 文档 / changelog / upgrade"]
     end
@@ -140,17 +159,17 @@ cd ..\agent-store-site; pnpm install; cd ..\allo
 
 工作树必须干净：S1 会基于当前源码构建，未提交改动会被烧进已发布 EXE，且「已发布二进制 == 某个提交」不再可复核。若确有并发改动，等它提交，或在干净 HEAD 的独立 worktree 里只做 S1。
 
-### S1 构建唯一的 EXE
+### S1 构建参考宿主（仅 parity 录制用，不发版）
 
 ```powershell
-bun run agent-store:build     # web build → cargo build --release -p agent-store --features static-webui → 复制到 cli/
+bun run agent-store:build     # web build → cargo build --release -p agent-store --features static-webui
 Get-FileHash target\release\agent-store.exe -Algorithm SHA256
 (Get-Item target\release\agent-store.exe).Length
 ```
 
 - **必须带 `--features static-webui`**（`agent-store:build` 已带）。不带它二进制只提供 API，SPA 兜底 404；`publish-packages.ts` 的兜底自动构建恰恰不带该 feature。也可用 `AGENT_STORE_BIN` 指向已明确构建的文件。
 - 本机链接若报预编译 `sherpa`（MT）与 `ort`（MD）的 ABI 冲突，改用带匹配 MD 库的发布机构建；EXE 是唯一进入 npm 与 ZIP 的产物，Rust 源码不必搬过去。
-- 记录权威哈希与字节数。S6 的 `--expect-sha256` 用 `web/packages/runtime/vendor/flowy-agent-store.exe` 的哈希，即 npm 里真正发布的字节。
+- 记录权威哈希与字节数（GitHub Release 出口用）。npm 出口已不含二进制，S6 的 vendor 哈希校验随 2026-12-05 变更作废。
 
 ### S2 版本锁步预演 (dry-run)
 
@@ -203,7 +222,7 @@ npm view @flowy-agent-store/sdk dist-tags versions --json
 - 读取侧 CDN 滞后：`npm view` 可能给旧值或假 404；以 canonical packument 的 `versions` / `time` / `dist-tags` 转正为准，tarball HEAD 与 `npm i` 可能再晚 10 分钟以上。runtime 大包异步约 7 分钟可见；中途 409「previously staged」属正常，不要重复发布。
 - 发布前确认 `bun run dev` 不被打死：写入 vendor EXE 时 Windows 会锁文件，`web/vite.config.ts` 的 `watch.ignored` 已排除该目录。
 
-### S6 GitHub Release 资产发布（站点仓）
+### S6 GitHub Release 资产发布（已退役，2026-12-05：不再发布二进制资产）
 
 ```powershell
 cd ..\agent-store-site
@@ -281,12 +300,11 @@ bun run release:status
 ```powershell
 # ── 本仓 C:\workspace\allo ──────────────────────────────────────────
 git status --short
-bun run agent-store:build
-Get-FileHash target\release\agent-store.exe -Algorithm SHA256
+# 2026-12-05 起只有 npm 一个出口：不构建、不发布任何原生二进制
 $env:DRY_RUN="1"; $env:VERSION="<version>"; $env:TAG="beta"
-bun web/scripts/publish-packages.ts
+bun web/scripts/publish-packages.ts         # protocol → client → runtime-node → sdk
 Remove-Item Env:DRY_RUN,Env:VERSION,Env:TAG
-bun web/scripts/verify-published-sdk.ts web/packages/runtime/vendor/flowy-agent-store.exe
+bun web/scripts/verify-published-sdk.ts     # 同进程宿主冒烟，无参数
 # 改站点 content/release.json + 站点文档（§5 清单）
 bun run check:fingerprint; bun run check:release-sync
 cd web; bun run typecheck; bun run test; cd ..
