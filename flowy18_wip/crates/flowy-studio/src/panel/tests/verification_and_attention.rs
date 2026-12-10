@@ -1146,9 +1146,12 @@ fn studio_panel_refresh_and_sign_out_manage_verify_summary_projection(
         );
 
         panel.refresh_verify_summary(cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
         assert!(
             panel.feed.read(cx).verify_summary().is_none(),
-            "cold session without runtime reports must project None"
+            "cold session without runtime reports must project None after async refresh"
         );
     });
 

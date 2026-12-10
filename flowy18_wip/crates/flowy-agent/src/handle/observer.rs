@@ -1222,6 +1222,7 @@ pub(super) fn capture_turn_artifacts(
     state: &HostState,
     session_id: &str,
     submission: Option<u128>,
+    pool_task_id: &str,
 ) {
     let Some(submission) = submission else {
         return;
@@ -1263,7 +1264,7 @@ pub(super) fn capture_turn_artifacts(
             state,
             session_id,
             &workspace.root,
-            &turn_id,
+            pool_task_id,
             &writes,
         );
     }
@@ -1349,10 +1350,13 @@ fn reconcile_turn_bound_verify_reports(
     state: &HostState,
     session_id: &str,
     workspace_root: &Path,
-    turn_id: &str,
+    pool_task_id: &str,
     writes: &[crate::conversation_artifacts::ConversationWrite],
 ) {
-    let hinted = lock(&state.latest_verify_refs).get(session_id).cloned();
+    let hinted = lock(&state.latest_verify_refs)
+        .get(session_id)
+        .filter(|h| h.task_id.as_str() == pool_task_id)
+        .cloned();
     if let Some(hint) = hinted
         && let Ok(Some(record)) = rt_store.get_verify_report(&hint.run_id)
     {
@@ -1364,7 +1368,7 @@ fn reconcile_turn_bound_verify_reports(
         );
         return;
     }
-    let Ok(task_id) = flowy_agent_store::TaskId::new(turn_id) else {
+    let Ok(task_id) = flowy_agent_store::TaskId::new(pool_task_id) else {
         return;
     };
     if let Ok(Some(existing)) = rt_store.latest_verify_report_for_task(&task_id)

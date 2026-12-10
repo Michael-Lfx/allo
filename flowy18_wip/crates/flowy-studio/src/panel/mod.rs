@@ -162,6 +162,7 @@ pub struct StudioPanel {
     pub(crate) last_popover_works_refresh: Option<std::time::Instant>,
     last_chat_attention_refresh: Option<std::time::Instant>,
     pub(crate) last_trace_refresh: Option<std::time::Instant>,
+    pub(crate) verify_summary_refresh: crate::feed::VerifySummaryRefreshSlot,
     pub tiers: Vec<TierView>,
     pub i18n: I18n,
     pub model: Model,
@@ -766,15 +767,15 @@ impl StudioPanel {
         }
     }
 
-    /// Re-projects the active session's live verification banner into `ChatFeed`.
+    /// Re-projects the active session's live verification banner asynchronously.
     pub fn refresh_verify_summary(&mut self, cx: &mut gpui::Context<'_, Self>) {
         let session = self.agent.active_session_id();
-        let summary = crate::feed::project_session_verify_summary(
+        self.verify_summary_refresh.schedule(
             &self.agent,
             session.as_deref(),
+            &self.feed,
+            cx,
         );
-        self.feed
-            .update(cx, |feed, cx| feed.set_verify_summary(summary, cx));
     }
 
     /// Updates the in-flight state of the user-side verification undo button.

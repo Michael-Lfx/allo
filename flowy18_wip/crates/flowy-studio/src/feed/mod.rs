@@ -48,7 +48,7 @@ pub use settlement::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
 pub use verify_summary_banner::{
-    VerifySummaryBanner, VerifyUndoCallback, project_session_verify_summary,
+    VerifySummaryBanner, VerifySummaryRefreshSlot, VerifyUndoCallback,
 };
 
 pub struct ChatFeed {

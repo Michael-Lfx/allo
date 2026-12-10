@@ -97,7 +97,7 @@ pub struct FlowyApp {
     locale_watch: Option<Task<()>>,
     automations: Entity<runtime::automation_runtime::AutomationRuntime>,
     shell_watch: Option<Task<()>>,
-    undo_verify_task: Option<Task<()>>,
+    undo_verify_task: Option<(String, Task<()>)>,
     subscriptions: Vec<Subscription>,
     custom_caption_bar: bool,
     appearance_dirty: bool,

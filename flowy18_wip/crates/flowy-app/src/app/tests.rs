@@ -2256,9 +2256,21 @@ fn undo_verified_mutation_event_runs_on_background_worker_and_surfaces_honest_fa
         app
     });
 
-    app.update(cx, |app, cx| {
+    let sid_a = app.update(cx, |app, cx| {
+        let sid = app
+            .studio
+            .read(cx)
+            .agent
+            .create_router_session()
+            .expect("create session A");
+        app.studio
+            .read(cx)
+            .agent
+            .select_session(&sid)
+            .expect("select session A");
         app.on_studio_event(
             &flowy_studio::StudioEvent::UndoVerifiedMutation {
+                session_id: sid.clone(),
                 run_id: "run-missing-1".into(),
                 task_id: "task-missing-1".into(),
                 target_wal_seq: 0,
@@ -2274,7 +2286,9 @@ fn undo_verified_mutation_event_runs_on_background_worker_and_surfaces_honest_fa
             app.undo_verify_task.is_some(),
             "undo must run asynchronously on background_worker"
         );
+        sid
     });
+    assert_ne!(sid_a, "");
 
     // Wait for the background worker (`flowy-undo-wal`) to complete and settle
     // back onto the UI thread with an honest failure notice.
@@ -2290,6 +2304,69 @@ fn undo_verified_mutation_event_runs_on_background_worker_and_surfaces_honest_fa
             })
         },
     );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn undo_verified_mutation_fences_notice_when_switching_to_another_session_in_flight(
+    cx: &mut TestAppContext,
+) {
+    let root = test_root();
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        app
+    });
+
+    app.update(cx, |app, cx| {
+        let agent = app.studio.read(cx).agent.clone();
+        let sid_a = agent.create_router_session().expect("create session A");
+        let sid_b = agent.create_router_session().expect("create session B");
+        agent.select_session(&sid_a).expect("select A");
+
+        // Trigger undo for Session A, then immediately switch to Session B and
+        // clear Session B's notice BEFORE the background worker finishes.
+        app.on_studio_event(
+            &flowy_studio::StudioEvent::UndoVerifiedMutation {
+                session_id: sid_a,
+                run_id: "run-a-1".into(),
+                task_id: "task-a-1".into(),
+                target_wal_seq: 0,
+            },
+            cx,
+        );
+        assert!(app.undo_verify_task.is_some());
+
+        agent.select_session(&sid_b).expect("select B");
+        app.on_studio_event(
+            &flowy_studio::StudioEvent::SessionOpened(sid_b),
+            cx,
+        );
+        app.studio
+            .update(cx, |panel, cx| panel.set_notice(None, cx));
+        app.notice = None;
+    });
+
+    crate::app::test_support::wait_for_background_worker(
+        cx,
+        std::time::Duration::from_secs(5),
+        "background_worker cross-session undo fencing",
+        || cx.read_entity(&app, |app, _| app.undo_verify_task.is_none()),
+    );
+
+    cx.read_entity(&app, |app, cx| {
+        assert_eq!(
+            app.studio.read(cx).notice,
+            None,
+            "Session A undo settlement must NEVER overwrite Session B's notice banner"
+        );
+        assert_eq!(app.notice, None);
+    });
 
     drop(app);
     let _ = std::fs::remove_dir_all(root);

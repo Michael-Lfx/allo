@@ -228,6 +228,17 @@ impl FlowyApp {
             StudioEvent::SessionOpened(root_session_id) => {
                 self.mark_session_notifications_read(root_session_id, cx);
                 self.refresh_automation(cx);
+                let in_flight_for_session = self
+                    .undo_verify_task
+                    .as_ref()
+                    .is_some_and(|(origin, _)| {
+                        let agent = &self.studio.read(cx).agent;
+                        origin == root_session_id
+                            || agent.root_session_id(origin) == *root_session_id
+                    });
+                self.studio.update(cx, |panel, cx| {
+                    panel.set_verify_undo_in_flight(in_flight_for_session, cx);
+                });
             }
             StudioEvent::PreviewArtifact(id) => {
                 self.open_artifact_preview(id, cx);
@@ -300,11 +311,13 @@ impl FlowyApp {
                 self.handle_shell_nav(*cmd, cx);
             }
             StudioEvent::UndoVerifiedMutation {
+                session_id,
                 run_id,
                 task_id,
                 target_wal_seq,
             } => {
                 self.start_undo_verified_mutation(
+                    session_id.clone(),
                     run_id.clone(),
                     task_id.clone(),
                     *target_wal_seq,
@@ -319,6 +332,7 @@ impl FlowyApp {
 
     fn start_undo_verified_mutation(
         &mut self,
+        session_id: String,
         run_id: String,
         task_id: String,
         target_wal_seq: u64,
@@ -328,57 +342,84 @@ impl FlowyApp {
             return;
         }
         let agent = self.studio.read(cx).agent.clone();
-        let session_id = agent.active_session_id().unwrap_or_default();
+        let origin_session = if session_id.trim().is_empty() {
+            let Some(active) = agent.active_session_id() else {
+                return;
+            };
+            active
+        } else {
+            session_id
+        };
+        let origin_root = agent.root_session_id(&origin_session);
         self.studio.update(cx, |panel, cx| {
             panel.set_verify_undo_in_flight(true, cx);
         });
         self.note("verify.summary.undo_requested", cx);
         let log_run_id = run_id;
         let log_task_id = task_id.clone();
-        self.undo_verify_task =
-            crate::app::runtime::background_worker::spawn_one_shot(
-                self,
-                cx,
-                "flowy-undo-wal",
-                move || {
-                    agent.undo_verified_mutation(
-                        &session_id,
-                        &task_id,
-                        target_wal_seq,
-                    )
-                },
-                |failure| Err(failure.to_string()),
-                move |app, outcome, cx| {
-                    app.undo_verify_task = None;
+        let worker_session = origin_session.clone();
+        let origin_for_apply = origin_session.clone();
+        let origin_root_for_apply = origin_root;
+        let spawned = crate::app::runtime::background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-undo-wal",
+            move || {
+                agent.undo_verified_mutation(
+                    &worker_session,
+                    &task_id,
+                    target_wal_seq,
+                )
+            },
+            |failure| Err(failure.to_string()),
+            move |app, outcome, cx| {
+                app.undo_verify_task = None;
+                let still_on_origin = app
+                    .studio
+                    .read(cx)
+                    .agent
+                    .active_session_id()
+                    .is_some_and(|cur| {
+                        cur == origin_for_apply
+                            || app.studio.read(cx).agent.root_session_id(&cur)
+                                == origin_root_for_apply
+                    });
+                if still_on_origin {
                     app.studio.update(cx, |panel, cx| {
                         panel.set_verify_undo_in_flight(false, cx);
                         panel.refresh_verify_summary(cx);
                     });
-                    match outcome {
-                        Ok(report) => {
-                            tracing::info!(
-                                target: "flowy.app.verify",
-                                run_id = %log_run_id,
-                                task_id = %log_task_id,
-                                steps = report.steps_executed,
-                                files = report.files_mutated,
-                                "verified mutation rollback succeeded"
-                            );
+                }
+                match outcome {
+                    Ok(report) => {
+                        tracing::info!(
+                            target: "flowy.app.verify",
+                            run_id = %log_run_id,
+                            task_id = %log_task_id,
+                            steps = report.steps_executed,
+                            files = report.files_mutated,
+                            "verified mutation rollback succeeded"
+                        );
+                        if still_on_origin {
                             app.note("verify.summary.undo_succeeded", cx);
                         }
-                        Err(error) => {
-                            tracing::warn!(
-                                target: "flowy.app.verify",
-                                run_id = %log_run_id,
-                                task_id = %log_task_id,
-                                error = %error,
-                                "verified mutation rollback failed"
-                            );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "flowy.app.verify",
+                            run_id = %log_run_id,
+                            task_id = %log_task_id,
+                            error = %error,
+                            "verified mutation rollback failed"
+                        );
+                        if still_on_origin {
                             app.note("verify.summary.undo_failed", cx);
                         }
                     }
-                },
-            );
+                }
+            },
+        );
+        self.undo_verify_task = spawned.map(|task| (origin_session, task));
     }
 
     fn pick_draft_workspace_folder(&mut self, cx: &Context<'_, Self>) {

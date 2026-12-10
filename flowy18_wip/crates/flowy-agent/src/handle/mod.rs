@@ -1423,50 +1423,13 @@ impl AgentHandle {
         session_id: &str,
     ) -> Option<VerifiedSummaryContext> {
         let rt_store = self.inner.state.work_pool.existing_runtime_store()?;
-        let mut candidate_sessions = vec![session_id.to_owned()];
-        if self.session_role(session_id) == SessionRole::Router {
-            for child in self.child_works(session_id) {
-                if !candidate_sessions.contains(&child.work_id) {
-                    candidate_sessions.push(child.work_id);
-                }
-            }
-        }
-        let hints: Vec<work::LatestVerifyRef> = {
-            let guard = lock(&self.inner.state.latest_verify_refs);
-            candidate_sessions
-                .iter()
-                .filter_map(|sid| guard.get(sid).cloned())
-                .collect()
-        };
-        let mut task_ids: Vec<flowy_agent_store::TaskId> = Vec::new();
-        let mut push_tid = |tid: flowy_agent_store::TaskId| {
-            if !task_ids.contains(&tid) {
-                task_ids.push(tid);
-            }
-        };
-        for hint in &hints {
-            push_tid(hint.task_id.clone());
-        }
-        let engine = lock(&self.inner.engine).clone();
-        for sid in &candidate_sessions {
-            if let Ok(ids) = rt_store.list_task_ids_for_session(sid) {
-                for tid in ids {
-                    push_tid(tid);
-                }
-            }
-            if let Some(ref eng) = engine
-                && let Some(rec) = eng.session(sid)
-            {
-                for msg in rec.messages.iter().rev() {
-                    if msg.role == Role::User
-                        && !msg.id.is_empty()
-                        && let Ok(tid) = flowy_agent_store::TaskId::new(&msg.id)
-                    {
-                        push_tid(tid);
-                    }
-                }
-            }
-        }
+        let candidate_sessions = self.owned_session_scope(session_id)?;
+        let hints = self.owned_verify_hints(&candidate_sessions);
+        let task_ids = self.owned_task_ids_for_sessions(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+        );
         let record =
             rt_store.latest_verify_report_for_tasks(&task_ids).ok()??;
         let matching_hint = hints
@@ -1474,9 +1437,9 @@ impl AgentHandle {
             .find(|h| h.run_id == record.run_id || h.task_id == record.task_id);
         let workspace_root =
             matching_hint.map(|h| h.workspace_root.clone()).or_else(|| {
-                self.resolve_workspace_root_for_task(
+                self.resolve_owned_workspace_root_for_task(
                     &rt_store,
-                    session_id,
+                    &candidate_sessions,
                     record.task_id.as_str(),
                 )
             });
@@ -1516,26 +1479,74 @@ impl AgentHandle {
     /// Host/user-only rollback of verified file mutations back to `target_wal_seq`.
     ///
     /// Strictly invoked by explicit human UI commands — NEVER registered as a
-    /// model-callable tool. Uses the single shared `Arc<RuntimeStore>`, executes
-    /// crash-resumable CAS/WAL restoration, and immediately refreshes any bound
-    /// verification report freshness.
+    /// model-callable tool. Verifies `session_id` ownership of `task_id`, rejects
+    /// concurrent busy turns, acquires an exclusive RAII workspace Write lease
+    /// across rollback and freshness sync, and reuses the single shared
+    /// `Arc<RuntimeStore>`.
     pub fn undo_verified_mutation(
         &self,
         session_id: &str,
         task_id: &str,
         target_wal_seq: u64,
     ) -> Result<flowy_agent_store::RollbackReport, String> {
+        let candidate_sessions =
+            self.owned_session_scope(session_id).ok_or_else(|| {
+                format!(
+                    "UNDO_SESSION_UNKNOWN: session '{session_id}' does not exist"
+                )
+            })?;
+        let tid = flowy_agent_store::TaskId::new(task_id)
+            .map_err(|e| format!("UNDO_INVALID_TASK_ID: {e}"))?;
         let rt_store = self
             .inner
             .state
             .work_pool
             .runtime_store()
             .map_err(str::to_owned)?;
+        let hints = self.owned_verify_hints(&candidate_sessions);
+        let owned_tasks = self.owned_task_ids_for_sessions(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+        );
+        if !owned_tasks.contains(&tid) {
+            return Err(format!(
+                "UNDO_TASK_NOT_OWNED: task '{task_id}' does not belong to session '{session_id}'"
+            ));
+        }
+        let busy_ids = self.busy_session_ids();
+        if candidate_sessions.iter().any(|sid| {
+            self.session_status(sid).is_busy()
+                || busy_ids.iter().any(|b| b == sid)
+        }) {
+            return Err(format!(
+                "UNDO_SESSION_BUSY: cannot undo while session '{session_id}' or its child work is active"
+            ));
+        }
         let workspace_root = self
-            .resolve_workspace_root_for_task(&rt_store, session_id, task_id)
+            .resolve_owned_workspace_root_for_task(
+                &rt_store,
+                &candidate_sessions,
+                task_id,
+            )
             .ok_or_else(|| {
                 format!(
                     "cannot resolve workspace root for rollback task '{task_id}'"
+                )
+            })?;
+        let write_lease = self
+            .inner
+            .state
+            .workspace_locks
+            .try_acquire(
+                &workspace_root,
+                WorkspaceAccessMode::Write,
+                session_id,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "UNDO_WORKSPACE_BUSY: workspace '{}' has an active lock",
+                    workspace_root.display()
                 )
             })?;
         let report = work::execute_verified_rollback(
@@ -1544,12 +1555,11 @@ impl AgentHandle {
             task_id,
             target_wal_seq,
         )?;
-        if let Ok(tid) = flowy_agent_store::TaskId::new(task_id)
-            && let Ok(Some(verify_rec)) =
-                rt_store.latest_verify_report_for_task(&tid)
+        if let Ok(Some(verify_rec)) =
+            rt_store.latest_verify_report_for_task(&tid)
         {
-            let hinted_path = lock(&self.inner.state.latest_verify_refs)
-                .values()
+            let hinted_path = hints
+                .iter()
                 .find(|h| {
                     h.run_id == verify_rec.run_id
                         || h.task_id == verify_rec.task_id
@@ -1569,6 +1579,7 @@ impl AgentHandle {
                 );
             }
         }
+        drop(write_lease);
         self.inner.state.stream_changed(session_id);
         let root_id = self.root_session_id(session_id);
         if root_id != session_id {
@@ -1577,20 +1588,106 @@ impl AgentHandle {
         Ok(report)
     }
 
-    fn resolve_workspace_root_for_task(
+    fn owned_session_scope(&self, session_id: &str) -> Option<Vec<String>> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let exists_in_live = lock(&self.inner.state.live).contains_key(trimmed);
+        let exists_in_engine = lock(&self.inner.engine)
+            .as_ref()
+            .is_some_and(|eng| eng.session(trimmed).is_some());
+        if !exists_in_live && !exists_in_engine {
+            return None;
+        }
+        let mut candidate_sessions = vec![trimmed.to_owned()];
+        if self.session_role(trimmed) == SessionRole::Router {
+            for child in self.child_works(trimmed) {
+                if !candidate_sessions.contains(&child.work_id) {
+                    candidate_sessions.push(child.work_id);
+                }
+            }
+        }
+        Some(candidate_sessions)
+    }
+
+    fn owned_verify_hints(
+        &self,
+        candidate_sessions: &[String],
+    ) -> Vec<work::LatestVerifyRef> {
+        let guard = lock(&self.inner.state.latest_verify_refs);
+        candidate_sessions
+            .iter()
+            .filter_map(|sid| guard.get(sid).cloned())
+            .collect()
+    }
+
+    fn owned_task_ids_for_sessions(
         &self,
         rt_store: &flowy_agent_store::RuntimeStore,
-        session_id: &str,
+        candidate_sessions: &[String],
+        hints: &[work::LatestVerifyRef],
+    ) -> Vec<flowy_agent_store::TaskId> {
+        let mut task_ids: Vec<flowy_agent_store::TaskId> = Vec::new();
+        let mut push_tid = |tid: flowy_agent_store::TaskId| {
+            if !task_ids.contains(&tid) {
+                task_ids.push(tid);
+            }
+        };
+        for hint in hints {
+            push_tid(hint.task_id.clone());
+        }
+        let engine = lock(&self.inner.engine).clone();
+        for sid in candidate_sessions {
+            if let Ok(ids) = rt_store.list_task_ids_for_session(sid) {
+                for tid in ids {
+                    push_tid(tid);
+                }
+            }
+            if let Some(ref eng) = engine
+                && let Some(rec) = eng.session(sid)
+            {
+                for msg in rec.messages.iter().rev() {
+                    if msg.role == Role::User {
+                        if !msg.id.is_empty()
+                            && let Ok(tid) =
+                                flowy_agent_store::TaskId::new(&msg.id)
+                        {
+                            push_tid(tid);
+                        }
+                        if let Some(turn_id) = msg.turn_id.as_deref()
+                            && !turn_id.is_empty()
+                            && let Ok(tid) = flowy_agent_store::TaskId::new(
+                                format!("turn-{turn_id}"),
+                            )
+                        {
+                            push_tid(tid);
+                        }
+                    }
+                }
+            }
+        }
+        task_ids
+    }
+
+    fn resolve_owned_workspace_root_for_task(
+        &self,
+        rt_store: &flowy_agent_store::RuntimeStore,
+        candidate_sessions: &[String],
         task_id: &str,
     ) -> Option<PathBuf> {
-        if let Some(hint) = lock(&self.inner.state.latest_verify_refs)
-            .values()
+        if let Some(hint) = self
+            .owned_verify_hints(candidate_sessions)
+            .into_iter()
             .find(|h| h.task_id.as_str() == task_id)
         {
-            return Some(hint.workspace_root.clone());
+            return Some(hint.workspace_root);
         }
         if let Ok(tid) = flowy_agent_store::TaskId::new(task_id)
             && let Ok(Some(item)) = rt_store.get_work_item(&tid)
+            && candidate_sessions
+                .iter()
+                .any(|s| s == item.session_id.as_str())
             && let Some(scope_id) = item.task_scope_id.as_ref()
             && let Ok(Some(scope)) = rt_store.get_task_scope(scope_id)
             && !scope.root_locator.trim().is_empty()
@@ -1616,14 +1713,18 @@ impl AgentHandle {
                         .map(|ws| ws.root)
                 })
         };
-        if let Some(ws) = lookup_session_ws(session_id) {
+        if let Ok(tid) = flowy_agent_store::TaskId::new(task_id)
+            && let Ok(Some(item)) = rt_store.get_work_item(&tid)
+            && candidate_sessions
+                .iter()
+                .any(|s| s == item.session_id.as_str())
+            && let Some(ws) = lookup_session_ws(item.session_id.as_str())
+        {
             return Some(ws);
         }
-        if self.session_role(session_id) == SessionRole::Router {
-            for child in self.child_works(session_id) {
-                if let Some(ws) = child.workspace_root {
-                    return Some(ws);
-                }
+        for sid in candidate_sessions {
+            if let Some(ws) = lookup_session_ws(sid) {
+                return Some(ws);
             }
         }
         None

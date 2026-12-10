@@ -422,24 +422,23 @@ impl StudioPanel {
         } else {
             None
         };
-        let verify_summary = if refresh_attention || status != self.status {
-            Some(crate::feed::project_session_verify_summary(
-                &self.agent,
-                session.as_deref(),
-            ))
-        } else {
-            None
-        };
+        let schedule_verify_refresh =
+            refresh_attention || status != self.status;
         self.feed.update(cx, |feed, cx| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
             if let Some(turn_attentions) = turn_attentions {
                 feed.set_turn_attentions(turn_attentions, cx);
             }
-            feed.sync_history(session, history, cx);
-            if let Some(summary) = verify_summary {
-                feed.set_verify_summary(summary, cx);
-            }
+            feed.sync_history(session.clone(), history, cx);
         });
+        if schedule_verify_refresh {
+            self.verify_summary_refresh.schedule(
+                &self.agent,
+                session.as_deref(),
+                &self.feed,
+                cx,
+            );
+        }
         self.sync_drawer_files(cx);
         if status == self.status {
             if self.status.is_busy() {
@@ -647,10 +646,7 @@ impl StudioPanel {
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;
         self.stale_attention_notice = None;
-        self.feed.update(cx, |feed, cx| {
-            feed.set_verify_summary(None, cx);
-            feed.set_verify_undo_in_flight(false, cx);
-        });
+        self.verify_summary_refresh.clear(&self.feed, cx);
         self.expanded_reason_keys.clear();
         self.revision_target = None;
         self.close_all_popovers();

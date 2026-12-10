@@ -485,3 +485,507 @@ fn live_agent_handle_blocks_unverified_office_mutation_in_project_worker() {
         "host terminal gate must settle unverified Office mutation to WorkQueueStatus::Failed"
     );
 }
+
+#[test]
+fn live_agent_handle_rejects_cross_session_empty_and_busy_undo() {
+    let scratch = IsolatedWorkspace::new("live-undo-authz");
+    let data_root = scratch.join("data");
+    let project_a = scratch.join("project-a");
+    let project_b = scratch.join("project-b");
+    fs::create_dir_all(&data_root).expect("create data root");
+    fs::create_dir_all(&project_a).expect("create project a");
+    fs::create_dir_all(&project_b).expect("create project b");
+
+    let original_bytes = b"session-a-secret-v1\n";
+    let updated_bytes = "session-a-secret-v2\n";
+    let file_a = project_a.join("budget.txt");
+    fs::write(&file_a, original_bytes).expect("seed project-a budget.txt");
+    let xlsx_a = project_a.join("report.xlsx");
+    fs::write(
+        &xlsx_a,
+        build_minimal_xlsx(
+            false,
+            r#"<row r="1"><c r="A1" t="n"><v>99</v></c></row>"#,
+            &[],
+        ),
+    )
+    .expect("seed project-a report.xlsx");
+
+    let gate = PromptGate::new();
+    let step_a1 = Arc::new(AtomicUsize::new(0));
+    let step_a1_c = Arc::clone(&step_a1);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("write-a-and-verify")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-disp-a1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "worker-a1-mutate",
+                            "mode": "read_write",
+                            "request_id": "req-authz-a1"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("hold-a-busy")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-disp-a-hold".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "worker-a-hold-busy",
+                            "mode": "read_write",
+                            "request_id": "req-authz-a-hold"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("hold-shared-ws-lock")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-disp-c-lock".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "worker-c-hold-ws-lock",
+                            "mode": "read_write",
+                            "request_id": "req-authz-c-lock"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("Dispatched.".into());
+            }
+
+            if req.last_user.contains("worker-a1-mutate") {
+                match step_a1_c.fetch_add(1, Ordering::SeqCst) {
+                    0 => MockReply::ToolCalls(vec![(
+                        "call-a1-write".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "budget.txt",
+                            "content": updated_bytes
+                        }),
+                    )]),
+                    1 => MockReply::ToolCalls(vec![(
+                        "call-a1-verify".into(),
+                        "verify_artifact".into(),
+                        json!({
+                            "path": "report.xlsx",
+                            "anchors": [{"anchor": "A1", "value": "99"}]
+                        }),
+                    )]),
+                    _ => MockReply::Text("Done A1.".into()),
+                }
+            } else if req.last_user.contains("worker-a-hold-busy") {
+                g.enter_and_wait("hold-a-worker");
+                MockReply::Text("Released A busy.".into())
+            } else if req.last_user.contains("worker-c-hold-ws-lock") {
+                g.enter_and_wait("hold-c-ws-lock");
+                MockReply::Text("Released C lock.".into())
+            } else {
+                MockReply::Text("worker-ok".into())
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root, server.config());
+    handle.set_autonomous_drain(true);
+    let router_a = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-a".into(),
+            root: project_a.clone(),
+        })
+        .expect("create router A");
+    let router_b = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-b".into(),
+            root: project_b,
+        })
+        .expect("create router B");
+    let router_c_same_ws = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-a-peer".into(),
+            root: project_a,
+        })
+        .expect("create peer router C on project A");
+
+    handle
+        .submit_router_message(&router_a, 20_001, "write-a-and-verify")
+        .expect("submit router A");
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            handle.child_works(&router_a).first().is_some_and(|w| {
+                matches!(
+                    w.state,
+                    ChildWorkState::Completed | ChildWorkState::Delivered
+                )
+            })
+        },
+        "Session A worker completed",
+    );
+    wait_idle(&handle, &router_a, "router A idle");
+
+    let ctx_a = handle
+        .latest_verify_summary_context(&router_a)
+        .expect("Session A verify summary");
+    let undo_a = ctx_a
+        .undo_targets
+        .iter()
+        .find(|t| t.path.ends_with("budget.txt"))
+        .expect("Session A undo target")
+        .clone();
+
+    // (a) Empty / unknown session_id MUST fail closed.
+    let err_empty = handle
+        .undo_verified_mutation("", &undo_a.task_id, undo_a.target_wal_seq)
+        .expect_err("empty session_id must be rejected");
+    assert!(
+        err_empty.contains("UNDO_SESSION_UNKNOWN"),
+        "expected UNDO_SESSION_UNKNOWN, got: {err_empty}"
+    );
+
+    // (b) Cross-session IDOR: Session B MUST NOT undo Session A's task_id.
+    let err_idor = handle
+        .undo_verified_mutation(
+            &router_b,
+            &undo_a.task_id,
+            undo_a.target_wal_seq,
+        )
+        .expect_err("Session B must not undo Session A's task");
+    assert!(
+        err_idor.contains("UNDO_TASK_NOT_OWNED"),
+        "expected UNDO_TASK_NOT_OWNED, got: {err_idor}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file_a).expect("read budget.txt after IDOR"),
+        updated_bytes
+    );
+
+    // (c) Busy Session A MUST refuse undo while its child Worker is running.
+    handle
+        .submit_router_message(&router_a, 20_002, "hold-a-busy")
+        .expect("submit busy work on A");
+    gate.wait_for_key("hold-a-worker", Duration::from_secs(10));
+    let err_busy = handle
+        .undo_verified_mutation(
+            &router_a,
+            &undo_a.task_id,
+            undo_a.target_wal_seq,
+        )
+        .expect_err("busy session must refuse undo");
+    assert!(
+        err_busy.contains("UNDO_SESSION_BUSY")
+            || err_busy.contains("UNDO_WORKSPACE_BUSY"),
+        "expected UNDO_SESSION_BUSY or UNDO_WORKSPACE_BUSY, got: {err_busy}"
+    );
+    gate.release("hold-a-worker");
+    wait_until(
+        Duration::from_secs(10),
+        || !handle.has_busy_session(),
+        "Session A idle after releasing busy gate",
+    );
+
+    // (d) Even when Session A is completely idle, an active workspace Write
+    // lock held by peer Session C on the same folder MUST refuse undo.
+    handle
+        .submit_router_message(&router_c_same_ws, 20_003, "hold-shared-ws-lock")
+        .expect("submit peer workspace lock holder");
+    gate.wait_for_key("hold-c-ws-lock", Duration::from_secs(10));
+    let err_ws_locked = handle
+        .undo_verified_mutation(
+            &router_a,
+            &undo_a.task_id,
+            undo_a.target_wal_seq,
+        )
+        .expect_err("locked workspace must refuse undo");
+    assert!(
+        err_ws_locked.contains("UNDO_WORKSPACE_BUSY"),
+        "expected UNDO_WORKSPACE_BUSY, got: {err_ws_locked}"
+    );
+    assert_eq!(
+        fs::read_to_string(&file_a).expect("budget.txt untouched while locked"),
+        updated_bytes
+    );
+    gate.release("hold-c-ws-lock");
+    wait_until(
+        Duration::from_secs(10),
+        || !handle.has_busy_session(),
+        "Peer session C idle after releasing lock",
+    );
+
+    // (e) Once idle and unlocked, owning Session A succeeds cleanly.
+    handle
+        .undo_verified_mutation(
+            &router_a,
+            &undo_a.task_id,
+            undo_a.target_wal_seq,
+        )
+        .expect("owning idle session must succeed");
+    assert_eq!(
+        fs::read(&file_a).expect("read restored budget.txt"),
+        original_bytes
+    );
+}
+
+#[test]
+fn live_agent_handle_blocks_cross_turn_and_partial_multi_file_office_bypasses()
+{
+    let scratch = IsolatedWorkspace::new("live-office-bypasses");
+    let data_root = scratch.join("data");
+    let project_root = scratch.join("project");
+    fs::create_dir_all(&data_root).expect("create data root");
+    fs::create_dir_all(&project_root).expect("create project root");
+
+    let valid_xlsx = build_minimal_xlsx(
+        false,
+        r#"<row r="1"><c r="A1" t="n"><v>7</v></c></row>"#,
+        &[],
+    );
+    fs::write(project_root.join("old.xlsx"), &valid_xlsx)
+        .expect("seed old.xlsx");
+    fs::write(project_root.join("good.xlsx"), &valid_xlsx)
+        .expect("seed good.xlsx");
+
+    let gate = PromptGate::new();
+    let step_t1 = Arc::new(AtomicUsize::new(0));
+    let step_t2 = Arc::new(AtomicUsize::new(0));
+    let step_multi = Arc::new(AtomicUsize::new(0));
+    let step_t1_c = Arc::clone(&step_t1);
+    let step_t2_c = Arc::clone(&step_t2);
+    let step_multi_c = Arc::clone(&step_multi);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("turn1-verify-old")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-d1".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "w-turn1-verify-old",
+                            "mode": "read_write",
+                            "request_id": "req-byp-t1"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("turn2-unverified-broken")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-d2".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "w-turn2-write-broken",
+                            "mode": "read_write",
+                            "request_id": "req-byp-t2"
+                        }),
+                    )]);
+                }
+                if req.last_user.contains("turn3-partial-multi")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call-d3".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "w-turn3-partial-multi",
+                            "mode": "read_write",
+                            "request_id": "req-byp-t3"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("Dispatched.".into());
+            }
+
+            if req.last_user.contains("w-turn1-verify-old") {
+                match step_t1_c.fetch_add(1, Ordering::SeqCst) {
+                    0 => MockReply::ToolCalls(vec![(
+                        "call-t1-v".into(),
+                        "verify_artifact".into(),
+                        json!({
+                            "path": "old.xlsx",
+                            "anchors": [{"anchor": "A1", "value": "7"}]
+                        }),
+                    )]),
+                    _ => MockReply::Text("Verified old.xlsx.".into()),
+                }
+            } else if req.last_user.contains("w-turn2-write-broken") {
+                if step_t2_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                    MockReply::ToolCalls(vec![(
+                        "call-t2-w".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "broken.xlsx",
+                            "content": "corrupt unverified xlsx"
+                        }),
+                    )])
+                } else {
+                    g.record_arrival("t2-finished");
+                    MockReply::Text("Wrote broken.xlsx done.".into())
+                }
+            } else if req.last_user.contains("w-turn3-partial-multi") {
+                match step_multi_c.fetch_add(1, Ordering::SeqCst) {
+                    0 => MockReply::ToolCalls(vec![(
+                        "call-m-broken".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "broken_multi.xlsx",
+                            "content": "unverified second xlsx"
+                        }),
+                    )]),
+                    1 => MockReply::ToolCalls(vec![(
+                        "call-m-verify-good".into(),
+                        "verify_artifact".into(),
+                        json!({
+                            "path": "good.xlsx",
+                            "anchors": [{"anchor": "A1", "value": "7"}]
+                        }),
+                    )]),
+                    _ => {
+                        g.record_arrival("t3-finished");
+                        MockReply::Text("Verified good.xlsx; done!".into())
+                    }
+                }
+            } else {
+                MockReply::Text("ok".into())
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-office-byp".into(),
+            root: project_root,
+        })
+        .expect("create router project session");
+
+    // (a) Turn 1 verifies `old.xlsx` cleanly.
+    handle
+        .submit_router_message(&router_id, 30_001, "turn1-verify-old")
+        .expect("submit turn 1");
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 1
+                && matches!(
+                    handle.child_works(&router_id)[0].state,
+                    ChildWorkState::Completed | ChildWorkState::Delivered
+                )
+        },
+        "Turn 1 old.xlsx verified cleanly",
+    );
+
+    // Turn 2 mutates `broken.xlsx` without verifying it -> MUST be blocked as Failed!
+    handle
+        .submit_router_message(&router_id, 30_002, "turn2-unverified-broken")
+        .expect("submit turn 2");
+    gate.wait_for_key("t2-finished", Duration::from_secs(10));
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 2
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .find(|w| w.title.contains("w-turn2-write-broken"))
+                    .is_some_and(|w| {
+                        !matches!(
+                            w.state,
+                            ChildWorkState::Idle
+                                | ChildWorkState::Running
+                                | ChildWorkState::Queued
+                                | ChildWorkState::Verifying
+                        )
+                    })
+        },
+        "Turn 2 settled",
+    );
+    let w2 = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.title.contains("w-turn2-write-broken"))
+        .expect("Turn 2 worker");
+    assert_eq!(
+        w2.state,
+        ChildWorkState::Failed,
+        "Turn 2 writing unverified broken.xlsx after prior turn verify MUST fail"
+    );
+
+    // (b) Turn 3 mutates `broken_multi.xlsx` AND verifies ONLY `good.xlsx` -> MUST fail!
+    handle
+        .submit_router_message(&router_id, 30_003, "turn3-partial-multi")
+        .expect("submit turn 3");
+    gate.wait_for_key("t3-finished", Duration::from_secs(10));
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 3
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .find(|w| w.title.contains("w-turn3-partial-multi"))
+                    .is_some_and(|w| {
+                        !matches!(
+                            w.state,
+                            ChildWorkState::Idle
+                                | ChildWorkState::Running
+                                | ChildWorkState::Queued
+                                | ChildWorkState::Verifying
+                        )
+                    })
+        },
+        "Turn 3 settled",
+    );
+    let w3 = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.title.contains("w-turn3-partial-multi"))
+        .expect("Turn 3 worker");
+    assert_eq!(
+        w3.state,
+        ChildWorkState::Failed,
+        "verifying good.xlsx in the same turn MUST NOT pass unverified broken_multi.xlsx"
+    );
+
+    let failed_worker_ids = [w2.work_id, w3.work_id];
+    drop(handle);
+
+    let store = RuntimeStore::open(
+        data_root.join("runtime.sqlite"),
+        BootId::generate(),
+        HostImmutableConfig::default(),
+    )
+    .expect("reopen runtime.sqlite");
+    for wid in failed_worker_ids {
+        let tids = store
+            .list_task_ids_for_session(&wid)
+            .expect("list worker tasks");
+        assert!(
+            !tids.is_empty(),
+            "expected work_queue task for worker {wid}"
+        );
+        let item = store
+            .get_work_item(&tids[0])
+            .expect("get work item")
+            .expect("work item exists");
+        assert_eq!(
+            item.status,
+            WorkQueueStatus::Failed,
+            "SQLite work_queue must record WorkQueueStatus::Failed for {wid}"
+        );
+    }
+}

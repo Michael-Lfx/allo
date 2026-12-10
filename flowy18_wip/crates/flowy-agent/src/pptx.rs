@@ -103,12 +103,11 @@ fn missing_result() -> ToolExecutionResult {
     )
 }
 
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn write_deck(
+fn validate_deck_inputs(
     path: &Path,
     title: &str,
     slides: &[String],
-) -> Result<usize, String> {
+) -> Result<(), String> {
     if slides.is_empty() {
         return Err("a deck needs at least one slide".to_owned());
     }
@@ -129,6 +128,8 @@ pub(crate) fn write_deck(
     if crate::handle::has_reserved_device_component(path) {
         return Err("reserved device path refused".to_owned());
     }
+    flowy_core::persistence::ensure_no_symlink_components(path)
+        .map_err(|error| error.to_string())?;
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && (!meta.is_file()
             || meta.file_type().is_symlink()
@@ -138,6 +139,16 @@ pub(crate) fn write_deck(
             "refusing to overwrite non-regular or linked file".to_owned()
         );
     }
+    Ok(())
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn write_deck(
+    path: &Path,
+    title: &str,
+    slides: &[String],
+) -> Result<usize, String> {
+    validate_deck_inputs(path, title, slides)?;
     let mut presentation =
         Presentation::new().map_err(|error| error.to_string())?;
     for (index, body) in slides.iter().enumerate() {
@@ -226,6 +237,12 @@ fn execute_with_hooks(
             return ToolExecutionResult::error("INVALID_PATH", error);
         }
     };
+    if let Err(error) = validate_deck_inputs(&path, &args.title, &args.slides) {
+        return ToolExecutionResult::error(
+            "PPTX_FAILED",
+            format!("could not write {}: {error}", path.display()),
+        );
+    }
     if let Some(backup) = pre_write_backup
         && let Err(reason) = backup(&path)
     {
@@ -236,7 +253,7 @@ fn execute_with_hooks(
             if let Some(commit) = post_write_commit {
                 match std::fs::read(&path) {
                     Ok(bytes) => {
-                        if let Err(reason) = commit(&path, &bytes) {
+                        if let Err(reason) = commit(&path, Ok(&bytes)) {
                             return ToolExecutionResult::error(
                                 "WAL_COMMIT_FAILED",
                                 reason,
@@ -244,12 +261,14 @@ fn execute_with_hooks(
                         }
                     }
                     Err(error) => {
+                        let msg = format!(
+                            "could not read {} after write for WAL commit: {error}",
+                            path.display()
+                        );
+                        let _ = commit(&path, Err(&msg));
                         return ToolExecutionResult::error(
                             "WAL_COMMIT_FAILED",
-                            format!(
-                                "could not read {} after write for WAL commit: {error}",
-                                path.display()
-                            ),
+                            msg,
                         );
                     }
                 }
@@ -275,10 +294,15 @@ fn execute_with_hooks(
                 }),
             )
         }
-        Err(error) => ToolExecutionResult::error(
-            "PPTX_FAILED",
-            format!("could not write {}: {error}", path.display()),
-        ),
+        Err(error) => {
+            if let Some(commit) = post_write_commit {
+                let _ = commit(&path, Err(&error));
+            }
+            ToolExecutionResult::error(
+                "PPTX_FAILED",
+                format!("could not write {}: {error}", path.display()),
+            )
+        }
     }
 }
 

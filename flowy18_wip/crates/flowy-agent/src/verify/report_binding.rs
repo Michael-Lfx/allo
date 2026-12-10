@@ -422,7 +422,9 @@ pub fn persist_live_verify_report(
     }
 
     let current_wal_seq = wal_entries
-        .last()
+        .iter()
+        .rev()
+        .find(|entry| entry.intent_state != WalIntentState::Failed)
         .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
     let record = VerifyReportRecord {
         run_id: run_id.clone(),
@@ -477,7 +479,9 @@ pub fn verify_report_freshness(
 
     let wal_entries = store.list_mutation_wal(&record.task_id)?;
     let current_wal_seq = wal_entries
-        .last()
+        .iter()
+        .rev()
+        .find(|entry| entry.intent_state != WalIntentState::Failed)
         .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
     let observed_digest = compute_host_verified_digest(artifact_path)?;
     let became_stale =

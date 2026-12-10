@@ -8,7 +8,8 @@ use crate::composer::{ComposerEvent, ComposerView};
 use crate::drawer::{DrawerEvent, WorkbenchDrawer};
 use crate::feed::{
     ArtifactAction, ChatFeed, OpenAttention, OpenDeliverables, OpenTask,
-    QuoteMessage, RevealFile, WorkingIndicator, WorkingIndicatorEvent,
+    QuoteMessage, RevealFile, VerifySummaryRefreshSlot, WorkingIndicator,
+    WorkingIndicatorEvent,
 };
 use flowy_agent::{AgentHandle, Model, Plan, ProviderCatalog, SessionOrigin};
 use flowy_i18n::I18n;
@@ -247,11 +248,14 @@ impl StudioPanel {
                         task_id,
                         target_wal_seq,
                     } => {
-                        cx.emit(StudioEvent::UndoVerifiedMutation {
-                            run_id: run_id.clone(),
-                            task_id: task_id.clone(),
-                            target_wal_seq: *target_wal_seq,
-                        });
+                        if let Some(sid) = panel.agent.active_session_id() {
+                            cx.emit(StudioEvent::UndoVerifiedMutation {
+                                session_id: sid,
+                                run_id: run_id.clone(),
+                                task_id: task_id.clone(),
+                                target_wal_seq: *target_wal_seq,
+                            });
+                        }
                     }
                 }
             });
@@ -554,6 +558,7 @@ impl StudioPanel {
             last_popover_works_refresh: None,
             last_chat_attention_refresh: None,
             last_trace_refresh: None,
+            verify_summary_refresh: VerifySummaryRefreshSlot::new(),
             tiers: Vec::new(),
             i18n,
             model,

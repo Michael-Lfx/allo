@@ -26,6 +26,7 @@ use crate::local_path::strip_verbatim_prefix;
 use crate::scope::{ScopeError, TaskScopeGuard, VolumeKind, probe_volume};
 use crate::verify::report_binding::{
     FreshnessVerdict, PersistedBoundReport, ReportBindingError,
+    compute_host_verified_digest, paths_match_normalized,
     reserved_report_slot_path, sync_stale_report_mirror,
     verify_report_freshness,
 };
@@ -287,28 +288,41 @@ pub(in crate::handle) fn build_live_write_hooks(
     });
 
     let post_hook: PostWriteCommitHook =
-        Arc::new(move |raw_target: &Path, bytes: &[u8]| {
+        Arc::new(move |raw_target: &Path, outcome: Result<&[u8], &str>| {
             let target =
                 normalize_mutation_target_path(&workspace_root, raw_target)?;
             let seq = {
                 let mut map = lock(&pending_seqs);
-                let popped = map.get_mut(&target).and_then(VecDeque::pop_front);
+                let popped = map.get_mut(&target).and_then(VecDeque::pop_back);
                 if map.get(&target).is_some_and(VecDeque::is_empty) {
                     map.remove(&target);
                 }
                 popped
             };
-            let Some(wal_seq) = seq else {
-                return Ok(());
-            };
             let tid = TaskId::new(&task_id).map_err(|e| e.to_string())?;
             let cas =
                 CasStore::for_workspace(&workspace_root, Arc::clone(&store))
                     .map_err(|e| e.to_string())?;
-            let digest = ContentDigest::from_bytes(bytes);
-            RollbackExecutor::new(cas)
-                .commit_mutation(&tid, wal_seq, digest)
-                .map_err(|e| e.to_string())
+            let executor = RollbackExecutor::new(cas);
+            if let Ok(bytes) = outcome {
+                let Some(wal_seq) = seq else {
+                    return Err(format!(
+                        "WAL_SEQUENCE_MISSING: no prepared WAL entry for {}",
+                        target.display()
+                    ));
+                };
+                let digest = ContentDigest::from_bytes(bytes);
+                executor
+                    .commit_mutation(&tid, wal_seq, digest)
+                    .map_err(|e| e.to_string())
+            } else {
+                if let Some(wal_seq) = seq {
+                    executor
+                        .abort_prepared_mutation(&tid, wal_seq)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            }
         });
 
     (pre_hook, post_hook)
@@ -334,7 +348,7 @@ pub(in crate::handle) fn execute_verified_rollback(
 }
 
 /// Evaluates live 1-byte freshness for `record` against disk bytes and WAL,
-/// marking the report `Stale` durably if the artifact was modified or deleted.
+/// failing closed on every error path (never returning `FreshPassed` on error).
 pub(in crate::handle) fn evaluate_live_freshness(
     store: &RuntimeStore,
     report_root: Option<&Path>,
@@ -348,25 +362,28 @@ pub(in crate::handle) fn evaluate_live_freshness(
         artifact_path,
     ) {
         Ok(verdict) => verdict,
+        Err(ReportBindingError::UnsafePath { .. }) => {
+            mark_report_stale_fail_closed(
+                store,
+                report_root,
+                record,
+                artifact_path,
+            )
+        }
         Err(ReportBindingError::Io(err))
-            if err.kind() == std::io::ErrorKind::NotFound =>
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::InvalidData
+                    | std::io::ErrorKind::InvalidInput
+            ) =>
         {
-            let mut updated = record.clone();
-            let reason = ReportStaleReason::ArtifactModifiedAfterVerify {
-                expected: updated.artifact_sha256,
-                observed: ContentDigest::from_bytes(&[]),
-            };
-            if updated.stale_reason.is_none() {
-                updated.stale_reason = Some(reason.clone());
-                let _ = store.with_short_write_tx(|tx| {
-                    tx.mark_verify_report_stale(&updated.run_id, &reason)
-                });
-                sync_stale_report_mirror(report_root, artifact_path, &updated);
-            }
-            FreshnessVerdict::Stale {
-                report: updated,
-                reason,
-            }
+            mark_report_stale_fail_closed(
+                store,
+                report_root,
+                record,
+                artifact_path,
+            )
         }
         Err(_) => {
             if let Some(reason) = record.stale_reason.clone() {
@@ -374,13 +391,152 @@ pub(in crate::handle) fn evaluate_live_freshness(
                     report: record.clone(),
                     reason,
                 }
-            } else if record.is_fully_passed() {
-                FreshnessVerdict::FreshPassed(record.clone())
             } else {
                 FreshnessVerdict::FreshNotPassed(record.clone())
             }
         }
     }
+}
+
+fn mark_report_stale_fail_closed(
+    store: &RuntimeStore,
+    report_root: Option<&Path>,
+    record: &VerifyReportRecord,
+    artifact_path: &Path,
+) -> FreshnessVerdict {
+    let mut updated = record.clone();
+    let reason = ReportStaleReason::ArtifactModifiedAfterVerify {
+        expected: updated.artifact_sha256,
+        observed: ContentDigest::from_bytes(&[]),
+    };
+    if updated.stale_reason.is_none() {
+        updated.stale_reason = Some(reason.clone());
+        let _ = store.with_short_write_tx(|tx| {
+            tx.mark_verify_report_stale(&updated.run_id, &reason)
+        });
+        sync_stale_report_mirror(report_root, artifact_path, &updated);
+    }
+    FreshnessVerdict::Stale {
+        report: updated,
+        reason,
+    }
+}
+
+/// Inputs bundled for per-file Office terminal verification gating.
+pub(in crate::handle) struct OfficeGateContext<'a> {
+    pub(in crate::handle) rt_store: Option<&'a RuntimeStore>,
+    pub(in crate::handle) pool_task_id: &'a str,
+    pub(in crate::handle) workspace_root: &'a Path,
+    pub(in crate::handle) delivery_root: &'a Path,
+    pub(in crate::handle) artifact_store: Option<&'a crate::ArtifactStore>,
+    pub(in crate::handle) rec: &'a flowy_agent_core::SessionRecord,
+    pub(in crate::handle) expected_sub: Option<&'a str>,
+}
+
+/// Verifies that EVERY mutated Office file (`.xlsx`/`.docx`/`.pptx`) in the
+/// current turn is individually covered by a `FreshPassed` bound
+/// [`VerifyReportRecord`] for `ctx.pool_task_id` OR (strictly in `Home`
+/// sessions) a `DeliveryStore`-verified `DeliveryCommit` matching the file's
+/// exact live SHA-256 bytes.
+pub(in crate::handle) fn verify_all_office_mutations(
+    ctx: &OfficeGateContext<'_>,
+    mutated_office_paths: &[PathBuf],
+    hint: Option<&LatestVerifyRef>,
+) -> (Option<FreshnessVerdict>, bool) {
+    let reports: Vec<VerifyReportRecord> = ctx
+        .rt_store
+        .and_then(|rt| {
+            let tid = TaskId::new(ctx.pool_task_id).ok()?;
+            rt.list_verify_reports_for_task(&tid).ok()
+        })
+        .unwrap_or_default();
+    let expected_revision =
+        ctx.rec.work_contract.as_ref().map(|wc| wc.revision.max(1));
+    let mut last_passed: Option<FreshnessVerdict> = None;
+
+    for office_path in mutated_office_paths {
+        let mut matched_report: Option<VerifyReportRecord> = None;
+        if let Some(rt) = ctx.rt_store {
+            for candidate in &reports {
+                let hint_path = hint
+                    .filter(|h| h.run_id == candidate.run_id)
+                    .map(|h| h.artifact_path.as_path());
+                if let Some(rep_path) = resolve_report_artifact_path(
+                    rt,
+                    candidate,
+                    Some(ctx.workspace_root),
+                    hint_path,
+                ) && paths_match_normalized(&rep_path, office_path)
+                {
+                    matched_report = Some(candidate.clone());
+                    break;
+                }
+            }
+        }
+        if let (Some(rt), Some(report)) = (ctx.rt_store, matched_report) {
+            let verdict = evaluate_live_freshness(
+                rt,
+                Some(ctx.workspace_root),
+                &report,
+                office_path,
+            );
+            match verdict {
+                FreshnessVerdict::FreshPassed(_) => {
+                    last_passed = Some(verdict);
+                    continue;
+                }
+                other => return (Some(other), false),
+            }
+        }
+
+        // Fallback strictly for `Home` `publish_file` deliveries where
+        // `DeliveryStore` already verified THIS exact Office file and
+        // `DeliveryCommit` committed its exact live SHA-256 bytes.
+        let home_verified = ctx.rec.origin
+            == flowy_agent_core::SessionOrigin::Home
+            && home_office_file_verified_by_commit(
+                ctx,
+                office_path,
+                expected_revision,
+            );
+        if !home_verified {
+            return (None, false);
+        }
+    }
+
+    (last_passed, true)
+}
+
+fn home_office_file_verified_by_commit(
+    ctx: &OfficeGateContext<'_>,
+    office_path: &Path,
+    expected_revision: Option<u32>,
+) -> bool {
+    let (Some(sub), Some(store)) = (ctx.expected_sub, ctx.artifact_store)
+    else {
+        return false;
+    };
+    let Ok(live_digest) = compute_host_verified_digest(office_path) else {
+        return false;
+    };
+    let live_hex = live_digest.to_hex();
+    let committed_exact = ctx.rec.delivery_commits.iter().any(|commit| {
+        commit.submission_id == sub
+            && commit.completed_successfully
+            && commit.artifact_ids.iter().any(|art_id| {
+                store.get(art_id).ok().flatten().is_some_and(|rec| {
+                    rec.manifest.receipt.sha256.eq_ignore_ascii_case(&live_hex)
+                })
+            })
+    });
+    if !committed_exact {
+        return false;
+    }
+    let gate = crate::delivery::DeliveryStore::new(ctx.delivery_root);
+    matches!(
+        gate.check_for_revision(office_path, expected_revision),
+        Ok(None)
+    )
 }
 
 /// Resolves the artifact path for a persisted [`VerifyReportRecord`] from (in
@@ -452,4 +608,177 @@ pub(in crate::handle) fn collect_undo_targets_for_task(
 #[must_use]
 pub(in crate::handle) fn now_ms_i64() -> i64 {
     i64::try_from(now_ms()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::report_binding::persist_live_verify_report;
+    use flowy_agent_store::{
+        BootId, CheckOutcome, HostImmutableConfig, NamedCheckOutcome,
+    };
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let raw = std::env::temp_dir().join(format!(
+            "flowy-mut-guard-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&raw);
+        std::fs::create_dir_all(&raw).expect("create scratch dir");
+        let canon = std::fs::canonicalize(&raw).unwrap_or(raw);
+        strip_verbatim_prefix(&canon)
+    }
+
+    #[test]
+    fn failed_write_aborts_prepared_wal_so_subsequent_write_and_verify_stay_fresh()
+     {
+        let root = scratch_dir("failed-write-abort");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let target = ws.join("notes.txt");
+        std::fs::write(&target, b"v0").expect("seed v0");
+
+        let task_id = "task-abort-retry-1";
+        let (pre_hook, post_hook) = build_live_write_hooks(
+            Arc::clone(&store),
+            task_id.into(),
+            ws.clone(),
+        );
+
+        // Attempt #1 fails after pre_write_backup -> must mark WAL seq 1 `Failed`.
+        pre_hook(&target).expect("pre_hook #1");
+        post_hook(&target, Err("simulated disk EACCES"))
+            .expect("post_hook abort #1");
+
+        // Post-hook without matching pre_hook must fail closed.
+        let missing = post_hook(&target, Ok(b"unprepared"));
+        assert!(
+            missing
+                .as_ref()
+                .is_err_and(|e| e.contains("WAL_SEQUENCE_MISSING")),
+            "expected fail-closed WAL_SEQUENCE_MISSING, got {missing:?}"
+        );
+
+        // Attempt #2 succeeds -> WAL seq 2 `Committed`.
+        pre_hook(&target).expect("pre_hook #2");
+        let v1_bytes = b"v1-committed";
+        std::fs::write(&target, v1_bytes).expect("write v1");
+        post_hook(&target, Ok(v1_bytes)).expect("post_hook commit #2");
+
+        let tid = TaskId::new(task_id).expect("task id");
+        let wal = store.list_mutation_wal(&tid).expect("list wal");
+        assert_eq!(wal.len(), 2);
+        assert_eq!(wal[0].intent_state, WalIntentState::Failed);
+        assert_eq!(wal[1].intent_state, WalIntentState::Committed);
+
+        // Verify persists against seq 2 and freshness evaluates as FreshPassed (NOT Stale!).
+        let run_id = RunId::new("run-abort-retry-1").expect("run id");
+        let (persisted, _) = persist_live_verify_report(
+            &store,
+            &ws,
+            &target,
+            &run_id,
+            &tid,
+            vec![NamedCheckOutcome {
+                check_name: "content_ok".into(),
+                outcome: CheckOutcome::Pass,
+            }],
+            now_ms_i64(),
+        )
+        .expect("persist bound report");
+        assert!(persisted.stale_reason.is_none());
+
+        let verdict =
+            evaluate_live_freshness(&store, Some(&ws), &persisted, &target);
+        assert!(
+            matches!(verdict, FreshnessVerdict::FreshPassed(_)),
+            "aborted pre-write must not poison subsequent verified report: {verdict:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evaluate_live_freshness_fails_closed_on_unsafe_path_and_unreadable_target()
+     {
+        let root = scratch_dir("freshness-fail-closed");
+        let store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store"),
+        );
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws).expect("create ws");
+        let target = ws.join("report.xlsx");
+        std::fs::write(&target, b"placeholder-bytes").expect("seed target");
+
+        let tid = TaskId::new("task-fail-closed").expect("task id");
+        let run_id = RunId::new("run-fail-closed-1").expect("run id");
+        let (persisted, _) = persist_live_verify_report(
+            &store,
+            &ws,
+            &target,
+            &run_id,
+            &tid,
+            vec![NamedCheckOutcome {
+                check_name: "ok_check".into(),
+                outcome: CheckOutcome::Pass,
+            }],
+            now_ms_i64(),
+        )
+        .expect("persist report");
+        assert!(persisted.is_fully_passed());
+
+        // 1. Lexical traversal path (`UnsafePath`) must NEVER return FreshPassed.
+        let unsafe_path = ws.join("..").join("escape.xlsx");
+        let verdict_unsafe = evaluate_live_freshness(
+            &store,
+            Some(&ws),
+            &persisted,
+            &unsafe_path,
+        );
+        assert!(
+            matches!(verdict_unsafe, FreshnessVerdict::Stale { .. }),
+            "UnsafePath must fail closed as Stale, got {verdict_unsafe:?}"
+        );
+
+        // 2. Non-NotFound unreadable path (a directory instead of a regular file)
+        // must NEVER return FreshPassed.
+        let run_id_dir = RunId::new("run-fail-closed-2").expect("run id 2");
+        let (persisted2, _) = persist_live_verify_report(
+            &store,
+            &ws,
+            &target,
+            &run_id_dir,
+            &tid,
+            vec![NamedCheckOutcome {
+                check_name: "ok_check".into(),
+                outcome: CheckOutcome::Pass,
+            }],
+            now_ms_i64(),
+        )
+        .expect("persist report 2");
+        let verdict_dir =
+            evaluate_live_freshness(&store, Some(&ws), &persisted2, &ws);
+        assert!(
+            !matches!(verdict_dir, FreshnessVerdict::FreshPassed(_)),
+            "unreadable directory target must fail closed, got {verdict_dir:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

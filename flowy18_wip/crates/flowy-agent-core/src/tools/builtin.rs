@@ -18,10 +18,12 @@ use crate::types::ToolRunContext;
 pub type PreWriteBackupHook =
     Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
-/// Optional host hook invoked right after `atomic_write_durable` succeeds
-/// (e.g. to commit the prepared `mutation_wal` entry with `after_sha256`).
+/// Optional host hook invoked after a guarded write succeeds or fails.
+///
+/// Receives `Ok(bytes)` to commit `after_sha256` or `Err(reason)` to abort the
+/// prepared `mutation_wal` entry without desyncing pending sequence queues.
 pub type PostWriteCommitHook =
-    Arc<dyn Fn(&Path, &[u8]) -> Result<(), String> + Send + Sync>;
+    Arc<dyn Fn(&Path, Result<&[u8], &str>) -> Result<(), String> + Send + Sync>;
 
 #[must_use]
 pub fn is_windows_reserved_device_name(name: &str) -> bool {

@@ -49,6 +49,7 @@ const SQL_OPEN: &str = "SELECT plan_id, task_id, target_wal_seq, current_wal_seq
 const SQL_ACT: &str = "SELECT plan_id FROM rollback_plans WHERE task_id = ?1 AND state IN ('planned', 'in_progress') LIMIT 1";
 const SQL_INS: &str = "INSERT INTO rollback_plans (plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)";
 const SQL_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1, after_sha256 = ?2 WHERE task_id = ?3 AND wal_seq = ?4 AND intent_state = ?5";
+const SQL_ABORT_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3 AND intent_state = ?4";
 const SQL_RB: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3";
 const SQL_ST: &str = "UPDATE rollback_plans SET current_wal_seq = ?1, state = ?2, last_error = ?3, updated_at_ms = ?4 WHERE plan_id = ?5";
 
@@ -210,6 +211,26 @@ impl RollbackExecutor {
         let rows = self
             .store()
             .with_short_write_tx(|tx| sql_exec(&tx.tx, SQL_WAL, args))?;
+        if rows != 1 {
+            let (task_key, seq_num) = (tid.as_str().into(), seq.as_u64());
+            return Err(E::MutationNotPrepared(task_key, seq_num));
+        }
+        Ok(())
+    }
+
+    /// Marks an uncommitted `Prepared` WAL entry as `Failed` when the guarded
+    /// write fails before mutating disk so no orphan `Prepared` row lingers.
+    pub fn abort_prepared_mutation(
+        &self,
+        tid: &TaskId,
+        seq: WalSeq,
+    ) -> RbRes<()> {
+        let seq_db = to_db_u64(seq.as_u64());
+        let (failed, prep) = (W::Failed.as_db_str(), W::Prepared.as_db_str());
+        let args = params![failed, tid.as_str(), seq_db, prep];
+        let rows = self
+            .store()
+            .with_short_write_tx(|tx| sql_exec(&tx.tx, SQL_ABORT_WAL, args))?;
         if rows != 1 {
             let (task_key, seq_num) = (tid.as_str().into(), seq.as_u64());
             return Err(E::MutationNotPrepared(task_key, seq_num));

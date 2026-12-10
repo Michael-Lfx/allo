@@ -264,7 +264,7 @@ fn pending_card_shell(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn pending_card_shell_with_header(
+fn pending_card_shell_with_header(
     theme: theme::ResolvedTheme,
     id: (&'static str, u64),
     debug_sel: &'static str,

@@ -295,6 +295,36 @@ impl RuntimeStore {
         row.map(decode_verify_report_tuple).transpose()
     }
 
+    /// Lists all persisted [`VerifyReportRecord`] rows for `task_id`, newest first.
+    pub fn list_verify_reports_for_task(
+        &self,
+        task_id: &TaskId,
+    ) -> StoreResult<Vec<VerifyReportRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT run_id, task_id, artifact_sha256, wal_seq, outcomes_json, stale_reason_json
+                 FROM verify_reports
+                 WHERE task_id = ?1
+                 ORDER BY created_at_ms DESC, wal_seq DESC, rowid DESC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt
+            .query(params![task_id.as_str()])
+            .map_err(StoreError::from_sqlite)?;
+        let mut tuples = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            tuples.push(
+                read_verify_report_tuple(row)
+                    .map_err(StoreError::from_sqlite)?,
+            );
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        tuples.into_iter().map(decode_verify_report_tuple).collect()
+    }
+
     /// Fetches the most recently persisted [`VerifyReportRecord`] for `task_id`.
     pub fn latest_verify_report_for_task(
         &self,

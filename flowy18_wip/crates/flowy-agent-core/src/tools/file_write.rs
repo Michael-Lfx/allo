@@ -367,14 +367,15 @@ async fn persist_atomically_with_backup(
         {
             return Err(("BACKUP_FAILED", reason));
         }
-        atomic_write_durable(&path, &bytes).map_err(|err| {
-            (
-                "WRITE_FAILED",
-                format!("cannot write {}: {err}", path.display()),
-            )
-        })?;
+        if let Err(err) = atomic_write_durable(&path, &bytes) {
+            let msg = format!("cannot write {}: {err}", path.display());
+            if let Some(commit) = post_hook {
+                let _ = commit(&path, Err(&msg));
+            }
+            return Err(("WRITE_FAILED", msg));
+        }
         if let Some(commit) = post_hook
-            && let Err(reason) = commit(&path, &bytes)
+            && let Err(reason) = commit(&path, Ok(&bytes))
         {
             return Err(("WAL_COMMIT_FAILED", reason));
         }
