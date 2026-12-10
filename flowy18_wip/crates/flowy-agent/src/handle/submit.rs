@@ -809,14 +809,16 @@ impl AgentRuntime {
             if let Some(ref target_lock) = scoped_target_lock {
                 super::target_scope::revalidate_target_lock(target_lock)?;
             }
+            let has_bound_workspace = core_session.workspace.is_some()
+                || lock(&state.live)
+                    .get(&id)
+                    .is_some_and(|session| session.workspace.is_some());
             let map_capability_err = |err: &'static str| {
-                if err == "project.folder_unavailable"
-                    && core_session.origin == SessionOrigin::Home
-                {
-                    "notice.session_storage_failed"
-                } else {
-                    err
-                }
+                map_capability_workspace_err(
+                    &core_session.origin,
+                    has_bound_workspace,
+                    err,
+                )
             };
             if core_session.role == SessionRole::Worker
                 || pending_claim.is_some()
@@ -2321,6 +2323,23 @@ impl AgentRuntime {
         let workspace = lock(&self.state.workspace_for_new_sessions).clone();
         let origin = lock(&self.state.origin_for_new_sessions).clone();
         self.create_session_inner(origin, workspace, true)
+    }
+}
+
+pub(super) fn map_capability_workspace_err(
+    origin: &SessionOrigin,
+    has_bound_workspace: bool,
+    err: &'static str,
+) -> &'static str {
+    let is_external_workspace = match origin {
+        SessionOrigin::Home => false,
+        SessionOrigin::Project { .. } => true,
+        SessionOrigin::Unknown => has_bound_workspace,
+    };
+    if !is_external_workspace && err == "project.folder_unavailable" {
+        "notice.session_storage_failed"
+    } else {
+        err
     }
 }
 

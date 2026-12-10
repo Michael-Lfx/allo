@@ -410,6 +410,52 @@ fn reconcile_non_terminal_never_overwrites_terminal_failed_back_to_completed() {
 #[test]
 fn broken_home_sessions_storage_returns_session_storage_failed_not_project_folder_unavailable()
  {
+    use crate::handle::submit::map_capability_workspace_err;
+    use flowy_agent_core::SessionOrigin;
+
+    // Directly exercise the cross-OS error mapping branch (hit on Linux ENOTDIR
+    // when `<root>/sessions` is a regular file).
+    assert_eq!(
+        map_capability_workspace_err(
+            &SessionOrigin::Unknown,
+            false,
+            "project.folder_unavailable"
+        ),
+        "notice.session_storage_failed"
+    );
+    assert_eq!(
+        map_capability_workspace_err(
+            &SessionOrigin::Home,
+            false,
+            "project.folder_unavailable"
+        ),
+        "notice.session_storage_failed"
+    );
+    assert_eq!(
+        map_capability_workspace_err(
+            &SessionOrigin::Home,
+            true,
+            "project.folder_unavailable"
+        ),
+        "notice.session_storage_failed"
+    );
+    assert_eq!(
+        map_capability_workspace_err(
+            &SessionOrigin::Project { project_id: None },
+            false,
+            "project.folder_unavailable"
+        ),
+        "project.folder_unavailable"
+    );
+    assert_eq!(
+        map_capability_workspace_err(
+            &SessionOrigin::Unknown,
+            true,
+            "project.folder_unavailable"
+        ),
+        "project.folder_unavailable"
+    );
+
     let root = scratch_dir("home-enotdir");
     let handle = crate::AgentHandle::with_config(
         root.clone(),
@@ -421,8 +467,8 @@ fn broken_home_sessions_storage_returns_session_storage_failed_not_project_folde
     std::fs::write(&sessions_dir, b"not a directory").unwrap();
 
     // Even when `sessions` is a regular file (triggering ENOTDIR on Linux
-    // during ScopedBusinessWrite ancestor checks), Home sessions MUST report
-    // `notice.session_storage_failed`, never `project.folder_unavailable`.
+    // during ScopedBusinessWrite ancestor checks), unbound default/Home sessions
+    // MUST report `notice.session_storage_failed`, never `project.folder_unavailable`.
     assert_eq!(
         handle.send("cannot submit under broken sessions dir"),
         Err("notice.session_storage_failed")
