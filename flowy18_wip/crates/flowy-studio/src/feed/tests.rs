@@ -3231,12 +3231,13 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
                         );
                         return;
                     }
+                    // Distinct patterns exercise the 24-turn MAX_TOOL_TURNS_REACHED cap rather than the identical-args CycleGuard.
                     write_sse_tool_calls(
                         &mut sock,
                         &[(
                             &format!("fw1-glob-{idx}"),
                             "glob",
-                            serde_json::json!({ "pattern": "*.md" }),
+                            serde_json::json!({ "pattern": format!("*_turn{idx}.md") }),
                         )],
                     );
                     return;
