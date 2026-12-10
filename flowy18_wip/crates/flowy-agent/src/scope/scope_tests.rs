@@ -147,6 +147,10 @@ fn volume_probe_rejects_exfat_fat32_smb_unc_and_accepts_local_fs() {
         parse_windows_drive_info("Network|NTFS").0,
         VolumeKind::NetworkShare
     );
+    assert_eq!(
+        parse_windows_drive_info("Network|").0,
+        VolumeKind::NetworkShare
+    );
 
     let linux_mounts = "28 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
                         55 28 8:17 / /mnt/usb rw - exfat /dev/sdb1 rw\n\
@@ -185,6 +189,7 @@ fn volume_probe_rejects_exfat_fat32_smb_unc_and_accepts_local_fs() {
     let live = probe_volume(&dir.0)
         .expect("host temp dir must reside on supported local volume");
     assert!(live.kind.is_supported_local());
+    assert_ne!(live.fs_name, "");
 }
 
 #[test]

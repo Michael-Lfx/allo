@@ -68,7 +68,8 @@ pub trait VolumeFilesystemInspector: Send + Sync + fmt::Debug {
     ) -> Result<(VolumeKind, String), ScopeError>;
 }
 
-/// Production OS volume inspector using zero-`unsafe` platform queries.
+/// Production OS volume inspector using native Win32 volume queries on Windows
+/// and mount-table inspection on Unix (zero subprocesses on Windows/Linux).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsVolumeInspector;
 
@@ -261,16 +262,72 @@ pub(super) fn parse_macos_mount_table(
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
+fn query_windows_drive_info(
+    drive: u8,
+) -> Result<(u32, String), std::io::Error> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root_path_name: *const u16) -> u32;
+        fn GetVolumeInformationW(
+            root_path_name: *const u16,
+            volume_name_buffer: *mut u16,
+            volume_name_size: u32,
+            volume_serial_number: *mut u32,
+            maximum_component_length: *mut u32,
+            file_system_flags: *mut u32,
+            file_system_name_buffer: *mut u16,
+            file_system_name_size: u32,
+        ) -> i32;
+    }
+
+    const DRIVE_REMOTE: u32 = 4;
+    let root_utf16: [u16; 4] =
+        [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root_utf16` is a valid NUL-terminated UTF-16 drive root (`X:\`).
+    let drive_type = unsafe { GetDriveTypeW(root_utf16.as_ptr()) };
+    let mut fs_buf = [0_u16; 64];
+    let fs_buf_len = u32::try_from(fs_buf.len()).unwrap_or(64);
+    // SAFETY: `root_utf16` is NUL-terminated UTF-16; `fs_buf` is a writable
+    // buffer of `fs_buf_len` UTF-16 code units; optional output pointers are null.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root_utf16.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_buf.as_mut_ptr(),
+            fs_buf_len,
+        )
+    };
+    if ok == 0 {
+        if drive_type == DRIVE_REMOTE {
+            return Ok((drive_type, String::new()));
+        }
+        return Err(std::io::Error::last_os_error());
+    }
+    let nul_pos = fs_buf.iter().position(|&c| c == 0).unwrap_or(fs_buf.len());
+    let fs_name = String::from_utf16_lossy(&fs_buf[..nul_pos]);
+    Ok((drive_type, fs_name))
+}
+
+#[cfg(windows)]
 fn inspect_os_volume(
     canonical_path: &Path,
 ) -> Result<(VolumeKind, String), ScopeError> {
     use std::collections::HashMap;
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
     use std::sync::{Mutex, OnceLock};
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    static FIXED_CACHE: OnceLock<Mutex<HashMap<char, (VolumeKind, String)>>> =
+    const DRIVE_NO_ROOT_DIR: u32 = 1;
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    const DRIVE_REMOTE: u32 = 4;
+    const DRIVE_CDROM: u32 = 5;
+    const DRIVE_RAMDISK: u32 = 6;
+
+    static FIXED_CACHE: OnceLock<Mutex<HashMap<u8, (VolumeKind, String)>>> =
         OnceLock::new();
 
     let clean = strip_verbatim_prefix(canonical_path);
@@ -279,7 +336,7 @@ fn inspect_os_volume(
     if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
         return Ok((VolumeKind::Unknown, raw.into_owned()));
     }
-    let drive = (bytes[0] as char).to_ascii_uppercase();
+    let drive = bytes[0].to_ascii_uppercase();
 
     let cache = FIXED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
@@ -288,19 +345,19 @@ fn inspect_os_volume(
         return Ok(cached.clone());
     }
 
-    let script = format!(
-        "$d=[System.IO.DriveInfo]::new('{drive}'); Write-Output ($d.DriveType.ToString() + '|' + $d.DriveFormat)"
-    );
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
-    if !output.status.success() {
-        return Ok((VolumeKind::Unknown, "probe_failed".to_owned()));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = parse_windows_drive_info(&stdout);
-    if stdout.trim().to_ascii_lowercase().starts_with("fixed|")
+    let (drive_type, fs_name) = query_windows_drive_info(drive)?;
+    let drive_type_label = match drive_type {
+        DRIVE_NO_ROOT_DIR => "NoRootDirectory",
+        DRIVE_REMOVABLE => "Removable",
+        DRIVE_FIXED => "Fixed",
+        DRIVE_REMOTE => "Network",
+        DRIVE_CDROM => "CDRom",
+        DRIVE_RAMDISK => "Ram",
+        _ => "Unknown",
+    };
+    let parsed =
+        parse_windows_drive_info(&format!("{drive_type_label}|{fs_name}"));
+    if drive_type == DRIVE_FIXED
         && parsed.0.is_supported_local()
         && let Ok(mut guard) = cache.lock()
     {

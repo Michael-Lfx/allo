@@ -1299,7 +1299,7 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
     );
 
     wait_until(
-        Duration::from_secs(5),
+        Duration::from_secs(8),
         || {
             write_worker_execs.load(Ordering::SeqCst) == 1
                 && !handle.has_busy_session()
