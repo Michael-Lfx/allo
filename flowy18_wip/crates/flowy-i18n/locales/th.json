@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "อีก {count} ไฟล์",
   "card.scope_confirm_approve": "ยืนยันและดำเนินการ",
   "card.scope_confirm_cancel": "ยกเลิก",
-  "card.scope_confirm_accepted": "ยืนยันขอบเขตการเขียนแล้ว",
-  "card.scope_confirm_cancelled": "ยกเลิกขอบเขตการเขียนแล้ว",
   "verify.summary.title": "สรุปการตรวจสอบ",
   "verify.summary.denominator": "ผ่าน {passed} / {total} รายการ",
   "verify.summary.failed_count": "ไม่ผ่าน {count} รายการ",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "ผลการตรวจสอบล้าสมัยแล้ว",
   "verify.summary.stale_body": "ไฟล์หรือบันทึกการเขียนมีการเปลี่ยนแปลงหลังการตรวจสอบ กรุณาตรวจสอบใหม่ก่อนส่งมอบ",
   "verify.summary.undo": "ย้อนกลับการแก้ไข",
-  "verify.summary.undo_requested": "ส่งคำขอย้อนกลับสำหรับ {path} แล้ว"
+  "verify.summary.undo_requested": "ส่งคำขอย้อนกลับการแก้ไขแล้ว"
 }

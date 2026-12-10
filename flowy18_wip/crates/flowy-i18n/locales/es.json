@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} archivos más",
   "card.scope_confirm_approve": "Confirmar y ejecutar",
   "card.scope_confirm_cancel": "Cancelar",
-  "card.scope_confirm_accepted": "Ámbito de escritura confirmado",
-  "card.scope_confirm_cancelled": "Ámbito de escritura cancelado",
   "verify.summary.title": "Resumen de verificación",
   "verify.summary.denominator": "{passed} / {total} comprobaciones aprobadas",
   "verify.summary.failed_count": "{count} fallidas",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "El resultado de verificación quedó obsoleto",
   "verify.summary.stale_body": "El archivo o registro de escritura cambió tras la verificación. Vuelve a verificar antes de entregar.",
   "verify.summary.undo": "Deshacer cambios",
-  "verify.summary.undo_requested": "Se solicitó deshacer cambios para {path}"
+  "verify.summary.undo_requested": "Solicitud de deshacer enviada"
 }

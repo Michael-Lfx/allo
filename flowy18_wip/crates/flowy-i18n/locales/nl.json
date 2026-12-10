@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} extra bestanden",
   "card.scope_confirm_approve": "Bevestigen en uitvoeren",
   "card.scope_confirm_cancel": "Annuleren",
-  "card.scope_confirm_accepted": "Schrijfbereik bevestigd",
-  "card.scope_confirm_cancelled": "Schrijfbereik geannuleerd",
   "verify.summary.title": "Verificatieoverzicht",
   "verify.summary.denominator": "{passed} / {total} controles geslaagd",
   "verify.summary.failed_count": "{count} mislukt",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Verificatieresultaat is verouderd",
   "verify.summary.stale_body": "Het bestand of schrijflogboek is gewijzigd na verificatie. Verifieer opnieuw vóór oplevering.",
   "verify.summary.undo": "Wijzigingen ongedaan maken",
-  "verify.summary.undo_requested": "Ongedaan maken aangevraagd voor {path}"
+  "verify.summary.undo_requested": "Verzoek om ongedaan te maken verzonden"
 }

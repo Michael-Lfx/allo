@@ -78,10 +78,6 @@ pub(crate) enum PendingCardAction {
         session_id: String,
         submission_id: Option<String>,
     },
-    /// Confirm a pending write-before-execution scope confirmation ticket.
-    ConfirmScope { ticket_id: String, task_id: String },
-    /// Cancel a pending write-before-execution scope confirmation ticket.
-    CancelScope { ticket_id: String, task_id: String },
 }
 
 /// Callback invoked when the user activates an interactive control inside
@@ -103,8 +99,6 @@ pub(crate) struct PendingCardsSlotProps {
     pub(crate) expanded_reason_keys: HashSet<String>,
     pub(crate) dismissing_attentions: HashSet<String>,
     pub(crate) scroll_handle: ScrollHandle,
-    pub(crate) scope_confirm:
-        Option<flowy_studio_ports::ScopeConfirmProjection>,
     pub(crate) i18n: I18n,
 }
 
@@ -142,7 +136,6 @@ impl RenderOnce for PendingCardsSlotView {
             .filter(|item| item.kind != AttentionKind::PendingCard)
             .collect();
         if self.props.stale_notice.is_none()
-            && self.props.scope_confirm.is_none()
             && self.props.routed_cards.is_empty()
             && cardless_attns.is_empty()
         {
@@ -159,48 +152,6 @@ impl RenderOnce for PendingCardsSlotView {
                     theme,
                     &self.on_action,
                 ));
-        }
-        if let Some(scope_confirm) = self.props.scope_confirm.clone() {
-            let on_confirm = Arc::clone(&self.on_action);
-            let on_cancel = Arc::clone(&self.on_action);
-            slot = slot.child(
-                div()
-                    .w_full()
-                    .px(theme.space(32.))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        ScopeConfirmCard::new(
-                            scope_confirm,
-                            self.props.i18n.clone(),
-                        )
-                        .theme(theme)
-                        .on_confirm(std::rc::Rc::new(
-                            move |ticket_id, task_id, window, cx| {
-                                on_confirm(
-                                    PendingCardAction::ConfirmScope {
-                                        ticket_id: ticket_id.to_owned(),
-                                        task_id: task_id.to_owned(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            },
-                        ))
-                        .on_cancel(std::rc::Rc::new(
-                            move |ticket_id, task_id, window, cx| {
-                                on_cancel(
-                                    PendingCardAction::CancelScope {
-                                        ticket_id: ticket_id.to_owned(),
-                                        task_id: task_id.to_owned(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    ),
-            );
         }
         if !self.props.routed_cards.is_empty() {
             slot = slot.child(render_pending_cards_stack(
@@ -504,7 +455,6 @@ pub(crate) fn collect_pending_slot_items(
     session_id: &str,
     stale_attention_notice: Option<&crate::StaleAttentionNotice>,
     active_attentions: &[AttentionItem],
-    has_scope_confirm: bool,
 ) -> Option<(
     Vec<RoutedPendingCard>,
     HashMap<String, String>,
@@ -521,7 +471,6 @@ pub(crate) fn collect_pending_slot_items(
         .cloned()
         .collect();
     if stale_notice.is_none()
-        && !has_scope_confirm
         && routed_cards.is_empty()
         && cardless_attentions.is_empty()
     {

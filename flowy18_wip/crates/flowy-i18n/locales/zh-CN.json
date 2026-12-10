@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "另有 {count} 个文件",
   "card.scope_confirm_approve": "确认并执行",
   "card.scope_confirm_cancel": "取消",
-  "card.scope_confirm_accepted": "已确认写入范围",
-  "card.scope_confirm_cancelled": "已取消本次写入范围",
   "verify.summary.title": "核验摘要",
   "verify.summary.denominator": "已通过 {passed} / {total} 项检查",
   "verify.summary.failed_count": "{count} 项失败",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "核验结果已失效",
   "verify.summary.stale_body": "文件或写入记录在核验后已发生变化，交付前需要重新核验。",
   "verify.summary.undo": "撤销修改",
-  "verify.summary.undo_requested": "已提交对 {path} 的撤销请求"
+  "verify.summary.undo_requested": "已提交撤销修改请求"
 }

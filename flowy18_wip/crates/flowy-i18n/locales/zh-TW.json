@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "另有 {count} 個檔案",
   "card.scope_confirm_approve": "確認並執行",
   "card.scope_confirm_cancel": "取消",
-  "card.scope_confirm_accepted": "已確認寫入範圍",
-  "card.scope_confirm_cancelled": "已取消本次寫入範圍",
   "verify.summary.title": "核驗摘要",
   "verify.summary.denominator": "已通過 {passed} / {total} 項檢查",
   "verify.summary.failed_count": "{count} 項失敗",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "核驗結果已失效",
   "verify.summary.stale_body": "檔案或寫入紀錄在核驗後已變更，交付前需要重新核驗。",
   "verify.summary.undo": "復原修改",
-  "verify.summary.undo_requested": "已送出對 {path} 的復原請求"
+  "verify.summary.undo_requested": "已送出復原修改請求"
 }

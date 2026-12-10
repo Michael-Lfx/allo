@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} dosya daha",
   "card.scope_confirm_approve": "Onayla ve çalıştır",
   "card.scope_confirm_cancel": "İptal",
-  "card.scope_confirm_accepted": "Yazma kapsamı onaylandı",
-  "card.scope_confirm_cancelled": "Yazma kapsamı iptal edildi",
   "verify.summary.title": "Doğrulama özeti",
   "verify.summary.denominator": "{passed} / {total} kontrol geçti",
   "verify.summary.failed_count": "{count} başarısız",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Doğrulama sonucu güncel değil",
   "verify.summary.stale_body": "Doğrulamadan sonra dosya veya yazma günlüğü değişti. Teslimden önce yeniden doğrulayın.",
   "verify.summary.undo": "Değişiklikleri geri al",
-  "verify.summary.undo_requested": "{path} için geri alma istendi"
+  "verify.summary.undo_requested": "Geri alma isteği gönderildi"
 }

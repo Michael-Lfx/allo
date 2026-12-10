@@ -247,14 +247,15 @@ impl StudioPanel {
                         task_id,
                         target_wal_seq,
                     } => {
-                        tracing::info!(
-                            target: "flowy.studio.verify",
-                            %run_id,
-                            %task_id,
-                            target_wal_seq,
-                            "user triggered CAS/WAL verification undo"
+                        cx.emit(StudioEvent::UndoVerifiedMutation {
+                            run_id: run_id.clone(),
+                            task_id: task_id.clone(),
+                            target_wal_seq: *target_wal_seq,
+                        });
+                        panel.emit_notice(
+                            Some("verify.summary.undo_requested"),
+                            cx,
                         );
-                        panel.emit_notice(Some("verify.summary.undo"), cx);
                     }
                 }
             });
@@ -504,7 +505,6 @@ impl StudioPanel {
             ),
             board_work_progress: std::sync::Arc::default(),
             stale_attention_notice: None,
-            pending_scope_confirm: None,
             expanded_reason_keys: std::collections::HashSet::new(),
             _subscriptions: subscriptions,
             submission: None,

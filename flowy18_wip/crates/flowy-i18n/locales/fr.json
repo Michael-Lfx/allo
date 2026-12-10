@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} autres fichiers",
   "card.scope_confirm_approve": "Confirmer et exécuter",
   "card.scope_confirm_cancel": "Annuler",
-  "card.scope_confirm_accepted": "Périmètre d'écriture confirmé",
-  "card.scope_confirm_cancelled": "Périmètre d'écriture annulé",
   "verify.summary.title": "Résumé de vérification",
   "verify.summary.denominator": "{passed} / {total} vérifications réussies",
   "verify.summary.failed_count": "{count} en échec",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Le résultat de vérification est obsolète",
   "verify.summary.stale_body": "Le fichier ou le journal d'écriture a changé après la vérification. Veuillez revérifier avant livraison.",
   "verify.summary.undo": "Annuler les modifications",
-  "verify.summary.undo_requested": "Annulation demandée pour {path}"
+  "verify.summary.undo_requested": "Demande d'annulation envoyée"
 }

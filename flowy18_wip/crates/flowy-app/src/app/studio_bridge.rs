@@ -299,6 +299,19 @@ impl FlowyApp {
             StudioEvent::ShellNav(cmd) => {
                 self.handle_shell_nav(*cmd, cx);
             }
+            StudioEvent::UndoVerifiedMutation {
+                run_id,
+                task_id,
+                target_wal_seq,
+            } => {
+                tracing::info!(
+                    target: "flowy.app.verify",
+                    %run_id,
+                    %task_id,
+                    target_wal_seq,
+                    "received user-side UndoVerifiedMutation event from Studio"
+                );
+            }
         }
         if section_synced {
             cx.notify();

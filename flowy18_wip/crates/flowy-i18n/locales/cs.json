@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} dalších souborů",
   "card.scope_confirm_approve": "Potvrdit a spustit",
   "card.scope_confirm_cancel": "Zrušit",
-  "card.scope_confirm_accepted": "Rozsah zápisu potvrzen",
-  "card.scope_confirm_cancelled": "Rozsah zápisu zrušen",
   "verify.summary.title": "Souhrn ověření",
   "verify.summary.denominator": "Prošlo {passed} / {total} kontrol",
   "verify.summary.failed_count": "{count} selhalo",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Výsledek ověření je zastaralý",
   "verify.summary.stale_body": "Soubor nebo protokol zápisu se po ověření změnil. Před doručením proveďte nové ověření.",
   "verify.summary.undo": "Vrátit změny",
-  "verify.summary.undo_requested": "Požadavek na vrácení změn pro {path} byl odeslán"
+  "verify.summary.undo_requested": "Požadavek na vrácení změn odeslán"
 }

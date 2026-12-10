@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} more files",
   "card.scope_confirm_approve": "Confirm & run",
   "card.scope_confirm_cancel": "Cancel",
-  "card.scope_confirm_accepted": "Write scope confirmed",
-  "card.scope_confirm_cancelled": "Write scope cancelled",
   "verify.summary.title": "Verification summary",
   "verify.summary.denominator": "{passed} / {total} checks passed",
   "verify.summary.failed_count": "{count} failed",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Verification result is stale",
   "verify.summary.stale_body": "The file or write log changed after verification. Re-verify before delivery.",
   "verify.summary.undo": "Undo changes",
-  "verify.summary.undo_requested": "Undo requested for {path}"
+  "verify.summary.undo_requested": "Undo request submitted"
 }

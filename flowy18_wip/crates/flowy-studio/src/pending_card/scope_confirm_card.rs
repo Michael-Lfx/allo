@@ -12,8 +12,7 @@ use flowy_studio_ports::{ScopeConfirmProjection, ScopeReversibilityBadge};
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{
-    App, FontWeight, IntoElement, RenderOnce, SharedString, Window, div,
-    prelude::*, px,
+    App, FontWeight, IntoElement, RenderOnce, Window, div, prelude::*, px,
 };
 
 use super::stable_card_hash;
@@ -101,7 +100,6 @@ impl RenderOnce for ScopeConfirmCard {
             &self.projection.ticket_id,
             &self.projection.task_id,
         ]);
-        let title = self.i18n.t("card.scope_confirm_title");
         let tier_label = self.i18n.t(self.projection.reversibility.label_key());
         let tier_pill = theme::StatusPill::new(tier_label)
             .tone(tier_pill_tone(self.projection.reversibility))
@@ -170,7 +168,7 @@ impl RenderOnce for ScopeConfirmCard {
             }
         });
 
-        let mut card = theme::PanelCard::new(SharedString::from(title))
+        let mut card = theme::PanelCard::new("")
             .id(("scope-confirm-card", hash))
             .debug_selector("chat-scope-confirm-card")
             .header_leading(

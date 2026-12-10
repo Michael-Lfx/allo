@@ -16,14 +16,14 @@ pub mod volume_probe;
 mod scope_tests;
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use flowy_agent_core::tools::has_reserved_device_component;
 use flowy_agent_store::StoreError;
 use thiserror::Error;
 
 use crate::local_path::{
-    has_unc_or_device_prefix, resolve_safe_local_dir, resolve_safe_local_file,
+    has_unc_or_device_prefix, resolve_safe_local_dir, strip_verbatim_prefix,
 };
 
 pub use action_policy::{
@@ -109,6 +109,58 @@ pub(crate) struct ConfinedMemberSnapshot {
     pub(crate) modified_ms: u64,
 }
 
+fn components_match_root_segment(a: &Component<'_>, b: &Component<'_>) -> bool {
+    match (a, b) {
+        (Component::RootDir, Component::RootDir) => true,
+        (Component::Prefix(pa), Component::Prefix(pb)) => {
+            if cfg!(windows) {
+                pa.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy())
+            } else {
+                pa.as_os_str() == pb.as_os_str()
+            }
+        }
+        (Component::Normal(sa), Component::Normal(sb)) => {
+            if cfg!(windows) {
+                sa == sb
+                    || sa
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&sb.to_string_lossy())
+            } else {
+                sa == sb
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Lexically strips `root` from `path` without touching the filesystem,
+/// matching ASCII case-insensitively on Windows and strictly on Unix.
+fn strip_lexical_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+    let root_comps: Vec<Component<'_>> = root
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect();
+    let path_comps: Vec<Component<'_>> = path
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect();
+    if root_comps.is_empty() || path_comps.len() <= root_comps.len() {
+        return None;
+    }
+    for (r, p) in root_comps.iter().zip(path_comps.iter()) {
+        if !components_match_root_segment(r, p) {
+            return None;
+        }
+    }
+    let mut tail = PathBuf::new();
+    for comp in &path_comps[root_comps.len()..] {
+        tail.push(comp.as_os_str());
+    }
+    Some(tail)
+}
+
 /// Verifies that `raw` resolves inside `workspace_root` to a non-symlink regular
 /// file (accepting relative or confined absolute paths), enforcing top-down
 /// reparse checks, non-following pinned file open, and bounded streaming SHA-256.
@@ -141,30 +193,34 @@ pub(crate) fn inspect_confined_workspace_file(
 
     let raw_path = Path::new(trimmed);
     let norm_rel = if raw_path.is_absolute() {
-        if let Ok(raw_tail) = raw_path
-            .strip_prefix(workspace_root)
-            .or_else(|_| raw_path.strip_prefix(&canon_root))
+        let cleaned_raw = strip_verbatim_prefix(raw_path);
+        if cleaned_raw
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
         {
-            let raw_norm = member_probe::normalize_strict_rel_path(raw_tail)?;
-            member_probe::verify_no_reparse_chain_at(
-                &canon_root,
-                None,
-                &raw_norm,
-                true,
-            )?;
+            return Err(ScopeError::UnsafePath {
+                path: PathBuf::from(trimmed),
+                reason: "parent directory traversal '..' is forbidden"
+                    .to_owned(),
+            });
         }
-        let canon_file = resolve_safe_local_file(trimmed).ok_or_else(|| {
-            ScopeError::UnsafePath {
+        let clean_abs_root = strip_verbatim_prefix(&abs_root);
+        let clean_canon_root = strip_verbatim_prefix(&canon_root);
+        let rel_tail = strip_lexical_root_prefix(&cleaned_raw, &clean_abs_root)
+            .or_else(|| {
+                strip_lexical_root_prefix(&cleaned_raw, &clean_canon_root)
+            })
+            .ok_or_else(|| ScopeError::OutOfScope {
                 path: PathBuf::from(trimmed),
-                reason: "target is not a safe regular local file".to_owned(),
-            }
-        })?;
-        let rel = canon_file.strip_prefix(&canon_root).map_err(|_| {
-            ScopeError::OutOfScope {
-                path: PathBuf::from(trimmed),
-            }
-        })?;
-        member_probe::normalize_strict_rel_path(rel)?
+            })?;
+        let raw_norm = member_probe::normalize_strict_rel_path(&rel_tail)?;
+        member_probe::verify_no_reparse_chain_at(
+            &canon_root,
+            None,
+            &raw_norm,
+            true,
+        )?;
+        raw_norm
     } else {
         member_probe::normalize_strict_rel_path(raw_path)?
     };

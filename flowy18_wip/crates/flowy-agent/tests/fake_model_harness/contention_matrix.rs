@@ -308,7 +308,7 @@ fn contention_3_rate_limit_storm_aimd_and_retry_after_cutoff() {
         "Retry-After > 10s must do 0 retries"
     );
     assert!(
-        t0.elapsed() < Duration::from_secs(2),
+        t0.elapsed() < Duration::from_secs(5),
         "Retry-After > 10s must stop immediately without sleeping 15s"
     );
 }

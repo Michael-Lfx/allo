@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} weitere Dateien",
   "card.scope_confirm_approve": "Bestätigen & ausführen",
   "card.scope_confirm_cancel": "Abbrechen",
-  "card.scope_confirm_accepted": "Schreibbereich bestätigt",
-  "card.scope_confirm_cancelled": "Schreibbereich abgebrochen",
   "verify.summary.title": "Prüfungsübersicht",
   "verify.summary.denominator": "{passed} / {total} Prüfungen bestanden",
   "verify.summary.failed_count": "{count} fehlgeschlagen",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Prüfergebnis ist veraltet",
   "verify.summary.stale_body": "Datei oder Schreibprotokoll wurde nach der Prüfung geändert. Vor der Auslieferung erneut prüfen.",
   "verify.summary.undo": "Änderungen rückgängig machen",
-  "verify.summary.undo_requested": "Rückgängigmachen für {path} angefordert"
+  "verify.summary.undo_requested": "Rückgängigmachen angefordert"
 }

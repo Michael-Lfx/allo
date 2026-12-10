@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} और फ़ाइलें",
   "card.scope_confirm_approve": "पुष्टि करें और चलाएँ",
   "card.scope_confirm_cancel": "रद्द करें",
-  "card.scope_confirm_accepted": "लेखन सीमा की पुष्टि हुई",
-  "card.scope_confirm_cancelled": "लेखन सीमा रद्द की गई",
   "verify.summary.title": "सत्यापन सारांश",
   "verify.summary.denominator": "{passed} / {total} जाँचें सफल",
   "verify.summary.failed_count": "{count} विफल",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "सत्यापन परिणाम पुराना हो गया है",
   "verify.summary.stale_body": "सत्यापन के बाद फ़ाइल या लेखन लॉग बदल गया है। डिलीवरी से पहले पुनः सत्यापित करें।",
   "verify.summary.undo": "बदलाव पूर्ववत करें",
-  "verify.summary.undo_requested": "{path} के लिए पूर्ववत अनुरोध भेजा गया"
+  "verify.summary.undo_requested": "बदलाव पूर्ववत करने का अनुरोध भेजा गया"
 }

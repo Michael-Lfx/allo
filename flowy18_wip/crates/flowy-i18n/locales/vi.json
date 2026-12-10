@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} tệp khác",
   "card.scope_confirm_approve": "Xác nhận & chạy",
   "card.scope_confirm_cancel": "Hủy",
-  "card.scope_confirm_accepted": "Đã xác nhận phạm vi ghi",
-  "card.scope_confirm_cancelled": "Đã hủy phạm vi ghi",
   "verify.summary.title": "Tóm tắt kiểm tra",
   "verify.summary.denominator": "Đạt {passed} / {total} mục kiểm tra",
   "verify.summary.failed_count": "{count} lỗi",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Kết quả kiểm tra đã cũ",
   "verify.summary.stale_body": "Tệp hoặc nhật ký ghi đã thay đổi sau khi kiểm tra. Hãy kiểm tra lại trước khi bàn giao.",
   "verify.summary.undo": "Hoàn tác thay đổi",
-  "verify.summary.undo_requested": "Đã gửi yêu cầu hoàn tác cho {path}"
+  "verify.summary.undo_requested": "Đã gửi yêu cầu hoàn tác thay đổi"
 }

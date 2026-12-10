@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} arquivos",
   "card.scope_confirm_approve": "Confirmar e executar",
   "card.scope_confirm_cancel": "Cancelar",
-  "card.scope_confirm_accepted": "Escopo de gravação confirmado",
-  "card.scope_confirm_cancelled": "Escopo de gravação cancelado",
   "verify.summary.title": "Resumo da verificação",
   "verify.summary.denominator": "{passed} / {total} verificações aprovadas",
   "verify.summary.failed_count": "{count} com falha",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Resultado da verificação desatualizado",
   "verify.summary.stale_body": "O arquivo ou registro de gravação mudou após a verificação. Verifique novamente antes de entregar.",
   "verify.summary.undo": "Desfazer alterações",
-  "verify.summary.undo_requested": "Desfazer solicitado para {path}"
+  "verify.summary.undo_requested": "Solicitação para desfazer enviada"
 }

@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} więcej plików",
   "card.scope_confirm_approve": "Potwierdź i uruchom",
   "card.scope_confirm_cancel": "Anuluj",
-  "card.scope_confirm_accepted": "Zakres zapisu potwierdzony",
-  "card.scope_confirm_cancelled": "Zakres zapisu anulowany",
   "verify.summary.title": "Podsumowanie weryfikacji",
   "verify.summary.denominator": "Zaliczono {passed} / {total} sprawdzeń",
   "verify.summary.failed_count": "{count} nieudanych",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Wynik weryfikacji jest nieaktualny",
   "verify.summary.stale_body": "Plik lub dziennik zapisu zmienił się po weryfikacji. Zweryfikuj ponownie przed dostarczeniem.",
   "verify.summary.undo": "Cofnij zmiany",
-  "verify.summary.undo_requested": "Zgłoszono cofnięcie zmian dla {path}"
+  "verify.summary.undo_requested": "Wysłano żądanie cofnięcia zmian"
 }

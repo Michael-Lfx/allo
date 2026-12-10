@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} berkas lainnya",
   "card.scope_confirm_approve": "Konfirmasi & jalankan",
   "card.scope_confirm_cancel": "Batal",
-  "card.scope_confirm_accepted": "Cakupan penulisan dikonfirmasi",
-  "card.scope_confirm_cancelled": "Cakupan penulisan dibatalkan",
   "verify.summary.title": "Ringkasan verifikasi",
   "verify.summary.denominator": "{passed} / {total} pemeriksaan lulus",
   "verify.summary.failed_count": "{count} gagal",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Hasil verifikasi sudah usang",
   "verify.summary.stale_body": "Berkas atau log penulisan berubah setelah verifikasi. Verifikasi ulang sebelum pengiriman.",
   "verify.summary.undo": "Batalkan perubahan",
-  "verify.summary.undo_requested": "Permintaan pembatalan dikirim untuk {path}"
+  "verify.summary.undo_requested": "Permintaan pembatalan perubahan dikirim"
 }

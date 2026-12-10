@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} ficheiros",
   "card.scope_confirm_approve": "Confirmar e executar",
   "card.scope_confirm_cancel": "Cancelar",
-  "card.scope_confirm_accepted": "Âmbito de escrita confirmado",
-  "card.scope_confirm_cancelled": "Âmbito de escrita cancelado",
   "verify.summary.title": "Resumo da verificação",
   "verify.summary.denominator": "{passed} / {total} verificações aprovadas",
   "verify.summary.failed_count": "{count} falhadas",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Resultado de verificação desatualizado",
   "verify.summary.stale_body": "O ficheiro ou registo de escrita mudou após a verificação. Verifique novamente antes de entregar.",
   "verify.summary.undo": "Anular alterações",
-  "verify.summary.undo_requested": "Anulação pedida para {path}"
+  "verify.summary.undo_requested": "Pedido para anular alterações enviado"
 }

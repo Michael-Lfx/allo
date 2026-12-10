@@ -123,8 +123,10 @@ use self::prompt_compiler::{
     workspace_has_user_files,
 };
 pub use self::router::{
-    ChildWorkState, ChildWorkSummary, DispatchWorkResult, RoutedPendingCard,
-    StopWorkResult,
+    ChildWorkState, ChildWorkSummary, DispatchWorkResult,
+    ManagedPlanWriteReceipt, RoutedPendingCard, StopWorkResult,
+    guard_dispatch_directory_hijack, issue_router_managed_plan_write,
+    write_managed_plan,
 };
 use self::session_queries::reported_context_from_record;
 use self::sessions::{

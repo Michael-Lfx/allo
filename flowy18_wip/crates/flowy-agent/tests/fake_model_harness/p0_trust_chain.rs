@@ -19,6 +19,10 @@ use flowy_agent::scope::{
     confirm_and_prepare, evaluate_action_policy, issue_approval_wait_ticket,
     probe_volume_with,
 };
+use flowy_agent::{
+    guard_dispatch_directory_hijack, issue_router_managed_plan_write,
+    write_managed_plan,
+};
 use flowy_agent_core::tools::{
     ToolDefinition, ToolRegistry, register_builtin_tools,
 };
@@ -255,8 +259,12 @@ fn p0_scenario_1_storage_wal_concurrency_and_monotonic_clock() {
         pre_activated_tools: Vec::new(),
     };
     let engine = Arc::new(
-        Engine::open(engine_root, engine_cfg.clone(), Arc::new(NoopObserver))
-            .expect("open Engine"),
+        Engine::open(
+            engine_root.clone(),
+            engine_cfg.clone(),
+            Arc::new(NoopObserver),
+        )
+        .expect("open Engine"),
     );
     engine.create_session("s-p0-1".to_owned(), 1).expect("sess");
     let rt = tokio::runtime::Runtime::new().expect("tokio rt");
@@ -276,6 +284,34 @@ fn p0_scenario_1_storage_wal_concurrency_and_monotonic_clock() {
     let outcome = rt.block_on(fut).expect("engine outcome");
     assert_eq!(outcome, LoopOutcome::Completed);
     assert_eq!(provider.call_count(), 1);
+
+    // Verify Engine persisted a non-empty JSONL session file on disk under `engine_root`.
+    let mut jsonl_files = Vec::new();
+    let mut stack = vec![engine_root];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|e| e.to_str())
+                    == Some("jsonl")
+                {
+                    jsonl_files.push(p);
+                }
+            }
+        }
+    }
+    assert!(
+        !jsonl_files.is_empty(),
+        "Engine must persist a session .jsonl file on disk"
+    );
+    assert!(
+        jsonl_files
+            .iter()
+            .any(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0)),
+        "persisted session .jsonl must be non-empty"
+    );
 }
 
 /// P0 Scenario 2: Volume fail-closed (exFAT/SMB/UNC), lock-held `prepare()`
@@ -454,74 +490,108 @@ fn p0_scenario_2_scope_handle_toctou_and_router_isolation() {
         })
     ));
 
-    // Real run_turn_with_provider verifying Router pre-tool hook blocks business write & `target_dir`/`../`.
+    // Real run_turn_with_provider wired to production Router isolation functions:
+    // `issue_router_managed_plan_write`, `write_managed_plan`, and `guard_dispatch_directory_hijack`.
+    let plan_cap = Arc::new(
+        issue_router_managed_plan_write(&managed_root, "router-p0-s2")
+            .expect("issue real ManagedPlanWrite"),
+    );
+    let cap_for_tool = Arc::clone(&plan_cap);
     let registry = ToolRegistry::new();
     registry.register(Arc::new(ToolDefinition::new(
         "write_plan",
-        "write managed plan",
-        json!({"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}}),
-        |args, _ctx| {
-            let p = args.arguments["path"].as_str().unwrap_or("").to_owned();
+        "write managed plan (production ManagedPlanWrite boundary)",
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "content": {"type": "string"}
+            },
+            "required": ["name", "content"]
+        }),
+        move |args, _ctx| {
+            let cap = Arc::clone(&cap_for_tool);
+            let name = args.arguments["name"].as_str().unwrap_or("").to_owned();
+            let content =
+                args.arguments["content"].as_str().unwrap_or("").to_owned();
             Box::pin(async move {
-                if p.contains("..") || Path::new(&p).is_absolute() {
-                    ToolExecutionResult::error(
-                        "BUSINESS_WRITE_FORBIDDEN",
-                        "router cannot write outside managed plan root",
-                    )
-                } else {
-                    ToolExecutionResult::success_value(json!({"ok": true}))
+                match write_managed_plan(&cap, &name, &content) {
+                    Ok(receipt) => ToolExecutionResult::success_value(
+                        serde_json::to_value(receipt)
+                            .unwrap_or_else(|_| json!({})),
+                    ),
+                    Err((code, msg)) => ToolExecutionResult::error(
+                        code,
+                        format!("{code}: {msg}"),
+                    ),
                 }
             })
         },
     )));
     registry.register(Arc::new(ToolDefinition::new(
         "dispatch_work",
-        "dispatch background work",
+        "dispatch background work (production guard_dispatch_directory_hijack)",
         json!({"type": "object"}),
         |args, _ctx| {
-            let has_hijack = args.arguments.get("target_dir").is_some()
-                || args
-                    .arguments
-                    .get("expected_files")
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|arr| {
-                        arr.iter().any(|f| {
-                            f.as_str().is_some_and(|s| s.contains(".."))
-                        })
-                    });
+            let expected_files: Vec<String> = args
+                .arguments
+                .get("expected_files")
+                .and_then(|v| v.as_array())
+                .map_or_default(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                });
+            let raw_args = args.arguments;
             Box::pin(async move {
-                if has_hijack {
-                    ToolExecutionResult::error(
-                        "DIRECTORY_HIJACK_DENIED",
-                        "directory hijack denied",
-                    )
-                } else {
-                    ToolExecutionResult::success_value(json!({"ok": true}))
+                match guard_dispatch_directory_hijack(
+                    &raw_args,
+                    &expected_files,
+                ) {
+                    Ok(()) => {
+                        ToolExecutionResult::success_value(json!({"ok": true}))
+                    }
+                    Err(code) => ToolExecutionResult::error(
+                        code,
+                        format!("{code}: router directory hijack blocked"),
+                    ),
                 }
             })
         },
     )));
+    let biz_before =
+        fs::read(biz_root.join("a.xlsx")).expect("read biz a before");
     let provider = ScriptedModelProvider::new(vec![
         ScriptedReply::tool_call(
-            "tc-1",
+            "tc-biz-write",
             "write_plan",
-            json!({"path": "../biz/hijack.md", "content": "pwn"}),
+            json!({"name": "../biz/hijack.md", "content": "pwn"}),
             500,
         ),
         ScriptedReply::tool_call(
-            "tc-2",
+            "tc-hijack",
             "dispatch_work",
-            json!({"brief": "run", "target_dir": outside.path().display().to_string(), "expected_files": ["../escape.xlsx"]}),
+            json!({
+                "brief": "run",
+                "target_dir": outside.path().display().to_string(),
+                "expected_files": ["../escape.xlsx"]
+            }),
             500,
         ),
-        ScriptedReply::text("denied cleanly", 600),
+        ScriptedReply::tool_call(
+            "tc-valid-plan",
+            "write_plan",
+            json!({"name": "q3-outline.md", "content": "# Q3 Plan\n"}),
+            500,
+        ),
+        ScriptedReply::text("managed plan written; hostile writes denied", 600),
     ]);
     let rt = tokio::runtime::Runtime::new().expect("rt");
     let res = rt
         .block_on(run_turn_with_provider(
             TurnRequest {
                 system: "Router fast-lane".to_owned(),
-                prompt: "Try writing outside".to_owned(),
+                prompt: "Write plan and dispatch".to_owned(),
                 route: test_route(),
                 signal: CancelToken::new(),
                 ..TurnRequest::default()
@@ -533,8 +603,67 @@ fn p0_scenario_2_scope_handle_toctou_and_router_isolation() {
         ))
         .expect("run_turn");
     assert_eq!(res.outcome, LoopOutcome::Completed);
+
+    let find_tool_result = |id: &str| -> (Option<bool>, String) {
+        for msg in &res.messages {
+            for block in &msg.content {
+                if let flowy_agent_core::ContentBlock::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    ..
+                } = block
+                    && tool_call_id == id
+                {
+                    let text = content
+                        .iter()
+                        .filter_map(|inner| match inner {
+                            flowy_agent_core::ContentBlock::Text { text } => {
+                                Some(text.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    return (*is_error, text);
+                }
+            }
+        }
+        panic!("missing tool result for {id}");
+    };
+
+    let (biz_err, biz_msg) = find_tool_result("tc-biz-write");
+    assert_eq!(biz_err, Some(true));
+    assert!(
+        biz_msg.contains("BUSINESS_WRITE_FORBIDDEN"),
+        "expected BUSINESS_WRITE_FORBIDDEN, got: {biz_msg}"
+    );
+
+    let (hijack_err, hijack_msg) = find_tool_result("tc-hijack");
+    assert_eq!(hijack_err, Some(true));
+    assert!(
+        hijack_msg.contains("DIRECTORY_HIJACK_DENIED"),
+        "expected DIRECTORY_HIJACK_DENIED, got: {hijack_msg}"
+    );
+
+    let (valid_err, _) = find_tool_result("tc-valid-plan");
+    assert_ne!(
+        valid_err,
+        Some(true),
+        "valid managed plan write must succeed"
+    );
+    assert_eq!(
+        fs::read_to_string(plan_cap.managed_root().join("q3-outline.md"))
+            .expect("valid plan landed on disk"),
+        "# Q3 Plan\n"
+    );
     assert!(!biz_root.join("hijack.md").exists());
     assert!(!outside.join("escape.xlsx").exists());
+    assert_eq!(
+        fs::read(biz_root.join("a.xlsx")).expect("read biz a after"),
+        biz_before,
+        "business directory files must remain completely untouched"
+    );
 }
 
 /// P0 Scenario 3: CAS backup & crash-resumable rollback:

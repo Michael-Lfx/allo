@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "+{count} altri file",
   "card.scope_confirm_approve": "Conferma ed esegui",
   "card.scope_confirm_cancel": "Annulla",
-  "card.scope_confirm_accepted": "Ambito di scrittura confermato",
-  "card.scope_confirm_cancelled": "Ambito di scrittura annullato",
   "verify.summary.title": "Riepilogo verifica",
   "verify.summary.denominator": "{passed} / {total} controlli superati",
   "verify.summary.failed_count": "{count} non riusciti",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "Risultato di verifica non aggiornato",
   "verify.summary.stale_body": "Il file o il registro di scrittura è cambiato dopo la verifica. Ripeti la verifica prima della consegna.",
   "verify.summary.undo": "Annulla modifiche",
-  "verify.summary.undo_requested": "Annullamento richiesto per {path}"
+  "verify.summary.undo_requested": "Richiesta di annullamento inviata"
 }

@@ -207,7 +207,13 @@ impl RenderOnce for VerifySummaryBanner {
             let run_id = self.projection.run_id;
             let task_id = first_target.task_id.clone();
             let target_wal_seq = first_target.target_wal_seq;
-            let display_path = first_target.display_path.clone();
+            let extra_targets =
+                self.projection.undo_targets.len().saturating_sub(1);
+            let display_path = if extra_targets > 0 {
+                format!("{} (+{extra_targets})", first_target.display_path)
+            } else {
+                first_target.display_path.clone()
+            };
             let on_undo = self.on_undo;
 
             let undo_btn = theme::Button::new(
@@ -511,5 +517,58 @@ mod tests {
                 target_wal_seq: 5,
             }] if run_id == "run-feed-1" && task_id == "task-feed-1"
         ));
+    }
+
+    #[gpui::test]
+    fn chat_feed_clears_verify_summary_when_switching_sessions(
+        cx: &mut TestAppContext,
+    ) {
+        let (feed, vcx) = cx.add_window_view(|_, cx| {
+            let ui = UiContext::new(ThemeOptions::default(), false, cx);
+            ChatFeed::new(
+                ui,
+                I18n::embedded("Flowy"),
+                Some("session-a".into()),
+                cx,
+            )
+        });
+        vcx.update(|_, cx| {
+            feed.update(cx, |feed, cx| {
+                feed.set_verify_summary(
+                    Some(VerifySummaryProjection {
+                        run_id: "run-a".to_owned(),
+                        task_id: "task-a".to_owned(),
+                        artifact_name: "a.xlsx".to_owned(),
+                        artifact_path: "/work/a.xlsx".to_owned(),
+                        artifact_sha256_short: "11223344".to_owned(),
+                        freshness: VerifyReportFreshness::Fresh,
+                        stale_reason: None,
+                        checks: vec![check("zip", VerifyCheckState::Passed)],
+                        undo_targets: vec![
+                            UndoTargetSummary::new("task-a", "/work/a.xlsx", 2),
+                            UndoTargetSummary::new("task-a", "/work/b.xlsx", 2),
+                        ],
+                    }),
+                    cx,
+                );
+            });
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            vcx.debug_bounds("chat-verify-summary-banner").is_some(),
+            "Session A banner should paint before session switch"
+        );
+
+        // Switching to Session B MUST clear Session A's verify_summary banner!
+        vcx.update(|window, cx| {
+            feed.update(cx, |feed, cx| {
+                feed.sync_rows(Some("session-b".into()), Vec::new(), cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("chat-verify-summary-banner").is_none(),
+            "Session A's Undo banner must never leak onto Session B"
+        );
     }
 }

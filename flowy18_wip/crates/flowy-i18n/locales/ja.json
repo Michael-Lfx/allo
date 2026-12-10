@@ -1353,8 +1353,6 @@
   "card.scope_confirm_more_targets": "他 {count} 件のファイル",
   "card.scope_confirm_approve": "確認して実行",
   "card.scope_confirm_cancel": "キャンセル",
-  "card.scope_confirm_accepted": "書き込み範囲を確認しました",
-  "card.scope_confirm_cancelled": "書き込み範囲をキャンセルしました",
   "verify.summary.title": "検証サマリー",
   "verify.summary.denominator": "{passed} / {total} 件のチェックに合格",
   "verify.summary.failed_count": "{count} 件失敗",
@@ -1363,5 +1361,5 @@
   "verify.summary.stale_title": "検証結果が無効になりました",
   "verify.summary.stale_body": "検証後にファイルまたは書き込みログが変更されました。納品前に再検証してください。",
   "verify.summary.undo": "変更を元に戻す",
-  "verify.summary.undo_requested": "{path} の元に戻す操作を要求しました"
+  "verify.summary.undo_requested": "変更の取り消しを要求しました"
 }

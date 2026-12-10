@@ -115,6 +115,12 @@ pub enum StudioEvent {
     SyncTurnUsage(TurnUsageSyncRequest),
     /// Forwards shell navigation button clicks from the embedded top bar to the host shell.
     ShellNav(flowy_ui::ShellNavCommand),
+    /// User-triggered CAS/WAL undo request forwarded from [`crate::VerifySummaryBanner`].
+    UndoVerifiedMutation {
+        run_id: String,
+        task_id: String,
+        target_wal_seq: u64,
+    },
 }
 
 /// Domain inputs used when constructing a workspace. Window UI services are supplied separately.
