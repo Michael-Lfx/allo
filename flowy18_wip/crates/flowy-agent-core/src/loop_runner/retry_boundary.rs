@@ -259,6 +259,19 @@ impl RetryBoundaryController {
         }
     }
 
+    /// Creates a 0-inner-retry boundary controller that enforces side-effect and
+    /// timeout red lines (`NeedsVerification`) while deferring transient retry
+    /// scheduling to an outer durable retry queue (e.g. `AcceptanceQueue`).
+    #[must_use]
+    pub fn zero_auto_retry() -> Self {
+        Self::default().with_max_retries(0)
+    }
+
+    #[must_use]
+    pub const fn max_retries(&self) -> u32 {
+        self.max_retries
+    }
+
     #[must_use]
     pub const fn with_max_retries(mut self, max_retries: u32) -> Self {
         self.max_retries = max_retries;

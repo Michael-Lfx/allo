@@ -101,16 +101,18 @@ pub(super) fn wrap_stream_with_retry_boundary(
                             );
                             let kind =
                                 RetryErrorKind::from_provider_error(&p_err);
-                            let decision = shared_ctrl
-                                .lock()
-                                .unwrap_or_else(
-                                    std::sync::PoisonError::into_inner,
-                                )
-                                .evaluate(
+                            let (decision, ctrl_max_retries) = {
+                                let mut guard =
+                                    shared_ctrl.lock().unwrap_or_else(
+                                        std::sync::PoisonError::into_inner,
+                                    );
+                                let decision = guard.evaluate(
                                     &RetryBoundaryContext::read_only(),
                                     &kind,
                                     prior_retries,
                                 );
+                                (decision, guard.max_retries())
+                            };
                             match decision {
                                 RetryDecision::RetryAfter {
                                     attempt,
@@ -149,7 +151,14 @@ pub(super) fn wrap_stream_with_retry_boundary(
                                     ..
                                 } => {
                                     error.stop_reason = StopReason::Error;
-                                    error.error_message = Some(stop_reason);
+                                    if ctrl_max_retries > 0
+                                        || error
+                                            .error_message
+                                            .as_deref()
+                                            .is_none_or(|m| m.trim().is_empty())
+                                    {
+                                        error.error_message = Some(stop_reason);
+                                    }
                                     if let Some(s) = pending_start.take() {
                                         let _ = producer.push(s).await;
                                     }

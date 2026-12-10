@@ -29,6 +29,7 @@ use super::loop_hooks::{
 };
 use super::message_codec::{log_preview, to_host_messages};
 use super::prompt_cache_fence::{CacheReadTelemetry, PromptCacheFence};
+use super::retry_boundary::RetryBoundaryController;
 use super::retry_stream_guard::wrap_stream_with_retry_boundary;
 use super::same_error_breaker::{SameErrorTrip, normalize_signature};
 use super::turn_outcome::{
@@ -387,9 +388,13 @@ async fn run_turn_attempt(
     });
     let needs_verification_slot: Arc<Mutex<Option<IncompleteStopReason>>> =
         Arc::new(Mutex::new(None));
+    let retry_controller = request
+        .retry_boundary
+        .clone()
+        .unwrap_or_else(RetryBoundaryController::zero_auto_retry);
     let guarded_stream = wrap_stream_with_retry_boundary(
         crate::transport::guard_truncated_tool_calls(stream_fn),
-        request.retry_boundary.clone().unwrap_or_default(),
+        retry_controller,
         request.signal.clone(),
         Arc::clone(&needs_verification_slot),
     );

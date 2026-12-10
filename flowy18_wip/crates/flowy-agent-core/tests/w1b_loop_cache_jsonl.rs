@@ -2270,3 +2270,108 @@ fn quarantine_corrupt_storage_isolates_corrupt_jsonl_while_preserving_future_sch
         "future-schema .jsonl must NOT be quarantined"
     );
 }
+
+#[tokio::test]
+async fn run_turn_default_none_retry_boundary_avoids_double_retry_on_503_and_escalates_504_timeout()
+ {
+    // 1. Default `retry_boundary: None` makes exactly 1 upstream call on HTTP 503
+    //    and preserves original error text for outer durable backoff (`AcceptanceQueue`).
+    let calls_503 = Arc::new(AtomicUsize::new(0));
+    let calls_503_ref = Arc::clone(&calls_503);
+    let stream_503 = rpi_agent::stream_fn(move |model, _, _| {
+        calls_503_ref.fetch_add(1, Ordering::SeqCst);
+        let model_id = model.id.clone();
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            let mut msg = AssistantMessage::empty(
+                Api::Other("test".into()),
+                "flowy",
+                model_id,
+                0,
+            );
+            msg.stop_reason = StopReason::Error;
+            msg.error_message = Some(
+                "HTTP 503: temporarily unavailable: rate limit (Retry-After=15)"
+                    .into(),
+            );
+            let _ = producer
+                .push(AssistantMessageEvent::Error {
+                    reason: ErrorReason::Error,
+                    error: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let (e1, _) = CollectorEmitter::new();
+    let res_503 = run_turn(
+        TurnRequest {
+            prompt: "outer backoff".into(),
+            route: test_route(),
+            retry_boundary: None,
+            ..TurnRequest::default()
+        },
+        stream_503,
+        Arc::new(e1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_503.outcome, LoopOutcome::Failed);
+    assert_eq!(
+        calls_503.load(Ordering::SeqCst),
+        1,
+        "retry_boundary: None must perform 0 inner retries (no double-retry storm)"
+    );
+    assert_eq!(
+        res_503.error.as_deref(),
+        Some("HTTP 503: temporarily unavailable: rate limit (Retry-After=15)"),
+        "zero-retry boundary must preserve original HTTP error text intact"
+    );
+
+    // 2. Default `retry_boundary: None` STILL enforces the Timeout / HTTP 504 red line.
+    let calls_504 = Arc::new(AtomicUsize::new(0));
+    let calls_504_ref = Arc::clone(&calls_504);
+    let stream_504 = rpi_agent::stream_fn(move |model, _, _| {
+        calls_504_ref.fetch_add(1, Ordering::SeqCst);
+        let model_id = model.id.clone();
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            let mut msg = AssistantMessage::empty(
+                Api::Other("test".into()),
+                "flowy",
+                model_id,
+                0,
+            );
+            msg.stop_reason = StopReason::Error;
+            msg.error_message = Some("HTTP 504 Gateway Timeout".into());
+            let _ = producer
+                .push(AssistantMessageEvent::Error {
+                    reason: ErrorReason::Error,
+                    error: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let (e2, _) = CollectorEmitter::new();
+    let res_504 = run_turn(
+        TurnRequest {
+            prompt: "timeout red line".into(),
+            route: test_route(),
+            retry_boundary: None,
+            ..TurnRequest::default()
+        },
+        stream_504,
+        Arc::new(e2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls_504.load(Ordering::SeqCst), 1);
+    assert_eq!(res_504.outcome, LoopOutcome::Failed);
+    assert!(matches!(
+        res_504.incomplete,
+        Some(IncompleteStopReason::NeedsVerification { .. })
+    ));
+}
