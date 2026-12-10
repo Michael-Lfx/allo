@@ -18,10 +18,12 @@ mod local_path;
 pub mod quote;
 mod router_projection;
 pub mod sanitize;
+pub mod scope_confirm;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod trace;
 mod types;
+pub mod verify_summary;
 pub mod workspaces;
 
 pub use board::{
@@ -56,12 +58,19 @@ pub use local_path::{
     resolve_safe_local_file, resolve_safe_parent_dir,
 };
 pub use router_projection::project_router_children;
+pub use scope_confirm::{
+    ScopeConfirmProjection, ScopeConfirmTarget, ScopeReversibilityBadge,
+};
 pub use trace::{
     RedactedTraceEntry, TraceFilter, TraceLevel, collect_session_traces,
     format_traces_jsonl, redact_trace_text,
 };
 pub use types::{
     AttentionNavTarget, LocalFilePreviewRequest, StaleAttentionNotice,
+};
+pub use verify_summary::{
+    UndoTargetSummary, VerifyCheckState, VerifyCheckSummary,
+    VerifyReportFreshness, VerifySummaryProjection,
 };
 
 /// Last few characters of an id, by **character** (never by byte) so

@@ -67,17 +67,22 @@ pub use flowy_agent_core::{
         is_windows_reparse_point,
     },
 };
+pub use flowy_agent_store::{
+    ActionReversibility, CheckOutcome, NamedCheckOutcome, ReportStaleReason,
+    VerifyReportRecord,
+};
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
 pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
     AttentionTargetResolution, BoardSessionInput, BoardSnapshotInputs,
     CancelOutcome, CardAction, CardActionOutcome, CardSelection,
-    ChildWorkState, ChildWorkSummary, DispatchWorkResult, ReportedContextUsage,
-    RoutedPendingCard, SessionInvocationRecord, SessionSearchHit,
-    SessionSummary, SettledSessionResult, StopTarget, StopWorkResult,
-    TaskTarget, WorkStatus, pending_card_summary_title,
-    sanitize_user_facing_text,
+    ChildWorkState, ChildWorkSummary, DispatchWorkResult,
+    ManagedPlanWriteReceipt, ReportedContextUsage, RoutedPendingCard,
+    SessionInvocationRecord, SessionSearchHit, SessionSummary,
+    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget, WorkStatus,
+    guard_dispatch_directory_hijack, issue_router_managed_plan_write,
+    pending_card_summary_title, sanitize_user_facing_text, write_managed_plan,
 };
 pub use index::{CURRENT_INDEX_SCHEMA_VERSION, validate_session_index};
 pub use local_path::{

@@ -52,7 +52,7 @@ pub use multimodal::{
 };
 pub use provider_contract::{
     ModelEventStream, ModelProvider, ModelRequest, ModelStreamEvent,
-    PinnedModelId, PriorityHint, ProviderError,
+    PinnedModelId, PriorityHint, ProviderError, model_event_stream,
 };
 pub use retry_policy::{
     EffectOutcome, EffectVerification, ExternalEffectVerifier, FailureClass,
@@ -84,7 +84,8 @@ pub use tools::{
 pub use transport::{
     OpenAiModelProvider, TRUNCATED_TOOL_CALL_ARGS_CODE, echo_stream_fn,
     generate_turn_id, guard_truncated_tool_calls, is_trusted_flowy_origin,
-    openai_stream_fn, openai_structured_stream_fn,
+    model_provider_stream_fn, openai_stream_fn, openai_structured_stream_fn,
+    run_turn_with_provider,
 };
 
 pub use types::{

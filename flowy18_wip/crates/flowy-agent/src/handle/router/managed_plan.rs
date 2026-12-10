@@ -89,20 +89,20 @@ const FORBIDDEN_DIRECTORY_OVERRIDE_KEYS: &[&str] = &[
 
 /// Receipt returned after writing a Plan inside Flowy's managed Plan root.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(in crate::handle) struct ManagedPlanWriteReceipt {
-    pub(in crate::handle) path: PathBuf,
-    pub(in crate::handle) relative_name: String,
-    pub(in crate::handle) bytes_written: usize,
-    pub(in crate::handle) sha256: String,
+pub struct ManagedPlanWriteReceipt {
+    pub path: PathBuf,
+    pub relative_name: String,
+    pub bytes_written: usize,
+    pub sha256: String,
     /// Always empty: managed Plan writes mutate zero user business files.
-    pub(in crate::handle) mutated_files: Vec<String>,
+    pub mutated_files: Vec<String>,
     /// Always `true`: exempt from business artifact verification gates.
-    pub(in crate::handle) exempt_from_business_verification: bool,
+    pub exempt_from_business_verification: bool,
 }
 
 /// Computes and prepares the managed Plan directory for `router_id` and issues
 /// a compile-time locked [`ManagedPlanWrite`] capability token.
-pub(in crate::handle) fn issue_router_managed_plan_write(
+pub fn issue_router_managed_plan_write(
     data_root: &Path,
     router_id: &str,
 ) -> Result<ManagedPlanWrite, (&'static str, String)> {
@@ -192,7 +192,7 @@ fn validate_cross_os_relative_path(
 /// Any attempt to target an absolute path, traversal (`..`), drive/UNC/device
 /// prefix, symlink/junction, or user business directory fails closed 100% with
 /// `BUSINESS_WRITE_FORBIDDEN` across Windows, Linux, and macOS.
-pub(in crate::handle) fn write_managed_plan(
+pub fn write_managed_plan(
     cap: &ManagedPlanWrite,
     raw_name: &str,
     content: &str,
@@ -416,7 +416,7 @@ fn contains_forbidden_directory_override(value: &Value) -> bool {
 ///
 /// Recursively rejects any model-supplied directory override key (case-insensitive)
 /// or external/traversal/drive-prefixed deliverable path across all OSes.
-pub(in crate::handle) fn guard_dispatch_directory_hijack(
+pub fn guard_dispatch_directory_hijack(
     raw_tool_args: &Value,
     expected_files: &[String],
 ) -> Result<(), &'static str> {

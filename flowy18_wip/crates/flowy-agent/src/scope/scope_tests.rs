@@ -907,3 +907,117 @@ fn create_dir_link_or_junction(link: &Path, target: &Path) -> bool {
         .status()
         .is_ok_and(|s| s.success())
 }
+
+#[test]
+fn inspect_confined_workspace_file_blocks_absolute_symlink_case_and_verbatim_bypasses()
+ {
+    let ws = ScratchDir::new("confined-abs");
+    let ext = ScratchDir::new("confined-ext");
+    let real_dir = ws.0.join("RealDir");
+    fs::create_dir_all(&real_dir).expect("mkdir real");
+    let real_file = real_dir.join("report.xlsx");
+    fs::write(&real_file, b"genuine-workbook").expect("write real");
+
+    // Baseline valid lookups succeed (relative + exact absolute).
+    let rel_snap = super::inspect_confined_workspace_file(
+        &ws.0,
+        "RealDir/report.xlsx",
+        1024,
+    )
+    .expect("relative real file allowed");
+    assert_eq!(rel_snap.info.byte_len, 16);
+    let abs_snap = super::inspect_confined_workspace_file(
+        &ws.0,
+        &real_file.to_string_lossy(),
+        1024,
+    )
+    .expect("exact absolute real file allowed");
+    assert_eq!(abs_snap.info.sha256, rel_snap.info.sha256);
+
+    // Parent traversal in absolute path is rejected fail-closed.
+    let dotdot_abs = format!(
+        "{}{}..{}RealDir{}report.xlsx",
+        real_dir.to_string_lossy(),
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR,
+        std::path::MAIN_SEPARATOR
+    );
+    assert!(matches!(
+        super::inspect_confined_workspace_file(&ws.0, &dotdot_abs, 1024),
+        Err(ScopeError::UnsafePath { .. })
+    ));
+
+    // In-workspace junction/symlink alias -> MUST be rejected across exact, case-mismatched, and verbatim paths.
+    let alias_dir = ws.0.join("AliasDir");
+    assert!(
+        create_dir_link_or_junction(&alias_dir, &real_dir),
+        "must create in-workspace junction/symlink"
+    );
+    let alias_file = alias_dir.join("report.xlsx");
+    assert!(matches!(
+        super::inspect_confined_workspace_file(
+            &ws.0,
+            &alias_file.to_string_lossy(),
+            1024,
+        ),
+        Err(ScopeError::SymlinkOrReparseRejected { .. })
+    ));
+
+    #[cfg(windows)]
+    {
+        let lower_valid = real_file.to_string_lossy().to_ascii_lowercase();
+        assert!(
+            super::inspect_confined_workspace_file(&ws.0, &lower_valid, 1024)
+                .is_ok(),
+            "case-mismatched genuine file inside workspace should still resolve"
+        );
+        let lower_alias = alias_file.to_string_lossy().to_ascii_lowercase();
+        assert!(matches!(
+            super::inspect_confined_workspace_file(&ws.0, &lower_alias, 1024),
+            Err(ScopeError::SymlinkOrReparseRejected { .. })
+        ));
+        let verbatim_alias = format!(
+            r"\\?\{}",
+            crate::local_path::strip_verbatim_prefix(&alias_file)
+                .to_string_lossy()
+        );
+        assert!(matches!(
+            super::inspect_confined_workspace_file(
+                &ws.0,
+                &verbatim_alias,
+                1024,
+            ),
+            Err(ScopeError::SymlinkOrReparseRejected { .. })
+        ));
+        let verbatim_valid = format!(
+            r"\\?\{}",
+            crate::local_path::strip_verbatim_prefix(&real_file)
+                .to_string_lossy()
+        );
+        assert!(
+            super::inspect_confined_workspace_file(
+                &ws.0,
+                &verbatim_valid,
+                1024
+            )
+            .is_ok(),
+            "verbatim genuine file inside workspace should resolve"
+        );
+    }
+
+    // External symlink/junction pointing INTO the workspace -> MUST fail closed as OutOfScope!
+    let ext_jump = ext.0.join("jump_into_ws");
+    assert!(
+        create_dir_link_or_junction(&ext_jump, &real_dir),
+        "must create external junction/symlink"
+    );
+    let ext_file = ext_jump.join("report.xlsx");
+    assert!(matches!(
+        super::inspect_confined_workspace_file(
+            &ws.0,
+            &ext_file.to_string_lossy(),
+            1024,
+        ),
+        Err(ScopeError::OutOfScope { .. })
+    ));
+}

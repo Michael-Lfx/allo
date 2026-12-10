@@ -14,7 +14,8 @@ use flowy_agent_store::{
 use flowy_core::monotonic_clock::MonotonicClock;
 
 use crate::scope::ScopeError;
-use crate::scope::handle_guard::{TaskScopeGuard, normalize_strict_rel_path};
+use crate::scope::handle_guard::TaskScopeGuard;
+use crate::scope::member_probe::normalize_strict_rel_path;
 
 type LockKey = (u64, u128);
 

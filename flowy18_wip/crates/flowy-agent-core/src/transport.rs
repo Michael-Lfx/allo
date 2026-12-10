@@ -21,6 +21,7 @@ use crate::loop_runner::ModelRoute;
 
 pub mod openai_provider;
 mod provider_errors;
+mod provider_stream_bridge;
 mod stream_telemetry;
 
 pub use openai_provider::{
@@ -29,6 +30,9 @@ pub use openai_provider::{
 };
 pub use provider_errors::{
     map_assistant_error_to_provider_error, parse_retry_after_ms,
+};
+pub use provider_stream_bridge::{
+    model_provider_stream_fn, run_turn_with_provider,
 };
 pub(crate) use stream_telemetry::instrument_stream_fn;
 

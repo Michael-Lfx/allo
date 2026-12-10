@@ -242,6 +242,21 @@ impl StudioPanel {
                             panel.emit_notice(Some("chat.publish.context"), cx);
                         }
                     }
+                    ArtifactAction::UndoVerifiedMutation {
+                        run_id,
+                        task_id,
+                        target_wal_seq,
+                    } => {
+                        cx.emit(StudioEvent::UndoVerifiedMutation {
+                            run_id: run_id.clone(),
+                            task_id: task_id.clone(),
+                            target_wal_seq: *target_wal_seq,
+                        });
+                        panel.emit_notice(
+                            Some("verify.summary.undo_requested"),
+                            cx,
+                        );
+                    }
                 }
             });
         let bubble_chip_sub = cx.subscribe(

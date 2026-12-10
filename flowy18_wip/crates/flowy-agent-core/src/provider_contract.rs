@@ -218,6 +218,15 @@ pub struct ModelRequest {
 pub type ModelEventStream =
     Pin<Box<dyn Stream<Item = Result<ModelStreamEvent, ProviderError>> + Send>>;
 
+/// Wraps an in-memory sequence of events into a [`ModelEventStream`].
+pub fn model_event_stream<I>(events: I) -> ModelEventStream
+where
+    I: IntoIterator<Item = Result<ModelStreamEvent, ProviderError>>,
+    I::IntoIter: Send + 'static,
+{
+    Box::pin(futures::stream::iter(events))
+}
+
 /// Host-owned async streaming model provider abstraction.
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
@@ -279,7 +288,7 @@ mod tests {
                     stop_reason: "stop".to_owned(),
                 }),
             ];
-            Ok(Box::pin(futures::stream::iter(events)))
+            Ok(super::model_event_stream(events))
         }
     }
 

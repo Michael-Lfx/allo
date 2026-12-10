@@ -18,6 +18,12 @@ pub enum ArtifactAction {
         report_id: String,
         artifact_path: String,
     },
+    /// User-triggered CAS/WAL undo request emitted from [`super::VerifySummaryBanner`].
+    UndoVerifiedMutation {
+        run_id: String,
+        task_id: String,
+        target_wal_seq: u64,
+    },
 }
 
 impl gpui::EventEmitter<OpenTask> for ChatFeed {}

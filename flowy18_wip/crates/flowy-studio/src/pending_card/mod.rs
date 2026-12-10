@@ -10,6 +10,7 @@ mod approval_card;
 mod attention_banners;
 mod disambiguation_card;
 mod handoff;
+mod scope_confirm_card;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,7 @@ pub use flowy_studio_ports::sanitize::{
 };
 pub(crate) use handoff::StopHandoffView;
 pub use handoff::stop_handoff_has_details;
+pub use scope_confirm_card::{ScopeConfirmCallback, ScopeConfirmCard};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

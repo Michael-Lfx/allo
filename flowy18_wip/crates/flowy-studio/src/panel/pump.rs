@@ -636,6 +636,9 @@ impl StudioPanel {
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;
         self.stale_attention_notice = None;
+        self.feed.update(cx, |feed, cx| {
+            feed.set_verify_summary(None, cx);
+        });
         self.expanded_reason_keys.clear();
         self.revision_target = None;
         self.close_all_popovers();
