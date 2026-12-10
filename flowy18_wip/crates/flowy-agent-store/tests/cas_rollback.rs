@@ -506,6 +506,8 @@ fn rollback_and_cas_reject_traversal_unc_device_and_ancestor_junction() {
         PathBuf::from(r"\??\C:\Windows\win.ini"),
         PathBuf::from(r"\\.\C:\Windows\win.ini"),
         ws.path("CON.txt"),
+        ws.path("CONIN$"),
+        ws.path("CON:stream"),
     ] {
         let err = exec
             .record_prepared_mutation(&task, &bad, None)

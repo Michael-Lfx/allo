@@ -372,8 +372,7 @@ fn vacate_cas_object(cas_root: &Path, hex: &str) -> Option<PathBuf> {
     let tmp = cas_root.join(format!(".gc.{}.{seq}.tmp", std::process::id()));
     match fs::rename(&src, &tmp) {
         Ok(()) => Some(tmp),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => Some(src),
+        Err(_) => None,
     }
 }
 

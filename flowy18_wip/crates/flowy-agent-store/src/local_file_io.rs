@@ -89,7 +89,10 @@ pub fn validate_absolute_lexical_path(path: &Path) -> Result<(), String> {
             }
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
-                if s.ends_with(['.', ' ']) || is_windows_reserved_device(&s) {
+                if s.ends_with(['.', ' '])
+                    || (cfg!(windows) && s.contains(':'))
+                    || is_windows_reserved_device(&s)
+                {
                     return Err(format!("unsafe path component '{s}'"));
                 }
             }
@@ -101,11 +104,13 @@ pub fn validate_absolute_lexical_path(path: &Path) -> Result<(), String> {
 
 fn is_windows_reserved_device(component: &str) -> bool {
     let trimmed = component.trim_end_matches(['.', ' ']);
-    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let stem = trimmed.split(['.', ':']).next().unwrap_or(trimmed);
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
@@ -134,6 +139,12 @@ fn is_windows_reserved_device(component: &str) -> bool {
 pub fn ensure_no_reparse_ancestors(path: &Path) -> io::Result<()> {
     for ancestor in path.ancestors() {
         if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if ancestor != path
+            && matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc"))
+        {
             continue;
         }
         if let Some(meta) = probe_symlink_metadata(ancestor)?
