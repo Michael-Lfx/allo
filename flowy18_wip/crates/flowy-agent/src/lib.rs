@@ -22,6 +22,7 @@ mod office_read;
 mod pptx;
 mod projection;
 mod publish_tool;
+pub mod scope;
 mod semantic_verify;
 mod session_attachments;
 mod skill_tools;

@@ -1,7 +1,10 @@
 //! Zero-UI, zero-HTTP, zero-LLM persistence contracts and `SQLite` WAL runtime for Flowy 1.8.
 
 pub mod capability;
+pub mod cas_store;
 pub mod ids;
+mod local_file_io;
+pub mod rollback_executor;
 pub mod schema;
 pub mod session_jsonl;
 pub mod sqlite_runtime;
@@ -14,9 +17,14 @@ pub use capability::{
     HostImmutableConfig, ManagedPlanWrite, ScopedBusinessWrite,
     SecurityPolicyTable, VerificationPolicyTable,
 };
+pub use cas_store::{CasGcReport, CasObjectRecord, CasStore, QuotaSnapshot};
 pub use ids::{
     BootId, ContentDigest, MAX_WAL_ENTRIES_PER_TASK, MAX_WORK_SLOTS, RunId,
     SessionId, TaskId, TaskScopeId, TicketId, VolumeFileId, WalSeq, WorkSlotId,
+};
+pub use rollback_executor::{
+    RollbackError, RollbackExecutor, RollbackPlanRecord, RollbackPlanState,
+    RollbackReport, RollbackStepOutcome,
 };
 pub use schema::{
     CURRENT_SCHEMA_VERSION, DEFAULT_TOTAL_QUOTA_BYTES,

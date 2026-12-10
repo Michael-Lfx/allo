@@ -330,7 +330,7 @@ impl RuntimeStore {
         })
     }
 
-    fn lock_conn(&self) -> StoreResult<MutexGuard<'_, Connection>> {
+    pub(crate) fn lock_conn(&self) -> StoreResult<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| {
             StoreError::Io(io::Error::other(
                 "sqlite connection mutex poisoned by earlier panic",
