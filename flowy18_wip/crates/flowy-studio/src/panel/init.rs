@@ -242,6 +242,20 @@ impl StudioPanel {
                             panel.emit_notice(Some("chat.publish.context"), cx);
                         }
                     }
+                    ArtifactAction::UndoVerifiedMutation {
+                        run_id,
+                        task_id,
+                        target_wal_seq,
+                    } => {
+                        tracing::info!(
+                            target: "flowy.studio.verify",
+                            %run_id,
+                            %task_id,
+                            target_wal_seq,
+                            "user triggered CAS/WAL verification undo"
+                        );
+                        panel.emit_notice(Some("verify.summary.undo"), cx);
+                    }
                 }
             });
         let bubble_chip_sub = cx.subscribe(
@@ -490,6 +504,7 @@ impl StudioPanel {
             ),
             board_work_progress: std::sync::Arc::default(),
             stale_attention_notice: None,
+            pending_scope_confirm: None,
             expanded_reason_keys: std::collections::HashSet::new(),
             _subscriptions: subscriptions,
             submission: None,

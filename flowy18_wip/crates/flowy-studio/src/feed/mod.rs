@@ -29,6 +29,7 @@ mod settlement;
 mod tests;
 mod turn_badges;
 mod user_bubble;
+mod verify_summary_banner;
 
 pub use events::{
     ArtifactAction, BubbleChipActivated, FeedNotice, OpenAttention,
@@ -46,6 +47,7 @@ pub use settlement::session_verification_summary;
 pub use settlement::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
+pub use verify_summary_banner::{VerifySummaryBanner, VerifyUndoCallback};
 
 pub struct ChatFeed {
     pub(in crate::feed) lines: Vec<ChatLine>,
@@ -89,6 +91,7 @@ pub struct ChatFeed {
     expanded_turns: HashMap<String, HashSet<usize>>,
     pub(in crate::feed) theme: ResolvedTheme,
     pub(in crate::feed) i18n: I18n,
+    verify_summary: Option<flowy_studio_ports::VerifySummaryProjection>,
     _theme_sub: Subscription,
     #[cfg(test)]
     rendered: usize,
@@ -161,6 +164,7 @@ impl ChatFeed {
             expanded_turns: HashMap::new(),
             theme,
             i18n,
+            verify_summary: None,
             _theme_sub: theme_sub,
             #[cfg(test)]
             rendered: 0,
@@ -327,6 +331,17 @@ impl ChatFeed {
         cx.notify();
     }
 
+    pub fn set_verify_summary(
+        &mut self,
+        summary: Option<flowy_studio_ports::VerifySummaryProjection>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.verify_summary != summary {
+            self.verify_summary = summary;
+            cx.notify();
+        }
+    }
+
     pub(in crate::feed) fn t(&self, key: &str) -> String {
         self.i18n.t(key)
     }
@@ -403,7 +418,7 @@ impl Render for ChatFeed {
             focus.focus(window, cx);
         }
         let weak = cx.weak_entity();
-        flowy_ui::scroll_list_host(
+        let scroll_host = flowy_ui::scroll_list_host(
             SharedString::from(format!("chat-feed-{}", self.session)),
             &self.list,
             &self.theme,
@@ -445,7 +460,56 @@ impl Render for ChatFeed {
                 .unwrap_or_else(|_| div().into_any_element())
             })
             .size_full(),
-        )
+        );
+        let Some(summary) = self.verify_summary.clone() else {
+            return scroll_host.into_any_element();
+        };
+        let undo_weak = cx.weak_entity();
+        let banner = VerifySummaryBanner::new(summary, self.i18n.clone())
+            .theme(self.theme)
+            .on_undo(std::rc::Rc::new(
+                move |run_id, task_id, target_wal_seq, _, cx| {
+                    let _ = undo_weak.update(cx, |_, cx| {
+                        cx.emit(ArtifactAction::UndoVerifiedMutation {
+                            run_id: run_id.to_owned(),
+                            task_id: task_id.to_owned(),
+                            target_wal_seq,
+                        });
+                    });
+                },
+            ));
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .size_full()
+                    .child(scroll_host),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(self.theme.space(32.))
+                    .py(self.theme.space(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(crate::STAGE_MAX_W))
+                            .child(banner),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

@@ -1,0 +1,246 @@
+//! Non-following member probing, strict relative path normalization,
+//! top-down reparse chain checks, and bounded streaming SHA-256 hashing.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use flowy_agent_core::safe_file::open_pinned_relative_allowing_cloud;
+use flowy_agent_core::tools::has_reserved_device_component;
+use flowy_agent_store::{ContentDigest, VolumeFileId};
+use sha2::{Digest, Sha256};
+
+use crate::local_path::is_link_or_unsafe_reparse;
+#[cfg(not(unix))]
+use crate::local_path::strip_verbatim_prefix;
+use crate::scope::ScopeError;
+use crate::scope::handle_guard::PinnedMemberInfo;
+
+const HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Inspects a verified relative member beneath `root` without following
+/// symlinks/reparse points, returning `(PinnedMemberInfo, modified_ms)`.
+pub(super) fn inspect_member_at_root(
+    root: &Path,
+    norm_rel: &Path,
+    max_bytes: u64,
+    parent_dir_handle: Option<&File>,
+) -> Result<(PinnedMemberInfo, u64), ScopeError> {
+    verify_no_reparse_chain_at(root, parent_dir_handle, norm_rel, true)?;
+    let full = root.join(norm_rel);
+    let lmeta = fs::symlink_metadata(&full)?;
+    if !lmeta.is_file() || is_link_or_unsafe_reparse(&full, &lmeta) {
+        return Err(ScopeError::SymlinkOrReparseRejected { path: full });
+    }
+    check_size_cap(norm_rel, lmeta.len(), max_bytes)?;
+
+    let mut pinned = open_pinned_relative_allowing_cloud(root, norm_rel)
+        .map_err(|err| map_pinned_open_error(&full, err))?;
+    let handle_meta = pinned.file.metadata()?;
+    if !handle_meta.is_file() {
+        return Err(ScopeError::SymlinkOrReparseRejected { path: full });
+    }
+    check_size_cap(norm_rel, handle_meta.len(), max_bytes)?;
+
+    let (sha256, byte_len) =
+        stream_hash_bounded(&mut pinned.file, norm_rel, max_bytes)?;
+    let volume_file_id = derive_volume_file_id(&full, &handle_meta);
+    let modified_ms = handle_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    drop(pinned);
+
+    Ok((
+        PinnedMemberInfo {
+            rel_path: norm_rel.to_path_buf(),
+            volume_file_id,
+            byte_len,
+            sha256,
+        },
+        modified_ms,
+    ))
+}
+
+/// Verifies that `root` and every existing component along `norm_rel` contain
+/// zero symlinks, NTFS junctions, or unsafe reparse points.
+pub(super) fn verify_no_reparse_chain_at(
+    root: &Path,
+    parent_dir_handle: Option<&File>,
+    norm_rel: &Path,
+    require_leaf_exists: bool,
+) -> Result<(), ScopeError> {
+    let root_meta = fs::symlink_metadata(root)?;
+    if !root_meta.is_dir() || is_link_or_unsafe_reparse(root, &root_meta) {
+        return Err(ScopeError::SymlinkOrReparseRejected {
+            path: root.to_path_buf(),
+        });
+    }
+    #[cfg(unix)]
+    if let Some(pinned) = parent_dir_handle {
+        use std::os::unix::fs::MetadataExt;
+        let pm = pinned.metadata()?;
+        if (pm.dev(), pm.ino()) != (root_meta.dev(), root_meta.ino()) {
+            return Err(ScopeError::SymlinkOrReparseRejected {
+                path: root.to_path_buf(),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = parent_dir_handle;
+    let mut cursor = root.to_path_buf();
+    let comps: Vec<_> = norm_rel.components().collect();
+    for (idx, comp) in comps.iter().enumerate() {
+        let Component::Normal(part) = comp else {
+            return Err(ScopeError::OutOfScope {
+                path: norm_rel.into(),
+            });
+        };
+        cursor.push(part);
+        let is_leaf = idx + 1 == comps.len();
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) if is_link_or_unsafe_reparse(&cursor, &meta) => {
+                return Err(ScopeError::SymlinkOrReparseRejected {
+                    path: cursor,
+                });
+            }
+            Ok(meta) if !is_leaf && !meta.is_dir() => {
+                return Err(ScopeError::UnsafePath {
+                    path: cursor,
+                    reason: "intermediate component is not a dir".into(),
+                });
+            }
+            Ok(_) => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && !require_leaf_exists =>
+            {
+                break;
+            }
+            Err(e) => return Err(ScopeError::Io(e)),
+        }
+    }
+    Ok(())
+}
+
+/// Validates and normalizes a strict workspace-relative path, rejecting
+/// absolute paths, parent traversal (`..`), control/unsafe characters, and
+/// Windows reserved device names.
+pub(super) fn normalize_strict_rel_path(
+    rel: &Path,
+) -> Result<PathBuf, ScopeError> {
+    let oos = || ScopeError::OutOfScope {
+        path: rel.to_path_buf(),
+    };
+    let bad = |reason: String| ScopeError::UnsafePath {
+        path: rel.to_path_buf(),
+        reason,
+    };
+    let raw = rel.to_string_lossy();
+    if raw.trim().is_empty() || raw.contains('\0') || rel.is_absolute() {
+        return Err(oos());
+    }
+    let bad_char = |c: char| c.is_control() || ":/\\<>\"|?*".contains(c);
+    let mut out = PathBuf::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => {
+                let s = part
+                    .to_str()
+                    .ok_or_else(|| bad("non-utf8 component".into()))?;
+                if s.is_empty()
+                    || matches!(s, "." | "..")
+                    || s.ends_with(['.', ' '])
+                    || s.chars().any(bad_char)
+                    || has_reserved_device_component(Path::new(part))
+                {
+                    return Err(bad(format!("unsafe path component '{s}'")));
+                }
+                out.push(part);
+            }
+            Component::CurDir => {}
+            Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => return Err(oos()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(oos());
+    }
+    Ok(out)
+}
+
+pub(super) fn map_pinned_open_error(path: &Path, err: io::Error) -> ScopeError {
+    if err.kind() == io::ErrorKind::InvalidInput {
+        ScopeError::SymlinkOrReparseRejected {
+            path: path.to_path_buf(),
+        }
+    } else {
+        ScopeError::Io(err)
+    }
+}
+
+fn check_size_cap(path: &Path, obs: u64, cap: u64) -> Result<(), ScopeError> {
+    if obs > cap {
+        return Err(ScopeError::SizeCeilingExceeded {
+            path: path.to_path_buf(),
+            observed_bytes: obs,
+            ceiling_bytes: cap,
+        });
+    }
+    Ok(())
+}
+
+fn stream_hash_bounded(
+    file: &mut File,
+    rel_path: &Path,
+    max_bytes: u64,
+) -> Result<(ContentDigest, u64), ScopeError> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let (mut hasher, mut buf, mut total) =
+        (Sha256::new(), vec![0_u8; HASH_CHUNK_BYTES], 0_u64);
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        check_size_cap(rel_path, total, max_bytes)?;
+        hasher.update(&buf[..n]);
+    }
+    let mut hex = String::with_capacity(64);
+    for b in hasher.finalize() {
+        hex.push(HEX[usize::from(b >> 4)] as char);
+        hex.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    Ok((ContentDigest::from_hex(&hex)?, total))
+}
+
+fn derive_volume_file_id(
+    canonical_path: &Path,
+    meta: &fs::Metadata,
+) -> VolumeFileId {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = canonical_path;
+        VolumeFileId::new(meta.dev(), u128::from(meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        let clean = strip_verbatim_prefix(canonical_path)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let vh = Sha256::digest(clean.get(..2).unwrap_or("local").as_bytes());
+        let fh = Sha256::digest(clean.as_bytes());
+        let (mut vb, mut ib) = ([0_u8; 8], [0_u8; 16]);
+        vb.copy_from_slice(&vh[..8]);
+        ib.copy_from_slice(&fh[..16]);
+        VolumeFileId::new(u64::from_be_bytes(vb), u128::from_be_bytes(ib))
+    }
+}

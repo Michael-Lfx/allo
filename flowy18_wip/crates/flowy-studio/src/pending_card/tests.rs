@@ -182,6 +182,7 @@ fn stopping_and_waiting_statuses_localize_and_cards_render(
                             .dismissing_attentions()
                             .clone(),
                         scroll_handle: panel.pending_cards_scroll.clone(),
+                        scope_confirm: None,
                         i18n: panel.i18n.clone(),
                     },
                     panel.theme,

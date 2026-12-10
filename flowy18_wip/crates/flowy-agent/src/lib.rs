@@ -67,6 +67,10 @@ pub use flowy_agent_core::{
         is_windows_reparse_point,
     },
 };
+pub use flowy_agent_store::{
+    ActionReversibility, CheckOutcome, NamedCheckOutcome, ReportStaleReason,
+    VerifyReportRecord,
+};
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
 pub use handle::{
     AcceptedRun, AgentHandle, AgentUpdate, AgentWorkspace,

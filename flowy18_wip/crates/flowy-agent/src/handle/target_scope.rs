@@ -3,15 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 
-use flowy_agent_core::tools::is_windows_reparse_point;
 use flowy_agent_core::types::{Message, Role};
 use flowy_agent_core::{
     ContentBlock, ScopedFileEditLock, WorkspaceTargetCandidate,
 };
+
+use crate::local_path::{is_link_or_unsafe_reparse, resolve_safe_local_dir};
+use crate::scope::inspect_confined_workspace_file;
 
 const CANDIDATE_PREFIX: &str = "file:";
 const MAX_HASH_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -45,100 +46,30 @@ pub(super) fn rel_paths_equal(a: &str, b: &str) -> bool {
     }
 }
 
-fn check_no_internal_reparse(
-    workspace_root: &Path,
-    rel: &Path,
-) -> Result<(), &'static str> {
-    let root_meta = fs::symlink_metadata(workspace_root)
-        .map_err(|_| "notice.target_changed_reselect")?;
-    if root_meta.file_type().is_symlink()
-        || is_windows_reparse_point(&root_meta)
-    {
-        return Err("notice.target_changed_reselect");
-    }
-    let mut cursor = workspace_root.to_path_buf();
-    for comp in rel.components() {
-        match comp {
-            Component::Normal(part) => {
-                cursor.push(part);
-                let meta = fs::symlink_metadata(&cursor)
-                    .map_err(|_| "notice.target_changed_reselect")?;
-                if meta.file_type().is_symlink()
-                    || is_windows_reparse_point(&meta)
-                {
-                    return Err("notice.target_changed_reselect");
-                }
-            }
-            Component::CurDir => {}
-            Component::ParentDir
-            | Component::RootDir
-            | Component::Prefix(_) => {
-                return Err("notice.target_changed_reselect");
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Verify that `raw` resolves inside `workspace_root` to a non-symlink regular
-/// file (rejecting symlinks/reparse points, missing files, directories, and
-/// oversized payloads) and compute its relative path and SHA-256 digest.
+/// file (delegating confinement, reparse checks, pinned open, and bounded
+/// SHA-256 streaming to `crate::scope`) and build its candidate descriptor.
 pub(super) fn verify_workspace_regular_file(
     workspace_root: &Path,
     raw: &str,
     origin_message_id: Option<&str>,
 ) -> Result<WorkspaceTargetCandidate, &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || flowy_agent_core::tools::has_reserved_device_component(Path::new(
-            trimmed,
-        ))
-        || !super::guards::confined_to(workspace_root, trimmed)
-    {
-        return Err("notice.target_changed_reselect");
-    }
-    let canon_root = fs::canonicalize(workspace_root)
-        .map_err(|_| "notice.target_changed_reselect")?;
-    let abs_input = if Path::new(trimmed).is_absolute() {
-        PathBuf::from(trimmed)
-    } else {
-        workspace_root.join(trimmed)
-    };
-    let canon_file = fs::canonicalize(&abs_input)
-        .map_err(|_| "notice.target_changed_reselect")?;
-    let rel = canon_file
-        .strip_prefix(&canon_root)
-        .map_err(|_| "notice.target_changed_reselect")?;
-    check_no_internal_reparse(&canon_root, rel)?;
-    let meta = fs::symlink_metadata(&canon_file)
-        .map_err(|_| "notice.target_changed_reselect")?;
-    if !meta.is_file()
-        || meta.file_type().is_symlink()
-        || is_windows_reparse_point(&meta)
-        || meta.len() > MAX_HASH_FILE_BYTES
-    {
-        return Err("notice.target_changed_reselect");
-    }
-    let bytes =
-        fs::read(&canon_file).map_err(|_| "notice.target_changed_reselect")?;
-    let sha256 = crate::delivery::hash_bytes(&bytes);
-    let modified_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0);
-    let rel_path = rel.to_string_lossy().replace('\\', "/");
+    let snapshot = inspect_confined_workspace_file(
+        workspace_root,
+        raw,
+        MAX_HASH_FILE_BYTES,
+    )
+    .map_err(|_| "notice.target_changed_reselect")?;
+    let rel_path = snapshot.info.rel_path.to_string_lossy().replace('\\', "/");
     if rel_path.is_empty() {
         return Err("notice.target_changed_reselect");
     }
     Ok(WorkspaceTargetCandidate {
         candidate_id: make_candidate_id(&rel_path),
         rel_path,
-        sha256,
-        byte_len: meta.len(),
-        modified_ms,
+        sha256: snapshot.info.sha256.to_hex(),
+        byte_len: snapshot.info.byte_len,
+        modified_ms: snapshot.modified_ms,
         origin_message_id: origin_message_id.map(str::to_owned),
     })
 }
@@ -302,17 +233,12 @@ pub(super) fn scan_workspace_candidates_for_names(
     if basenames.is_empty() || !workspace_root.is_dir() {
         return Vec::new();
     }
-    let Ok(canon_root) = fs::canonicalize(workspace_root) else {
+    let Ok(abs_root) = std::path::absolute(workspace_root) else {
         return Vec::new();
     };
-    let Ok(root_meta) = fs::symlink_metadata(&canon_root) else {
+    let Some(canon_root) = resolve_safe_local_dir(&abs_root) else {
         return Vec::new();
     };
-    if root_meta.file_type().is_symlink()
-        || is_windows_reparse_point(&root_meta)
-    {
-        return Vec::new();
-    }
 
     let mut out = Vec::new();
     let mut visited = 0_usize;
@@ -338,8 +264,7 @@ pub(super) fn scan_workspace_candidates_for_names(
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || is_windows_reparse_point(&meta)
-            {
+            if is_link_or_unsafe_reparse(&path, &meta) {
                 continue;
             }
             if meta.is_dir() {
@@ -614,6 +539,8 @@ pub(super) fn build_scoped_target_guard(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn scratch_ws(tag: &str) -> PathBuf {

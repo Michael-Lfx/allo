@@ -47,8 +47,11 @@ pub use flowy_composer::{
     KnowledgeMentionSeed, SubmitComposer, stage_composer_image_bytes,
 };
 pub use flowy_studio_ports::{
-    AttentionNavTarget, LocalFilePreviewRequest, SkillChip,
-    StaleAttentionNotice, WorkBoardSnapshot,
+    AttentionNavTarget, LocalFilePreviewRequest, ScopeConfirmProjection,
+    ScopeConfirmTarget, ScopeReversibilityBadge, SkillChip,
+    StaleAttentionNotice, UndoTargetSummary, VerifyCheckState,
+    VerifyCheckSummary, VerifyReportFreshness, VerifySummaryProjection,
+    WorkBoardSnapshot,
 };
 pub use panel::{
     StudioConfig, StudioEvent, StudioPanel, StudioSurface, TierView,
@@ -64,7 +67,11 @@ pub use credits::{
     RemoteLoadState, TurnCallEntry, TurnCreditsUsage, UsageBucketSummary,
     UsageByTypeSnapshot, UsageTypeSummary, grouped as grouped_credits,
 };
-pub use feed::{sanitize_user_facing_bubble, sanitize_user_facing_summary};
+pub use feed::{
+    VerifySummaryBanner, VerifyUndoCallback, sanitize_user_facing_bubble,
+    sanitize_user_facing_summary,
+};
+pub use pending_card::{ScopeConfirmCallback, ScopeConfirmCard};
 
 /// Shared maximum stage width for the Home hero, composer, starters, and chat stream.
 pub(crate) const STAGE_MAX_W: f32 = 760.;

@@ -260,6 +260,17 @@ impl StudioPanel {
             } => {
                 self.retry_delivery_for_session(&session_id, submission_id, cx);
             }
+            act @ (PendingCardAction::ConfirmScope { .. }
+            | PendingCardAction::CancelScope { .. }) => {
+                let notice =
+                    if matches!(act, PendingCardAction::ConfirmScope { .. }) {
+                        "card.scope_confirm_accepted"
+                    } else {
+                        "card.scope_confirm_cancelled"
+                    };
+                self.pending_scope_confirm = None;
+                self.emit_notice(Some(notice), cx);
+            }
         }
     }
 
@@ -280,6 +291,7 @@ impl StudioPanel {
             &session_id,
             self.stale_attention_notice.as_ref(),
             &self.active_attentions,
+            self.pending_scope_confirm.is_some(),
         )
         else {
             return div().into_any_element();
@@ -297,6 +309,7 @@ impl StudioPanel {
             expanded_reason_keys: self.expanded_reason_keys.clone(),
             dismissing_attentions: runner.dismissing_attentions().clone(),
             scroll_handle: self.pending_cards_scroll.clone(),
+            scope_confirm: self.pending_scope_confirm.clone(),
             i18n: self.i18n.clone(),
         };
         let weak = cx.entity().downgrade();

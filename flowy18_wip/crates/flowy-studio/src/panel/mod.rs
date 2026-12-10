@@ -98,6 +98,8 @@ pub struct StudioPanel {
         Arc<crate::board_projection::BoardWorkProgressIndex>,
     /// Cardless/stale target explanation banner when a clicked card/task is no longer actionable.
     pub(crate) stale_attention_notice: Option<crate::StaleAttentionNotice>,
+    pub(crate) pending_scope_confirm:
+        Option<flowy_studio_ports::ScopeConfirmProjection>,
     /// Event keys whose cardless `查看原因` details are expanded inline.
     pub(crate) expanded_reason_keys: std::collections::HashSet<String>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -265,6 +267,29 @@ impl StudioPanel {
         cx: &mut gpui::Context<'_, Self>,
     ) {
         self.emit_notice(Some(key), cx);
+    }
+
+    /// Updates the pending write-scope confirmation card rendered above the composer.
+    pub fn set_pending_scope_confirm(
+        &mut self,
+        confirm: Option<flowy_studio_ports::ScopeConfirmProjection>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        if self.pending_scope_confirm != confirm {
+            self.pending_scope_confirm = confirm;
+            cx.notify();
+        }
+    }
+
+    /// Updates the four-state verification summary banner pinned to the feed.
+    pub fn set_verify_summary(
+        &mut self,
+        summary: Option<flowy_studio_ports::VerifySummaryProjection>,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.feed.update(cx, |feed, cx| {
+            feed.set_verify_summary(summary, cx);
+        });
     }
 
     /// The host pushes the open conversation's scheduled tasks here. The

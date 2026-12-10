@@ -336,7 +336,7 @@ pub(super) fn to_host_messages(
     out
 }
 
-pub(super) fn user_text(content: &UserContent) -> String {
+pub fn user_text(content: &UserContent) -> String {
     match content {
         UserContent::Text(text) => text.clone(),
         UserContent::Blocks(blocks) => blocks
@@ -360,7 +360,7 @@ fn next_id() -> String {
     )
 }
 
-pub(super) fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| {
