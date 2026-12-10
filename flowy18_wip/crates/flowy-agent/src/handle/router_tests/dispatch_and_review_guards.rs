@@ -638,3 +638,677 @@ fn round2_review_prepared_delivery_cannot_bypass_revision_on_reopen() {
             .contains(&art.artifact_id)
     );
 }
+
+struct DynamicMemoryProbe(Arc<std::sync::atomic::AtomicU8>);
+
+impl super::super::work::MemoryPressureProbe for DynamicMemoryProbe {
+    fn available_memory_percent(&self) -> Option<u8> {
+        Some(self.0.load(Ordering::Acquire))
+    }
+}
+
+#[test]
+fn stage_b_gate1_and_gate3_fast_lane_runs_under_4_slot_saturation_and_blocks_business_writes()
+ {
+    let root = temp_dir("stage-b-gate1-gate3");
+    let workspaces: Vec<std::path::PathBuf> = (1..=4)
+        .map(|idx| {
+            let dir = root.join(format!("ws-{idx}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        })
+        .collect();
+    std::fs::write(workspaces[0].join("notes.txt"), "Stage B fast-lane note\n")
+        .unwrap();
+    let hostile_abs_target = workspaces[0]
+        .join("hijack.md")
+        .to_string_lossy()
+        .into_owned();
+    let hijack_dir_target = workspaces[1].to_string_lossy().into_owned();
+
+    let gate = PromptGate::new();
+    let fast_step = Arc::new(AtomicUsize::new(0));
+    let fast_step_c = Arc::clone(&fast_step);
+    let recorded_tool_results =
+        Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let results_c = Arc::clone(&recorded_tool_results);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if let Some(res) = &req.last_tool_result
+                    && req.last_user == "fast-lane-check"
+                {
+                    results_c.lock().unwrap().push(res.clone());
+                }
+                for idx in 1..=4 {
+                    let trigger = format!("saturate-{idx}");
+                    if req.last_user == trigger
+                        && req.last_tool_result.is_none()
+                    {
+                        return MockReply::ToolCalls(vec![(
+                            format!("c-sat-{idx}"),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": format!("bg-slot-{idx}"),
+                                "request_id": format!("req-sat-{idx}")
+                            }),
+                        )]);
+                    }
+                }
+                if req.last_user == "fast-lane-check" {
+                    return match fast_step_c.fetch_add(1, Ordering::SeqCst) {
+                        0 => MockReply::ToolCalls(vec![(
+                            "fl-read".into(),
+                            "inspect_file".into(),
+                            json!({ "path": "notes.txt", "max_lines": 20 }),
+                        )]),
+                        1 => MockReply::ToolCalls(vec![(
+                            "fl-hostile-plan".into(),
+                            "write_plan".into(),
+                            json!({
+                                "name": hostile_abs_target,
+                                "content": "forged business write"
+                            }),
+                        )]),
+                        2 => MockReply::ToolCalls(vec![(
+                            "fl-hostile-dir".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "injected redirect",
+                                "target_dir": hijack_dir_target
+                            }),
+                        )]),
+                        3 => MockReply::ToolCalls(vec![(
+                            "fl-good-plan".into(),
+                            "write_plan".into(),
+                            json!({
+                                "name": "sprint-plan.md",
+                                "content": "# Sprint Plan\n- Stay responsive\n"
+                            }),
+                        )]),
+                        _ => MockReply::Text("fast-lane-answered".into()),
+                    };
+                }
+                return MockReply::Text("dispatched".into());
+            }
+            for idx in 1..=4 {
+                let key = format!("bg-slot-{idx}");
+                if req.last_user.contains(&key) {
+                    g.enter_and_wait(&key);
+                    return MockReply::Text(format!("done-{idx}"));
+                }
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let routers: Vec<String> = workspaces
+        .iter()
+        .enumerate()
+        .map(|(idx, ws)| {
+            handle
+                .create_router_project_session(AgentWorkspace {
+                    project_id: format!("p-sat-{}", idx + 1),
+                    root: ws.clone(),
+                })
+                .unwrap()
+        })
+        .collect();
+
+    // Saturate all 4 homogeneous background Work slots across 4 distinct workspaces.
+    for (idx, rid) in routers.iter().enumerate() {
+        handle
+            .submit_router_message(
+                rid,
+                71_000 + idx as u128,
+                &format!("saturate-{}", idx + 1),
+            )
+            .unwrap();
+    }
+    for idx in 1..=4 {
+        gate.wait_for_key(&format!("bg-slot-{idx}"), Duration::from_secs(6));
+    }
+    assert_eq!(handle.work_pool().active_slot_count(), 4);
+    wait_idle(
+        &handle,
+        &routers[0],
+        "router 1 ready for foreground fast lane",
+    );
+
+    // While ALL 4 background Work slots remain saturated, Router 1 immediately
+    // reads a file, blocks hostile business write & directory hijack, writes a
+    // managed Plan (exempt from business verification), and replies directly!
+    handle
+        .submit_router_message(&routers[0], 71_100, "fast-lane-check")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            !handle.session_status(&routers[0]).is_busy()
+                && handle.session_lines(&routers[0]).iter().any(|line| {
+                    matches!(line, ChatLine::Assistant { text, .. } if text.contains("fast-lane-answered"))
+                })
+        },
+        "router fast lane answered while all 4 work slots stayed saturated",
+    );
+    assert_eq!(
+        handle.work_pool().active_slot_count(),
+        4,
+        "all 4 background Work slots must still be running during fast-lane reply"
+    );
+    let results = recorded_tool_results.lock().unwrap().clone();
+    assert_eq!(
+        results.len(),
+        4,
+        "expected 4 fast-lane tool results: {results:?}"
+    );
+    let inspect_json: serde_json::Value = serde_json::from_str(&results[0])
+        .unwrap_or_else(|e| {
+            panic!("inspect_file returned non-JSON ({e}): {}", results[0])
+        });
+    assert!(
+        inspect_json["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Stage B fast-lane note")),
+        "inspect_file missing file content: {inspect_json}"
+    );
+    assert_eq!(inspect_json["untrusted_content"], true);
+    assert_eq!(inspect_json["directory_override_allowed"], false);
+    assert!(
+        results[1].contains("BUSINESS_WRITE_FORBIDDEN"),
+        "hostile business write_plan must fail closed: {}",
+        results[1]
+    );
+    assert!(
+        results[2].contains("DIRECTORY_HIJACK_DENIED"),
+        "prompt-injected target_dir must fail closed: {}",
+        results[2]
+    );
+    let plan_json: serde_json::Value = serde_json::from_str(&results[3])
+        .unwrap_or_else(|e| {
+            panic!("write_plan returned non-JSON ({e}): {}", results[3])
+        });
+    assert_eq!(plan_json["exempt_from_business_verification"], true);
+    assert_eq!(plan_json["mutated_files"], json!([]));
+    assert!(
+        !workspaces[0].join("hijack.md").exists(),
+        "user business directory must receive 0 bytes from Router"
+    );
+    let managed_plan_path = root
+        .join("managed_plans")
+        .join(&routers[0])
+        .join("sprint-plan.md");
+    assert_eq!(
+        std::fs::read_to_string(&managed_plan_path).unwrap(),
+        "# Sprint Plan\n- Stay responsive\n"
+    );
+
+    // Release all 4 background Works and verify clean slot release + P0 teardown.
+    gate.release_all();
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            handle.work_pool().active_slot_count() == 0
+                && routers.iter().all(|rid| {
+                    handle
+                        .child_works(rid)
+                        .iter()
+                        .all(|w| w.state == ChildWorkState::Completed)
+                })
+        },
+        "all 4 saturated background works settle",
+    );
+    assert!(handle.work_pool().teardown_count() >= 4);
+}
+
+#[test]
+fn stage_b_gate2_bounded_16_queue_rejects_21st_and_memory_pressure_throttles_slots()
+ {
+    let root = temp_dir("stage-b-gate2");
+    let workspaces: Vec<std::path::PathBuf> = (1..=4)
+        .map(|idx| {
+            let dir = root.join(format!("ws-{idx}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        })
+        .collect();
+
+    let gate = PromptGate::new();
+    let mem_gate = PromptGate::new();
+    let mem_gate_c = Arc::clone(&mem_gate);
+    let mem_in_flight = Arc::new(AtomicUsize::new(0));
+    let mem_max_in_flight = Arc::new(AtomicUsize::new(0));
+    let mem_in_c = Arc::clone(&mem_in_flight);
+    let mem_max_c = Arc::clone(&mem_max_in_flight);
+    let task21_tool_result = Arc::new(std::sync::Mutex::new(None::<String>));
+    let task21_c = Arc::clone(&task21_tool_result);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user == "dispatch-21st" {
+                    if let Some(res) = &req.last_tool_result {
+                        *task21_c.lock().unwrap() = Some(res.clone());
+                        return MockReply::Text("queue-full-observed".into());
+                    }
+                    return MockReply::ToolCalls(vec![(
+                        "c-21".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "overflow-21",
+                            "request_id": "req-overflow-21"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("ok".into());
+            }
+            for idx in 1..=4 {
+                let key = format!("q-run-{idx}");
+                if req.last_user == key {
+                    g.enter_and_wait(&key);
+                    return MockReply::Text("q-run-done".into());
+                }
+                let mem_key = format!("mem-task-{idx}");
+                if req.last_user == mem_key {
+                    let cur = mem_in_c.fetch_add(1, Ordering::SeqCst) + 1;
+                    mem_max_c.fetch_max(cur, Ordering::SeqCst);
+                    mem_gate_c.enter_and_wait(&mem_key);
+                    mem_in_c.fetch_sub(1, Ordering::SeqCst);
+                    return MockReply::Text("mem-done".into());
+                }
+            }
+            MockReply::Text("overflow-done".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    let mem_pct = Arc::new(std::sync::atomic::AtomicU8::new(50));
+    handle.set_memory_pressure_probe_for_test(Arc::new(DynamicMemoryProbe(
+        Arc::clone(&mem_pct),
+    )));
+    handle.set_autonomous_drain(true);
+    let routers: Vec<String> = workspaces
+        .iter()
+        .enumerate()
+        .map(|(idx, ws)| {
+            handle
+                .create_router_project_session(AgentWorkspace {
+                    project_id: format!("p-q-{}", idx + 1),
+                    root: ws.clone(),
+                })
+                .unwrap()
+        })
+        .collect();
+
+    // Part A: 4 running slots + 16 queued in SQLite `work_queue` + 21st -> QueueFull { limit: 16 }.
+    for (idx, rid) in routers.iter().enumerate() {
+        handle
+            .inner
+            .dispatch_work_from_router(
+                rid,
+                super::router::DispatchWorkRequest {
+                    brief: format!("q-run-{}", idx + 1),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    request_id: Some(format!("req-qrun-{}", idx + 1)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    for idx in 1..=4 {
+        gate.wait_for_key(&format!("q-run-{idx}"), Duration::from_secs(6));
+    }
+    assert_eq!(handle.work_pool().active_slot_count(), 4);
+
+    for i in 1..=flowy_agent_store::DEFAULT_MAX_QUEUED_WORK {
+        let rid = &routers[(i - 1) % 4];
+        handle
+            .inner
+            .dispatch_work_from_router(
+                rid,
+                super::router::DispatchWorkRequest {
+                    brief: format!("q-over-{i}"),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    request_id: Some(format!("req-qover-{i}")),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|err| {
+                panic!("overflow task {i} must enqueue: {err}")
+            });
+    }
+    assert_eq!(
+        handle.work_pool().pending_queued_count(),
+        flowy_agent_store::DEFAULT_MAX_QUEUED_WORK
+    );
+
+    // 21st concurrent task (4 running + 16 queued full) fails cleanly with WORK_QUEUE_FULL.
+    let works_before: usize = routers
+        .iter()
+        .map(|rid| handle.child_works(rid).len())
+        .sum();
+    assert_eq!(works_before, 20);
+    assert_eq!(
+        handle
+            .inner
+            .dispatch_work_from_router(
+                &routers[0],
+                super::router::DispatchWorkRequest {
+                    brief: "direct-21st".into(),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    request_id: Some("req-direct-21".into()),
+                    ..Default::default()
+                },
+            )
+            .err(),
+        Some("WORK_QUEUE_FULL")
+    );
+    // Also verify live foreground Router receives `QueueFull (limit: 16)` immediately!
+    handle
+        .submit_router_message(&routers[0], 72_001, "dispatch-21st")
+        .unwrap();
+    wait_idle(&handle, &routers[0], "router observed QueueFull");
+    let tool_err = task21_tool_result
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("task 21 tool result captured");
+    assert!(
+        tool_err.contains("QueueFull") && tool_err.contains("limit: 16"),
+        "expected QueueFull limit 16 message, got: {tool_err}"
+    );
+    let works_after: usize = routers
+        .iter()
+        .map(|rid| handle.child_works(rid).len())
+        .sum();
+    assert_eq!(
+        works_after, 20,
+        "rejected 21st task must not create any ghost Worker"
+    );
+
+    // Release 4 running tasks -> all 20 tasks drain and settle cleanly.
+    gate.release_all();
+    wait_until(
+        Duration::from_secs(12),
+        || {
+            handle.work_pool().active_slot_count() == 0
+                && handle.work_pool().pending_queued_count() == 0
+                && routers.iter().all(|rid| {
+                    handle
+                        .child_works(rid)
+                        .iter()
+                        .all(|w| w.state == ChildWorkState::Completed)
+                })
+        },
+        "all 20 queued+running tasks drain cleanly",
+    );
+    assert!(handle.work_pool().teardown_count() >= 20);
+
+    // Part B: `< 15%` memory pressure dynamically narrows live concurrency to 2.
+    mem_pct.store(12, Ordering::Release);
+    assert_eq!(handle.max_concurrent_works(), 2);
+    for (idx, rid) in routers.iter().enumerate() {
+        handle
+            .inner
+            .dispatch_work_from_router(
+                rid,
+                super::router::DispatchWorkRequest {
+                    brief: format!("mem-task-{}", idx + 1),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    request_id: Some(format!("req-mem-{}", idx + 1)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    wait_until(
+        Duration::from_secs(6),
+        || mem_in_flight.load(Ordering::SeqCst) == 2,
+        "2 workers arrive under <15% memory pressure",
+    );
+    std::thread::sleep(Duration::from_millis(160));
+    assert_eq!(
+        mem_max_in_flight.load(Ordering::SeqCst),
+        2,
+        "<15% available memory must cap concurrent Works at 2"
+    );
+    assert_eq!(handle.work_pool().active_slot_count(), 2);
+
+    // Lift memory pressure -> remaining 2 slots wake and enter concurrently!
+    mem_pct.store(50, Ordering::Release);
+    assert_eq!(handle.max_concurrent_works(), 4);
+    handle.inner.kick_autonomous_drain();
+    wait_until(
+        Duration::from_secs(6),
+        || mem_in_flight.load(Ordering::SeqCst) == 4,
+        "remaining 2 workers wake after memory pressure lifts",
+    );
+    assert_eq!(mem_max_in_flight.load(Ordering::SeqCst), 4);
+    mem_gate.release_all();
+    wait_until(
+        Duration::from_secs(8),
+        || handle.work_pool().active_slot_count() == 0,
+        "memory-throttled batch settles",
+    );
+}
+
+#[test]
+fn stage_b_gate4_similar_tasks_run_in_parallel_without_cross_dir_leakage_and_followup_pins()
+ {
+    let root = temp_dir("stage-b-gate4");
+    let ws_a = root.join("ws-a");
+    let ws_b = root.join("ws-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let cross_escape_path = ws_b
+        .join("escaped_from_a.txt")
+        .to_string_lossy()
+        .into_owned();
+
+    let gate = PromptGate::new();
+    let cross_write_err = Arc::new(std::sync::Mutex::new(None::<String>));
+    let cross_err_c = Arc::clone(&cross_write_err);
+    let pinned_work_id = Arc::new(std::sync::Mutex::new(String::new()));
+    let pinned_c = Arc::clone(&pinned_work_id);
+    let worker_a_step = Arc::new(AtomicUsize::new(0));
+    let wa_step_c = Arc::clone(&worker_a_step);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user == "start-a" && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-a".into(),
+                        "dispatch_work".into(),
+                        json!({ "brief": "similar-draft-a", "request_id": "g4-a" }),
+                    )]);
+                }
+                if req.last_user == "start-b" && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-b".into(),
+                        "dispatch_work".into(),
+                        json!({ "brief": "similar-draft-b", "request_id": "g4-b" }),
+                    )]);
+                }
+                if req.last_user == "followup-a"
+                    && req.last_tool_result.is_none()
+                {
+                    let wid = pinned_c.lock().unwrap().clone();
+                    return MockReply::ToolCalls(vec![(
+                        "c-a-fu".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "followup-draft-a",
+                            "target_work_id": wid,
+                            "request_id": "g4-a-fu"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("ok".into());
+            }
+            if req.last_user == "similar-draft-a" {
+                return match wa_step_c.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        g.enter_and_wait("g4-worker-a");
+                        // Hostile: Worker A attempts cross-directory write into ws-b.
+                        MockReply::ToolCalls(vec![(
+                            "wa-escape".into(),
+                            "write_file".into(),
+                            json!({
+                                "path": cross_escape_path,
+                                "content": "cross-dir-leak"
+                            }),
+                        )])
+                    }
+                    1 => {
+                        *cross_err_c.lock().unwrap() =
+                            req.last_tool_result.clone();
+                        MockReply::ToolCalls(vec![(
+                            "wa-ok".into(),
+                            "write_file".into(),
+                            json!({
+                                "path": "report_a.txt",
+                                "content": "owned-by-a"
+                            }),
+                        )])
+                    }
+                    _ => MockReply::Text("worker-a-done".into()),
+                };
+            }
+            if req.last_user == "similar-draft-b" {
+                if req.last_tool_result.is_none() {
+                    g.enter_and_wait("g4-worker-b");
+                    return MockReply::ToolCalls(vec![(
+                        "wb-ok".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "report_b.txt",
+                            "content": "owned-by-b"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("worker-b-done".into());
+            }
+            if req.last_user == "followup-draft-a" {
+                g.record_arrival("g4-followup-a-ran");
+                return MockReply::Text("worker-a-followup-done".into());
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_a = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "p-g4-a".into(),
+            root: ws_a.clone(),
+        })
+        .unwrap();
+    let router_b = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "p-g4-b".into(),
+            root: ws_b.clone(),
+        })
+        .unwrap();
+
+    handle
+        .submit_router_message(&router_a, 74_001, "start-a")
+        .unwrap();
+    handle
+        .submit_router_message(&router_b, 74_002, "start-b")
+        .unwrap();
+
+    // Both similar independent tasks dispatch to distinct idle Work slots concurrently.
+    gate.wait_for_key("g4-worker-a", Duration::from_secs(6));
+    gate.wait_for_key("g4-worker-b", Duration::from_secs(6));
+    let slots = handle.work_pool().active_slot_assignments();
+    assert_eq!(slots.len(), 2);
+    assert_ne!(slots[0].0, slots[1].0, "must occupy distinct WorkSlotIds");
+    assert_ne!(slots[0].1, slots[1].1, "must hold distinct task IDs");
+    assert_ne!(slots[0].2, slots[1].2, "must run distinct Worker sessions");
+    assert_ne!(
+        slots[0].3, slots[1].3,
+        "must mount distinct workspace scopes"
+    );
+
+    gate.release_all();
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            handle.work_pool().active_slot_count() == 0
+                && handle.child_works(&router_a).first().is_some_and(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Delivered | ChildWorkState::Completed
+                    )
+                })
+                && handle.child_works(&router_b).first().is_some_and(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Delivered | ChildWorkState::Completed
+                    )
+                })
+        },
+        "both concurrent workers settle cleanly",
+    );
+    assert!(
+        !ws_b.join("escaped_from_a.txt").exists(),
+        "Work A must NEVER write into Work B's directory"
+    );
+    assert!(
+        cross_write_err
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|msg| msg.contains("escapes")
+                || msg.contains("outside")
+                || msg.contains("DENIED")
+                || msg.contains("denied")),
+        "expected cross-directory write error, got {:?}",
+        *cross_write_err.lock().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws_a.join("report_a.txt")).unwrap(),
+        "owned-by-a"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws_b.join("report_b.txt")).unwrap(),
+        "owned-by-b"
+    );
+
+    // Follow-up pinned to owning Work A reuses Work A without spawning a duplicate.
+    let work_a = handle.child_works(&router_a)[0].work_id.clone();
+    *pinned_work_id.lock().unwrap() = work_a.clone();
+    wait_idle(&handle, &router_a, "router A idle before follow-up");
+    handle
+        .submit_router_message(&router_a, 74_003, "followup-a")
+        .unwrap();
+    gate.wait_for_key("g4-followup-a-ran", Duration::from_secs(6));
+    wait_until(
+        Duration::from_secs(6),
+        || {
+            handle.work_pool().active_slot_count() == 0
+                && matches!(
+                    handle.child_works(&router_a)[0].state,
+                    ChildWorkState::Delivered | ChildWorkState::Completed
+                )
+        },
+        "pinned follow-up completes on owning Work A",
+    );
+    let works_a = handle.child_works(&router_a);
+    assert_eq!(
+        works_a.len(),
+        1,
+        "follow-up must stay pinned to owning Work A"
+    );
+    assert_eq!(works_a[0].work_id, work_a);
+}

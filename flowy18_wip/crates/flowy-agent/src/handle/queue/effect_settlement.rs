@@ -311,6 +311,22 @@ impl AgentRuntime {
         if let Ok(applied) = result {
             claim.heartbeat_cancel.cancel();
             if applied {
+                let (pool_status, next_state) = if settled_completed {
+                    (
+                        flowy_agent_store::WorkQueueStatus::Completed,
+                        ReceiptState::Completed,
+                    )
+                } else if gave_up {
+                    (
+                        flowy_agent_store::WorkQueueStatus::Failed,
+                        ReceiptState::Dead,
+                    )
+                } else {
+                    (
+                        flowy_agent_store::WorkQueueStatus::Queued,
+                        ReceiptState::Retrying,
+                    )
+                };
                 if verified_settled {
                     if let Some(eng) = &engine {
                         let _ = eng.clear_pending_cards(
@@ -334,6 +350,21 @@ impl AgentRuntime {
                         id: claim.session_id.clone(),
                     });
                 }
+                // Enqueue Receipt update immediately after disk settlement
+                // (before tracing or SQLite sync) so observers polling
+                // `receipt_state()` never miss `AgentUpdate::Receipt`.
+                self.state.push_update(AgentUpdate::Receipt {
+                    id: claim.receipt_id.clone(),
+                    state: next_state,
+                });
+                if gave_up && !pending_effects.is_empty() {
+                    self.state.push_update(AgentUpdate::Session {
+                        id: claim.session_id.clone(),
+                    });
+                }
+                self.state
+                    .work_pool
+                    .settle_task_status(&claim.receipt_id, pool_status);
                 let root_session_id =
                     self.root_session_id_for(&claim.session_id);
                 tracing::info!(
@@ -362,22 +393,6 @@ impl AgentRuntime {
                     verified_settled,
                     "settled attempt and determined retry policy"
                 );
-                let next_state = if settled_completed {
-                    ReceiptState::Completed
-                } else if gave_up {
-                    ReceiptState::Dead
-                } else {
-                    ReceiptState::Retrying
-                };
-                self.state.push_update(AgentUpdate::Receipt {
-                    id: claim.receipt_id,
-                    state: next_state,
-                });
-                if gave_up && !pending_effects.is_empty() {
-                    self.state.push_update(AgentUpdate::Session {
-                        id: claim.session_id,
-                    });
-                }
             }
             Ok(applied && gave_up)
         } else {
@@ -444,6 +459,22 @@ pub(super) fn settle_and_notify_failed_attempt_with_error(
         "claim submission failed before completion"
     );
     if let Some(next_state) = next_state {
+        let pool_status = match next_state {
+            ReceiptState::Dead => flowy_agent_store::WorkQueueStatus::Failed,
+            ReceiptState::Retrying | ReceiptState::Queued => {
+                flowy_agent_store::WorkQueueStatus::Queued
+            }
+            ReceiptState::Completed => {
+                flowy_agent_store::WorkQueueStatus::Completed
+            }
+            ReceiptState::Cancelled => {
+                flowy_agent_store::WorkQueueStatus::Cancelled
+            }
+            ReceiptState::Running | ReceiptState::Quarantined => {
+                flowy_agent_store::WorkQueueStatus::Failed
+            }
+        };
+        state.work_pool.settle_task_status(receipt_id, pool_status);
         state.push_update(AgentUpdate::Receipt {
             id: receipt_id.to_owned(),
             state: next_state,

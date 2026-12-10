@@ -13,6 +13,7 @@ use super::dispatch_planner::{
     dispatch_fingerprint_for_request, gate_open_goal_dispatch,
     record_goal_step, resolve_dispatch_expected_deliverables,
 };
+use super::managed_plan::guard_dispatch_directory_hijack;
 use super::ownership_guard::{
     resolve_dispatch_target_scope, validate_dependency_spec,
     verify_child_ownership,
@@ -37,6 +38,10 @@ impl AgentRuntime {
         if brief.is_empty() {
             return Err("INVALID_ARGS");
         }
+        guard_dispatch_directory_hijack(
+            &serde_json::Value::Null,
+            &req.expected_files,
+        )?;
         let explicit_request_id = req
             .request_id
             .as_deref()
@@ -182,6 +187,17 @@ impl AgentRuntime {
             }
 
             let now = now_ms();
+            if let Err(err) = self.state.work_pool.ensure_queue_capacity() {
+                return Err(
+                    if let flowy_agent_store::StoreError::QueueFull { .. } = err
+                    {
+                        "WORK_QUEUE_FULL"
+                    } else {
+                        self.state.report_storage_error();
+                        "STORAGE_ERROR"
+                    },
+                );
+            }
             let (worker_id, access_mode, created_new, created_home_workspace) =
                 if let Some(target_id) = effective_target {
                     let worker =
@@ -418,6 +434,40 @@ impl AgentRuntime {
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");
             };
+            let worker_ws_root =
+                lock(&self.state.live).get(&worker_id).and_then(|s| {
+                    s.session_workspace
+                        .as_ref()
+                        .map(|ws| ws.root.clone())
+                        .or_else(|| {
+                            s.workspace.as_ref().map(|ws| ws.root.clone())
+                        })
+                });
+            let payload_json = serde_json::json!({
+                "kind": "dispatch_work",
+                "router_id": router_id,
+                "worker_id": &worker_id,
+                "access_mode": access_mode,
+            })
+            .to_string();
+            if let Err(err) = self.state.work_pool.enqueue_task(
+                &receipt.id,
+                &worker_id,
+                worker_ws_root.as_deref(),
+                payload_json,
+            ) {
+                let _ = queue.cancel(&receipt.id, now_ms());
+                rollback_new_worker();
+                return Err(
+                    if let flowy_agent_store::StoreError::QueueFull { .. } = err
+                    {
+                        "WORK_QUEUE_FULL"
+                    } else {
+                        self.state.report_storage_error();
+                        "STORAGE_ERROR"
+                    },
+                );
+            }
             #[cfg(test)]
             {
                 let hook = lock(
@@ -447,6 +497,10 @@ impl AgentRuntime {
                     .is_err()
             {
                 let _ = queue.cancel(&receipt.id, now_ms());
+                self.state.work_pool.settle_task_status(
+                    &receipt.id,
+                    flowy_agent_store::WorkQueueStatus::Cancelled,
+                );
                 rollback_new_worker();
                 self.state.report_storage_error();
                 return Err("STORAGE_ERROR");

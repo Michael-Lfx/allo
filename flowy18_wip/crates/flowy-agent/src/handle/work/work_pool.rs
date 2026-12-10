@@ -1,0 +1,597 @@
+//! Homogeneous background Work pool coordinator backed by Wave 0 `RuntimeStore`.
+//!
+//! Enforces the hard 4-slot concurrency cap (`MAX_WORK_SLOTS`), `<15%` available
+//! memory pressure throttling, 16-task bounded SQLite `work_queue`, 3-tier
+//! lifecycle decoupling (persistent pool -> per-task `ScopedBusinessWrite` ->
+//! P0 clean context teardown), and host-only terminal `done` verification gate.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use flowy_agent_store::{
+    BootId, DEFAULT_MAX_QUEUED_WORK, HostImmutableConfig, MAX_WORK_SLOTS,
+    RuntimeStore, ScopedBusinessWrite, SessionId, StoreError, StoreResult,
+    TaskId, TaskResourceKind, TaskScopeId, TaskScopeRecord,
+    VerificationPolicyTable, WorkQueueItem, WorkQueueStatus, WorkSlotId,
+};
+
+use crate::handle::guards::resolve_deepest_ancestor;
+use crate::handle::{HostState, lock, now_ms};
+
+/// Hard concurrency ceiling for homogeneous background Work slots (`4`).
+pub(in crate::handle) const WORK_POOL_MAX_SLOTS: usize =
+    MAX_WORK_SLOTS as usize;
+
+/// Available physical memory threshold below which Work concurrency throttles.
+pub(in crate::handle) const MEMORY_PRESSURE_THRESHOLD_PERCENT: u8 = 15;
+
+/// Severe physical memory threshold below which Work concurrency serializes to 1.
+const SEVERE_MEMORY_PRESSURE_PERCENT: u8 = 8;
+
+/// Read-only probe returning available physical memory percentage (`0..=100`).
+pub(in crate::handle) trait MemoryPressureProbe:
+    Send + Sync
+{
+    fn available_memory_percent(&self) -> Option<u8>;
+}
+
+/// Safe default host memory probe (zero `unsafe`, zero subprocesses).
+#[derive(Debug, Default)]
+struct HostMemoryPressureProbe;
+
+impl MemoryPressureProbe for HostMemoryPressureProbe {
+    fn available_memory_percent(&self) -> Option<u8> {
+        #[cfg(target_os = "linux")]
+        {
+            let content = std::fs::read_to_string("/proc/meminfo").ok()?;
+            parse_linux_meminfo_available_percent(&content)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // shortcut: Windows/macOS live OS memory telemetry requires unsafe FFI or an external crate; upgrade when OS probe dependency is approved.
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_linux_meminfo_available_percent(
+    content: &str,
+) -> Option<u8> {
+    let (mut total_kb, mut avail_kb) = (None, None);
+    for line in content.lines() {
+        let parse_kb =
+            |rest: &str| rest.split_whitespace().next()?.parse::<u64>().ok();
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = parse_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = parse_kb(rest);
+        }
+        if total_kb.is_some() && avail_kb.is_some() {
+            break;
+        }
+    }
+    let total = total_kb.filter(|&v| v > 0)?;
+    let pct = avail_kb?.saturating_mul(100) / total;
+    Some(u8::try_from(pct.min(100)).unwrap_or(100))
+}
+
+/// Computes effective background Work concurrency after clamping to
+/// `MAX_WORK_SLOTS` (`4`) and applying `< 15%` memory pressure throttling.
+#[must_use]
+pub(in crate::handle) fn effective_concurrency_for_pressure(
+    configured_limit: usize,
+    available_memory_percent: Option<u8>,
+) -> usize {
+    let capped = configured_limit.clamp(1, WORK_POOL_MAX_SLOTS);
+    match available_memory_percent {
+        Some(pct) if pct < SEVERE_MEMORY_PRESSURE_PERCENT => 1,
+        Some(pct) if pct < MEMORY_PRESSURE_THRESHOLD_PERCENT => {
+            capped.clamp(1, 2)
+        }
+        _ => capped,
+    }
+}
+
+/// Host state-machine decision governing terminal `done` transition for a Work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::handle) enum HostTerminalDecision {
+    /// Zero business files mutated (Q&A, research, or managed Plan writes) -> exempt.
+    DoneExemptNoMutations,
+    /// Business files mutated and deterministic host verification passed.
+    DoneVerified,
+    /// Business files mutated without host verification -> never mark `done`.
+    BlockedNeedsVerification,
+}
+
+/// Evaluates whether the host state machine may transition a Work into terminal
+/// `Completed` (`done`), strictly ignoring any model self-report.
+#[must_use]
+pub(in crate::handle) const fn evaluate_host_terminal_done(
+    mutated_files: &[PathBuf],
+    verification_passed: bool,
+    policy: VerificationPolicyTable,
+) -> HostTerminalDecision {
+    if mutated_files.is_empty() {
+        return HostTerminalDecision::DoneExemptNoMutations;
+    }
+    if verification_passed && !policy.allow_self_report_pass() {
+        return HostTerminalDecision::DoneVerified;
+    }
+    HostTerminalDecision::BlockedNeedsVerification
+}
+
+#[derive(Clone, Debug)]
+struct ActiveSlotEntry {
+    task_id: String,
+    #[cfg(test)]
+    session_id: String,
+    #[cfg(test)]
+    workspace_root: Option<PathBuf>,
+}
+
+/// Persistent 4-slot homogeneous Work pool & Wave 0 `SQLite` `work_queue`
+/// coordinator.
+///
+/// Lock ordering: all internal mutexes (`store`, `slots`, `memory_probe`) are
+/// strictly leaf locks and are never nested with each other or with host locks.
+pub(in crate::handle) struct WorkPoolCoordinator {
+    root: PathBuf,
+    store: Mutex<Option<Arc<RuntimeStore>>>,
+    slots: Mutex<[Option<ActiveSlotEntry>; WORK_POOL_MAX_SLOTS]>,
+    memory_probe: Mutex<Arc<dyn MemoryPressureProbe>>,
+    last_enqueue_ts_ms: std::sync::atomic::AtomicI64,
+    teardown_count: std::sync::atomic::AtomicU64,
+}
+
+impl fmt::Debug for WorkPoolCoordinator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkPoolCoordinator")
+            .field("root", &self.root)
+            .field("active_slots", &self.active_slot_count())
+            .finish_non_exhaustive()
+    }
+}
+
+/// RAII lease binding one occupied `WorkSlotId` and its per-task [`ScopedBusinessWrite`].
+pub(in crate::handle) struct WorkSlotLease {
+    pool: Arc<WorkPoolCoordinator>,
+    slot: WorkSlotId,
+    task_id: String,
+    in_store: bool,
+    business_write: Option<ScopedBusinessWrite>,
+    default_drop_status: WorkQueueStatus,
+    settled: bool,
+}
+
+impl fmt::Debug for WorkSlotLease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkSlotLease")
+            .field("slot", &self.slot)
+            .field("task_id", &self.task_id)
+            .field("settled", &self.settled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkSlotLease {
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) const fn slot(&self) -> WorkSlotId {
+        self.slot
+    }
+
+    #[must_use]
+    pub(in crate::handle) const fn business_write(
+        &self,
+    ) -> Option<&ScopedBusinessWrite> {
+        self.business_write.as_ref()
+    }
+
+    pub(in crate::handle) const fn mark_started(&mut self) {
+        self.default_drop_status = WorkQueueStatus::Failed;
+    }
+
+    /// Drops `ScopedBusinessWrite`, frees the slot, and records `status` in SQLite.
+    pub(in crate::handle) fn settle(&mut self, status: WorkQueueStatus) {
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        drop(self.business_write.take());
+        self.pool.release_slot_entry(self.slot, &self.task_id);
+        if self.in_store {
+            self.pool.settle_task_status(&self.task_id, status);
+        }
+    }
+}
+
+impl Drop for WorkSlotLease {
+    fn drop(&mut self) {
+        self.settle(self.default_drop_status);
+    }
+}
+
+impl WorkPoolCoordinator {
+    fn from_store(root: PathBuf, store: Option<Arc<RuntimeStore>>) -> Self {
+        Self {
+            root,
+            store: Mutex::new(store),
+            slots: Mutex::new(std::array::from_fn(|_| None)),
+            memory_probe: Mutex::new(Arc::new(HostMemoryPressureProbe)),
+            last_enqueue_ts_ms: std::sync::atomic::AtomicI64::new(0),
+            teardown_count: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn next_enqueue_timestamp_ms(&self) -> i64 {
+        let now = current_timestamp_i64();
+        self.last_enqueue_ts_ms
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |prev| Some(now.max(prev.saturating_add(1))),
+            )
+            .map_or(now, |prev| now.max(prev.saturating_add(1)))
+    }
+
+    #[must_use]
+    pub(in crate::handle) fn new(root: PathBuf) -> Self {
+        Self::from_store(root, None)
+    }
+
+    #[cfg(test)]
+    pub(in crate::handle) fn new_in_memory(root: PathBuf) -> StoreResult<Self> {
+        let store = Arc::new(RuntimeStore::open_in_memory(
+            BootId::generate(),
+            HostImmutableConfig::default(),
+        )?);
+        Ok(Self::from_store(root, Some(store)))
+    }
+
+    #[cfg(test)]
+    pub(in crate::handle) fn set_memory_probe(
+        &self,
+        probe: Arc<dyn MemoryPressureProbe>,
+    ) {
+        *lock(&self.memory_probe) = probe;
+    }
+
+    /// Lazily opens or returns the persistent Wave 0 `RuntimeStore` (`runtime.sqlite`).
+    pub(in crate::handle) fn ensure_store(
+        &self,
+    ) -> StoreResult<Arc<RuntimeStore>> {
+        let cached = lock(&self.store).clone();
+        if let Some(existing) = cached {
+            return Ok(existing);
+        }
+        let db_path = self.root.join("runtime.sqlite");
+        let opened = Arc::new(RuntimeStore::open(
+            &db_path,
+            BootId::generate(),
+            HostImmutableConfig::default(),
+        )?);
+        let mut guard = lock(&self.store);
+        if let Some(existing) = guard.clone() {
+            return Ok(existing);
+        }
+        *guard = Some(Arc::clone(&opened));
+        drop(guard);
+        Ok(opened)
+    }
+
+    /// Effective concurrency ceiling after applying the hard cap (`4`) and
+    /// `< 15%` memory pressure throttling.
+    #[must_use]
+    pub(in crate::handle) fn effective_concurrency_limit(
+        &self,
+        configured_limit: usize,
+    ) -> usize {
+        let probe = Arc::clone(&lock(&self.memory_probe));
+        let avail_pct = probe.available_memory_percent();
+        effective_concurrency_for_pressure(configured_limit, avail_pct)
+    }
+
+    #[must_use]
+    pub(in crate::handle) fn active_slot_count(&self) -> usize {
+        lock(&self.slots).iter().filter(|s| s.is_some()).count()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) fn pending_queued_count(&self) -> usize {
+        self.ensure_store()
+            .and_then(|store| store.pending_work_count())
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) fn active_slot_assignments(
+        &self,
+    ) -> Vec<(u8, String, String, Option<PathBuf>)> {
+        lock(&self.slots)
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                slot.as_ref().map(|entry| {
+                    (
+                        idx as u8,
+                        entry.task_id.clone(),
+                        entry.session_id.clone(),
+                        entry.workspace_root.clone(),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) fn teardown_count(&self) -> u64 {
+        self.teardown_count
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(in crate::handle) fn ensure_queue_capacity(&self) -> StoreResult<()> {
+        if self.ensure_store()?.pending_work_count()? >= DEFAULT_MAX_QUEUED_WORK
+        {
+            return Err(StoreError::QueueFull {
+                limit: DEFAULT_MAX_QUEUED_WORK,
+            });
+        }
+        Ok(())
+    }
+
+    /// Enqueues a background Work task into Wave 0 SQLite `work_queue` (bounded
+    /// at 16 queued items) and registers its `TaskScopeRecord` when bound.
+    pub(in crate::handle) fn enqueue_task(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        workspace_root: Option<&Path>,
+        payload_json: String,
+    ) -> StoreResult<()> {
+        let store = self.ensure_store()?;
+        let tid = TaskId::new(task_id)?;
+        let sid = SessionId::new(session_id)?;
+        let scope = workspace_root.map(|ws| {
+            let scope_id = TaskScopeId::generate();
+            TaskScopeRecord {
+                scope_id,
+                task_id: tid.clone(),
+                resource_kind: TaskResourceKind::Fs,
+                root_locator: ws.display().to_string(),
+                members_json: "[]".to_owned(),
+                created_at_ms: current_timestamp_i64(),
+            }
+        });
+        let now = self.next_enqueue_timestamp_ms();
+        let item = WorkQueueItem {
+            task_id: tid,
+            session_id: sid,
+            task_scope_id: scope.as_ref().map(|rec| rec.scope_id.clone()),
+            status: WorkQueueStatus::Queued,
+            priority: 0,
+            assigned_slot: None,
+            payload_json,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        store.with_short_write_tx(|tx| {
+            tx.enqueue_work(&item)?;
+            if let Some(scope_rec) = &scope {
+                tx.register_task_scope(scope_rec)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::handle) fn claim_slot_for_task(
+        self: &Arc<Self>,
+        task_id: &str,
+        #[cfg_attr(not(test), allow(unused_variables))] session_id: &str,
+        workspace_root: Option<&Path>,
+        mount_business_write: bool,
+        configured_limit: usize,
+    ) -> Result<Option<WorkSlotLease>, &'static str> {
+        let effective_limit =
+            self.effective_concurrency_limit(configured_limit);
+        let canonical_ws = workspace_root.map(canonicalize_capability_root);
+        let business_write = if mount_business_write {
+            let root = canonical_ws
+                .as_ref()
+                .ok_or("project.folder_unavailable")?
+                .clone();
+            Some(issue_task_business_write(task_id, root)?)
+        } else {
+            None
+        };
+        let reserved_slot = {
+            let mut guard = lock(&self.slots);
+            let occupied = guard.iter().filter(|s| s.is_some()).count();
+            let chosen = if occupied < effective_limit {
+                guard.iter().position(Option::is_none).map(|idx| {
+                    guard[idx] = Some(ActiveSlotEntry {
+                        task_id: task_id.to_owned(),
+                        #[cfg(test)]
+                        session_id: session_id.to_owned(),
+                        #[cfg(test)]
+                        workspace_root: canonical_ws.clone(),
+                    });
+                    idx as u8
+                })
+            } else {
+                None
+            };
+            drop(guard);
+            chosen
+        };
+        let Some(slot) =
+            reserved_slot.and_then(|idx| WorkSlotId::new(idx).ok())
+        else {
+            drop(business_write);
+            return Ok(None);
+        };
+        let in_store = self.try_mark_sqlite_running(task_id, slot);
+        Ok(Some(WorkSlotLease {
+            pool: Arc::clone(self),
+            slot,
+            task_id: task_id.to_owned(),
+            in_store,
+            business_write,
+            default_drop_status: WorkQueueStatus::Queued,
+            settled: false,
+        }))
+    }
+
+    fn existing_store(&self) -> Option<Arc<RuntimeStore>> {
+        let cached = lock(&self.store).clone();
+        if cached.is_some() {
+            return cached;
+        }
+        self.root
+            .join("runtime.sqlite")
+            .exists()
+            .then(|| self.ensure_store().ok())
+            .flatten()
+    }
+
+    fn try_mark_sqlite_running(&self, task_id: &str, slot: WorkSlotId) -> bool {
+        let (Some(store), Ok(tid)) =
+            (self.existing_store(), TaskId::new(task_id))
+        else {
+            return false;
+        };
+        let Ok(Some(item)) = store.get_work_item(&tid) else {
+            return false;
+        };
+        if item.status != WorkQueueStatus::Queued {
+            return true;
+        }
+        let now = current_timestamp_i64();
+        let _ = store.with_short_write_tx(|tx| {
+            if tx
+                .claim_next_queued_work(slot, now)?
+                .is_some_and(|claimed| claimed.task_id == tid)
+            {
+                return Ok(());
+            }
+            Err(StoreError::InvalidIdentifier {
+                kind: "WorkQueueHead",
+                reason: "out-of-order claim deferred to settlement".to_owned(),
+            })
+        });
+        true
+    }
+
+    fn release_slot_entry(&self, slot: WorkSlotId, task_id: &str) {
+        let mut guard = lock(&self.slots);
+        let idx = usize::from(slot.as_u8());
+        if guard
+            .get(idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|entry| entry.task_id == task_id)
+        {
+            guard[idx] = None;
+        }
+    }
+
+    /// Updates a tracked task's status in SQLite `work_queue` (no-op for untracked receipts).
+    pub(in crate::handle) fn settle_task_status(
+        &self,
+        task_id: &str,
+        status: WorkQueueStatus,
+    ) {
+        let (Some(store), Ok(tid)) =
+            (self.existing_store(), TaskId::new(task_id))
+        else {
+            return;
+        };
+        let now = current_timestamp_i64();
+        let _ = store.with_short_write_tx(|tx| {
+            let _ = tx.update_work_status(&tid, status, now)?;
+            Ok(())
+        });
+    }
+
+    /// Marks every receipt ID in `task_ids` as `Cancelled` in SQLite `work_queue`.
+    pub(in crate::handle) fn cancel_tasks<'a>(
+        &self,
+        task_ids: impl IntoIterator<Item = &'a str>,
+    ) {
+        let ids: Vec<TaskId> = task_ids
+            .into_iter()
+            .filter_map(|raw| TaskId::new(raw).ok())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(store) = self.existing_store() else {
+            return;
+        };
+        let now = current_timestamp_i64();
+        let _ = store.with_short_write_tx(|tx| {
+            for tid in &ids {
+                let _ = tx.update_work_status(
+                    tid,
+                    WorkQueueStatus::Cancelled,
+                    now,
+                )?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Tier 3 (P0) clean context teardown immediately on Work completion:
+    /// wipes per-session ephemeral tool arguments, timing buffers, and
+    /// non-waiting approval grants so zero cross-task state can leak.
+    /// (P1 `270s` same-task warm reuse plugs in here later; disabled in P0.)
+    pub(in crate::handle) fn teardown_worker_context(
+        &self,
+        state: &HostState,
+        session_id: &str,
+        preserve_waiting_approval: bool,
+    ) {
+        let prefix = format!("{session_id}:");
+        lock(&state.tool_args).retain(|key, _| !key.starts_with(&prefix));
+        lock(&state.tool_started_at).retain(|key, _| !key.starts_with(&prefix));
+        if preserve_waiting_approval {
+            state
+                .approvals
+                .clear_on_turn_boundary(session_id, true, true);
+        } else {
+            state.approvals.clear_session(session_id);
+        }
+        self.teardown_count
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Issues a dynamically scoped business write token for a single task workspace.
+pub(in crate::handle) fn issue_task_business_write(
+    task_id: &str,
+    workspace_root: PathBuf,
+) -> Result<ScopedBusinessWrite, &'static str> {
+    let tid = TaskId::new(task_id).map_err(|_| "INVALID_ARGS")?;
+    let scope_id = TaskScopeId::generate();
+    let canonical = canonicalize_capability_root(&workspace_root);
+    ScopedBusinessWrite::issue_for_task_scope(tid, scope_id, canonical)
+        .map_err(|_| "project.folder_unavailable")
+}
+
+fn canonicalize_capability_root(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| resolve_deepest_ancestor(path));
+    let stripped = crate::strip_verbatim_prefix(&resolved);
+    if stripped.is_absolute() && !stripped.as_os_str().is_empty() {
+        stripped
+    } else {
+        resolved
+    }
+}
+
+fn current_timestamp_i64() -> i64 {
+    i64::try_from(now_ms()).unwrap_or(i64::MAX)
+}

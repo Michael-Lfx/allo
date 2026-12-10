@@ -60,6 +60,22 @@ pub fn tool_registry(
     )
 }
 
+pub(super) fn scoped_write_tool_registry(
+    business_write: &flowy_agent_store::ScopedBusinessWrite,
+    data_root: &Path,
+    skills: &[InstalledSkill],
+    active_skills: Vec<SkillId>,
+    authorized_attachments: AuthorizedReadAttachments,
+) -> ToolRegistry {
+    tool_registry_with_attachments(
+        business_write.workspace_root(),
+        data_root,
+        skills,
+        active_skills,
+        authorized_attachments,
+    )
+}
+
 pub(super) fn tool_registry_with_attachments(
     cwd: &Path,
     data_root: &Path,

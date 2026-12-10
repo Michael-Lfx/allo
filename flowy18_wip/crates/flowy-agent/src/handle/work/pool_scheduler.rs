@@ -36,7 +36,7 @@ impl AgentRuntime {
             })
     }
 
-    pub(in crate::handle) fn latest_worker_submission(
+    pub(super) fn latest_worker_submission(
         &self,
         worker_id: &str,
     ) -> Option<PromptSubmission> {
@@ -192,10 +192,14 @@ impl AgentRuntime {
                 };
                 origin_matches.then_some(receipt.submission).flatten()
             });
-            let _ = crate::handle::observer::cancel_receipts_for_sessions(
-                &self.state,
-                std::iter::once(worker_id),
-            );
+            let cancelled_prior =
+                crate::handle::observer::cancel_receipts_for_sessions(
+                    &self.state,
+                    std::iter::once(worker_id),
+                );
+            self.state
+                .work_pool
+                .cancel_tasks(cancelled_prior.iter().map(String::as_str));
             let (_cancel_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
             self.state.push_update(AgentUpdate::Session {
@@ -286,6 +290,17 @@ impl AgentRuntime {
                 }
             }
             let now = now_ms();
+            if let Err(err) = self.state.work_pool.ensure_queue_capacity() {
+                return Err(
+                    if let flowy_agent_store::StoreError::QueueFull { .. } = err
+                    {
+                        "WORK_QUEUE_FULL"
+                    } else {
+                        self.state.report_storage_error();
+                        "notice.session_storage_failed"
+                    },
+                );
+            }
             let queue = AcceptanceQueue::new(self.state.root.clone());
             let dispatch_origin = DispatchOrigin {
                 router_session_id: Some(root_session_id.to_owned()),
@@ -346,6 +361,29 @@ impl AgentRuntime {
                 self.state.report_storage_error();
                 "notice.session_storage_failed"
             })?;
+            let payload_json = serde_json::json!({
+                "kind": "revise_work",
+                "router_id": root_session_id,
+                "worker_id": worker_id,
+            })
+            .to_string();
+            if let Err(err) = self.state.work_pool.enqueue_task(
+                &receipt.id,
+                worker_id,
+                worker.workspace.as_ref().map(|ws| ws.root.as_path()),
+                payload_json,
+            ) {
+                let _ = queue.cancel(&receipt.id, now_ms());
+                return Err(
+                    if let flowy_agent_store::StoreError::QueueFull { .. } = err
+                    {
+                        "WORK_QUEUE_FULL"
+                    } else {
+                        self.state.report_storage_error();
+                        "notice.session_storage_failed"
+                    },
+                );
+            }
             let _ = engine.mark_work_correction_enqueued(
                 worker_id,
                 &corr_id,
@@ -368,6 +406,10 @@ impl AgentRuntime {
                     .is_err()
             {
                 let _ = queue.cancel(&receipt.id, now_ms());
+                self.state.work_pool.settle_task_status(
+                    &receipt.id,
+                    flowy_agent_store::WorkQueueStatus::Cancelled,
+                );
                 self.state.report_storage_error();
                 return Err("notice.session_storage_failed");
             }

@@ -19,8 +19,8 @@ use super::guards::{
     AuthorizedReadAttachments, PreStagedWorkerProviders, PreToolHookSpec,
     build_pre_tool_hook, merge_staged_providers, mount_tool_providers,
     normalize_cwd_key, read_only_tool_registry_with_attachments,
-    session_working_directory, stage_tool_providers,
-    tool_registry_with_attachments,
+    scoped_write_tool_registry, session_working_directory,
+    stage_tool_providers,
 };
 use super::observer::{
     self, capture_turn_artifacts, ensure_engine_session, persist_index,
@@ -721,6 +721,15 @@ impl AgentRuntime {
             crate::publish_tool::StagedIntentLog,
         > = None;
         let mut recorded_router_context_key: Option<String> = None;
+        let pool_task_id = pending_claim
+            .as_ref()
+            .map(|claim| claim.receipt_id.clone())
+            .or_else(|| submission.map(|s| format!("submission-{s:032x}")))
+            .unwrap_or_else(|| format!("turn-{turn_id}"));
+        let mut work_slot_lease: Option<super::work::WorkSlotLease> = None;
+        let mut direct_business_write: Option<
+            flowy_agent_store::ScopedBusinessWrite,
+        > = None;
         if core_session.role == SessionRole::Router {
             run_config.registry = router::router_tool_registry(
                 Arc::downgrade(self),
@@ -766,6 +775,21 @@ impl AgentRuntime {
                 recorded_router_context_key = Some(sub_key);
             }
         } else if core_session.access_mode == WorkAccessMode::ReadOnly {
+            if core_session.role == SessionRole::Worker
+                || pending_claim.is_some()
+            {
+                let lease = state
+                    .work_pool
+                    .claim_slot_for_task(
+                        &pool_task_id,
+                        &id,
+                        Some(&cwd),
+                        false,
+                        self.max_concurrent_works(),
+                    )?
+                    .ok_or("notice.agent_busy")?;
+                work_slot_lease = Some(lease);
+            }
             run_config.registry = read_only_tool_registry_with_attachments(
                 &cwd,
                 &skills,
@@ -785,13 +809,44 @@ impl AgentRuntime {
             if let Some(ref target_lock) = scoped_target_lock {
                 super::target_scope::revalidate_target_lock(target_lock)?;
             }
-            run_config.registry = tool_registry_with_attachments(
-                &cwd,
-                &state.root,
-                &skills,
-                active_skills,
-                authorized_attachments,
-            );
+            if core_session.role == SessionRole::Worker
+                || pending_claim.is_some()
+            {
+                let lease = state
+                    .work_pool
+                    .claim_slot_for_task(
+                        &pool_task_id,
+                        &id,
+                        Some(&cwd),
+                        true,
+                        self.max_concurrent_works(),
+                    )?
+                    .ok_or("notice.agent_busy")?;
+                let business_write = lease
+                    .business_write()
+                    .ok_or("project.folder_unavailable")?;
+                run_config.registry = scoped_write_tool_registry(
+                    business_write,
+                    &state.root,
+                    &skills,
+                    active_skills,
+                    authorized_attachments,
+                );
+                work_slot_lease = Some(lease);
+            } else {
+                let cap = super::work::issue_task_business_write(
+                    &pool_task_id,
+                    cwd.clone(),
+                )?;
+                run_config.registry = scoped_write_tool_registry(
+                    &cap,
+                    &state.root,
+                    &skills,
+                    active_skills,
+                    authorized_attachments,
+                );
+                direct_business_write = Some(cap);
+            }
             register_builtin_web_tools(state, &run_config.registry, &id);
             if scoped_target_lock.is_some() {
                 run_config.registry.unregister("powershell");
@@ -857,6 +912,12 @@ impl AgentRuntime {
                             if let Some(promo) = prepared_attachments {
                                 promo.commit();
                             }
+                            if let Some(mut lease) = work_slot_lease.take() {
+                                lease.settle(
+                                    flowy_agent_store::WorkQueueStatus::Completed,
+                                );
+                            }
+                            drop(direct_business_write.take());
                             return Ok(parked);
                         }
                         crate::verify::ResolveOutcome::Resolved {
@@ -1288,6 +1349,9 @@ impl AgentRuntime {
         if let Some(promo) = prepared_attachments {
             promo.commit();
         }
+        if let Some(lease) = work_slot_lease.as_mut() {
+            lease.mark_started();
+        }
         let user_message_id = if skip_push_user_line {
             None
         } else if let Some(sub_val) = submission {
@@ -1553,12 +1617,17 @@ impl AgentRuntime {
                     &id,
                     completed_submission,
                 );
-                if session_role == SessionRole::Worker
-                    && core_access_mode == WorkAccessMode::ReadOnly
-                {
+                if session_role == SessionRole::Worker {
                     let sub_id = completed_submission
                         .map(|s| format!("submission-{s:032x}"));
-                    if let Some(worker_rec) = engine.session(&id) {
+                    if let Some(worker_rec) = engine.session(&id)
+                        && (core_access_mode == WorkAccessMode::ReadOnly
+                            || (worker_rec.scoped_target_lock.is_none()
+                                && !submission_invoked_mutating_file_tool(
+                                    &worker_rec.messages,
+                                    sub_id.as_deref(),
+                                )))
+                    {
                         let cands =
                             super::target_scope::extract_candidates_from_readonly_messages(
                                 &cwd,
@@ -1629,12 +1698,82 @@ impl AgentRuntime {
                     }
                 }
             }
-            // Release the directory lease strictly AFTER `turn.await` and
-            // artifact capture / staged-intent cleanup, and strictly BEFORE
+            // Release the directory lease, per-task ScopedBusinessWrite slot
+            // lease, and P0 ephemeral worker context strictly AFTER `turn.await`
+            // and artifact capture / staged-intent cleanup, and strictly BEFORE
             // acquiring `accept_drain -> dispatch` (`finish_accepted_if_owned`),
             // `queue.complete`, `kick_autonomous_drain`, or `generate_title`.
             if let Some(lease) = workspace_lease.as_mut() {
                 lease.release();
+            }
+            if let Some(lease) = work_slot_lease.as_mut() {
+                let live_delivery_failed =
+                    lock(&state.live).get(&id).is_some_and(|session| {
+                        matches!(session.status, TurnStatus::DeliveryFailed)
+                    });
+                let pool_status = if dep_superseded {
+                    flowy_agent_store::WorkQueueStatus::Queued
+                } else {
+                    match &outcome {
+                        Ok(LoopOutcome::WaitingForUser) => {
+                            flowy_agent_store::WorkQueueStatus::Completed
+                        }
+                        Ok(LoopOutcome::Aborted) => {
+                            flowy_agent_store::WorkQueueStatus::Cancelled
+                        }
+                        Ok(LoopOutcome::Completed) => {
+                            let (mutated_files, verified_ok) = engine
+                                .session(&id)
+                                .map_or((Vec::new(), !live_delivery_failed), |rec| {
+                                    let mutated = submission_mutated_files(
+                                        &rec.messages,
+                                        expected_sub.as_deref(),
+                                    );
+                                    let sub_partial_or_failed = expected_sub
+                                        .as_deref()
+                                        .and_then(|sub| {
+                                            rec.submission_outcomes.get(sub)
+                                        })
+                                        .is_some_and(|out| {
+                                            matches!(
+                                                out,
+                                                flowy_agent_core::SubmissionOutcome::Partial { .. }
+                                                    | flowy_agent_core::SubmissionOutcome::Failed { .. }
+                                            )
+                                        });
+                                    (
+                                        mutated,
+                                        !live_delivery_failed
+                                            && !sub_partial_or_failed,
+                                    )
+                                });
+                            let policy = flowy_agent_store::HostImmutableConfig::default();
+                            match super::work::evaluate_host_terminal_done(
+                                &mutated_files,
+                                verified_ok,
+                                *policy.verification(),
+                            ) {
+                                super::work::HostTerminalDecision::DoneExemptNoMutations
+                                | super::work::HostTerminalDecision::DoneVerified => {
+                                    flowy_agent_store::WorkQueueStatus::Completed
+                                }
+                                super::work::HostTerminalDecision::BlockedNeedsVerification => {
+                                    flowy_agent_store::WorkQueueStatus::Failed
+                                }
+                            }
+                        }
+                        _ => flowy_agent_store::WorkQueueStatus::Failed,
+                    }
+                };
+                lease.settle(pool_status);
+            }
+            drop(direct_business_write.take());
+            if session_role == SessionRole::Worker {
+                state.work_pool.teardown_worker_context(
+                    &state,
+                    &id,
+                    matches!(outcome, Ok(LoopOutcome::WaitingForUser)),
+                );
             }
             // A Worker started by an automation run reports through the run:
             // the host writes its result back itself, so neither the Router's
@@ -2082,4 +2221,70 @@ impl AgentRuntime {
         let origin = lock(&self.state.origin_for_new_sessions).clone();
         self.create_session_inner(origin, workspace, true)
     }
+}
+
+fn submission_mutated_files(
+    messages: &[flowy_agent_core::Message],
+    submission_id: Option<&str>,
+) -> Vec<PathBuf> {
+    let slice = match submission_id {
+        Some(sub) => messages
+            .iter()
+            .rposition(|msg| msg.role == Role::User && msg.id == sub)
+            .map_or(&[][..], |idx| &messages[idx..]),
+        None => messages,
+    };
+    let mut mutated = Vec::new();
+    for msg in slice {
+        for block in &msg.content {
+            if let flowy_agent_core::types::ContentBlock::ToolCall {
+                name,
+                arguments,
+                ..
+            } = block
+                && matches!(
+                    name.as_str(),
+                    "write_file" | "edit_file" | "create_deck"
+                )
+                && let Ok(parsed) =
+                    serde_json::from_str::<serde_json::Value>(arguments)
+                && let Some(path) =
+                    parsed.get("path").and_then(serde_json::Value::as_str)
+                && !path.trim().is_empty()
+            {
+                mutated.push(PathBuf::from(path.trim()));
+            }
+        }
+    }
+    mutated
+}
+
+fn submission_invoked_mutating_file_tool(
+    messages: &[flowy_agent_core::Message],
+    submission_id: Option<&str>,
+) -> bool {
+    let slice = match submission_id {
+        Some(sub) => messages
+            .iter()
+            .rposition(|msg| msg.role == Role::User && msg.id == sub)
+            .map_or(&[][..], |idx| &messages[idx..]),
+        None => messages,
+    };
+    slice.iter().any(|msg| {
+        msg.content.iter().any(|block| {
+            matches!(
+                block,
+                flowy_agent_core::types::ContentBlock::ToolCall { name, .. }
+                    if matches!(
+                        name.as_str(),
+                        "write_file"
+                            | "edit_file"
+                            | "create_deck"
+                            | "publish_file"
+                            | "bash"
+                            | "powershell"
+                    )
+            )
+        })
+    })
 }

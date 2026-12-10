@@ -183,42 +183,53 @@ fn router_dispatches_write_worker_takes_second_message_durably_and_reconciles_ac
 // ["glob","grep","read_file","web_fetch","web_search"]
 // on BOTH Project and Home paths.
 // =========================================================================
+// Test 3: Stage B homogeneous ReadWrite Work pool:
+// - Same-project Workers serialize safely on the directory write lock (legacy
+//   `mode: "read_only"` normalizes to homogeneous `ReadWrite`);
+// - Distinct project workspaces run concurrently with unified toolset.
+// =========================================================================
 #[test]
-fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_waits_and_tools_are_strictly_readonly()
+fn homogeneous_workers_serialize_on_same_project_and_run_concurrently_across_projects()
  {
-    let root = temp_dir("ro-concurrency");
-    let project = root.join("shared-proj");
-    std::fs::create_dir_all(&project).unwrap();
+    let root = temp_dir("homogeneous-concurrency");
+    let project_a = root.join("shared-proj-a");
+    let project_b = root.join("shared-proj-b");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
     let gate = PromptGate::new();
-    let ro_in_flight = Arc::new(AtomicUsize::new(0));
-    let ro_max_in_flight = Arc::new(AtomicUsize::new(0));
-    let ro_in_c = Arc::clone(&ro_in_flight);
-    let ro_max_c = Arc::clone(&ro_max_in_flight);
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let in_c = Arc::clone(&in_flight);
+    let max_c = Arc::clone(&max_in_flight);
 
     let server = RouterMockServer::start(
         Arc::clone(&gate),
         Arc::new(move |req, g| {
             if is_router_req(req) {
-                if req.last_user.contains("dispatch-three")
+                if req.last_user.contains("dispatch-proj-a")
                     && req.last_tool_result.is_none()
                 {
                     return MockReply::ToolCalls(vec![
                         (
-                            "c-ro1".into(),
+                            "c-a1".into(),
                             "dispatch_work".into(),
-                            json!({"brief": "ro-task-1", "mode": "read_only", "request_id": "ro-1"}),
+                            json!({"brief": "proj-a-task-1", "mode": "read_only", "request_id": "a-1"}),
                         ),
                         (
-                            "c-ro2".into(),
+                            "c-a2".into(),
                             "dispatch_work".into(),
-                            json!({"brief": "ro-task-2", "mode": "read_only", "request_id": "ro-2"}),
-                        ),
-                        (
-                            "c-rw1".into(),
-                            "dispatch_work".into(),
-                            json!({"brief": "rw-task-1", "mode": "read_write", "request_id": "rw-1"}),
+                            json!({"brief": "proj-a-task-2", "mode": "read_write", "request_id": "a-2"}),
                         ),
                     ]);
+                }
+                if req.last_user.contains("dispatch-proj-b")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-b1".into(),
+                        "dispatch_work".into(),
+                        json!({"brief": "proj-b-task-1", "mode": "read_only", "request_id": "b-1"}),
+                    )]);
                 }
                 if req.last_user.contains("dispatch-home-ro")
                     && req.last_tool_result.is_none()
@@ -226,27 +237,27 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
                     return MockReply::ToolCalls(vec![(
                         "c-hro".into(),
                         "dispatch_work".into(),
-                        json!({"brief": "home-ro-task", "mode": "read_only", "request_id": "hro-1"}),
+                        json!({"brief": "home-task", "mode": "read_only", "request_id": "hro-1"}),
                     )]);
                 }
                 return MockReply::Text("dispatched".into());
             }
-            if req.last_user.contains("ro-task-1")
-                || req.last_user.contains("ro-task-2")
+            if req.last_user.contains("proj-a-task-1")
+                || req.last_user.contains("proj-b-task-1")
             {
-                let cur = ro_in_c.fetch_add(1, Ordering::SeqCst) + 1;
-                ro_max_c.fetch_max(cur, Ordering::SeqCst);
+                let cur = in_c.fetch_add(1, Ordering::SeqCst) + 1;
+                max_c.fetch_max(cur, Ordering::SeqCst);
                 g.enter_and_wait(&req.last_user);
-                ro_in_c.fetch_sub(1, Ordering::SeqCst);
-                return MockReply::Text("ro-done".into());
+                in_c.fetch_sub(1, Ordering::SeqCst);
+                return MockReply::Text("proj-done".into());
             }
-            if req.last_user.contains("rw-task-1") {
-                g.record_arrival("rw-started");
-                return MockReply::Text("rw-done".into());
+            if req.last_user.contains("proj-a-task-2") {
+                g.record_arrival("proj-a-task-2-started");
+                return MockReply::Text("a2-done".into());
             }
-            if req.last_user.contains("home-ro-task") {
-                g.record_arrival("home-ro-ran");
-                return MockReply::Text("home-ro-done".into());
+            if req.last_user.contains("home-task") {
+                g.record_arrival("home-task-ran");
+                return MockReply::Text("home-done".into());
             }
             MockReply::Text("ok".into())
         }),
@@ -254,59 +265,74 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
 
     let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
     handle.set_autonomous_drain(true);
-    let proj_router = handle
+    let proj_a_router = handle
         .create_router_project_session(AgentWorkspace {
-            project_id: "p-shared".into(),
-            root: project,
+            project_id: "p-shared-a".into(),
+            root: project_a,
+        })
+        .unwrap();
+    let proj_b_router = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "p-shared-b".into(),
+            root: project_b,
         })
         .unwrap();
 
     handle
-        .submit_router_message(&proj_router, 3001, "dispatch-three")
+        .submit_router_message(&proj_a_router, 3001, "dispatch-proj-a")
+        .unwrap();
+    handle
+        .submit_router_message(&proj_b_router, 3002, "dispatch-proj-b")
         .unwrap();
 
-    // BOTH ReadOnly workers must reach the gate concurrently!
-    gate.wait_for_key("ro-task-1", Duration::from_secs(5));
-    gate.wait_for_key("ro-task-2", Duration::from_secs(5));
+    // Distinct project workspaces execute concurrently on homogeneous ReadWrite slots!
+    gate.wait_for_key("proj-a-task-1", Duration::from_secs(5));
+    gate.wait_for_key("proj-b-task-1", Duration::from_secs(5));
     assert!(
-        ro_max_in_flight.load(Ordering::SeqCst) >= 2,
-        "two read_only workers on the same project must run concurrently"
+        max_in_flight.load(Ordering::SeqCst) >= 2,
+        "two homogeneous workers on distinct projects must run concurrently"
     );
 
-    // Give drain ample time to attempt starting rw-task-1 if broken.
+    // Same-project second worker waits safely while first holds directory write lock.
     thread::sleep(Duration::from_millis(120));
-    let works = handle.child_works(&proj_router);
-    let rw_work = works
-        .iter()
-        .find(|w| w.access_mode == WorkAccessMode::ReadWrite)
-        .expect("rw worker");
-    assert_eq!(
-        rw_work.state,
-        ChildWorkState::Queued,
-        "read_write worker must wait while read_only workers hold Read leases"
+    let works_a = handle.child_works(&proj_a_router);
+    assert_eq!(works_a.len(), 2);
+    assert!(
+        works_a
+            .iter()
+            .all(|w| w.access_mode == WorkAccessMode::ReadWrite),
+        "all Router-dispatched workers must normalize to homogeneous ReadWrite"
+    );
+    assert!(
+        works_a.iter().any(|w| w.state == ChildWorkState::Queued),
+        "second worker on same project must wait while first holds the write lock: {works_a:?}"
     );
 
-    // Release both ReadOnly workers -> ReadWrite worker immediately wakes!
-    gate.release("ro-task-1");
-    gate.release("ro-task-2");
-    gate.wait_for_key("rw-started", Duration::from_secs(5));
+    // Release project A task 1 -> project A task 2 immediately wakes!
+    gate.release("proj-a-task-1");
+    gate.release("proj-b-task-1");
+    gate.wait_for_key("proj-a-task-2-started", Duration::from_secs(5));
     wait_until(
         Duration::from_secs(5),
         || {
             handle
-                .child_works(&proj_router)
+                .child_works(&proj_a_router)
                 .iter()
                 .all(|w| w.state == ChildWorkState::Completed)
+                && handle
+                    .child_works(&proj_b_router)
+                    .iter()
+                    .all(|w| w.state == ChildWorkState::Completed)
         },
         "all 3 project workers completed",
     );
 
-    // Also check Home-origin ReadOnly Worker skips Home publish_file/verify_*!
+    // Home-origin Worker also normalizes to homogeneous ReadWrite.
     let home_router = handle.create_router_session().unwrap();
     handle
-        .submit_router_message(&home_router, 3002, "dispatch-home-ro")
+        .submit_router_message(&home_router, 3003, "dispatch-home-ro")
         .unwrap();
-    gate.wait_for_key("home-ro-ran", Duration::from_secs(5));
+    gate.wait_for_key("home-task-ran", Duration::from_secs(5));
     wait_until(
         Duration::from_secs(5),
         || {
@@ -315,27 +341,35 @@ fn two_readonly_workers_reach_barrier_concurrently_on_same_project_while_writer_
                 .first()
                 .is_some_and(|w| w.state == ChildWorkState::Completed)
         },
-        "home-ro worker completed",
+        "home worker completed",
+    );
+    assert_eq!(
+        handle.child_works(&home_router)[0].access_mode,
+        WorkAccessMode::ReadWrite
     );
 
-    // Assert exact final tool list exposed to the model for ALL 3 ReadOnly workers!
+    // Assert unified homogeneous toolset across all dispatched Workers!
     let recorded = server.recorded();
-    for key in ["ro-task-1", "ro-task-2", "home-ro-task"] {
+    for key in ["proj-a-task-1", "proj-b-task-1", "home-task"] {
         let req = recorded
             .iter()
             .find(|r| r.last_user == key)
             .unwrap_or_else(|| panic!("missing recorded request for {key}"));
-        assert_eq!(
-            req.tool_names,
-            vec![
-                "glob".to_owned(),
-                "grep".to_owned(),
-                "read_file".to_owned(),
-                "web_fetch".to_owned(),
-                "web_search".to_owned(),
-            ],
-            "ReadOnly worker `{key}` must expose file inspection plus web_search/web_fetch"
-        );
+        for required in [
+            "edit_file",
+            "glob",
+            "grep",
+            "read_file",
+            "web_fetch",
+            "web_search",
+            "write_file",
+        ] {
+            assert!(
+                req.tool_names.iter().any(|name| name == required),
+                "homogeneous ReadWrite worker `{key}` missing `{required}`: {:?}",
+                req.tool_names
+            );
+        }
     }
 }
 
@@ -395,17 +429,12 @@ fn workers_expose_web_search_and_web_fetch_in_both_modes() {
         "read_only and read_write workers completed",
     );
     let works = handle.child_works(&router);
+    assert_eq!(works.len(), 2);
     assert!(
         works
             .iter()
-            .any(|w| w.access_mode == WorkAccessMode::ReadOnly),
-        "read_only worker must be created"
-    );
-    assert!(
-        works
-            .iter()
-            .any(|w| w.access_mode == WorkAccessMode::ReadWrite),
-        "read_write worker must be created even if web_access is still sent"
+            .all(|w| w.access_mode == WorkAccessMode::ReadWrite),
+        "Stage B normalizes both legacy `read_only` and `read_write` to homogeneous ReadWrite"
     );
     let recorded = server.recorded();
     let tools_of = |key: &str| {
@@ -417,28 +446,26 @@ fn workers_expose_web_search_and_web_fetch_in_both_modes() {
         names.sort();
         names
     };
-    let readonly = tools_of("web-task");
-    assert_eq!(
-        readonly,
-        vec![
-            "glob".to_owned(),
-            "grep".to_owned(),
-            "read_file".to_owned(),
-            "web_fetch".to_owned(),
-            "web_search".to_owned()
-        ]
-    );
+    let legacy_ro = tools_of("web-task");
     let readwrite = tools_of("write-task");
-    for required in ["web_search", "web_fetch", "write_file"] {
+    assert_eq!(
+        legacy_ro, readwrite,
+        "homogeneous background Workers must share the exact same unified toolset"
+    );
+    for required in [
+        "edit_file",
+        "glob",
+        "grep",
+        "read_file",
+        "web_fetch",
+        "web_search",
+        "write_file",
+    ] {
         assert!(
             readwrite.iter().any(|name| name == required),
-            "read_write worker missing {required}: {readwrite:?}"
+            "homogeneous worker missing {required}: {readwrite:?}"
         );
     }
-    assert!(
-        !readonly.iter().any(|name| name == "write_file"),
-        "read_only worker must not gain write_file"
-    );
 }
 
 // =========================================================================
@@ -968,62 +995,47 @@ fn contractless_router_ask_user_choice_halts_turn_survives_restart_and_resumes_o
 }
 
 // =========================================================================
-// Test 13: Dot Boundary #3 — Project worker preserves workspace binding and
-// ReadOnly worker cannot escalate to ReadWrite on resume.
+// Test 13: Project worker preserves immutable workspace binding and pins
+// follow-up turns onto the same homogeneous ReadWrite Worker.
 // =========================================================================
 #[test]
-fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalate_on_resume()
- {
-    let root = temp_dir("no-escalation");
+fn project_worker_preserves_workspace_binding_and_pins_followup_on_resume() {
+    let root = temp_dir("pinned-workspace");
     let project = root.join("proj-immutable");
     std::fs::create_dir_all(&project).unwrap();
     let gate = PromptGate::new();
     let worker_id_slot = Arc::new(Mutex::new(String::new()));
     let wid_c = Arc::clone(&worker_id_slot);
-    let tool_outputs = Arc::new(Mutex::new(Vec::<String>::new()));
-    let to_c = Arc::clone(&tool_outputs);
 
     let server = RouterMockServer::start(
         Arc::clone(&gate),
         Arc::new(move |req, g| {
             if is_router_req(req) {
-                if let Some(tr) = &req.last_tool_result {
-                    to_c.lock().unwrap().push(tr.clone());
-                }
-                if req.last_user == "spawn-ro" && req.last_tool_result.is_none()
+                if req.last_user == "spawn-initial"
+                    && req.last_tool_result.is_none()
                 {
                     return MockReply::ToolCalls(vec![(
                         "c-1".into(),
                         "dispatch_work".into(),
-                        json!({"brief": "inspect project", "mode": "read_only", "request_id": "ro-init"}),
+                        json!({"brief": "inspect project", "mode": "read_only", "request_id": "init-1"}),
                     )]);
                 }
                 let wid = wid_c.lock().unwrap().clone();
-                if req.last_user == "try-escalate" {
-                    if req.last_tool_result.is_none() {
-                        return MockReply::ToolCalls(vec![(
-                            "c-2".into(),
-                            "dispatch_work".into(),
-                            json!({"brief": "edit code", "mode": "read_write", "target_work_id": wid, "request_id": "ro-esc"}),
-                        )]);
-                    }
-                    g.record_arrival("escalation-checked");
-                }
-                if req.last_user == "resume-ro"
+                if req.last_user == "resume-pinned"
                     && req.last_tool_result.is_none()
                 {
                     return MockReply::ToolCalls(vec![(
-                        "c-3".into(),
+                        "c-2".into(),
                         "dispatch_work".into(),
-                        json!({"brief": "inspect again", "target_work_id": wid, "request_id": "ro-resume"}),
+                        json!({"brief": "inspect again", "target_work_id": wid, "request_id": "resume-1"}),
                     )]);
                 }
                 return MockReply::Text("ok".into());
             }
             if req.last_user == "inspect again" {
-                g.record_arrival("resumed-ro-ran");
+                g.record_arrival("resumed-ran");
             }
-            MockReply::Text("ro-output".into())
+            MockReply::Text("worker-output".into())
         }),
     );
 
@@ -1037,7 +1049,7 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
         .unwrap();
 
     handle
-        .submit_router_message(&router_id, 13001, "spawn-ro")
+        .submit_router_message(&router_id, 13001, "spawn-initial")
         .unwrap();
     wait_until(
         Duration::from_secs(5),
@@ -1048,68 +1060,65 @@ fn project_worker_preserves_workspace_binding_and_readonly_worker_cannot_escalat
                 .is_some_and(|w| w.state == ChildWorkState::Completed)
                 && !handle.session_status(&router_id).is_busy()
         },
-        "initial ro worker completed",
+        "initial homogeneous worker completed",
     );
     let expected_project = flowy_agent::resolve_safe_local_dir(&project)
         .expect("resolve project dir");
     let w = handle.child_works(&router_id)[0].clone();
-    assert_eq!(w.access_mode, WorkAccessMode::ReadOnly);
+    assert_eq!(w.access_mode, WorkAccessMode::ReadWrite);
     assert_eq!(
         w.workspace_root.as_deref(),
         Some(expected_project.as_path())
     );
-    *worker_id_slot.lock().unwrap() = w.work_id;
+    *worker_id_slot.lock().unwrap() = w.work_id.clone();
 
-    // Attempt escalation ReadOnly -> ReadWrite: MUST be denied!
+    // Follow-up pinned to target_work_id reuses the same Worker & immutable workspace.
     handle
-        .submit_router_message(&router_id, 13002, "try-escalate")
+        .submit_router_message(&router_id, 13002, "resume-pinned")
         .unwrap();
-    gate.wait_for_key("escalation-checked", Duration::from_secs(5));
-    wait_idle(&handle, &router_id, "escalation attempt finished");
-    assert!(
-        tool_outputs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|s| s.contains("ACCESS_MODE_ESCALATION_DENIED")),
-        "expected ACCESS_MODE_ESCALATION_DENIED, got {:?}",
-        *tool_outputs.lock().unwrap()
-    );
-
-    // Resume without escalation: preserves ReadOnly & project workspace!
-    handle
-        .submit_router_message(&router_id, 13003, "resume-ro")
-        .unwrap();
-    gate.wait_for_key("resumed-ro-ran", Duration::from_secs(5));
+    gate.wait_for_key("resumed-ran", Duration::from_secs(5));
     wait_until(
         Duration::from_secs(5),
         || {
             handle
                 .child_works(&router_id)
                 .first()
-                .is_some_and(|w| w.state == ChildWorkState::Completed)
+                .is_some_and(|work| work.state == ChildWorkState::Completed)
         },
-        "resumed ro worker completed",
+        "resumed worker completed",
+    );
+    let works = handle.child_works(&router_id);
+    assert_eq!(
+        works.len(),
+        1,
+        "follow-up must stay pinned to the owning Worker rather than spawning a duplicate"
+    );
+    assert_eq!(works[0].work_id, w.work_id);
+    assert_eq!(works[0].access_mode, WorkAccessMode::ReadWrite);
+    assert_eq!(
+        works[0].workspace_root.as_deref(),
+        Some(expected_project.as_path())
     );
     let resumed_req = server
         .recorded()
         .into_iter()
         .find(|r| r.last_user == "inspect again")
         .unwrap();
-    assert_eq!(
-        resumed_req.tool_names,
-        vec![
-            "glob".to_owned(),
-            "grep".to_owned(),
-            "read_file".to_owned(),
-            "web_fetch".to_owned(),
-            "web_search".to_owned(),
-        ]
-    );
-    assert_eq!(
-        handle.child_works(&router_id)[0].workspace_root.as_deref(),
-        Some(expected_project.as_path())
-    );
+    for required in [
+        "edit_file",
+        "glob",
+        "grep",
+        "read_file",
+        "web_fetch",
+        "web_search",
+        "write_file",
+    ] {
+        assert!(
+            resumed_req.tool_names.iter().any(|name| name == required),
+            "resumed worker missing `{required}`: {:?}",
+            resumed_req.tool_names
+        );
+    }
 }
 
 // =========================================================================

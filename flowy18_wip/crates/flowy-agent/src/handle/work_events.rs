@@ -15,7 +15,7 @@ use std::time::Duration;
 use flowy_agent_core::{
     AcceptanceQueue, Engine, GoalPhase, GoalStep, Message, MessageSource,
     PendingCard, PendingRouterFollowup, QuestionResultRecord, Role,
-    SessionRecord, SessionRole, TurnState, WorkAccessMode,
+    SessionRecord, SessionRole, TurnState,
 };
 
 use super::observer::persist_index;
@@ -2720,8 +2720,8 @@ pub(super) fn try_park_readonly_disambiguation_for_worker(
     let Some(worker) = engine.session(worker_id) else {
         return false;
     };
-    if worker.access_mode != WorkAccessMode::ReadOnly
-        || worker.target_candidates.is_empty()
+    if worker.target_candidates.is_empty()
+        || worker.scoped_target_lock.is_some()
     {
         return false;
     }

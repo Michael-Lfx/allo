@@ -19,6 +19,7 @@ mod dispatch_execution;
 mod dispatch_planner;
 mod dispatch_tool;
 mod fast_lane;
+mod managed_plan;
 mod ownership_guard;
 #[cfg(test)]
 mod router_tests;
