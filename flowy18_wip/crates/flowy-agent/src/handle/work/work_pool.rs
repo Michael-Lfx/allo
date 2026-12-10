@@ -445,40 +445,40 @@ impl WorkPoolCoordinator {
             .flatten()
     }
 
+    fn existing_task(
+        &self,
+        task_id: &str,
+    ) -> Option<(Arc<RuntimeStore>, TaskId)> {
+        Some((self.existing_store()?, TaskId::new(task_id).ok()?))
+    }
+
     #[cfg(test)]
     #[must_use]
     pub(in crate::handle) fn task_status_for_test(
         &self,
         task_id: &str,
     ) -> Option<WorkQueueStatus> {
-        let store = self.existing_store()?;
-        let tid = TaskId::new(task_id).ok()?;
+        let (store, tid) = self.existing_task(task_id)?;
         store.get_work_item(&tid).ok().flatten().map(|i| i.status)
     }
 
     /// Returns `true` iff `task_id` is currently stored as `Queued` in SQLite.
     #[must_use]
     pub(in crate::handle) fn is_task_queued(&self, task_id: &str) -> bool {
-        let (Some(store), Ok(tid)) =
-            (self.existing_store(), TaskId::new(task_id))
-        else {
-            return false;
-        };
-        super::work_queue_sync::is_task_queued_in_store(&store, &tid)
+        self.existing_task(task_id).is_some_and(|(store, tid)| {
+            super::work_queue_sync::is_task_queued_in_store(&store, &tid)
+        })
     }
 
     fn try_mark_sqlite_running(&self, task_id: &str, slot: WorkSlotId) -> bool {
-        let (Some(store), Ok(tid)) =
-            (self.existing_store(), TaskId::new(task_id))
-        else {
-            return false;
-        };
-        super::work_queue_sync::claim_target_work_in_tx(
-            &store,
-            &tid,
-            slot,
-            current_timestamp_i64(),
-        )
+        self.existing_task(task_id).is_some_and(|(store, tid)| {
+            super::work_queue_sync::claim_target_work_in_tx(
+                &store,
+                &tid,
+                slot,
+                current_timestamp_i64(),
+            )
+        })
     }
 
     fn release_slot_entry(&self, slot: WorkSlotId, task_id: &str) {
@@ -493,23 +493,34 @@ impl WorkPoolCoordinator {
         }
     }
 
-    /// Updates a tracked task's status in SQLite `work_queue` (no-op for untracked receipts).
     pub(in crate::handle) fn settle_task_status(
         &self,
         task_id: &str,
         status: WorkQueueStatus,
     ) {
-        let (Some(store), Ok(tid)) =
-            (self.existing_store(), TaskId::new(task_id))
-        else {
-            return;
-        };
-        super::work_queue_sync::settle_work_status_in_store(
-            &store,
-            &tid,
-            status,
-            current_timestamp_i64(),
-        );
+        if let Some((store, tid)) = self.existing_task(task_id) {
+            super::work_queue_sync::settle_work_status_in_store(
+                &store,
+                &tid,
+                status,
+                current_timestamp_i64(),
+            );
+        }
+    }
+
+    pub(in crate::handle) fn reconcile_non_terminal_task_status(
+        &self,
+        task_id: &str,
+        status: WorkQueueStatus,
+    ) {
+        if let Some((store, tid)) = self.existing_task(task_id) {
+            super::work_queue_sync::reconcile_non_terminal_status_in_store(
+                &store,
+                &tid,
+                status,
+                current_timestamp_i64(),
+            );
+        }
     }
 
     /// Marks every receipt ID in `task_ids` as `Cancelled` in SQLite `work_queue`.

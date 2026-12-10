@@ -355,9 +355,12 @@ impl AgentRuntime {
                         id: claim.session_id.clone(),
                     });
                 }
-                // Enqueue Receipt update immediately after disk settlement
-                // (before tracing or SQLite sync) so observers polling
-                // `receipt_state()` never miss `AgentUpdate::Receipt`.
+                // Settle SQLite `work_queue` BEFORE pushing `AgentUpdate::Receipt`
+                // so observers woken by the receipt event see SQLite already
+                // updated (`existing_store()` is a no-op when untracked).
+                self.state
+                    .work_pool
+                    .settle_task_status(&claim.receipt_id, pool_status);
                 self.state.push_update(AgentUpdate::Receipt {
                     id: claim.receipt_id.clone(),
                     state: next_state,
@@ -367,9 +370,6 @@ impl AgentRuntime {
                         id: claim.session_id.clone(),
                     });
                 }
-                self.state
-                    .work_pool
-                    .settle_task_status(&claim.receipt_id, pool_status);
                 let root_session_id =
                     self.root_session_id_for(&claim.session_id);
                 tracing::info!(

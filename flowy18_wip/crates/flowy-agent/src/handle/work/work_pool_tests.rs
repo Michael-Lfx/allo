@@ -366,3 +366,66 @@ fn requeue_at_16_of_16_releases_running_slot_without_sqlite_slot_poisoning() {
     lease_next.settle(WorkQueueStatus::Completed);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn reconcile_non_terminal_never_overwrites_terminal_failed_back_to_completed() {
+    let root = scratch_dir("reconcile-terminal");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(root.clone())
+            .expect("open in-memory work pool"),
+    );
+
+    pool.enqueue_task("t-failed", "sess-f", Some(&ws), "{}".to_owned())
+        .unwrap();
+    pool.enqueue_task("t-stuck", "sess-s", Some(&ws), "{}".to_owned())
+        .unwrap();
+
+    // Terminal `Failed` (from host verification gate) must NOT be clobbered to `Completed`.
+    pool.settle_task_status("t-failed", WorkQueueStatus::Failed);
+    pool.reconcile_non_terminal_task_status(
+        "t-failed",
+        WorkQueueStatus::Completed,
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-failed"),
+        Some(WorkQueueStatus::Failed)
+    );
+
+    // Non-terminal `Queued` (from crash recovery) IS reconciled cleanly to `Completed`.
+    pool.reconcile_non_terminal_task_status(
+        "t-stuck",
+        WorkQueueStatus::Completed,
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-stuck"),
+        Some(WorkQueueStatus::Completed)
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn broken_home_sessions_storage_returns_session_storage_failed_not_project_folder_unavailable()
+ {
+    let root = scratch_dir("home-enotdir");
+    let handle = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let _active = handle.create_session().unwrap();
+    let sessions_dir = root.join("sessions");
+    std::fs::remove_dir_all(&sessions_dir).unwrap();
+    std::fs::write(&sessions_dir, b"not a directory").unwrap();
+
+    // Even when `sessions` is a regular file (triggering ENOTDIR on Linux
+    // during ScopedBusinessWrite ancestor checks), Home sessions MUST report
+    // `notice.session_storage_failed`, never `project.folder_unavailable`.
+    assert_eq!(
+        handle.send("cannot submit under broken sessions dir"),
+        Err("notice.session_storage_failed")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -132,6 +132,28 @@ pub(super) fn settle_work_status_in_store(
     }
 }
 
+/// Reconciles `tid` to `status` ONLY if SQLite currently holds a non-terminal
+/// status (`Queued` or `Running`). Already-terminal rows (`Completed`, `Failed`,
+/// `Cancelled`) are left untouched so periodic drain reconciliation never
+/// overwrites a host-verified `Failed` status back to `Completed` and avoids
+/// redundant SQLite write transactions on historical receipts.
+pub(super) fn reconcile_non_terminal_status_in_store(
+    store: &RuntimeStore,
+    tid: &TaskId,
+    status: WorkQueueStatus,
+    now: i64,
+) {
+    let Ok(Some(item)) = store.get_work_item(tid) else {
+        return;
+    };
+    if matches!(
+        item.status,
+        WorkQueueStatus::Queued | WorkQueueStatus::Running
+    ) {
+        settle_work_status_in_store(store, tid, status, now);
+    }
+}
+
 /// Marks every valid task ID as `Cancelled` inside one short SQLite transaction.
 pub(super) fn cancel_tasks_in_store(
     store: &RuntimeStore,

@@ -356,23 +356,44 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
         return reconciled;
     };
     let now = now_ms();
+    let pool_status_for_completed = |receipt: &AcceptedMessage| {
+        let failed_outcome = receipt
+            .target_session_id
+            .as_deref()
+            .and_then(|sid| engine.session(sid))
+            .zip(receipt.submission_id.as_deref())
+            .and_then(|(rec, sub)| rec.submission_outcomes.get(sub).cloned())
+            .is_some_and(|out| {
+                matches!(
+                    out,
+                    flowy_agent_core::SubmissionOutcome::Partial { .. }
+                        | flowy_agent_core::SubmissionOutcome::Failed { .. }
+                        | flowy_agent_core::SubmissionOutcome::Aborted
+                )
+            });
+        if failed_outcome {
+            flowy_agent_store::WorkQueueStatus::Failed
+        } else {
+            flowy_agent_store::WorkQueueStatus::Completed
+        }
+    };
     for receipt in receipts {
         if receipt.completed_at_ms.is_some() {
-            state.work_pool.settle_task_status(
+            state.work_pool.reconcile_non_terminal_task_status(
                 &receipt.id,
-                flowy_agent_store::WorkQueueStatus::Completed,
+                pool_status_for_completed(&receipt),
             );
             continue;
         }
         if receipt.cancelled {
-            state.work_pool.settle_task_status(
+            state.work_pool.reconcile_non_terminal_task_status(
                 &receipt.id,
                 flowy_agent_store::WorkQueueStatus::Cancelled,
             );
             continue;
         }
         if receipt.dead {
-            state.work_pool.settle_task_status(
+            state.work_pool.reconcile_non_terminal_task_status(
                 &receipt.id,
                 flowy_agent_store::WorkQueueStatus::Failed,
             );
@@ -448,9 +469,9 @@ pub(in crate::handle) fn reconcile_committed_acceptances(
             }
             match queue.complete_reconciled(&receipt.id, attempt_id, now) {
                 Ok(true) => {
-                    state.work_pool.settle_task_status(
+                    state.work_pool.reconcile_non_terminal_task_status(
                         &receipt.id,
-                        flowy_agent_store::WorkQueueStatus::Completed,
+                        pool_status_for_completed(&receipt),
                     );
                     reconciled
                         .push((receipt.id.clone(), ReceiptState::Completed));

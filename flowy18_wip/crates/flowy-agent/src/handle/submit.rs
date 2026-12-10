@@ -809,6 +809,15 @@ impl AgentRuntime {
             if let Some(ref target_lock) = scoped_target_lock {
                 super::target_scope::revalidate_target_lock(target_lock)?;
             }
+            let map_capability_err = |err: &'static str| {
+                if err == "project.folder_unavailable"
+                    && core_session.origin == SessionOrigin::Home
+                {
+                    "notice.session_storage_failed"
+                } else {
+                    err
+                }
+            };
             if core_session.role == SessionRole::Worker
                 || pending_claim.is_some()
             {
@@ -820,11 +829,13 @@ impl AgentRuntime {
                         Some(&cwd),
                         true,
                         self.max_concurrent_works(),
-                    )?
+                    )
+                    .map_err(map_capability_err)?
                     .ok_or("notice.agent_busy")?;
-                let business_write = lease
-                    .business_write()
-                    .ok_or("project.folder_unavailable")?;
+                let business_write =
+                    lease.business_write().ok_or_else(|| {
+                        map_capability_err("project.folder_unavailable")
+                    })?;
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
                     &state.root,
@@ -837,7 +848,8 @@ impl AgentRuntime {
                 let cap = super::work::issue_task_business_write(
                     &pool_task_id,
                     cwd.clone(),
-                )?;
+                )
+                .map_err(map_capability_err)?;
                 run_config.registry = scoped_write_tool_registry(
                     &cap,
                     &state.root,

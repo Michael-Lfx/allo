@@ -1380,6 +1380,7 @@ fn stage_b_l2_unverified_write_stays_failed_in_sqlite_after_full_turn_settlement
         Duration::from_secs(8),
         || {
             handle.work_pool().active_slot_count() == 0
+                && !handle.has_active_claim()
                 && matches!(
                     handle.receipt_state(&dispatched.receipt_id),
                     Some(
@@ -1387,19 +1388,32 @@ fn stage_b_l2_unverified_write_stays_failed_in_sqlite_after_full_turn_settlement
                             | flowy_agent_core::ReceiptState::Dead
                     )
                 )
+                && handle
+                    .work_pool()
+                    .task_status_for_test(&dispatched.receipt_id)
+                    != Some(flowy_agent_store::WorkQueueStatus::Running)
         },
         "unverified write turn fully settled",
     );
 
     // Host terminal `done` gate MUST keep SQLite `work_queue.status = Failed`
-    // after full `finish_accepted_if_owned` settlement (NEVER overwritten back
-    // to `Completed`!).
+    // after full `finish_accepted_if_owned` settlement AND after subsequent
+    // `run_accepted_once()` / `reconcile_committed_acceptances` sweeps (NEVER
+    // overwritten back to `Completed`!).
     assert_eq!(
         handle
             .work_pool()
             .task_status_for_test(&dispatched.receipt_id),
         Some(flowy_agent_store::WorkQueueStatus::Failed),
         "BlockedNeedsVerification must stay Failed in SQLite after full turn settlement"
+    );
+    assert!(handle.run_accepted_once().unwrap().is_none());
+    assert_eq!(
+        handle
+            .work_pool()
+            .task_status_for_test(&dispatched.receipt_id),
+        Some(flowy_agent_store::WorkQueueStatus::Failed),
+        "reconcile_committed_acceptances must never clobber terminal Failed back to Completed"
     );
     let work = handle
         .child_works(&router_id)
