@@ -34,6 +34,8 @@ const RESERVED_HOST_TOOLS: &[&str] = &[
     "query_work_status",
     "control_work",
     "ask_user_choice",
+    "inspect_file",
+    "write_plan",
 ];
 
 const MAX_PROVIDER_WORKER_HINT_CHARS: usize = 240;
@@ -118,11 +120,11 @@ pub(super) fn provider_approval_hash(
 }
 
 #[derive(Clone)]
-pub(super) struct StagedProviderTool {
-    pub(super) definition: Arc<ToolDefinition>,
-    pub(super) provider_id: String,
-    pub(super) registration_id: u64,
-    pub(super) tool_fingerprint: String,
+struct StagedProviderTool {
+    definition: Arc<ToolDefinition>,
+    provider_id: String,
+    registration_id: u64,
+    tool_fingerprint: String,
 }
 
 #[derive(Clone, Default)]

@@ -513,6 +513,10 @@ impl AgentHandle {
                             .resolve_dead_verified_complete(&receipt.id, now)
                             .unwrap_or(false)
                         {
+                            state.work_pool.settle_task_status(
+                                &receipt.id,
+                                flowy_agent_store::WorkQueueStatus::Completed,
+                            );
                             receipt_updates
                                 .push((receipt.id, ReceiptState::Completed));
                         }
@@ -532,6 +536,10 @@ impl AgentHandle {
                             .bury_needs_verification(&receipt.id, &reason, now)
                             .unwrap_or(false)
                         {
+                            state.work_pool.settle_task_status(
+                                &receipt.id,
+                                flowy_agent_store::WorkQueueStatus::Failed,
+                            );
                             receipt_updates
                                 .push((receipt.id, ReceiptState::Dead));
                         }
@@ -544,6 +552,10 @@ impl AgentHandle {
             .release_uncommitted_leases_except(now_ms(), &waiting_sessions)
         {
             for id in released_ids {
+                state.work_pool.settle_task_status(
+                    &id,
+                    flowy_agent_store::WorkQueueStatus::Queued,
+                );
                 receipt_updates.push((id, ReceiptState::Retrying));
             }
         }

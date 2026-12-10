@@ -173,10 +173,7 @@ impl AgentRuntime {
     /// Fast stream aborts unwind within a few milliseconds; wait briefly
     /// OUTSIDE `_dispatch` so other sessions are never blocked while genuinely
     /// slow-reaping child tools remain honestly observable in `Stopping`.
-    pub(in crate::handle) fn await_fast_cancel_settle(
-        &self,
-        target: Option<ReapTarget>,
-    ) {
+    pub(super) fn await_fast_cancel_settle(&self, target: Option<ReapTarget>) {
         let Some((eng, id)) = target else {
             return;
         };
@@ -215,7 +212,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(in crate::handle) fn cancel_session_locked(
+    pub(super) fn cancel_session_locked(
         &self,
         id: &str,
     ) -> Result<(CancelOutcome, Option<ReapTarget>), &'static str> {
@@ -295,6 +292,10 @@ impl AgentRuntime {
             claim.heartbeat_cancel.cancel();
             let queue = AcceptanceQueue::new(self.state.root.clone());
             if queue.cancel(&claim.receipt_id, now_ms()).unwrap_or(false) {
+                self.state.work_pool.settle_task_status(
+                    &claim.receipt_id,
+                    flowy_agent_store::WorkQueueStatus::Cancelled,
+                );
                 self.state.push_update(AgentUpdate::Receipt {
                     id: claim.receipt_id,
                     state: ReceiptState::Cancelled,
@@ -331,6 +332,10 @@ impl AgentRuntime {
         let queue = AcceptanceQueue::new(self.state.root.clone());
         match queue.cancel(receipt_id, now_ms()) {
             Ok(true) => {
+                self.state.work_pool.settle_task_status(
+                    receipt_id,
+                    flowy_agent_store::WorkQueueStatus::Cancelled,
+                );
                 self.state.push_update(AgentUpdate::Receipt {
                     id: receipt_id.to_owned(),
                     state: ReceiptState::Cancelled,

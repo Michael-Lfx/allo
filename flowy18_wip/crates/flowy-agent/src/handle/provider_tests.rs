@@ -212,7 +212,9 @@ fn router_and_readonly_worker_never_invoke_or_expose_providers_while_router_sees
             "ask_user_choice",
             "control_work",
             "dispatch_work",
+            "inspect_file",
             "query_work_status",
+            "write_plan",
         ]
     );
     assert!(router_req.system_prompt.contains("[WorkerCapabilities]"));
@@ -221,20 +223,80 @@ fn router_and_readonly_worker_never_invoke_or_expose_providers_while_router_sees
             .system_prompt
             .contains("Manage scheduled automation rules and triggers")
     );
+    assert!(
+        !router_req
+            .tool_names
+            .iter()
+            .any(|name| name.starts_with("automation_")),
+        "Router fast lane must never expose external provider tools"
+    );
 
-    let worker_ro_req = reqs
+    // Stage B: Router dispatch_work normalizes even legacy `read_only` into a
+    // homogeneous `ReadWrite` Worker sharing the unified toolset + providers.
+    let worker_req = reqs
         .iter()
         .find(|r| !r.tool_names.iter().any(|t| t == "query_work_status"))
-        .expect("read_only worker turn recorded");
+        .expect("homogeneous worker turn recorded");
+    for required in [
+        "edit_file",
+        "glob",
+        "grep",
+        "read_file",
+        "web_fetch",
+        "web_search",
+        "write_file",
+    ] {
+        assert!(
+            worker_req.tool_names.iter().any(|name| name == required),
+            "homogeneous ReadWrite Worker missing `{required}`: {:?}",
+            worker_req.tool_names
+        );
+    }
     assert_eq!(
-        worker_ro_req.tool_names,
+        service.register_calls.load(Ordering::SeqCst),
+        1,
+        "provider register_tools must run ONLY for the homogeneous ReadWrite Worker, never for Router"
+    );
+
+    // Scheduled automation `Access::Read` (direct Rust dispatch with explicit
+    // ReadOnly) still preserves its read-only & 0-provider isolation guardrail!
+    let auto_ro = handle
+        .inner
+        .dispatch_work_from_router(
+            &router_id,
+            crate::handle::router::DispatchWorkRequest {
+                brief: "scheduled-access-read-check".into(),
+                requested_mode: Some(
+                    flowy_agent_core::WorkAccessMode::ReadOnly,
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            handle.child_works(&router_id).iter().any(|w| {
+                w.work_id == auto_ro.work_id
+                    && w.state == crate::ChildWorkState::Completed
+            })
+        },
+        "explicit ReadOnly automation worker settles",
+    );
+    let after_reqs = server.recorded();
+    let auto_ro_req = after_reqs
+        .iter()
+        .find(|r| r.last_user.contains("scheduled-access-read-check"))
+        .expect("explicit ReadOnly automation worker recorded");
+    assert_eq!(
+        auto_ro_req.tool_names,
         vec!["glob", "grep", "read_file", "web_fetch", "web_search"],
-        "Worker (ReadOnly) must expose file inspection plus web_search/web_fetch"
+        "explicit Access::Read automation Worker must keep read-only toolset"
     );
     assert_eq!(
         service.register_calls.load(Ordering::SeqCst),
-        0,
-        "provider register_tools must never run for Router or ReadOnly Worker"
+        1,
+        "explicit ReadOnly automation Worker must never invoke provider register_tools"
     );
 }
 

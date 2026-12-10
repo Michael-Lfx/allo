@@ -1097,6 +1097,11 @@ pub(super) fn cancel_receipts_for_sessions<'a>(
             cancelled.push(receipt.id);
         }
     }
+    if !cancelled.is_empty() {
+        state
+            .work_pool
+            .cancel_tasks(cancelled.iter().map(String::as_str));
+    }
     cancelled
 }
 

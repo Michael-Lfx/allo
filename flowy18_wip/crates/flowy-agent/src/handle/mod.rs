@@ -54,8 +54,9 @@ const ACCEPTED_RELEASE_MAX_MS: u64 = 5 * 60_000;
 const ACCEPTED_MAX_ATTEMPTS: u32 = 10;
 
 /// Maximum number of durable acceptance receipts that may execute concurrently
-/// across independent workspaces.
-const DEFAULT_MAX_CONCURRENT_WORKS: usize = 3;
+/// across independent workspaces (`flowy_agent_store::MAX_WORK_SLOTS = 4`).
+const DEFAULT_MAX_CONCURRENT_WORKS: usize =
+    flowy_agent_store::MAX_WORK_SLOTS as usize;
 
 mod approval_gate;
 mod artifacts;
@@ -324,6 +325,8 @@ struct HostState {
     active_claims: Mutex<HashMap<String, AcceptedClaim>>,
     /// Normalized directory-level read/write leases across all running turns.
     workspace_locks: WorkspaceLockTable,
+    /// Persistent 4-slot homogeneous Work pool & Wave 0 SQLite bounded queue.
+    work_pool: Arc<work::WorkPoolCoordinator>,
     /// Terminal `TurnStatus` staged by `UiObserver` until `submit_message` finishes
     /// post-turn commits (`commit_worker_question_result`, `finish_accepted_if_owned`,
     /// `settle_announcement`) so callers never observe idle before summary/claim settlement.
@@ -482,7 +485,7 @@ impl HostState {
             let _ = store_slot.set(store);
         }
         Self {
-            root,
+            root: root.clone(),
             live: Mutex::new(HashMap::new()),
             tool_args: Mutex::new(HashMap::new()),
             tool_started_at: Mutex::new(HashMap::new()),
@@ -492,6 +495,7 @@ impl HostState {
             active: Mutex::new(None),
             active_claims: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
+            work_pool: Arc::new(work::WorkPoolCoordinator::new(root)),
             deferred_terminal_statuses: Mutex::new(HashMap::new()),
             router_inboxes: Mutex::new(HashMap::new()),
             router_turn_submissions: Mutex::new(VecDeque::new()),

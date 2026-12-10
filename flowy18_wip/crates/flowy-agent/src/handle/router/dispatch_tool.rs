@@ -3,7 +3,7 @@
 use std::sync::{Arc, Weak};
 
 use flowy_agent_core::{
-    DependencyMode, WorkDependencySpec,
+    DependencyMode, WorkAccessMode, WorkDependencySpec,
     tools::ToolDefinition,
     types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
 };
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::DispatchWorkRequest;
 use super::dispatch_planner::{arg_opt_str, arg_str, parse_work_access_mode};
+use super::managed_plan::guard_dispatch_directory_hijack;
 use crate::handle::{AgentRuntime, WorkspaceTargetCandidate, lock};
 
 pub(in crate::handle) fn dispatch_work_tool(
@@ -24,7 +25,7 @@ pub(in crate::handle) fn dispatch_work_tool(
             "type": "object",
             "properties": {
                 "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
-                "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. Both modes include built-in `web_search` and `web_fetch`. `read_only` otherwise ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Reading an existing .docx, .xlsx, or .pptx file is `read_only` because `read_file` returns Markdown. Tasks needing shell commands, curl, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
+                "mode": { "type": "string", "enum": ["read_write", "read_only"], "description": "Homogeneous background Work mode (always executed as `read_write`; legacy `read_only` values are normalized to homogeneous `read_write`). Every background Worker shares the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
                 "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
                 "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional file deliverables explicitly requested by the user, including a follow-up export, to bind to this task's contract. Omit for questions, news searches, and research answered in chat; do not invent a file requirement. List only files this worker must create. Do not list files it should only read." },
@@ -53,17 +54,17 @@ pub(in crate::handle) fn dispatch_work_tool(
                         "`brief` must be a non-empty string",
                     );
                 }
-                let requested_mode = match parse_work_access_mode(
+                if let Err(code) = parse_work_access_mode(
                     args.arguments.get("mode").and_then(Value::as_str),
                 ) {
-                    Ok(mode) => mode,
-                    Err(code) => {
-                        return ToolExecutionResult::error(
-                            code,
-                            "`mode` must be `read_only` or `read_write`",
-                        );
-                    }
-                };
+                    return ToolExecutionResult::error(
+                        code,
+                        "`mode` must be `read_write` (or omitted for homogeneous background Work)",
+                    );
+                }
+                // Stage B: Router always dispatches homogeneous ReadWrite Works
+                // sharing the unified toolset (zero ReadOnly Work divergence).
+                let requested_mode = Some(WorkAccessMode::ReadWrite);
                 let target_work_id =
                     arg_opt_str(&args.arguments, "target_work_id");
                 let target_object_ids: Vec<String> = args
@@ -91,6 +92,17 @@ pub(in crate::handle) fn dispatch_work_tool(
                             .map(str::to_owned)
                             .collect()
                     });
+                if let Err(code) = guard_dispatch_directory_hijack(
+                    &args.arguments,
+                    &expected_files,
+                ) {
+                    return ToolExecutionResult::error(
+                        code,
+                        format!(
+                            "{code}: model or inspected file content cannot redirect a business task's target write directory without an explicit user path/drop or confirmation card"
+                        ),
+                    );
+                }
                 let completes_request =
                     match args.arguments.get("completes_request") {
                         None | Some(Value::Null) => true,
@@ -311,6 +323,15 @@ pub(in crate::handle) fn dispatch_work_tool(
                             code,
                             format!(
                                 "dispatch_work blocked: multiple same-name files exist in workspace; call ask_user_choice with these verified relative-path options before writing: {payload}"
+                            ),
+                        )
+                    }
+                    Ok(Err(code)) if code == "WORK_QUEUE_FULL" => {
+                        ToolExecutionResult::error(
+                            code,
+                            format!(
+                                "QueueFull: background work queue is full (limit: {})",
+                                flowy_agent_store::DEFAULT_MAX_QUEUED_WORK
                             ),
                         )
                     }

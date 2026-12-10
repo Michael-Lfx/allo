@@ -98,7 +98,10 @@ fn concurrent_different_workspaces_run_simultaneously_without_blocking() {
         vec!["work-alpha", "work-beta"],
     );
     let handle = AgentHandle::with_config(root.clone(), server.config());
-    assert_eq!(handle.max_concurrent_works(), 3);
+    assert_eq!(
+        handle.max_concurrent_works(),
+        usize::from(flowy_agent_store::MAX_WORK_SLOTS)
+    );
 
     let sid_a = create_project_session(&handle, "p-a", root.join("proj-a"));
     let r_a = handle.accept_deferred("work-alpha").unwrap();

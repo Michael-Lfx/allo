@@ -18,7 +18,27 @@ use flowy_agent::{
     AttentionTargetResolution, CardAction, CardActionOutcome, CardSelection,
     ChatLine, ChildWorkState, MessageSource, PendingCard, SessionRole,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn disambig_choice_call_from_tool_result(
+    res: &str,
+    call_id: &str,
+) -> Option<MockReply> {
+    if !res.contains("AMBIGUOUS_TARGET_REQUIRES_CHOICE") {
+        return None;
+    }
+    let json_start = res.find('{')?;
+    let payload: Value = serde_json::from_str(&res[json_start..]).ok()?;
+    let options = payload.get("candidates")?.as_array()?.clone();
+    Some(MockReply::ToolCalls(vec![(
+        call_id.to_owned(),
+        "ask_user_choice".to_owned(),
+        json!({
+            "prompt": "工作区存在多个同名 report.md，请确认修改哪一个：",
+            "options": options
+        }),
+    )]))
+}
 
 #[test]
 fn review_attention_orphan_receipt_is_dismissible_and_stale_target_stays_stale()
@@ -1084,6 +1104,12 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
                     )]);
                 }
                 if let Some(res) = req.last_tool_result.as_deref()
+                    && let Some(choice_call) =
+                        disambig_choice_call_from_tool_result(res, "c-b2-ask")
+                {
+                    return choice_call;
+                }
+                if let Some(res) = req.last_tool_result.as_deref()
                     && res.contains("req-b2-recon")
                 {
                     return MockReply::Text("正在查找同名文件候选。".into());
@@ -1101,24 +1127,9 @@ fn batch2_same_name_files_readonly_recon_card_zero_writes_duplicate_submit_and_s
                 return MockReply::Text("收到。".into());
             }
 
-            // ReadOnly recon Worker
-            if req.tool_names.iter().any(|t| t == "glob")
-                && !req.tool_names.iter().any(|t| t == "edit_file")
-            {
-                if req.last_user.contains("成都天气") {
-                    return MockReply::Text(
-                        "成都今日多云 21℃（来源：气象局）".into(),
-                    );
-                }
-                if req.last_tool_result.is_none() {
-                    return MockReply::ToolCalls(vec![(
-                        "w-glob-1".into(),
-                        "glob".into(),
-                        json!({ "pattern": "**/report.md" }),
-                    )]);
-                }
+            if req.last_user.contains("成都天气") {
                 return MockReply::Text(
-                    "检索完成，发现两份 report.md。".into(),
+                    "成都今日多云 21℃（来源：气象局）".into(),
                 );
             }
 
@@ -1369,6 +1380,12 @@ fn round2_t01_f2_host_accepts_claims_and_completes_independent_b_while_card_wait
                             "request_id": "req-f2-b"
                         }),
                     )]);
+                }
+                if let Some(res) = req.last_tool_result.as_deref()
+                    && let Some(choice_call) =
+                        disambig_choice_call_from_tool_result(res, "c-f2-ask")
+                {
+                    return choice_call;
                 }
                 if let Some(res) = req.last_tool_result.as_deref()
                     && res.contains("req-f2-recon")
@@ -2241,6 +2258,14 @@ fn s2_t2_ux03_disambig_confirm_stop_and_reopen_no_rerun() {
                                 "target_object_ids": [chosen]
                             }),
                         )]);
+                    }
+                    if let Some(res) = req.last_tool_result.as_deref()
+                        && let Some(choice_call) =
+                            disambig_choice_call_from_tool_result(
+                                res, "c-u3-ask",
+                            )
+                    {
+                        return choice_call;
                     }
                     return MockReply::Text(String::new());
                 }

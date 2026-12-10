@@ -171,6 +171,10 @@ impl AgentRuntime {
                 || self.receipt_version_stale(&receipt)
             {
                 if queue.cancel(&receipt.id, now_ms()).unwrap_or(false) {
+                    state.work_pool.settle_task_status(
+                        &receipt.id,
+                        flowy_agent_store::WorkQueueStatus::Cancelled,
+                    );
                     state.push_update(AgentUpdate::Receipt {
                         id: receipt.id,
                         state: ReceiptState::Cancelled,
@@ -241,6 +245,10 @@ impl AgentRuntime {
             || self.receipt_version_stale(&claimed)
         {
             if queue.cancel(&claimed.id, now_ms()).unwrap_or(false) {
+                state.work_pool.settle_task_status(
+                    &claimed.id,
+                    flowy_agent_store::WorkQueueStatus::Cancelled,
+                );
                 state.push_update(AgentUpdate::Receipt {
                     id: claimed.id,
                     state: ReceiptState::Cancelled,
@@ -266,6 +274,10 @@ impl AgentRuntime {
                         .release(&claimed.id, &attempt_id, now_ms(), 0)
                         .unwrap_or(false)
                     {
+                        state.work_pool.settle_task_status(
+                            &claimed.id,
+                            flowy_agent_store::WorkQueueStatus::Queued,
+                        );
                         state.push_update(AgentUpdate::Receipt {
                             id: claimed.id,
                             state: ReceiptState::Queued,
@@ -301,6 +313,10 @@ impl AgentRuntime {
                         .release(&claimed.id, &attempt_id, now_ms(), 0)
                         .unwrap_or(false)
                     {
+                        state.work_pool.settle_task_status(
+                            &claimed.id,
+                            flowy_agent_store::WorkQueueStatus::Queued,
+                        );
                         state.push_update(AgentUpdate::Receipt {
                             id: claimed.id,
                             state: ReceiptState::Queued,
@@ -326,6 +342,10 @@ impl AgentRuntime {
             _ => {
                 if claimed.strict_target {
                     if queue.cancel(&claimed.id, now_ms()).unwrap_or(false) {
+                        state.work_pool.settle_task_status(
+                            &claimed.id,
+                            flowy_agent_store::WorkQueueStatus::Cancelled,
+                        );
                         state.push_update(AgentUpdate::Receipt {
                             id: claimed.id,
                             state: ReceiptState::Cancelled,
@@ -470,6 +490,10 @@ impl AgentRuntime {
                     .release(&claimed.id, &attempt_id, now_ms(), 0)
                     .unwrap_or(false)
                 {
+                    state.work_pool.settle_task_status(
+                        &claimed.id,
+                        flowy_agent_store::WorkQueueStatus::Queued,
+                    );
                     state.push_update(AgentUpdate::Receipt {
                         id: claimed.id.clone(),
                         state: ReceiptState::Queued,

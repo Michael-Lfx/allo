@@ -19,8 +19,8 @@ use super::guards::{
     AuthorizedReadAttachments, PreStagedWorkerProviders, PreToolHookSpec,
     build_pre_tool_hook, merge_staged_providers, mount_tool_providers,
     normalize_cwd_key, read_only_tool_registry_with_attachments,
-    session_working_directory, stage_tool_providers,
-    tool_registry_with_attachments,
+    scoped_write_tool_registry, session_working_directory,
+    stage_tool_providers,
 };
 use super::observer::{
     self, capture_turn_artifacts, ensure_engine_session, persist_index,
@@ -721,6 +721,15 @@ impl AgentRuntime {
             crate::publish_tool::StagedIntentLog,
         > = None;
         let mut recorded_router_context_key: Option<String> = None;
+        let pool_task_id = pending_claim
+            .as_ref()
+            .map(|claim| claim.receipt_id.clone())
+            .or_else(|| submission.map(|s| format!("submission-{s:032x}")))
+            .unwrap_or_else(|| format!("turn-{turn_id}"));
+        let mut work_slot_lease: Option<super::work::WorkSlotLease> = None;
+        let mut direct_business_write: Option<
+            flowy_agent_store::ScopedBusinessWrite,
+        > = None;
         if core_session.role == SessionRole::Router {
             run_config.registry = router::router_tool_registry(
                 Arc::downgrade(self),
@@ -766,6 +775,21 @@ impl AgentRuntime {
                 recorded_router_context_key = Some(sub_key);
             }
         } else if core_session.access_mode == WorkAccessMode::ReadOnly {
+            if core_session.role == SessionRole::Worker
+                || pending_claim.is_some()
+            {
+                let lease = state
+                    .work_pool
+                    .claim_slot_for_task(
+                        &pool_task_id,
+                        &id,
+                        Some(&cwd),
+                        false,
+                        self.max_concurrent_works(),
+                    )?
+                    .ok_or("notice.agent_busy")?;
+                work_slot_lease = Some(lease);
+            }
             run_config.registry = read_only_tool_registry_with_attachments(
                 &cwd,
                 &skills,
@@ -785,13 +809,58 @@ impl AgentRuntime {
             if let Some(ref target_lock) = scoped_target_lock {
                 super::target_scope::revalidate_target_lock(target_lock)?;
             }
-            run_config.registry = tool_registry_with_attachments(
-                &cwd,
-                &state.root,
-                &skills,
-                active_skills,
-                authorized_attachments,
-            );
+            let has_bound_workspace = core_session.workspace.is_some()
+                || lock(&state.live)
+                    .get(&id)
+                    .is_some_and(|session| session.workspace.is_some());
+            let map_capability_err = |err: &'static str| {
+                map_capability_workspace_err(
+                    &core_session.origin,
+                    has_bound_workspace,
+                    err,
+                )
+            };
+            if core_session.role == SessionRole::Worker
+                || pending_claim.is_some()
+            {
+                let lease = state
+                    .work_pool
+                    .claim_slot_for_task(
+                        &pool_task_id,
+                        &id,
+                        Some(&cwd),
+                        true,
+                        self.max_concurrent_works(),
+                    )
+                    .map_err(map_capability_err)?
+                    .ok_or("notice.agent_busy")?;
+                let business_write =
+                    lease.business_write().ok_or_else(|| {
+                        map_capability_err("project.folder_unavailable")
+                    })?;
+                run_config.registry = scoped_write_tool_registry(
+                    business_write,
+                    &state.root,
+                    &skills,
+                    active_skills,
+                    authorized_attachments,
+                );
+                work_slot_lease = Some(lease);
+            } else {
+                let cap = super::work::issue_task_business_write(
+                    &pool_task_id,
+                    cwd.clone(),
+                )
+                .map_err(map_capability_err)?;
+                run_config.registry = scoped_write_tool_registry(
+                    &cap,
+                    &state.root,
+                    &skills,
+                    active_skills,
+                    authorized_attachments,
+                );
+                direct_business_write = Some(cap);
+            }
             register_builtin_web_tools(state, &run_config.registry, &id);
             if scoped_target_lock.is_some() {
                 run_config.registry.unregister("powershell");
@@ -857,6 +926,12 @@ impl AgentRuntime {
                             if let Some(promo) = prepared_attachments {
                                 promo.commit();
                             }
+                            if let Some(mut lease) = work_slot_lease.take() {
+                                lease.settle(
+                                    flowy_agent_store::WorkQueueStatus::Completed,
+                                );
+                            }
+                            drop(direct_business_write.take());
                             return Ok(parked);
                         }
                         crate::verify::ResolveOutcome::Resolved {
@@ -1288,6 +1363,9 @@ impl AgentRuntime {
         if let Some(promo) = prepared_attachments {
             promo.commit();
         }
+        if let Some(lease) = work_slot_lease.as_mut() {
+            lease.mark_started();
+        }
         let user_message_id = if skip_push_user_line {
             None
         } else if let Some(sub_val) = submission {
@@ -1553,12 +1631,17 @@ impl AgentRuntime {
                     &id,
                     completed_submission,
                 );
-                if session_role == SessionRole::Worker
-                    && core_access_mode == WorkAccessMode::ReadOnly
-                {
+                if session_role == SessionRole::Worker {
                     let sub_id = completed_submission
                         .map(|s| format!("submission-{s:032x}"));
-                    if let Some(worker_rec) = engine.session(&id) {
+                    if let Some(worker_rec) = engine.session(&id)
+                        && (core_access_mode == WorkAccessMode::ReadOnly
+                            || (worker_rec.scoped_target_lock.is_none()
+                                && !submission_invoked_mutating_file_tool(
+                                    &worker_rec.messages,
+                                    sub_id.as_deref(),
+                                )))
+                    {
                         let cands =
                             super::target_scope::extract_candidates_from_readonly_messages(
                                 &cwd,
@@ -1629,12 +1712,26 @@ impl AgentRuntime {
                     }
                 }
             }
-            // Release the directory lease strictly AFTER `turn.await` and
-            // artifact capture / staged-intent cleanup, and strictly BEFORE
-            // acquiring `accept_drain -> dispatch` (`finish_accepted_if_owned`),
-            // `queue.complete`, `kick_autonomous_drain`, or `generate_title`.
+            // Release the directory lease, in-memory WorkSlotLease slot +
+            // ScopedBusinessWrite token, and P0 ephemeral worker context
+            // strictly AFTER `turn.await` and artifact capture, and strictly
+            // BEFORE `commit_worker_question_result` / `finish_accepted_if_owned`.
+            // SQLite `work_queue` settlement is deferred to the single
+            // `spawn_blocking` settlement step below (zero sync SQLite on async
+            // executor, zero double writes).
             if let Some(lease) = workspace_lease.as_mut() {
                 lease.release();
+            }
+            let lease_sqlite_target = work_slot_lease
+                .as_mut()
+                .and_then(super::work::WorkSlotLease::release_memory_only);
+            drop(direct_business_write.take());
+            if session_role == SessionRole::Worker {
+                state.work_pool.teardown_worker_context(
+                    &state,
+                    &id,
+                    matches!(outcome, Ok(LoopOutcome::WaitingForUser)),
+                );
             }
             // A Worker started by an automation run reports through the run:
             // the host writes its result back itself, so neither the Router's
@@ -1688,8 +1785,131 @@ impl AgentRuntime {
                             != expected_sub.as_deref()
                 });
             }
+            let committed_is_error = saved_result
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.record.is_error);
+            let (live_delivery_failed, live_verified_passed) = lock(&state.live)
+                .get(&id)
+                .map_or((false, None), |session| {
+                    (
+                        matches!(session.status, TurnStatus::DeliveryFailed),
+                        super::router::live_lines_verification_passed(
+                            &session.projection.lines,
+                        ),
+                    )
+                });
+            // Evaluate host-only terminal `done` gate AFTER both
+            // `capture_turn_artifacts` and `commit_worker_question_result` have
+            // persisted authoritative host verification/delivery outcomes.
+            let (terminal_blocked, fallback_pool_status) = if dep_superseded {
+                (false, flowy_agent_store::WorkQueueStatus::Queued)
+            } else {
+                match &outcome {
+                    Ok(LoopOutcome::WaitingForUser) => {
+                        (false, flowy_agent_store::WorkQueueStatus::Completed)
+                    }
+                    Ok(LoopOutcome::Aborted) => {
+                        (false, flowy_agent_store::WorkQueueStatus::Cancelled)
+                    }
+                    Ok(LoopOutcome::Completed) => {
+                        let (mutated_files, verified_ok) = engine
+                            .session(&id)
+                            .map_or(
+                                (
+                                    Vec::new(),
+                                    !live_delivery_failed
+                                        && !committed_is_error,
+                                ),
+                                |rec| {
+                                    let mutated = submission_mutated_files(
+                                        &rec.messages,
+                                        expected_sub.as_deref(),
+                                    );
+                                    let sub_outcome = expected_sub
+                                        .as_deref()
+                                        .and_then(|sub| {
+                                            rec.submission_outcomes.get(sub)
+                                        });
+                                    let sub_partial_or_failed = sub_outcome
+                                        .is_some_and(|out| {
+                                            matches!(
+                                                out,
+                                                flowy_agent_core::SubmissionOutcome::Partial { .. }
+                                                    | flowy_agent_core::SubmissionOutcome::Failed { .. }
+                                                    | flowy_agent_core::SubmissionOutcome::Aborted
+                                            )
+                                        });
+                                    let explicit_completed = matches!(
+                                        sub_outcome,
+                                        Some(flowy_agent_core::SubmissionOutcome::Completed)
+                                    );
+                                    let has_durable_ok_commit = expected_sub
+                                        .as_deref()
+                                        .is_some_and(|sub| {
+                                            rec.delivery_commits.iter().any(
+                                                |c| {
+                                                    c.submission_id == sub
+                                                        && c.completed_successfully
+                                                },
+                                            )
+                                        });
+                                    let positive_signal =
+                                        if rec.work_contract.is_some() {
+                                            explicit_completed
+                                                || has_durable_ok_commit
+                                                || live_verified_passed
+                                                    == Some(true)
+                                        } else {
+                                            true
+                                        };
+                                    (
+                                        mutated,
+                                        !live_delivery_failed
+                                            && !sub_partial_or_failed
+                                            && !committed_is_error
+                                            && positive_signal,
+                                    )
+                                },
+                            );
+                        let policy =
+                            flowy_agent_store::HostImmutableConfig::default();
+                        match super::work::evaluate_host_terminal_done(
+                            &mutated_files,
+                            verified_ok,
+                            *policy.verification(),
+                        ) {
+                            super::work::HostTerminalDecision::DoneExemptNoMutations
+                            | super::work::HostTerminalDecision::DoneVerified => {
+                                (
+                                    false,
+                                    flowy_agent_store::WorkQueueStatus::Completed,
+                                )
+                            }
+                            super::work::HostTerminalDecision::BlockedNeedsVerification => {
+                                (
+                                    true,
+                                    flowy_agent_store::WorkQueueStatus::Failed,
+                                )
+                            }
+                        }
+                    }
+                    _ => (false, flowy_agent_store::WorkQueueStatus::Failed),
+                }
+            };
+            let pool_status_override = if terminal_blocked
+                || live_delivery_failed
+            {
+                Some(flowy_agent_store::WorkQueueStatus::Failed)
+            } else if matches!(outcome, Ok(LoopOutcome::Aborted)) {
+                Some(flowy_agent_store::WorkQueueStatus::Cancelled)
+            } else {
+                None
+            };
             let mut should_kick_drain = false;
             let mut inbox_flush_target: Option<String> = None;
+            let mut sqlite_settled_via_claim = false;
             if matches!(outcome, Ok(LoopOutcome::WaitingForUser)) {
                 // PendingCard::ToolApproval is durably persisted in
                 // `history.json`. Complete the AcceptanceQueue receipt (matching
@@ -1697,33 +1917,42 @@ impl AgentRuntime {
                 // `DenyTool` never causes autonomous_drain to re-run this prompt.
                 let matching_claims =
                     take_session_claims(&state.active_claims, &id);
-                for claim in matching_claims {
-                    claim.heartbeat_cancel.cancel();
-                    let queue = AcceptanceQueue::new(state.root.clone());
-                    if queue
-                        .complete(
-                            &claim.receipt_id,
-                            &claim.attempt_id,
-                            now_ms(),
-                        )
-                        .unwrap_or(false)
-                    {
-                        state.push_update(AgentUpdate::Receipt {
-                            id: claim.receipt_id,
-                            state: ReceiptState::Completed,
-                        });
+                let state_for_wait = Arc::clone(&state);
+                let lease_for_wait = lease_sqlite_target.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    for claim in matching_claims {
+                        claim.heartbeat_cancel.cancel();
+                        let queue =
+                            AcceptanceQueue::new(state_for_wait.root.clone());
+                        if queue
+                            .complete(
+                                &claim.receipt_id,
+                                &claim.attempt_id,
+                                now_ms(),
+                            )
+                            .unwrap_or(false)
+                        {
+                            state_for_wait.push_update(AgentUpdate::Receipt {
+                                id: claim.receipt_id,
+                                state: ReceiptState::Completed,
+                            });
+                        }
                     }
-                }
+                    if let Some((task_id, true)) = lease_for_wait {
+                        state_for_wait.work_pool.settle_task_status(
+                            &task_id,
+                            flowy_agent_store::WorkQueueStatus::Completed,
+                        );
+                    }
+                })
+                .await;
+                sqlite_settled_via_claim = true;
                 should_kick_drain =
                     state.autonomous_drain.load(Ordering::Acquire);
             } else if state.autonomous_drain.load(Ordering::Acquire)
                 && let Some(harness) = weak_harness.upgrade()
             {
                 if harness.has_owned_claim(&id, expected_sub.as_deref()) {
-                    let live_delivery_failed =
-                        lock(&state.live).get(&id).is_some_and(|session| {
-                            matches!(session.status, TurnStatus::DeliveryFailed)
-                        });
                     let has_durable_commit =
                         expected_sub.as_deref().is_some_and(|sub| {
                             engine.session(&id).is_some_and(|rec| {
@@ -1754,12 +1983,24 @@ impl AgentRuntime {
                             claim_sub.as_deref(),
                             completed,
                             error_hint.as_deref(),
+                            pool_status_override,
                         );
                     })
                     .await;
+                    sqlite_settled_via_claim = true;
                 }
                 should_kick_drain = true;
                 drop(harness);
+            }
+            if !sqlite_settled_via_claim
+                && let Some((task_id, true)) = lease_sqlite_target
+            {
+                let pool_for_settle = Arc::clone(&state.work_pool);
+                let _ = tokio::task::spawn_blocking(move || {
+                    pool_for_settle
+                        .settle_task_status(&task_id, fallback_pool_status);
+                })
+                .await;
             }
             if !dep_superseded
                 && session_role == SessionRole::Worker
@@ -1782,7 +2023,8 @@ impl AgentRuntime {
                 };
                 let committed = saved_result.ok().flatten();
                 if kind == work_events::WorkEventKind::Completed
-                    && committed.as_ref().is_some_and(|c| c.record.is_error)
+                    && (terminal_blocked
+                        || committed.as_ref().is_some_and(|c| c.record.is_error))
                 {
                     kind = work_events::WorkEventKind::Failed;
                 }
@@ -2082,4 +2324,113 @@ impl AgentRuntime {
         let origin = lock(&self.state.origin_for_new_sessions).clone();
         self.create_session_inner(origin, workspace, true)
     }
+}
+
+pub(super) fn map_capability_workspace_err(
+    origin: &SessionOrigin,
+    has_bound_workspace: bool,
+    err: &'static str,
+) -> &'static str {
+    let is_external_workspace = match origin {
+        SessionOrigin::Home => false,
+        SessionOrigin::Project { .. } => true,
+        SessionOrigin::Unknown => has_bound_workspace,
+    };
+    if !is_external_workspace && err == "project.folder_unavailable" {
+        "notice.session_storage_failed"
+    } else {
+        err
+    }
+}
+
+fn submission_mutated_files(
+    messages: &[flowy_agent_core::Message],
+    submission_id: Option<&str>,
+) -> Vec<PathBuf> {
+    let slice = match submission_id {
+        Some(sub) => messages
+            .iter()
+            .rposition(|msg| msg.role == Role::User && msg.id == sub)
+            .map_or(&[][..], |idx| &messages[idx..]),
+        None => messages,
+    };
+    let errored_ids: std::collections::HashSet<&str> = slice
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .filter_map(|block| match block {
+            flowy_agent_core::types::ContentBlock::ToolResult {
+                tool_call_id,
+                is_error: Some(true),
+                ..
+            } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut mutated = Vec::new();
+    for msg in slice {
+        for block in &msg.content {
+            if let flowy_agent_core::types::ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+            } = block
+                && !errored_ids.contains(id.as_str())
+            {
+                match name.as_str() {
+                    "write_file" | "edit_file" | "create_deck"
+                    | "publish_file" => {
+                        let path = serde_json::from_str::<serde_json::Value>(
+                            arguments,
+                        )
+                        .ok()
+                        .and_then(|parsed| {
+                            parsed
+                                .get("path")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(PathBuf::from)
+                        })
+                        .unwrap_or_else(|| PathBuf::from(format!("<{name}>")));
+                        mutated.push(path);
+                    }
+                    "bash" | "powershell" => {
+                        mutated.push(PathBuf::from(format!("<shell:{name}>")));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    mutated
+}
+
+fn submission_invoked_mutating_file_tool(
+    messages: &[flowy_agent_core::Message],
+    submission_id: Option<&str>,
+) -> bool {
+    let slice = match submission_id {
+        Some(sub) => messages
+            .iter()
+            .rposition(|msg| msg.role == Role::User && msg.id == sub)
+            .map_or(&[][..], |idx| &messages[idx..]),
+        None => messages,
+    };
+    slice.iter().any(|msg| {
+        msg.content.iter().any(|block| {
+            matches!(
+                block,
+                flowy_agent_core::types::ContentBlock::ToolCall { name, .. }
+                    if matches!(
+                        name.as_str(),
+                        "write_file"
+                            | "edit_file"
+                            | "create_deck"
+                            | "publish_file"
+                            | "bash"
+                            | "powershell"
+                    )
+            )
+        })
+    })
 }

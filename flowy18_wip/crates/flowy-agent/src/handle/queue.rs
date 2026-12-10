@@ -409,6 +409,21 @@ impl AgentHandle {
             .store(limit.max(1), Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(super) fn set_memory_pressure_probe_for_test(
+        &self,
+        probe: std::sync::Arc<dyn super::work::MemoryPressureProbe>,
+    ) {
+        self.inner.state.work_pool.set_memory_probe(probe);
+    }
+
+    #[cfg(test)]
+    pub(super) fn work_pool(
+        &self,
+    ) -> &std::sync::Arc<super::work::WorkPoolCoordinator> {
+        &self.inner.state.work_pool
+    }
+
     /// Status of the primary session that owns an active receipt claim,
     /// independent of whichever session the user is currently viewing.
     #[must_use]
@@ -430,15 +445,15 @@ impl AgentHandle {
 }
 
 impl AgentRuntime {
-    pub(super) fn has_active_claim(&self) -> bool {
+    fn has_active_claim(&self) -> bool {
         !lock(&self.state.active_claims).is_empty()
     }
 
-    pub(super) fn active_claim_count(&self) -> usize {
+    fn active_claim_count(&self) -> usize {
         lock(&self.state.active_claims).len()
     }
 
-    pub(super) fn active_claimed_session_ids(&self) -> Vec<String> {
+    fn active_claimed_session_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = lock(&self.state.active_claims)
             .values()
             .map(|claim| claim.session_id.clone())
@@ -449,10 +464,12 @@ impl AgentRuntime {
     }
 
     pub(super) fn max_concurrent_works(&self) -> usize {
-        self.state
+        let configured = self
+            .state
             .max_concurrent_works
             .load(Ordering::Acquire)
-            .max(1)
+            .max(1);
+        self.state.work_pool.effective_concurrency_limit(configured)
     }
 
     fn primary_claim(&self) -> Option<AcceptedClaim> {
