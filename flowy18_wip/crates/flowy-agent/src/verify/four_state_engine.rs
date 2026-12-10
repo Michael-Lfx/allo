@@ -127,6 +127,10 @@ pub(in crate::verify) fn has_unsafe_reparse_ancestor(path: &Path) -> bool {
         ) {
             continue;
         }
+        #[cfg(target_os = "macos")]
+        if matches!(cur.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
         match std::fs::symlink_metadata(&cur) {
             Ok(meta) => {
                 if is_link_or_unsafe_reparse(&cur, &meta) {
