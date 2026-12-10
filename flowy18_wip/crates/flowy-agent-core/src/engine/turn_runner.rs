@@ -605,8 +605,10 @@ impl Engine {
                 config.api_key.clone(),
             )
         });
+        let guarded_stream =
+            crate::transport::guard_truncated_tool_calls(raw_stream);
         let stream = crate::transport::instrument_stream_fn(
-            raw_stream,
+            guarded_stream,
             Arc::clone(&telemetry),
             turn_index,
             Some(turn_id.clone()),

@@ -1773,7 +1773,7 @@ fn two_step_deferred_activation_appends_tools_in_turn_without_mutating_base_regi
     assert_eq!(recorded_steps[0], vec!["eager_ping", "tool_search"]);
     assert_eq!(
         recorded_steps[1],
-        vec!["eager_ping", "tool_search", "deferred_cron"]
+        vec!["deferred_cron", "eager_ping", "tool_search"]
     );
     assert!(
         cfg.registry

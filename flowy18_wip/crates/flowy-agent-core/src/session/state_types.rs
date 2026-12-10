@@ -303,3 +303,52 @@ pub struct SessionRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub telemetry: Vec<InvocationTelemetryRecord>,
 }
+
+impl SessionRecord {
+    /// Clones session metadata without cloning `messages` or `telemetry` so
+    /// incremental [`super::jsonl_store::SessionLogEntry::MetadataPatch`] writes
+    /// stay O(1) in CPU and disk bytes.
+    #[must_use]
+    pub(crate) fn metadata_only_clone(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            titled: self.titled,
+            updated_at: self.updated_at,
+            status: self.status.clone(),
+            messages: Vec::new(),
+            todos: self.todos.clone(),
+            origin: self.origin.clone(),
+            workspace: self.workspace.clone(),
+            delivery_commits: self.delivery_commits.clone(),
+            submission_outcomes: self.submission_outcomes.clone(),
+            work_contract: self.work_contract.clone(),
+            submission_revisions: self.submission_revisions.clone(),
+            root_session_id: self.root_session_id.clone(),
+            pending_cards: self.pending_cards.clone(),
+            last_stop_handoff: self.last_stop_handoff.clone(),
+            pinned: self.pinned,
+            archived: self.archived,
+            role: self.role,
+            access_mode: self.access_mode,
+            pending_router_followups: self.pending_router_followups.clone(),
+            dispatch_requests: self.dispatch_requests.clone(),
+            submission_attributions: self.submission_attributions.clone(),
+            receipt_attributions: self.receipt_attributions.clone(),
+            card_origins: self.card_origins.clone(),
+            pending_card_resolution: self.pending_card_resolution.clone(),
+            pending_card_resolutions: self.pending_card_resolutions.clone(),
+            question_results: self.question_results.clone(),
+            target_candidates: self.target_candidates.clone(),
+            scoped_target_lock: self.scoped_target_lock.clone(),
+            resolved_target_locks: self.resolved_target_locks.clone(),
+            consumed_card_resolutions: self.consumed_card_resolutions.clone(),
+            revision_ledger: self.revision_ledger.clone(),
+            active_task_version: self.active_task_version,
+            dependency: self.dependency.clone(),
+            dismissed_attentions: self.dismissed_attentions.clone(),
+            open_goals: self.open_goals.clone(),
+            telemetry: Vec::new(),
+        }
+    }
+}

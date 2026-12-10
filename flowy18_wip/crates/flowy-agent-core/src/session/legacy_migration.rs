@@ -10,7 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use flowy_agent_store::SessionJsonlLog;
-use flowy_core::persistence::ensure_no_symlink_components;
+use flowy_core::persistence::{
+    atomic_write_durable, ensure_no_symlink_components,
+};
 use serde::Deserialize;
 
 use super::jsonl_store::{
@@ -130,13 +132,63 @@ pub(super) fn migrate_inline_manifest_sessions(
     )
 }
 
+/// Returns `true` when `legacy_path` is a symlink, unreadable, invalid JSON,
+/// or requires a newer `min_reader_version`.
+pub(super) fn is_legacy_history_corrupt(legacy_path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(legacy_path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return true;
+    }
+    let Ok(bytes) = fs::read(legacy_path) else {
+        return true;
+    };
+    let Ok(legacy) = serde_json::from_slice::<LegacyHistorySnapshot>(&bytes)
+    else {
+        return true;
+    };
+    legacy.min_reader_version > CURRENT_HISTORY_SCHEMA_VERSION
+}
+
 fn seed_missing_session_logs(
     root: &Path,
     records: &[SessionRecord],
 ) -> io::Result<()> {
     for record in records {
-        let log_path = SessionIndex::session_log_path(root, &record.id);
-        if log_path.exists() {
+        let log_path = if record.archived {
+            SessionIndex::archived_session_log_path(root, &record.id)
+        } else {
+            SessionIndex::session_log_path(root, &record.id)
+        };
+        ensure_no_symlink_components(&log_path)?;
+        let should_write = match fs::symlink_metadata(&log_path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing to migrate onto symlinked session log '{}'",
+                        log_path.display()
+                    ),
+                ));
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err(io::Error::other(format!(
+                    "session log path '{}' is not a regular file",
+                    log_path.display()
+                )));
+            }
+            Ok(meta) if meta.len() == 0 => true,
+            Ok(_) => {
+                let report = SessionJsonlLog::new(&log_path)
+                    .read_all_recovering_tail::<SessionLogEntry>()
+                    .map_err(map_store_error)?;
+                report.records.is_empty()
+            }
+        };
+        if !should_write {
             continue;
         }
         let entry = SessionLogEntry::Snapshot {
@@ -144,9 +196,10 @@ fn seed_missing_session_logs(
             min_reader_version: CURRENT_HISTORY_SCHEMA_VERSION,
             record: Box::new(record.clone()),
         };
-        SessionJsonlLog::new(&log_path)
-            .append_record(&entry)
-            .map_err(map_store_error)?;
+        let mut encoded =
+            serde_json::to_vec(&entry).map_err(io::Error::other)?;
+        encoded.push(b'\n');
+        atomic_write_durable(&log_path, &encoded)?;
     }
     Ok(())
 }

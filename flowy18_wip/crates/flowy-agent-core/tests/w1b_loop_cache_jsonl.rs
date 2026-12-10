@@ -15,13 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use flowy_agent_core::engine::{Engine, EngineConfig, TurnObserver};
+use flowy_agent_core::invocation_telemetry::InvocationTelemetryStatus;
 use flowy_agent_core::loop_runner::{
     CoreSkillRef, CycleGuard, CycleGuardThresholds, CycleTrip,
     IncompleteStopReason, LoopOutcome, ModelRoute, PreToolDecision,
     PromptCacheFence, RetryBoundaryContext, RetryBoundaryController,
     RetryDecision, RetryErrorKind, RetryRedLine, ToolEffectClass,
-    ToolOutcomeClass, TurnRequest, args_only_call_signature, run_turn,
-    stable_truncate_chars,
+    ToolOutcomeClass, TurnRequest, args_only_call_signature,
+    classify_tool_outcome, run_turn, stable_truncate_chars,
 };
 use flowy_agent_core::provider_contract::{
     ModelProvider, ModelRequest, ModelStreamEvent, PinnedModelId, PriorityHint,
@@ -35,6 +36,7 @@ use flowy_agent_core::session::{
 use flowy_agent_core::tools::{RegistryTool, ToolDefinition, ToolRegistry};
 use flowy_agent_core::transport::{
     OpenAiModelProvider, TRUNCATED_TOOL_CALL_ARGS_CODE,
+    adapt_assistant_event_stream, parse_retry_after_ms,
 };
 use flowy_agent_core::types::{
     CancelToken, ContentBlock, Message, MessageSource, Role,
@@ -741,8 +743,14 @@ async fn five_turn_run_keeps_tool_hash_and_breakpoint_1_invariant_and_records_ca
  {
     let seen_hashes = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_order = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let seen_systems = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_first_user = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_last_user = Arc::new(Mutex::new(Vec::<String>::new()));
     let hashes_ref = Arc::clone(&seen_hashes);
     let order_ref = Arc::clone(&seen_order);
+    let systems_ref = Arc::clone(&seen_systems);
+    let first_ref = Arc::clone(&seen_first_user);
+    let last_ref = Arc::clone(&seen_last_user);
     let turn_counter = Arc::new(AtomicUsize::new(0));
     let turn_ref = Arc::clone(&turn_counter);
 
@@ -756,6 +764,23 @@ async fn five_turn_run_keeps_tool_hash_and_breakpoint_1_invariant_and_records_ca
             .lock()
             .unwrap()
             .push(ctx.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
+        systems_ref
+            .lock()
+            .unwrap()
+            .push(ctx.system_prompt.clone().unwrap_or_default());
+        let extract_user_text = |m: &rpi_ai::types::Message| match m {
+            rpi_ai::types::Message::User(u) => match &u.content {
+                rpi_ai::types::UserContent::Text(t) => t.clone(),
+                rpi_ai::types::UserContent::Blocks(_) => String::new(),
+            },
+            _ => String::new(),
+        };
+        if let Some(first) = ctx.messages.first() {
+            first_ref.lock().unwrap().push(extract_user_text(first));
+        }
+        if let Some(last) = ctx.messages.last() {
+            last_ref.lock().unwrap().push(extract_user_text(last));
+        }
         let usage = Usage {
             input: 200,
             output: 30,
@@ -849,19 +874,28 @@ async fn five_turn_run_keeps_tool_hash_and_breakpoint_1_invariant_and_records_ca
     assert_eq!(l2.trailing_dynamic_block.as_deref(), Some("ts=2"));
     assert_eq!(fence.telemetry().prefix_drift_count, 0);
 
-    // Floating skill version must be rejected.
-    assert!(
-        PromptCacheFence::freeze(
-            "system",
-            &tools,
-            &[CoreSkillRef {
-                skill_id: "bad-skill".into(),
-                version: "latest".into(),
-                content: "x".into(),
-            }]
-        )
-        .is_err()
-    );
+    // Floating skill versions (bare AND suffixed) must be rejected.
+    for bad_ver in [
+        "latest",
+        "1.0-latest",
+        "v2:auto",
+        "2.0_current",
+        "1.0@default",
+    ] {
+        assert!(
+            PromptCacheFence::freeze(
+                "system",
+                &tools,
+                &[CoreSkillRef {
+                    skill_id: "bad-skill".into(),
+                    version: bad_ver.into(),
+                    content: "x".into(),
+                }]
+            )
+            .is_err(),
+            "floating version '{bad_ver}' must be rejected"
+        );
+    }
 
     // Byte-stable truncation check.
     let t1 = stable_truncate_chars("abcdefghij", 4).unwrap();
@@ -908,6 +942,35 @@ async fn five_turn_run_keeps_tool_hash_and_breakpoint_1_invariant_and_records_ca
             ]
         );
     }
+    let systems = seen_systems.lock().unwrap().clone();
+    assert_eq!(systems.len(), 5);
+    assert!(
+        systems.iter().all(|s| s == &systems[0]),
+        "outbound L0 system prompt must stay byte-identical across turns"
+    );
+    assert!(
+        systems[0].contains("base system prompt")
+            && systems[0].contains("[PinnedCoreSkills]")
+            && systems[0].contains("core-workflow@1.4.0")
+            && systems[0].contains("Always cite verified files."),
+        "outbound system_prompt must carry pinned core_skills before Breakpoint #1: {:?}",
+        systems[0]
+    );
+    let first_users = seen_first_user.lock().unwrap().clone();
+    assert!(
+        first_users.iter().all(|u| u == "run 5 turns"),
+        "first user message must NOT be polluted with dynamic_context_tail: {first_users:?}"
+    );
+    let last_users = seen_last_user.lock().unwrap().clone();
+    assert!(
+        last_users.iter().all(|u| u == "[DynamicTail] cwd=/work"),
+        "dynamic_context_tail must land strictly at the tail AFTER Breakpoint #2: {last_users:?}"
+    );
+    assert_eq!(
+        res.messages[0].text(),
+        "run 5 turns",
+        "persisted history's first user message must remain unpolluted"
+    );
     assert_eq!(res.cache_telemetry.turns_observed, 5);
     assert_eq!(res.cache_telemetry.prefix_drift_count, 0);
     assert_eq!(res.cache_telemetry.total_cache_read_input_tokens, 4_000);
@@ -1016,6 +1079,23 @@ async fn context_limit_exceeded_preserves_written_files_intact_without_rollback(
     assert!(
         err.starts_with("incomplete: context_limit_exceeded"),
         "expected explicit incomplete context_limit_exceeded, got: {err}"
+    );
+    assert_eq!(
+        classify_failure(err),
+        FailureClass::Deterministic,
+        "context_limit_exceeded must classify as deterministic non-retryable"
+    );
+    assert_eq!(
+        classify_failure("context_limit_exceeded: 210k > 200k"),
+        FailureClass::Deterministic
+    );
+    assert_eq!(
+        classify_failure("context window exceeded"),
+        FailureClass::Deterministic
+    );
+    assert_eq!(
+        classify_failure("prompt is too long"),
+        FailureClass::Deterministic
     );
     assert_eq!(
         res.incomplete,
@@ -1419,4 +1499,658 @@ async fn run_turn_intercepts_length_truncated_tool_call_before_executing_tool()
     let err = res.error.as_deref().unwrap();
     assert!(err.contains(TRUNCATED_TOOL_CALL_ARGS_CODE), "got: {err}");
     assert_eq!(classify_failure(err), FailureClass::Deterministic);
+}
+
+// =========================================================================
+// 6. L2 Hostile Regression Tests (Findings #1-#8 + quarantine_corrupt_storage)
+// =========================================================================
+
+#[test]
+fn retry_boundary_handles_overflow_http_504_and_text_429_retry_after() {
+    let clock = Arc::new(FakeMonotonicClock::new(1_000));
+    let clock_handle = Arc::clone(&clock);
+    let clock_trait: Arc<dyn MonotonicClock> = clock_handle;
+    let mut ctrl = RetryBoundaryController::new(clock_trait);
+
+    // 1. prior_retries == u32::MAX must saturate cleanly without overflow/panic.
+    let overflow_non_retry = ctrl.evaluate(
+        &RetryBoundaryContext::read_only(),
+        &RetryErrorKind::NonRetryable {
+            message: "bad request".into(),
+        },
+        u32::MAX,
+    );
+    assert!(matches!(
+        overflow_non_retry,
+        RetryDecision::StopNoRetry {
+            attempts: u32::MAX,
+            ..
+        }
+    ));
+    let overflow_budget = ctrl.evaluate(
+        &RetryBoundaryContext::read_only(),
+        &RetryErrorKind::TransientUpstream {
+            status_code: Some(502),
+            message: "502".into(),
+        },
+        u32::MAX,
+    );
+    assert!(matches!(
+        overflow_budget,
+        RetryDecision::StopNoRetry {
+            attempts: u32::MAX,
+            ..
+        }
+    ));
+
+    // 2. HTTP 504 (both structured status_code and text-only) must classify as Timeout -> NeedsVerification.
+    let http_504 =
+        RetryErrorKind::from_http_error(Some(504), None, "Gateway issue");
+    assert!(matches!(http_504, RetryErrorKind::Timeout { .. }));
+    assert!(matches!(
+        ctrl.evaluate(&RetryBoundaryContext::read_only(), &http_504, 0),
+        RetryDecision::NeedsVerification {
+            red_line: RetryRedLine::Timeout,
+            ..
+        }
+    ));
+    let provider_504 = RetryErrorKind::from_provider_error(
+        &ProviderError::TransientUpstream {
+            status_code: Some(504),
+            message: "upstream 504".into(),
+        },
+    );
+    assert!(matches!(provider_504, RetryErrorKind::Timeout { .. }));
+
+    // 3. Text-only HTTP 429 (status_code == None) must still extract retry_after and enforce 10s ceiling.
+    let text_429 = RetryErrorKind::from_http_error(
+        None,
+        None,
+        "HTTP 429 retry_after=15, note: try later",
+    );
+    assert!(matches!(
+        text_429,
+        RetryErrorKind::RateLimited {
+            retry_after: Some(d),
+            ..
+        } if d == Duration::from_secs(15)
+    ));
+    assert!(matches!(
+        ctrl.evaluate(&RetryBoundaryContext::read_only(), &text_429, 0),
+        RetryDecision::StopForUser {
+            retry_after,
+            ..
+        } if retry_after == Duration::from_secs(15)
+    ));
+}
+
+#[tokio::test]
+async fn run_turn_live_retry_boundary_retries_502_escalates_timeout_and_honors_cancel()
+ {
+    // 1. Live run_turn retries read-only HTTP 502 twice and completes cleanly.
+    let calls_502 = Arc::new(AtomicUsize::new(0));
+    let calls_502_ref = Arc::clone(&calls_502);
+    let stream_502 = rpi_agent::stream_fn(move |model, _, _| {
+        let idx = calls_502_ref.fetch_add(1, Ordering::SeqCst);
+        let model_id = model.id.clone();
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            let mut msg = AssistantMessage::empty(
+                Api::Other("test".into()),
+                "flowy",
+                model_id,
+                0,
+            );
+            if idx < 2 {
+                msg.stop_reason = StopReason::Error;
+                msg.error_message = Some("HTTP 502 Bad Gateway".into());
+                producer
+                    .push(AssistantMessageEvent::Error {
+                        reason: ErrorReason::Error,
+                        error: msg,
+                    })
+                    .await;
+            } else {
+                msg.stop_reason = StopReason::Stop;
+                msg.content = vec![Content::text("recovered after 502")];
+                producer
+                    .push(AssistantMessageEvent::Done {
+                        reason: DoneReason::Stop,
+                        message: msg,
+                    })
+                    .await;
+            }
+        });
+        consumer
+    });
+    let (e1, _) = CollectorEmitter::new();
+    let res_502 = run_turn(
+        TurnRequest {
+            prompt: "ping".into(),
+            route: test_route(),
+            retry_boundary: Some(
+                RetryBoundaryController::default()
+                    .with_base_delay(Duration::from_millis(5))
+                    .with_max_retries(3),
+            ),
+            ..TurnRequest::default()
+        },
+        stream_502,
+        Arc::new(e1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_502.outcome, LoopOutcome::Completed);
+    assert_eq!(calls_502.load(Ordering::SeqCst), 3);
+
+    // 2. Live run_turn on HTTP 504 / timeout -> 0 retries and IncompleteStopReason::NeedsVerification.
+    let calls_504 = Arc::new(AtomicUsize::new(0));
+    let calls_504_ref = Arc::clone(&calls_504);
+    let stream_504 = rpi_agent::stream_fn(move |model, _, _| {
+        calls_504_ref.fetch_add(1, Ordering::SeqCst);
+        let model_id = model.id.clone();
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            let mut msg = AssistantMessage::empty(
+                Api::Other("test".into()),
+                "flowy",
+                model_id,
+                0,
+            );
+            msg.stop_reason = StopReason::Error;
+            msg.error_message = Some("HTTP 504 Gateway Timeout".into());
+            producer
+                .push(AssistantMessageEvent::Error {
+                    reason: ErrorReason::Error,
+                    error: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let (e2, _) = CollectorEmitter::new();
+    let res_504 = run_turn(
+        TurnRequest {
+            prompt: "ping timeout".into(),
+            route: test_route(),
+            retry_boundary: Some(
+                RetryBoundaryController::default()
+                    .with_base_delay(Duration::from_millis(5)),
+            ),
+            ..TurnRequest::default()
+        },
+        stream_504,
+        Arc::new(e2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        calls_504.load(Ordering::SeqCst),
+        1,
+        "504 timeout must have 0 auto-retries"
+    );
+    assert_eq!(res_504.outcome, LoopOutcome::Failed);
+    assert!(matches!(
+        res_504.incomplete,
+        Some(IncompleteStopReason::NeedsVerification { .. })
+    ));
+
+    // 3. CancelToken fired during retry backoff sleep aborts promptly without waiting full delay.
+    let cancel = CancelToken::new();
+    let cancel_trigger = cancel.clone();
+    let calls_cancel = Arc::new(AtomicUsize::new(0));
+    let calls_cancel_ref = Arc::clone(&calls_cancel);
+    let stream_cancel = rpi_agent::stream_fn(move |model, _, _| {
+        calls_cancel_ref.fetch_add(1, Ordering::SeqCst);
+        let model_id = model.id.clone();
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            let mut msg = AssistantMessage::empty(
+                Api::Other("test".into()),
+                "flowy",
+                model_id,
+                0,
+            );
+            msg.stop_reason = StopReason::Error;
+            msg.error_message = Some("HTTP 502 Bad Gateway".into());
+            producer
+                .push(AssistantMessageEvent::Error {
+                    reason: ErrorReason::Error,
+                    error: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        cancel_trigger.cancel();
+    });
+    let started = std::time::Instant::now();
+    let (e3, _) = CollectorEmitter::new();
+    let res_cancel = run_turn(
+        TurnRequest {
+            prompt: "cancel during retry".into(),
+            route: test_route(),
+            signal: cancel,
+            retry_boundary: Some(
+                RetryBoundaryController::default()
+                    .with_base_delay(Duration::from_secs(5)),
+            ),
+            ..TurnRequest::default()
+        },
+        stream_cancel,
+        Arc::new(e3),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_cancel.outcome, LoopOutcome::Aborted);
+    assert_eq!(calls_cancel.load(Ordering::SeqCst), 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cancellation during backoff wait must abort immediately, took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn legacy_migration_recovers_from_0_byte_and_half_written_jsonl() {
+    let scratch = Scratch::new("legacy-crash-recovery");
+    let sessions_dir = SessionIndex::sessions_dir(&scratch.0);
+    fs::create_dir_all(&sessions_dir).unwrap();
+    let legacy = serde_json::json!({
+        "schema_version": 1,
+        "min_reader_version": 1,
+        "active": "zero-byte",
+        "sessions": [
+            {
+                "id": "zero-byte",
+                "title": "Zero Byte Recovery",
+                "updated_at": 100,
+                "messages": [{
+                    "id": "m-zero",
+                    "role": "user",
+                    "content": [{"type": "text", "text": "recovered zero"}],
+                    "source": {"kind": "user"}
+                }]
+            },
+            {
+                "id": "half-written",
+                "title": "Half Written Recovery",
+                "updated_at": 200,
+                "messages": [{
+                    "id": "m-half",
+                    "role": "user",
+                    "content": [{"type": "text", "text": "recovered half"}],
+                    "source": {"kind": "user"}
+                }]
+            }
+        ]
+    });
+    fs::write(
+        SessionIndex::legacy_history_path(&scratch.0),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    // Simulate a prior crash leaving a 0-byte file and a half-written truncated line while history.json is still present.
+    fs::write(SessionIndex::session_log_path(&scratch.0, "zero-byte"), b"")
+        .unwrap();
+    fs::write(
+        SessionIndex::session_log_path(&scratch.0, "half-written"),
+        br#"{"op":"snapshot","record":{"id":"half-written""#,
+    )
+    .unwrap();
+
+    let loaded = SessionIndex::load(&scratch.0)
+        .expect("migration must heal partial files");
+    assert_eq!(loaded.sessions.len(), 2);
+    assert_eq!(
+        loaded.get("zero-byte").unwrap().messages[0].text(),
+        "recovered zero"
+    );
+    assert_eq!(
+        loaded.get("half-written").unwrap().messages[0].text(),
+        "recovered half"
+    );
+    assert!(!SessionIndex::legacy_history_path(&scratch.0).exists());
+    assert!(legacy_migrated_backup_path(&scratch.0).is_file());
+}
+
+#[test]
+fn engine_incremental_delta_prevents_quadratic_growth_and_wires_archive_gc_and_quarantine()
+ {
+    let scratch = Scratch::new("delta-linear-archive-quarantine");
+    let cfg = EngineConfig {
+        system: "sys".into(),
+        route: test_route(),
+        api_key: Some("k".into()),
+        registry: ToolRegistry::new(),
+        cwd: None,
+        todos: None,
+        pre_tool_hook: None,
+        delivery_committer: None,
+        work_contract: None,
+        pre_activated_tools: Vec::new(),
+    };
+    let engine =
+        Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();
+    engine.create_session("linear-sess".into(), 1).unwrap();
+    engine.create_session("healthy-sibling".into(), 2).unwrap();
+
+    // Append 25 messages of 1 KiB each + 25 metadata updates: O(T) growth, NOT O(T^2)!
+    let payload = "x".repeat(1024);
+    for i in 0..25_u64 {
+        engine
+            .append_message(
+                "linear-sess",
+                Message {
+                    id: format!("m-{i}"),
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: format!("{i}:{payload}"),
+                    }],
+                    source: MessageSource::User,
+                    display_text: None,
+                    turn_id: Some(format!("t-{i}")),
+                    dispatch_receipt_id: None,
+                    submission: None,
+                },
+            )
+            .unwrap();
+        engine
+            .set_session_title("linear-sess", format!("Title {i}"), true)
+            .unwrap();
+    }
+    let log_path = SessionIndex::session_log_path(&scratch.0, "linear-sess");
+    let bytes = fs::metadata(&log_path).unwrap().len();
+    assert!(
+        bytes < 90_000,
+        "25x 1KiB turns + 25 title patches must stay O(T) (<90 KiB), got {bytes} bytes"
+    );
+
+    // Archive wires physical move to sessions/archive/ and unarchive restores it.
+    engine.set_session_archived("linear-sess", true).unwrap();
+    let archived_path =
+        SessionIndex::archived_session_log_path(&scratch.0, "linear-sess");
+    assert!(archived_path.is_file());
+    assert!(!log_path.exists());
+    let reopened_archived = SessionIndex::load(&scratch.0).unwrap();
+    let rec = reopened_archived.get("linear-sess").unwrap();
+    assert!(rec.archived);
+    assert_eq!(rec.title, "Title 24");
+    assert_eq!(rec.messages.len(), 25);
+
+    engine.set_session_archived("linear-sess", false).unwrap();
+    assert!(log_path.is_file());
+    assert!(!archived_path.exists());
+
+    // Corrupt one session JSONL mid-file + corrupt manifest -> quarantine isolates corrupt files and keeps healthy sibling!
+    fs::write(
+        &log_path,
+        b"{\"op\":\"not_valid_json_mid_line\"\n{\"op\":\"append_message\",\"message\":{}}\n",
+    )
+    .unwrap();
+    fs::write(SessionIndex::path(&scratch.0), b"{broken_manifest").unwrap();
+    assert!(SessionIndex::load(&scratch.0).is_err());
+
+    SessionIndex::quarantine_corrupt_storage(&scratch.0).unwrap();
+    let healed = SessionIndex::load(&scratch.0)
+        .expect("load must succeed after quarantining corrupt storage");
+    assert!(
+        healed.get("healthy-sibling").is_some(),
+        "healthy sibling session must survive quarantine untouched"
+    );
+    assert!(healed.get("linear-sess").is_none());
+}
+
+#[test]
+fn session_log_filenames_avoid_case_and_sid_prefix_collisions() {
+    let scratch = Scratch::new("filename-collisions");
+    let upper = SessionIndex::session_log_path(&scratch.0, "SessionA");
+    let lower = SessionIndex::session_log_path(&scratch.0, "sessiona");
+    let sid_prefixed = SessionIndex::session_log_path(&scratch.0, "sid-abc");
+
+    assert_ne!(
+        upper
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase(),
+        lower
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase(),
+        "uppercase vs lowercase session IDs must never collide on case-insensitive filesystems"
+    );
+    assert_eq!(lower.file_name().unwrap(), "sessiona.jsonl");
+    assert!(
+        upper
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("sid-")
+    );
+    assert_ne!(
+        sid_prefixed.file_name().unwrap(),
+        "sid-abc.jsonl",
+        "sid-* session IDs must hash instead of colliding with hashed filenames"
+    );
+
+    let mut idx = SessionIndex::default();
+    idx.upsert(SessionRecord {
+        id: "SessionA".into(),
+        title: "Upper".into(),
+        updated_at: 10,
+        ..SessionRecord::default()
+    });
+    idx.upsert(SessionRecord {
+        id: "sessiona".into(),
+        title: "Lower".into(),
+        updated_at: 20,
+        ..SessionRecord::default()
+    });
+    idx.upsert(SessionRecord {
+        id: "sid-abc".into(),
+        title: "SidPrefixed".into(),
+        updated_at: 30,
+        ..SessionRecord::default()
+    });
+    idx.save(&scratch.0).unwrap();
+    let reloaded = SessionIndex::load(&scratch.0).unwrap();
+    assert_eq!(reloaded.get("SessionA").unwrap().title, "Upper");
+    assert_eq!(reloaded.get("sessiona").unwrap().title, "Lower");
+    assert_eq!(reloaded.get("sid-abc").unwrap().title, "SidPrefixed");
+}
+
+#[tokio::test]
+async fn openai_provider_stream_eof_parse_retry_after_and_engine_truncation_telemetry()
+ {
+    // 1. Premature EOF without terminal Done/Error yields explicit TransientUpstream error.
+    let (mut producer, consumer) =
+        rpi_ai::event_stream::create_assistant_message_event_stream();
+    tokio::spawn(async move {
+        let partial = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            "gpt-4o-2024-11-20",
+            0,
+        );
+        let _ = producer
+            .push(AssistantMessageEvent::TextDelta {
+                content_index: 0,
+                delta: "half".into(),
+                partial: Arc::new(partial),
+            })
+            .await;
+        drop(producer);
+    });
+    let mut adapted =
+        adapt_assistant_event_stream(consumer, CancelToken::new());
+    let first = adapted.next().await.unwrap().unwrap();
+    assert!(matches!(first, ModelStreamEvent::TextDelta(ref s) if s == "half"));
+    let second = adapted.next().await.unwrap();
+    assert!(
+        matches!(
+            second,
+            Err(ProviderError::TransientUpstream {
+                status_code: None,
+                ..
+            })
+        ),
+        "premature EOF without Done/Error must yield TransientUpstream, got: {second:?}"
+    );
+    assert!(adapted.next().await.is_none());
+
+    // 2. Cancelled EOF yields ProviderError::Cancelled.
+    let cancel = CancelToken::new();
+    let (_p2, c2) =
+        rpi_ai::event_stream::create_assistant_message_event_stream();
+    cancel.cancel();
+    let mut adapted_cancel = adapt_assistant_event_stream(c2, cancel);
+    assert!(matches!(
+        adapted_cancel.next().await,
+        Some(Err(ProviderError::Cancelled))
+    ));
+
+    // 3. parse_retry_after_ms handles = before :, quotes, and retry_after_ms directly in ms.
+    assert_eq!(
+        parse_retry_after_ms("HTTP 429 retry_after=15, note: try later"),
+        Some(15_000)
+    );
+    assert_eq!(parse_retry_after_ms(r#"Retry-After: "12""#), Some(12_000));
+    assert_eq!(
+        parse_retry_after_ms(
+            r#"{"error":"rate_limited","retry_after_ms": 1500}"#
+        ),
+        Some(1_500)
+    );
+    assert_eq!(parse_retry_after_ms("retry-after-ms=\"2500\""), Some(2_500));
+    assert_eq!(parse_retry_after_ms("retry_after foo: 99"), None);
+
+    // 4. Engine wraps guard_truncated_tool_calls BEFORE instrument_stream_fn so telemetry records Error.
+    let scratch = Scratch::new("trunc-telemetry");
+    let cfg = EngineConfig {
+        system: "sys".into(),
+        route: test_route(),
+        api_key: Some("k".into()),
+        registry: ToolRegistry::new(),
+        cwd: None,
+        todos: None,
+        pre_tool_hook: None,
+        delivery_committer: None,
+        work_contract: None,
+        pre_activated_tools: Vec::new(),
+    };
+    let engine =
+        Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();
+    engine.create_session("s-trunc-tel".into(), 1).unwrap();
+    let trunc_stream = rpi_agent::stream_fn(|model, _, _| {
+        let mut msg = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        msg.stop_reason = StopReason::Length;
+        msg.content = vec![Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "c-half".into(),
+            name: "write_file".into(),
+            arguments: serde_json::json!({"path": "x.txt"}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            let _ = producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::Length,
+                    message: msg,
+                })
+                .await;
+        });
+        consumer
+    });
+    let outcome = engine
+        .run_with_stream("s-trunc-tel", "write", trunc_stream)
+        .await
+        .unwrap();
+    assert_eq!(outcome, LoopOutcome::Failed);
+    let rec = engine.session("s-trunc-tel").unwrap();
+    assert_eq!(rec.telemetry.len(), 1);
+    assert_eq!(
+        rec.telemetry[0].status,
+        InvocationTelemetryStatus::Error,
+        "truncated tool call telemetry must record Error (not Ok/200)"
+    );
+}
+
+#[test]
+fn cycle_guard_preserves_positional_alignment_handles_overflow_and_anchors_neutral_codes()
+ {
+    // 1. max_turns = usize::MAX saturates without overflow/panic.
+    let max_t = CycleGuardThresholds::for_max_turns(usize::MAX);
+    assert!(max_t.identical_call_limit >= 2);
+    assert!(max_t.zero_commit_stall_steps >= 3);
+
+    // 2. Positional alignment: [call_a -> None, call_b -> Some(Neutral)] must count call_a and skip call_b.
+    let mut guard = CycleGuard::with_thresholds(CycleGuardThresholds {
+        max_turns: 30,
+        identical_call_limit: 2,
+        consecutive_all_error_limit: 5,
+        alternating_cycle_rounds: 4,
+        zero_commit_stall_steps: 12,
+    });
+    let calls = vec![
+        ("probe_a".to_owned(), serde_json::json!({"k": 1})),
+        ("probe_b".to_owned(), serde_json::json!({"k": 2})),
+    ];
+    let aligned = vec![None, Some(ToolOutcomeClass::Neutral)];
+    assert!(guard.record_turn_aligned(&calls, &aligned, None).is_none());
+    let trip = guard.record_turn_aligned(&calls, &aligned, None);
+    assert!(
+        matches!(
+            trip,
+            Some(CycleTrip::IdenticalCallLimit { ref tool_name, count: 2, .. }) if tool_name == "probe_a"
+        ),
+        "probe_a (missing result) must not inherit probe_b's Neutral slot; got: {trip:?}"
+    );
+
+    // 3. Anchored neutral codes reject substring spoofing inside arbitrary command output.
+    assert_eq!(
+        classify_tool_outcome(true, "USER_DENIED: user clicked reject"),
+        ToolOutcomeClass::Neutral
+    );
+    assert_eq!(
+        classify_tool_outcome(true, "Tool call blocked: USER_DENIED: declined"),
+        ToolOutcomeClass::Neutral
+    );
+    assert_eq!(
+        classify_tool_outcome(
+            true,
+            r#"{"code":"USER_DENIED","error":"declined"}"#
+        ),
+        ToolOutcomeClass::Neutral
+    );
+    assert_eq!(
+        classify_tool_outcome(
+            true,
+            "exit 1: grep matched constant USER_DENIED in src/auth.rs"
+        ),
+        ToolOutcomeClass::Error,
+        "embedded substring in command stdout must NOT spoof Neutral"
+    );
+    assert_eq!(
+        classify_tool_outcome(
+            true,
+            "compiler failed: unexpected token CANCELLED: line 42"
+        ),
+        ToolOutcomeClass::Error
+    );
 }

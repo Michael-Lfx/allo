@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use rpi_agent::hooks::AgentLoopConfig;
 use rpi_agent::{
-    AgentContext, AgentEmitter, AgentEvent, StreamFn, run_agent_loop,
+    AgentContext, AgentEmitter, AgentEvent, AgentMessage, StreamFn,
+    run_agent_loop,
 };
-use rpi_ai::types::AssistantMessageEvent;
+use rpi_ai::types::{AssistantMessageEvent, UserContent, UserMessage};
 
 use super::context_compaction::{
     DEFAULT_CONTEXT_CHAR_BUDGET, compact_context_messages,
@@ -28,6 +29,7 @@ use super::loop_hooks::{
 };
 use super::message_codec::{log_preview, to_host_messages};
 use super::prompt_cache_fence::{CacheReadTelemetry, PromptCacheFence};
+use super::retry_stream_guard::wrap_stream_with_retry_boundary;
 use super::same_error_breaker::{SameErrorTrip, normalize_signature};
 use super::turn_outcome::{
     collect_written_files, failure_detail, has_assistant_or_tool_output,
@@ -173,15 +175,12 @@ async fn run_turn_attempt(
     let final_at = max_turns.saturating_sub(1);
 
     let prompt_chars = request.prompt.chars().count();
-    let effective_prompt = match request
+    let dynamic_context_tail = request
         .dynamic_context_tail
         .as_deref()
         .map(str::trim)
         .filter(|tail| !tail.is_empty())
-    {
-        Some(tail) => format!("{}\n\n{tail}", request.prompt),
-        None => request.prompt.clone(),
-    };
+        .map(str::to_owned);
 
     let has_any_images = request
         .prompt_images
@@ -196,7 +195,7 @@ async fn run_turn_attempt(
         });
     let outbound_result = if supports_vision && has_any_images {
         let history = request.history.clone();
-        let prompt = effective_prompt.clone();
+        let prompt = request.prompt.clone();
         let prompt_images = request.prompt_images.clone();
         tokio::task::spawn_blocking(move || {
             prepare_outbound_inputs(&history, &prompt, &prompt_images, true)
@@ -207,7 +206,7 @@ async fn run_turn_attempt(
     } else {
         prepare_outbound_inputs(
             &request.history,
-            &effective_prompt,
+            &request.prompt,
             &request.prompt_images,
             supports_vision,
         )
@@ -226,12 +225,12 @@ async fn run_turn_attempt(
 
     let mut initial_tools = request.tools.clone();
     PromptCacheFence::canonicalize_tool_order(&mut initial_tools);
-    let cache_fence = match PromptCacheFence::freeze(
+    let frozen_fence = match PromptCacheFence::freeze(
         &request.system,
         &initial_tools,
         &request.core_skills,
     ) {
-        Ok(fence) => Arc::new(Mutex::new(fence)),
+        Ok(fence) => fence,
         Err(error) => {
             return TurnAttemptOutcome {
                 result: Err(error),
@@ -240,17 +239,20 @@ async fn run_turn_attempt(
             };
         }
     };
-    let initial_history_len = outbound.history.len();
+    let outbound_system = frozen_fence.outbound_system_prompt().to_owned();
+    let cache_fence = Arc::new(Mutex::new(frozen_fence));
+    let active_tools_snapshot = Arc::new(Mutex::new(initial_tools.clone()));
     let prepare_next_turn = Some(build_prepare_next_turn(
         &initial_tools,
         request.deferred_tools.clone(),
         request.activated_tools.clone(),
         request.read_only_tools.clone(),
+        Arc::clone(&active_tools_snapshot),
         final_at,
         max_turns,
     ));
     let context = AgentContext {
-        system_prompt: request.system.clone(),
+        system_prompt: outbound_system,
         messages: outbound.history,
         tools: initial_tools,
     };
@@ -265,11 +267,33 @@ async fn run_turn_attempt(
     } else {
         DEFAULT_CONTEXT_CHAR_BUDGET
     };
+    let fence_for_transform = Arc::clone(&cache_fence);
+    let tools_for_transform = Arc::clone(&active_tools_snapshot);
     let transform_context: rpi_agent::hooks::TransformContext =
         Arc::new(move |messages, _signal| {
-            Box::pin(
-                async move { compact_context_messages(messages, char_budget) },
-            )
+            let fence = Arc::clone(&fence_for_transform);
+            let tools = Arc::clone(&tools_for_transform);
+            let tail = dynamic_context_tail.clone();
+            Box::pin(async move {
+                let mut compacted =
+                    compact_context_messages(messages, char_budget);
+                let stable_count = compacted.len();
+                let current_tools = tools
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let layout = fence
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .plan_turn(stable_count, tail, &current_tools);
+                if let Some(block) = layout.trailing_dynamic_block {
+                    compacted.push(AgentMessage::User(UserMessage::new(
+                        UserContent::Text(block),
+                        0,
+                    )));
+                }
+                compacted
+            })
         });
 
     let suspended_card: Arc<Mutex<Option<PendingCard>>> =
@@ -309,7 +333,6 @@ async fn run_turn_attempt(
         max_turns,
         steering_at,
         final_at,
-        initial_history_len,
         stop_slot: Arc::clone(&suspended_card),
         cap_slot: Arc::clone(&cap_truncated),
         steering_pending: Arc::clone(&steering_pending),
@@ -362,8 +385,14 @@ async fn run_turn_attempt(
         inner: emit,
         emitted_output: Arc::clone(&emitted_output),
     });
-    let guarded_stream =
-        crate::transport::guard_truncated_tool_calls(stream_fn);
+    let needs_verification_slot: Arc<Mutex<Option<IncompleteStopReason>>> =
+        Arc::new(Mutex::new(None));
+    let guarded_stream = wrap_stream_with_retry_boundary(
+        crate::transport::guard_truncated_tool_calls(stream_fn),
+        request.retry_boundary.clone().unwrap_or_default(),
+        request.signal.clone(),
+        Arc::clone(&needs_verification_slot),
+    );
     let new_messages = match run_agent_loop(
         outbound.prompts,
         context,
@@ -395,6 +424,10 @@ async fn run_turn_attempt(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
+    let needs_verification = needs_verification_slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     let hit_cap_truncated = cap_truncated.load(Ordering::SeqCst);
     let written_files =
         collect_written_files(&new_messages, &normalized_readonly);
@@ -409,6 +442,17 @@ async fn run_turn_attempt(
         (LoopOutcome::Aborted, None)
     } else if pending_approval.is_some() {
         (LoopOutcome::WaitingForUser, None)
+    } else if let Some(nv @ IncompleteStopReason::NeedsVerification { .. }) =
+        needs_verification
+    {
+        let reason = match &nv {
+            IncompleteStopReason::NeedsVerification { reason } => {
+                reason.clone()
+            }
+            IncompleteStopReason::ContextLimitExceeded { .. } => String::new(),
+        };
+        incomplete = Some(nv);
+        (LoopOutcome::Failed, Some(reason))
     } else if let Some(trip) = cycle_trip {
         (LoopOutcome::Failed, Some(trip.format_error()))
     } else if let Some(trip) = breaker_trip {

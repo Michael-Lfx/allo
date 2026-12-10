@@ -7,11 +7,66 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rpi_agent::AgentMessage;
 use rpi_ai::types::{Content, ToolResultMessage};
+use sha2::{Digest, Sha256};
 
 use super::cycle_guard::{
     ToolOutcomeClass, classify_tool_outcome, tool_result_plain_text,
 };
 use crate::retry_policy::is_transient_tool_error;
+
+/// Shared lowercase hex SHA-256 helper for `loop_runner` submodules.
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Shared recursive JSON canonicalizer (sorted object keys + integer-valued float normalization).
+pub(super) fn canonicalize_json(
+    val: &serde_json::Value,
+    strip_shell_desc: bool,
+) -> serde_json::Value {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut sorted = BTreeMap::new();
+            for (k, v) in map {
+                if strip_shell_desc && k == "description" {
+                    continue;
+                }
+                sorted.insert(k.clone(), canonicalize_json(v, false));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| canonicalize_json(item, false))
+                .collect(),
+        ),
+        serde_json::Value::Number(n) => {
+            if n.is_f64()
+                && let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f.fract() == 0.0
+                && let Ok(whole) = format!("{f:.0}").parse::<i64>()
+            {
+                return serde_json::Value::Number(serde_json::Number::from(
+                    whole,
+                ));
+            }
+            serde_json::Value::Number(n.clone())
+        }
+        other => other.clone(),
+    }
+}
 
 /// Deterministic canonical JSON representation of `(tool_name, args)`.
 ///
@@ -22,47 +77,9 @@ pub fn canonical_tool_args_json(
     tool_name: &str,
     args: &serde_json::Value,
 ) -> String {
-    fn canonicalize(
-        val: &serde_json::Value,
-        strip_shell_desc: bool,
-    ) -> serde_json::Value {
-        match val {
-            serde_json::Value::Object(map) => {
-                let mut sorted = BTreeMap::new();
-                for (k, v) in map {
-                    if strip_shell_desc && k == "description" {
-                        continue;
-                    }
-                    sorted.insert(k.clone(), canonicalize(v, false));
-                }
-                let mut out = serde_json::Map::new();
-                for (k, v) in sorted {
-                    out.insert(k, v);
-                }
-                serde_json::Value::Object(out)
-            }
-            serde_json::Value::Array(items) => serde_json::Value::Array(
-                items.iter().map(|item| canonicalize(item, false)).collect(),
-            ),
-            serde_json::Value::Number(n) => {
-                if n.is_f64()
-                    && let Some(f) = n.as_f64()
-                    && f.is_finite()
-                    && f.fract() == 0.0
-                    && let Ok(whole) = format!("{f:.0}").parse::<i64>()
-                {
-                    return serde_json::Value::Number(
-                        serde_json::Number::from(whole),
-                    );
-                }
-                serde_json::Value::Number(n.clone())
-            }
-            other => other.clone(),
-        }
-    }
     let strip_shell_desc = matches!(tool_name, "bash" | "powershell");
     let payload = serde_json::json!({
-        "args": canonicalize(args, strip_shell_desc),
+        "args": canonicalize_json(args, strip_shell_desc),
         "tool": tool_name,
     });
     serde_json::to_string(&payload).unwrap_or_default()

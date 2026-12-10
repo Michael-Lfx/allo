@@ -162,7 +162,7 @@ pub fn classify_failure(raw_error: &str) -> FailureClass {
         return FailureClass::Transient;
     }
     let lower = trimmed.to_ascii_lowercase();
-    const DETERMINISTIC_PHRASES: [&str; 25] = [
+    const DETERMINISTIC_PHRASES: [&str; 28] = [
         "data_inspection_failed",
         "content_filter",
         "inappropriate content",
@@ -187,7 +187,10 @@ pub fn classify_failure(raw_error: &str) -> FailureClass {
         "unsupported_parameter",
         "model_not_found",
         "context_length_exceeded",
+        "context_limit_exceeded",
         "maximum context length",
+        "context window exceeded",
+        "prompt is too long",
     ];
     const DETERMINISTIC_INTERNAL: [&str; 9] = [
         "object_ownership_denied",

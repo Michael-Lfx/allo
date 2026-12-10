@@ -20,6 +20,7 @@ mod loop_hooks;
 pub(crate) mod message_codec;
 pub mod prompt_cache_fence;
 pub mod retry_boundary;
+mod retry_stream_guard;
 mod same_error_breaker;
 mod sidecar_completion;
 mod turn_executor;
@@ -131,6 +132,7 @@ pub struct TurnRequest {
     pub committed_wal_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
     pub core_skills: Vec<CoreSkillRef>,
     pub dynamic_context_tail: Option<String>,
+    pub retry_boundary: Option<RetryBoundaryController>,
 }
 
 impl std::fmt::Debug for TurnRequest {

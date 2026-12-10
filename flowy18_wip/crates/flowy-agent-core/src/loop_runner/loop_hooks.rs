@@ -131,7 +131,6 @@ pub(super) struct StopHookInputs {
     pub(super) max_turns: usize,
     pub(super) steering_at: usize,
     pub(super) final_at: usize,
-    pub(super) initial_history_len: usize,
     pub(super) stop_slot: Arc<Mutex<Option<PendingCard>>>,
     pub(super) cap_slot: Arc<AtomicBool>,
     pub(super) steering_pending: Arc<AtomicBool>,
@@ -172,26 +171,17 @@ pub(super) fn build_should_stop_hook(
                     AgentMessage::Assistant(assistant) => Some(assistant),
                     _ => None,
                 })
+                && let Some(usage) = normalize_rpi_usage(&last_assistant.usage)
             {
-                let mut fence = inputs
+                inputs
                     .cache_fence
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let _layout = fence.plan_turn(
-                    inputs
-                        .initial_history_len
-                        .saturating_add(ctx.new_messages.len()),
-                    None,
-                    &ctx.context.tools,
-                );
-                if let Some(usage) = normalize_rpi_usage(&last_assistant.usage)
-                {
-                    fence.record_usage(
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record_usage(
                         usage.total_input,
                         usage.cache_read.unwrap_or(0),
                         usage.cache_write.unwrap_or(0),
                     );
-                }
             }
 
             if !awaiting_approval {
@@ -203,7 +193,7 @@ pub(super) fn build_should_stop_hook(
                     .cycle_guard
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .record_turn(&calls, &outcomes, wal_seq);
+                    .record_turn_aligned(&calls, &outcomes, wal_seq);
             }
         }
 
@@ -343,11 +333,16 @@ pub(super) fn build_prepare_next_turn(
     deferred_tools: Vec<Arc<dyn AgentTool>>,
     activated: Option<ActivatedToolSet>,
     read_only_tools: HashSet<String>,
+    active_tools_snapshot: Arc<Mutex<Vec<Arc<dyn AgentTool>>>>,
     final_at: usize,
     max_turns: usize,
 ) -> rpi_agent::hooks::PrepareNextTurn {
-    let deferred =
-        build_deferred_tools_hook(initial_tools, deferred_tools, activated);
+    let deferred = build_deferred_tools_hook(
+        initial_tools,
+        deferred_tools,
+        activated,
+        Arc::clone(&active_tools_snapshot),
+    );
     let read_only_tools = Arc::new(read_only_tools);
     Arc::new(move |ctx| {
         let final_turn = !read_only_tools.is_empty()
@@ -359,6 +354,7 @@ pub(super) fn build_prepare_next_turn(
             );
         let base_context = final_turn.then(|| ctx.context.clone());
         let read_only_tools = Arc::clone(&read_only_tools);
+        let active_tools_snapshot = Arc::clone(&active_tools_snapshot);
         let deferred_update = deferred.as_ref().map(|hook| hook(ctx));
         Box::pin(async move {
             let mut update = match deferred_update {
@@ -373,6 +369,11 @@ pub(super) fn build_prepare_next_turn(
                 next.tools.retain(|tool| {
                     !read_only_tools.contains(&tool.schema().name)
                 });
+                PromptCacheFence::canonicalize_tool_order(&mut next.tools);
+                active_tools_snapshot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone_from(&next.tools);
                 update.get_or_insert_with(Default::default).context =
                     Some(next);
             }
@@ -435,6 +436,7 @@ fn build_deferred_tools_hook(
     initial_tools: &[Arc<dyn AgentTool>],
     deferred_tools: Vec<Arc<dyn AgentTool>>,
     activated: Option<ActivatedToolSet>,
+    active_tools_snapshot: Arc<Mutex<Vec<Arc<dyn AgentTool>>>>,
 ) -> Option<rpi_agent::hooks::PrepareNextTurn> {
     if deferred_tools.is_empty() {
         return None;
@@ -477,6 +479,11 @@ fn build_deferred_tools_hook(
                 next_ctx.tools.push(Arc::clone(tool));
             }
         }
+        PromptCacheFence::canonicalize_tool_order(&mut next_ctx.tools);
+        active_tools_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&next_ctx.tools);
         Box::pin(async move {
             Some(rpi_agent::AgentLoopTurnUpdate {
                 context: Some(next_ctx),

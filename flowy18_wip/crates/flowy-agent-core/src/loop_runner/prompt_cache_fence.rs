@@ -6,11 +6,11 @@
 //! - 历史严格 append-only，所有截断/占位文案字节级稳定；
 //! - 记录 `cache_read_input_tokens` 遥测与前缀漂移计数，为 P1 决策提供实证数据。
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rpi_agent::AgentTool;
-use sha2::{Digest, Sha256};
+
+use super::same_error_breaker::{canonicalize_json, sha256_hex};
 
 /// Byte-stable truncation suffix used by host context compaction (never embeds
 /// timestamps, counters, or volatile metadata that could bust prompt caches).
@@ -28,9 +28,13 @@ pub struct CoreSkillRef {
     pub content: String,
 }
 
+const FLOATING_VERSION_TOKENS: [&str; 4] =
+    ["latest", "auto", "current", "default"];
+
 impl CoreSkillRef {
-    /// Validates that `skill_id` and `version` are non-empty and `version` does
-    /// not use a floating alias (`latest` / `auto` / `current` / `default`).
+    /// Validates that `skill_id` and `version` are non-empty and `version` pins
+    /// an explicit immutable version (rejecting bare or suffixed floating aliases
+    /// such as `latest`, `1.0-latest`, `v2:auto`, matching `PinnedModelId`).
     pub fn validate(&self) -> Result<(), String> {
         let id = self.skill_id.trim();
         let ver = self.version.trim();
@@ -38,13 +42,22 @@ impl CoreSkillRef {
             return Err("core skill_id must be non-empty".to_owned());
         }
         if ver.is_empty()
-            || matches!(
-                ver.to_ascii_lowercase().as_str(),
-                "latest" | "auto" | "current" | "default"
-            )
+            || ver.chars().any(char::is_whitespace)
+            || ver.chars().any(char::is_control)
+            || ver.contains(['?', '#'])
+            || ver.ends_with(['/', ':', '@', '-', '_'])
         {
             return Err(format!(
-                "core skill '{id}' must pin an explicit version (got '{ver}')"
+                "core skill '{id}' must pin a valid explicit version (got '{ver}')"
+            ));
+        }
+        let lower = ver.to_ascii_lowercase();
+        if let Some(last_segment) =
+            lower.rsplit([':', '-', '/', '@', '_']).next()
+            && FLOATING_VERSION_TOKENS.contains(&last_segment)
+        {
+            return Err(format!(
+                "core skill '{id}' must pin an explicit version (got floating alias '{ver}')"
             ));
         }
         Ok(())
@@ -100,6 +113,7 @@ pub struct PromptCacheLayout {
 /// tracking `cache_read_input_tokens` across turns.
 #[derive(Clone, Debug)]
 pub struct PromptCacheFence {
+    l0_system_prompt: String,
     l0_static_prefix: String,
     breakpoint_1_byte_offset: usize,
     tool_manifest_sha256: String,
@@ -129,19 +143,20 @@ impl PromptCacheFence {
         let (tool_manifest_json, tool_manifest_sha256) =
             canonical_agent_tool_manifest(tools);
 
-        let mut prefix = String::new();
-        prefix.push_str(system_prompt);
+        let mut l0_system_prompt = String::new();
+        l0_system_prompt.push_str(system_prompt);
         if !sorted_skills.is_empty() {
-            prefix.push_str("\n\n[PinnedCoreSkills]");
+            l0_system_prompt.push_str("\n\n[PinnedCoreSkills]");
             for skill in &sorted_skills {
-                prefix.push_str("\n- ");
-                prefix.push_str(skill.skill_id.trim());
-                prefix.push('@');
-                prefix.push_str(skill.version.trim());
-                prefix.push('\n');
-                prefix.push_str(skill.content.trim());
+                l0_system_prompt.push_str("\n- ");
+                l0_system_prompt.push_str(skill.skill_id.trim());
+                l0_system_prompt.push('@');
+                l0_system_prompt.push_str(skill.version.trim());
+                l0_system_prompt.push('\n');
+                l0_system_prompt.push_str(skill.content.trim());
             }
         }
+        let mut prefix = l0_system_prompt.clone();
         prefix.push_str("\n\n[CanonicalToolManifest]\n");
         prefix.push_str(&tool_manifest_json);
 
@@ -154,6 +169,7 @@ impl PromptCacheFence {
             ..CacheReadTelemetry::default()
         };
         Ok(Self {
+            l0_system_prompt,
             l0_static_prefix: prefix,
             breakpoint_1_byte_offset,
             tool_manifest_sha256,
@@ -181,12 +197,19 @@ impl PromptCacheFence {
                 serde_json::json!({
                     "name": tool.name,
                     "description": tool.description,
-                    "parameters": canonicalize_json(tool.parameters.as_value()),
+                    "parameters": canonicalize_json(tool.parameters.as_value(), false),
                 })
             })
             .collect();
         let encoded = serde_json::to_string(&payload).unwrap_or_default();
         sha256_hex(encoded.as_bytes())
+    }
+
+    /// Outbound L0 system prompt carrying system instructions plus deterministically
+    /// sorted pinned [`CoreSkillRef`] blocks frozen before Breakpoint #1.
+    #[must_use]
+    pub fn outbound_system_prompt(&self) -> &str {
+        &self.l0_system_prompt
     }
 
     #[must_use]
@@ -295,41 +318,11 @@ fn canonical_agent_tool_manifest(
             serde_json::json!({
                 "name": tool.name,
                 "description": tool.description,
-                "parameters": canonicalize_json(tool.parameters.as_value()),
+                "parameters": canonicalize_json(tool.parameters.as_value(), false),
             })
         })
         .collect();
     let encoded = serde_json::to_string(&payload).unwrap_or_default();
     let digest = sha256_hex(encoded.as_bytes());
     (encoded, digest)
-}
-
-fn canonicalize_json(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted = BTreeMap::new();
-            for (k, v) in map {
-                sorted.insert(k.clone(), canonicalize_json(v));
-            }
-            let mut out = serde_json::Map::new();
-            for (k, v) in sorted {
-                out.insert(k, v);
-            }
-            serde_json::Value::Object(out)
-        }
-        serde_json::Value::Array(items) => serde_json::Value::Array(
-            items.iter().map(canonicalize_json).collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }

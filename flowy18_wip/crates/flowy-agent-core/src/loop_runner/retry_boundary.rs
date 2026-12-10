@@ -19,7 +19,10 @@ use flowy_core::monotonic_clock::{
 };
 
 use crate::provider_contract::ProviderError;
-use crate::retry_policy::has_transient_http_status_lower;
+use crate::retry_policy::{
+    contains_status_code, has_transient_http_status_lower,
+};
+use crate::transport::parse_retry_after_ms;
 
 /// Hard ceiling on server-requested `Retry-After`: values strictly greater
 /// than 10s stop immediately and hand control back to the user.
@@ -105,7 +108,11 @@ impl RetryErrorKind {
                 status_code,
                 message,
             } => {
-                if is_timeout_message(message) || *status_code == Some(408) {
+                let lower = message.to_ascii_lowercase();
+                if is_timeout_message(message)
+                    || matches!(*status_code, Some(408 | 504))
+                    || contains_status_code(&lower, "504")
+                {
                     Self::Timeout {
                         message: message.clone(),
                     }
@@ -136,17 +143,27 @@ impl RetryErrorKind {
         message: impl Into<String>,
     ) -> Self {
         let message = message.into();
-        if status_code == Some(408) || is_timeout_message(&message) {
+        let lower = message.to_ascii_lowercase();
+        if matches!(status_code, Some(408 | 504))
+            || contains_status_code(&lower, "504")
+            || is_timeout_message(&message)
+        {
             return Self::Timeout { message };
         }
-        if status_code == Some(429) {
+        if status_code == Some(429)
+            || contains_status_code(&lower, "429")
+            || lower.contains("rate limit")
+        {
+            let resolved_retry_after = retry_after.or_else(|| {
+                parse_retry_after_ms(&lower).map(Duration::from_millis)
+            });
             return Self::RateLimited {
-                retry_after,
+                retry_after: resolved_retry_after,
                 message,
             };
         }
-        if matches!(status_code, Some(500 | 502 | 503 | 504))
-            || has_transient_http_status_lower(&message.to_ascii_lowercase())
+        if matches!(status_code, Some(500 | 502 | 503))
+            || has_transient_http_status_lower(&lower)
         {
             return Self::TransientUpstream {
                 status_code,
@@ -323,7 +340,7 @@ impl RetryBoundaryController {
             RetryErrorKind::TransientUpstream { .. } => None,
             RetryErrorKind::NonRetryable { message } => {
                 return RetryDecision::StopNoRetry {
-                    attempts: prior_retries + 1,
+                    attempts: prior_retries.saturating_add(1),
                     reason: message.clone(),
                 };
             }
@@ -345,7 +362,7 @@ impl RetryBoundaryController {
 
         if prior_retries >= self.max_retries {
             return RetryDecision::StopNoRetry {
-                attempts: prior_retries + 1,
+                attempts: prior_retries.saturating_add(1),
                 reason: format!(
                     "read-only retry budget exhausted after {} retries: {}",
                     self.max_retries,
@@ -365,7 +382,7 @@ impl RetryBoundaryController {
         let deadline = MonotonicDeadline::after(self.clock.now(), delay);
 
         RetryDecision::RetryAfter {
-            attempt: prior_retries + 1,
+            attempt: prior_retries.saturating_add(1),
             delay,
             deadline,
             concurrency_window: self.concurrency_window,

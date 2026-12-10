@@ -291,7 +291,7 @@ impl Engine {
         let session_id = record.id.clone();
         let mut inner = self.lock_inner();
         inner.index.upsert(record);
-        let saved = self.persist_session_locked(&inner, &session_id);
+        let saved = self.compact_session_locked(&inner, &session_id);
         drop(inner);
         saved
     }
@@ -321,9 +321,9 @@ impl Engine {
         let saved = crate::session::SessionIndex::append_session_telemetry(
             &self.root, id, entries,
         );
-        if saved.is_err()
-            && let Some(record) = inner.index.get_mut(id)
-        {
+        if saved.is_ok() {
+            self.note_direct_append_locked(&inner, id);
+        } else if let Some(record) = inner.index.get_mut(id) {
             record.telemetry = prev;
         }
         drop(inner);
@@ -431,7 +431,8 @@ impl Engine {
             record.archived = archived;
             prev
         };
-        let saved = self.persist_session_locked(&inner, id);
+        let saved =
+            self.persist_archive_transition_locked(&inner, id, prev, archived);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.archived = prev;
@@ -528,6 +529,7 @@ impl Engine {
             }
             return Err(error);
         }
+        self.note_direct_append_locked(&inner, session_id);
         drop(inner);
         Ok(true)
     }
@@ -553,6 +555,9 @@ impl Engine {
             // later unrelated save must not silently complete it.
             inner.index = before;
             return Err(error);
+        }
+        if removed {
+            self.clear_session_cursor(id);
         }
         if let Some(fence) = inner.fences.remove(id) {
             fence.cancel_active();

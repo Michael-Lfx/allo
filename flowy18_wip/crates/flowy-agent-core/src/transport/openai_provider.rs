@@ -17,10 +17,9 @@ use rpi_ai::types::{
     StopReason,
 };
 
+use super::provider_errors::map_assistant_error_to_provider_error;
 use super::{apply_flowy_tracing_headers, http_client};
-use crate::invocation_telemetry::{
-    normalize_rpi_usage, parse_provider_error_meta,
-};
+use crate::invocation_telemetry::normalize_rpi_usage;
 use crate::loop_runner::ModelRoute;
 use crate::loop_runner::message_codec::host_messages_to_rpi_messages;
 use crate::provider_contract::{
@@ -273,232 +272,157 @@ impl ModelProvider for OpenAiModelProvider {
             ..rpi_ai::provider::SimpleStreamOptions::default()
         };
 
-        let state =
-            (
-                provider.stream_simple(&model, &context, &options).await,
-                request.cancel,
-                ToolCallTruncationTracker::default(),
-                std::collections::VecDeque::<
-                    Result<ModelStreamEvent, ProviderError>,
-                >::new(),
-                false,
-            );
+        let inner = tokio::select! {
+            biased;
+            () = request.cancel.cancelled() => {
+                return Err(ProviderError::Cancelled);
+            }
+            stream = provider.stream_simple(&model, &context, &options) => stream,
+        };
+        Ok(adapt_assistant_event_stream(inner, request.cancel))
+    }
+}
 
-        let event_stream = stream::unfold(
-            state,
-            |(mut inner, cancel, mut tracker, mut buffered, mut done)| async move {
-                if let Some(item) = buffered.pop_front() {
+/// Adapts an `rpi_ai` assistant event stream into [`ModelEventStream`],
+/// converting premature EOF without terminal `Done`/`Error` into an explicit
+/// [`ProviderError::Cancelled`] or [`ProviderError::TransientUpstream`].
+pub fn adapt_assistant_event_stream(
+    inner: rpi_ai::event_stream::AssistantMessageEventStream,
+    cancel: crate::types::CancelToken,
+) -> ModelEventStream {
+    let state = (
+        inner,
+        cancel,
+        ToolCallTruncationTracker::default(),
+        std::collections::VecDeque::<Result<ModelStreamEvent, ProviderError>>::new(),
+        false,
+    );
+
+    let event_stream = stream::unfold(
+        state,
+        |(mut inner, cancel, mut tracker, mut buffered, mut done)| async move {
+            if let Some(item) = buffered.pop_front() {
+                return Some((item, (inner, cancel, tracker, buffered, done)));
+            }
+            if done {
+                return None;
+            }
+            loop {
+                if cancel.is_cancelled() {
+                    done = true;
                     return Some((
-                        item,
+                        Err(ProviderError::Cancelled),
                         (inner, cancel, tracker, buffered, done),
                     ));
                 }
-                if done {
-                    return None;
-                }
-                loop {
-                    if cancel.is_cancelled() {
+                let maybe_event = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
                         done = true;
                         return Some((
                             Err(ProviderError::Cancelled),
                             (inner, cancel, tracker, buffered, done),
                         ));
                     }
-                    let maybe_event = tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => {
-                            done = true;
+                    ev = inner.next() => ev,
+                };
+                let Some(event) = maybe_event else {
+                    done = true;
+                    let err = if cancel.is_cancelled() {
+                        ProviderError::Cancelled
+                    } else {
+                        ProviderError::TransientUpstream {
+                            status_code: None,
+                            message: "upstream SSE stream ended without terminal event"
+                                .to_owned(),
+                        }
+                    };
+                    return Some((
+                        Err(err),
+                        (inner, cancel, tracker, buffered, done),
+                    ));
+                };
+                tracker.observe(&event);
+                match event {
+                    AssistantMessageEvent::TextDelta { delta, .. } => {
+                        if !delta.is_empty() {
                             return Some((
-                                Err(ProviderError::Cancelled),
+                                Ok(ModelStreamEvent::TextDelta(delta)),
                                 (inner, cancel, tracker, buffered, done),
                             ));
                         }
-                        ev = inner.next() => ev,
-                    };
-                    let event = maybe_event?;
-                    tracker.observe(&event);
-                    match event {
-                        AssistantMessageEvent::TextDelta { delta, .. } => {
-                            if !delta.is_empty() {
-                                return Some((
-                                    Ok(ModelStreamEvent::TextDelta(delta)),
-                                    (inner, cancel, tracker, buffered, done),
-                                ));
-                            }
-                        }
-                        AssistantMessageEvent::ToolCallDelta {
-                            content_index,
-                            delta,
-                            partial,
-                        } => {
-                            let (call_id, name) =
-                                match partial.content.get(content_index) {
-                                    Some(Content::ToolCall(tc)) => {
-                                        (tc.id.clone(), tc.name.clone())
-                                    }
-                                    _ => (String::new(), String::new()),
-                                };
+                    }
+                    AssistantMessageEvent::ToolCallDelta {
+                        content_index,
+                        delta,
+                        partial,
+                    } => {
+                        let (call_id, name) =
+                            match partial.content.get(content_index) {
+                                Some(Content::ToolCall(tc)) => {
+                                    (tc.id.clone(), tc.name.clone())
+                                }
+                                _ => (String::new(), String::new()),
+                            };
+                        return Some((
+                            Ok(ModelStreamEvent::ToolCallDelta {
+                                call_id,
+                                name,
+                                arguments_delta: delta,
+                            }),
+                            (inner, cancel, tracker, buffered, done),
+                        ));
+                    }
+                    AssistantMessageEvent::Done { reason, message } => {
+                        done = true;
+                        if let Some(err_msg) =
+                            tracker.truncated_tool_call_error(reason, &message)
+                        {
                             return Some((
-                                Ok(ModelStreamEvent::ToolCallDelta {
-                                    call_id,
-                                    name,
-                                    arguments_delta: delta,
+                                Err(ProviderError::InvalidRequest {
+                                    message: err_msg,
                                 }),
                                 (inner, cancel, tracker, buffered, done),
                             ));
                         }
-                        AssistantMessageEvent::Done { reason, message } => {
-                            done = true;
-                            if let Some(err_msg) = tracker
-                                .truncated_tool_call_error(reason, &message)
-                            {
-                                return Some((
-                                    Err(ProviderError::InvalidRequest {
-                                        message: err_msg,
-                                    }),
-                                    (inner, cancel, tracker, buffered, done),
-                                ));
-                            }
-                            if let Some(usage) =
-                                normalize_rpi_usage(&message.usage)
-                            {
-                                buffered.push_back(Ok(
-                                    ModelStreamEvent::Usage {
-                                        input_tokens: usage.total_input,
-                                        output_tokens: usage.output,
-                                        cached_input_tokens: usage
-                                            .cache_read
-                                            .unwrap_or(0),
-                                    },
-                                ));
-                            }
-                            buffered.push_back(Ok(
-                                ModelStreamEvent::Completed {
-                                    stop_reason: reason.as_str().to_owned(),
-                                },
-                            ));
-                            if let Some(item) = buffered.pop_front() {
-                                return Some((
-                                    item,
-                                    (inner, cancel, tracker, buffered, done),
-                                ));
-                            }
-                            return None;
+                        if let Some(usage) = normalize_rpi_usage(&message.usage)
+                        {
+                            buffered.push_back(Ok(ModelStreamEvent::Usage {
+                                input_tokens: usage.total_input,
+                                output_tokens: usage.output,
+                                cached_input_tokens: usage
+                                    .cache_read
+                                    .unwrap_or(0),
+                            }));
                         }
-                        AssistantMessageEvent::Error { reason, error } => {
-                            done = true;
-                            let mapped = map_assistant_error_to_provider_error(
-                                &error,
-                                reason,
-                                cancel.is_cancelled(),
-                            );
+                        buffered.push_back(Ok(ModelStreamEvent::Completed {
+                            stop_reason: reason.as_str().to_owned(),
+                        }));
+                        if let Some(item) = buffered.pop_front() {
                             return Some((
-                                Err(mapped),
+                                item,
                                 (inner, cancel, tracker, buffered, done),
                             ));
                         }
-                        _ => {}
+                        return None;
                     }
+                    AssistantMessageEvent::Error { reason, error } => {
+                        done = true;
+                        let mapped = map_assistant_error_to_provider_error(
+                            &error,
+                            reason,
+                            cancel.is_cancelled(),
+                        );
+                        return Some((
+                            Err(mapped),
+                            (inner, cancel, tracker, buffered, done),
+                        ));
+                    }
+                    _ => {}
                 }
-            },
-        );
+            }
+        },
+    );
 
-        Ok(Box::pin(event_stream))
-    }
-}
-
-/// Maps an `rpi_ai` terminal error message into structured Wave 0 [`ProviderError`].
-#[must_use]
-pub fn map_assistant_error_to_provider_error(
-    error: &AssistantMessage,
-    reason: ErrorReason,
-    cancelled: bool,
-) -> ProviderError {
-    if cancelled
-        || reason == ErrorReason::Aborted
-        || error.stop_reason == StopReason::Aborted
-    {
-        return ProviderError::Cancelled;
-    }
-    let message = error
-        .error_message
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("upstream provider error")
-        .to_owned();
-    let lower = message.to_ascii_lowercase();
-    let (http_status, _) =
-        parse_provider_error_meta(Some(message.as_str()), false);
-
-    if matches!(http_status, Some(401 | 403))
-        || lower.contains("unauthorized")
-        || lower.contains("invalid_api_key")
-        || lower.contains("authentication_error")
-    {
-        return ProviderError::AuthFailed { message };
-    }
-    if lower.contains("context_length_exceeded")
-        || lower.contains("context_limit_exceeded")
-        || lower.contains("maximum context length")
-        || lower.contains("prompt is too long")
-    {
-        return ProviderError::ContextLimitExceeded {
-            requested_tokens: None,
-            limit_tokens: None,
-            message,
-        };
-    }
-    if http_status == Some(429) || lower.contains("rate limit") {
-        return ProviderError::RateLimited {
-            retry_after_ms: parse_retry_after_ms(&lower),
-            message,
-        };
-    }
-    if matches!(http_status, Some(500 | 502 | 503 | 504))
-        || lower.contains("bad gateway")
-        || lower.contains("service unavailable")
-        || lower.contains("gateway timeout")
-        || lower.contains("timed_out=true")
-        || lower.contains("timeout")
-    {
-        return ProviderError::TransientUpstream {
-            status_code: http_status,
-            message,
-        };
-    }
-    if lower.contains("connection refused")
-        || lower.contains("endpoint offline")
-        || lower.contains("dns")
-    {
-        return ProviderError::EndpointOffline { message };
-    }
-    if matches!(http_status, Some(400 | 404 | 422))
-        || lower.contains("invalid_request")
-        || lower.contains("truncated_tool_call_args")
-    {
-        return ProviderError::InvalidRequest { message };
-    }
-    ProviderError::TransientUpstream {
-        status_code: http_status,
-        message,
-    }
-}
-
-/// Extracts an optional `Retry-After` duration (in ms) from a lowercased error text.
-#[must_use]
-pub fn parse_retry_after_ms(lower: &str) -> Option<u64> {
-    let idx = lower
-        .find("retry-after")
-        .or_else(|| lower.find("retry_after"))?;
-    let rest = &lower[idx..];
-    let after_sep = rest
-        .split_once(':')
-        .or_else(|| rest.split_once('='))?
-        .1
-        .trim_start();
-    let digits: String =
-        after_sep.chars().take_while(char::is_ascii_digit).collect();
-    let secs = digits.parse::<u64>().ok()?;
-    Some(secs.saturating_mul(1_000))
+    Box::pin(event_stream)
 }

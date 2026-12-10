@@ -5,23 +5,22 @@
 //! monolithic `sessions/history.json`.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use flowy_agent_store::SessionJsonlLog;
-use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components,
-};
 use serde::{Deserialize, Serialize};
 
 use super::legacy_migration::{
     migrate_inline_manifest_sessions, migrate_legacy_history_if_present,
 };
 use super::manifest_store::{
-    ensure_anchor_healthy_or_init, load_manifest, log_storage_error,
-    map_store_error, safe_session_filename, write_manifest_durable,
+    collect_session_log_paths, ensure_anchor_healthy_or_init, load_manifest,
+    log_storage_error, map_store_error, move_log_file,
+    quarantine_corrupt_storage, remove_file_if_present, replay_session_log,
+    resolve_log_path, safe_session_filename, write_manifest_durable,
+    write_snapshot_file,
 };
 use super::state_types::SessionRecord;
 use crate::invocation_telemetry::InvocationTelemetryRecord;
@@ -55,9 +54,12 @@ pub enum SessionLogEntry {
     AppendTelemetry {
         entries: Vec<InvocationTelemetryRecord>,
     },
-    Tombstone {
-        session_id: String,
-        deleted_at_ms: u64,
+    MetadataPatch {
+        #[serde(default = "default_history_schema_version")]
+        schema_version: u32,
+        #[serde(default = "default_history_schema_version")]
+        min_reader_version: u32,
+        record: Box<SessionRecord>,
     },
 }
 
@@ -93,7 +95,7 @@ fn append_log_entry(
     operation: &'static str,
     entry: &SessionLogEntry,
 ) -> io::Result<()> {
-    let log_path = SessionIndex::session_log_path(root, session_id);
+    let log_path = resolve_log_path(root, session_id, false);
     let result = (|| -> io::Result<()> {
         ensure_anchor_healthy_or_init(root, active)?;
         SessionJsonlLog::new(&log_path)
@@ -104,82 +106,6 @@ fn append_log_entry(
         log_storage_error(operation, &log_path, error);
     }
     result
-}
-
-fn replay_session_log(path: &Path) -> io::Result<Option<SessionRecord>> {
-    let report = SessionJsonlLog::new(path)
-        .read_all_recovering_tail::<SessionLogEntry>()
-        .map_err(map_store_error)?;
-    let mut current: Option<SessionRecord> = None;
-    for entry in report.records {
-        match entry {
-            SessionLogEntry::Snapshot {
-                min_reader_version,
-                record,
-                ..
-            } => {
-                if min_reader_version > CURRENT_HISTORY_SCHEMA_VERSION {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!(
-                            "session jsonl '{}' requires reader version {} (supported <= {})",
-                            path.display(),
-                            min_reader_version,
-                            CURRENT_HISTORY_SCHEMA_VERSION
-                        ),
-                    ));
-                }
-                current = Some(*record);
-            }
-            SessionLogEntry::AppendMessage { message } => {
-                if let Some(record) = current.as_mut()
-                    && !record
-                        .messages
-                        .iter()
-                        .any(|existing| existing.id == message.id)
-                {
-                    record.messages.push(*message);
-                }
-            }
-            SessionLogEntry::AppendTelemetry { entries } => {
-                if let Some(record) = current.as_mut() {
-                    record.append_telemetry(entries);
-                }
-            }
-            SessionLogEntry::Tombstone { .. } => current = None,
-        }
-    }
-    Ok(current)
-}
-
-fn collect_session_log_paths(sessions_dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(sessions_dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Ok(Vec::new());
-        }
-        Err(err) => {
-            log_storage_error("scan sessions dir", sessions_dir, &err);
-            return Err(err);
-        }
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        };
-        if !meta.file_type().is_symlink()
-            && meta.is_file()
-            && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-        {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    Ok(paths)
 }
 
 impl SessionIndex {
@@ -206,10 +132,22 @@ impl SessionIndex {
         Self::sessions_dir(root).join("archive")
     }
 
-    /// Path of the append-only `.jsonl` log for a single session.
+    /// Path of the append-only `.jsonl` log for an active session.
     #[must_use]
     pub fn session_log_path(root: &Path, session_id: &str) -> PathBuf {
         Self::sessions_dir(root).join(safe_session_filename(session_id))
+    }
+
+    /// Path of the archived `.jsonl` log under `sessions/archive/`.
+    #[must_use]
+    pub fn archived_session_log_path(root: &Path, session_id: &str) -> PathBuf {
+        Self::archive_dir(root).join(safe_session_filename(session_id))
+    }
+
+    /// Quarantines corrupt `manifest.json`, legacy `history.json`, and corrupt
+    /// or symlinked `.jsonl` files under `sessions/` and `sessions/archive/`.
+    pub fn quarantine_corrupt_storage(root: &Path) -> io::Result<()> {
+        quarantine_corrupt_storage(root)
     }
 
     /// Loads all persisted sessions from per-session `.jsonl` logs, running
@@ -223,7 +161,10 @@ impl SessionIndex {
         }
 
         let mut by_id: BTreeMap<String, SessionRecord> = BTreeMap::new();
-        for path in collect_session_log_paths(&Self::sessions_dir(root))? {
+        let mut all_paths =
+            collect_session_log_paths(&Self::sessions_dir(root))?;
+        all_paths.extend(collect_session_log_paths(&Self::archive_dir(root))?);
+        for path in all_paths {
             match replay_session_log(&path) {
                 Ok(Some(record)) => {
                     by_id.insert(record.id.clone(), record);
@@ -264,32 +205,113 @@ impl SessionIndex {
                 self.min_reader_version,
                 self.active.as_deref(),
             )?;
-            let mut keep_files = HashSet::with_capacity(self.sessions.len());
+            let mut keep_active = HashSet::new();
+            let mut keep_archived = HashSet::new();
             for record in &self.sessions {
                 let file_name = safe_session_filename(&record.id);
-                let log_path = Self::sessions_dir(root).join(&file_name);
-                let entry = SessionLogEntry::Snapshot {
-                    schema_version: self.schema_version,
-                    min_reader_version: self.min_reader_version,
-                    record: Box::new(record.clone()),
+                let log_path = if record.archived {
+                    keep_archived.insert(file_name.clone());
+                    Self::archive_dir(root).join(&file_name)
+                } else {
+                    keep_active.insert(file_name.clone());
+                    Self::sessions_dir(root).join(&file_name)
                 };
-                let mut encoded =
-                    serde_json::to_vec(&entry).map_err(io::Error::other)?;
-                encoded.push(b'\n');
-                atomic_write_durable(&log_path, &encoded)?;
-                keep_files.insert(file_name);
+                write_snapshot_file(
+                    &log_path,
+                    self.schema_version,
+                    self.min_reader_version,
+                    record,
+                )?;
             }
-            for path in collect_session_log_paths(&Self::sessions_dir(root))? {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str())
-                    && !keep_files.contains(name)
-                {
-                    let _ = fs::remove_file(&path);
+            for (dir, keep, op) in [
+                (
+                    Self::sessions_dir(root),
+                    &keep_active,
+                    "remove stale session jsonl",
+                ),
+                (
+                    Self::archive_dir(root),
+                    &keep_archived,
+                    "remove stale archived session jsonl",
+                ),
+            ] {
+                for path in collect_session_log_paths(&dir)? {
+                    if let Some(name) =
+                        path.file_name().and_then(|n| n.to_str())
+                        && !keep.contains(name)
+                    {
+                        remove_file_if_present(&path, op)?;
+                    }
                 }
             }
             Ok(())
         })();
         if let Err(error) = &result {
             log_storage_error("save structured history", &manifest_path, error);
+        }
+        result
+    }
+
+    /// O(1) incremental delta append writing ONLY new messages, new telemetry,
+    /// and a stripped metadata-only [`SessionLogEntry::MetadataPatch`].
+    pub fn append_session_delta(
+        root: &Path,
+        active: Option<&str>,
+        archived: bool,
+        session_id: &str,
+        new_messages: &[Message],
+        new_telemetry: &[InvocationTelemetryRecord],
+        metadata_record: &SessionRecord,
+    ) -> io::Result<()> {
+        let log_path = resolve_log_path(root, session_id, archived);
+        let result = (|| -> io::Result<()> {
+            ensure_anchor_healthy_or_init(root, active)?;
+            let log = SessionJsonlLog::new(&log_path);
+            for message in new_messages {
+                log.append_record(&SessionLogEntry::AppendMessage {
+                    message: Box::new(message.clone()),
+                })
+                .map_err(map_store_error)?;
+            }
+            if !new_telemetry.is_empty() {
+                log.append_record(&SessionLogEntry::AppendTelemetry {
+                    entries: new_telemetry.to_vec(),
+                })
+                .map_err(map_store_error)?;
+            }
+            log.append_record(&SessionLogEntry::MetadataPatch {
+                schema_version: CURRENT_HISTORY_SCHEMA_VERSION,
+                min_reader_version: CURRENT_HISTORY_SCHEMA_VERSION,
+                record: Box::new(metadata_record.clone()),
+            })
+            .map_err(map_store_error)?;
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            log_storage_error("append session delta", &log_path, error);
+        }
+        result
+    }
+
+    /// Atomically compacts a single session's `.jsonl` log into one durable
+    /// [`SessionLogEntry::Snapshot`] via `atomic_write_durable`.
+    pub fn compact_session_snapshot(
+        root: &Path,
+        active: Option<&str>,
+        record: &SessionRecord,
+    ) -> io::Result<()> {
+        let log_path = resolve_log_path(root, &record.id, record.archived);
+        let result = (|| -> io::Result<()> {
+            ensure_anchor_healthy_or_init(root, active)?;
+            write_snapshot_file(
+                &log_path,
+                CURRENT_HISTORY_SCHEMA_VERSION,
+                CURRENT_HISTORY_SCHEMA_VERSION,
+                record,
+            )
+        })();
+        if let Err(error) = &result {
+            log_storage_error("compact session snapshot", &log_path, error);
         }
         result
     }
@@ -370,7 +392,7 @@ impl SessionIndex {
     }
 
     /// Persists session deletion by updating `manifest.json` first (fail-closed)
-    /// and then removing `sessions/<session_id>.jsonl`.
+    /// and then removing `sessions/<session_id>.jsonl` and any archived copy.
     pub fn remove_session_log(
         root: &Path,
         session_id: &str,
@@ -382,16 +404,14 @@ impl SessionIndex {
             CURRENT_HISTORY_SCHEMA_VERSION,
             active,
         )?;
-        let log_path = Self::session_log_path(root, session_id);
-        ensure_no_symlink_components(&log_path)?;
-        match fs::remove_file(&log_path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => {
-                log_storage_error("remove session jsonl", &log_path, &err);
-                Err(err)
-            }
-        }
+        remove_file_if_present(
+            &Self::session_log_path(root, session_id),
+            "remove session jsonl",
+        )?;
+        remove_file_if_present(
+            &Self::archived_session_log_path(root, session_id),
+            "remove archived session jsonl",
+        )
     }
 
     /// Moves `sessions/<session_id>.jsonl` into `sessions/archive/<session_id>.jsonl`.
@@ -399,18 +419,21 @@ impl SessionIndex {
         root: &Path,
         session_id: &str,
     ) -> io::Result<Option<PathBuf>> {
-        let source = Self::session_log_path(root, session_id);
-        ensure_no_symlink_components(&source)?;
-        if !source.exists() {
-            return Ok(None);
-        }
-        let archive_dir = Self::archive_dir(root);
-        ensure_no_symlink_components(&archive_dir)?;
-        fs::create_dir_all(&archive_dir)?;
-        let dest = archive_dir.join(safe_session_filename(session_id));
-        ensure_no_symlink_components(&dest)?;
-        fs::rename(&source, &dest)?;
-        Ok(Some(dest))
+        move_log_file(
+            &Self::session_log_path(root, session_id),
+            &Self::archived_session_log_path(root, session_id),
+        )
+    }
+
+    /// Restores `sessions/archive/<session_id>.jsonl` back into `sessions/<session_id>.jsonl`.
+    pub fn unarchive_session_log(
+        root: &Path,
+        session_id: &str,
+    ) -> io::Result<Option<PathBuf>> {
+        move_log_file(
+            &Self::archived_session_log_path(root, session_id),
+            &Self::session_log_path(root, session_id),
+        )
     }
 
     /// Deletes archived `.jsonl` files under `sessions/archive/` older than

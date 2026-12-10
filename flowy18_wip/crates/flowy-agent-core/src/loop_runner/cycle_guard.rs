@@ -8,9 +8,8 @@ use std::collections::HashMap;
 
 use rpi_agent::AgentMessage;
 use rpi_ai::types::{Content, ToolResultMessage};
-use sha2::{Digest, Sha256};
 
-use super::same_error_breaker::canonical_tool_args_json;
+use super::same_error_breaker::{canonical_tool_args_json, sha256_hex};
 
 /// Baseline turn cap used to scale [`CycleGuardThresholds`].
 pub const CYCLE_GUARD_BASELINE_MAX_TURNS: usize = 30;
@@ -40,7 +39,7 @@ impl CycleGuardThresholds {
     pub fn for_max_turns(max_turns: usize) -> Self {
         let clamped = max_turns.max(1);
         let scale = |base: usize, min_val: usize| -> usize {
-            ((clamped.saturating_mul(base) + 15) / 30).max(min_val)
+            (clamped.saturating_mul(base).saturating_add(15) / 30).max(min_val)
         };
         Self {
             max_turns: clamped,
@@ -62,16 +61,6 @@ pub fn args_only_call_signature(
     sha256_hex(canonical.as_bytes())
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 /// Classification of one tool result from the loop-guard perspective.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolOutcomeClass {
@@ -81,7 +70,38 @@ pub enum ToolOutcomeClass {
     Neutral,
 }
 
+const NEUTRAL_HOST_CODES: [&str; 10] = [
+    "USER_DENIED",
+    "TOOL_APPROVAL_DENIED",
+    "DENIED_BY_USER",
+    "USER_REJECTED",
+    "APPROVAL_REJECTED",
+    "TOOL_APPROVAL_REQUIRED",
+    "USER_CHOICE_REQUIRED",
+    "CANCELLED",
+    "USER_CANCELLED",
+    "ABORTED_BY_USER",
+];
+
+fn matches_anchored_neutral_code(upper_trimmed: &str) -> bool {
+    let candidate = upper_trimmed
+        .strip_prefix("TOOL CALL BLOCKED:")
+        .or_else(|| upper_trimmed.strip_prefix("BLOCKED:"))
+        .map_or(upper_trimmed, str::trim_start);
+    NEUTRAL_HOST_CODES.iter().any(|code| {
+        candidate.strip_prefix(code).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with(':')
+                || rest.starts_with(char::is_whitespace)
+        })
+    })
+}
+
 /// Classifies a tool result text + `is_error` flag into [`ToolOutcomeClass`].
+///
+/// Matches ONLY anchored host denial/cancel prefixes or structured JSON `code`
+/// fields so arbitrary stderr/file content containing those words can never
+/// spoof a neutral outcome.
 #[must_use]
 pub fn classify_tool_outcome(
     is_error: bool,
@@ -90,20 +110,16 @@ pub fn classify_tool_outcome(
     if !is_error {
         return ToolOutcomeClass::Success;
     }
-    let upper = raw_text.to_ascii_uppercase();
-    const NEUTRAL_MARKERS: [&str; 10] = [
-        "USER_DENIED",
-        "TOOL_APPROVAL_DENIED",
-        "DENIED_BY_USER",
-        "USER_REJECTED",
-        "APPROVAL_REJECTED",
-        "TOOL_APPROVAL_REQUIRED",
-        "USER_CHOICE_REQUIRED",
-        "CANCELLED:",
-        "USER_CANCELLED",
-        "ABORTED_BY_USER",
-    ];
-    if NEUTRAL_MARKERS.iter().any(|marker| upper.contains(marker)) {
+    let trimmed = raw_text.trim();
+    if matches_anchored_neutral_code(&trimmed.to_ascii_uppercase()) {
+        return ToolOutcomeClass::Neutral;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Some(code) = val.get("code").and_then(serde_json::Value::as_str)
+        && NEUTRAL_HOST_CODES
+            .contains(&code.trim().to_ascii_uppercase().as_str())
+    {
         return ToolOutcomeClass::Neutral;
     }
     ToolOutcomeClass::Error
@@ -224,15 +240,34 @@ impl CycleGuard {
         outcomes: &[ToolOutcomeClass],
         committed_wal_seq: Option<u64>,
     ) -> Option<CycleTrip> {
+        let aligned: Vec<Option<ToolOutcomeClass>> =
+            outcomes.iter().copied().map(Some).collect();
+        self.record_turn_aligned(calls, &aligned, committed_wal_seq)
+    }
+
+    /// Positionally aligned variant preserving `None` slots when a tool call
+    /// has no recorded result, preventing subsequent outcomes from shifting onto
+    /// earlier tool calls.
+    pub fn record_turn_aligned(
+        &mut self,
+        calls: &[(String, serde_json::Value)],
+        outcomes: &[Option<ToolOutcomeClass>],
+        committed_wal_seq: Option<u64>,
+    ) -> Option<CycleTrip> {
         if calls.is_empty() {
             return None;
         }
-        let non_neutral: Vec<ToolOutcomeClass> = outcomes
+        let observed: Vec<ToolOutcomeClass> =
+            outcomes.iter().copied().flatten().collect();
+        let non_neutral: Vec<ToolOutcomeClass> = observed
             .iter()
             .copied()
             .filter(|outcome| *outcome != ToolOutcomeClass::Neutral)
             .collect();
-        if !outcomes.is_empty() && non_neutral.is_empty() {
+        let all_calls_observed_neutral = observed.len() == calls.len()
+            && !observed.is_empty()
+            && non_neutral.is_empty();
+        if all_calls_observed_neutral {
             return None;
         }
 
@@ -259,7 +294,9 @@ impl CycleGuard {
         let mut call_sigs = Vec::with_capacity(calls.len());
         let mut first_identical_trip: Option<CycleTrip> = None;
         for (idx, (tool_name, args)) in calls.iter().enumerate() {
-            if outcomes.get(idx).copied() == Some(ToolOutcomeClass::Neutral) {
+            if outcomes.get(idx).copied().flatten()
+                == Some(ToolOutcomeClass::Neutral)
+            {
                 continue;
             }
             let sig = args_only_call_signature(tool_name, args);
@@ -356,7 +393,10 @@ fn detect_alternating_cycle(
 
 pub(super) fn latest_assistant_turn_calls_and_outcomes(
     new_messages: &[AgentMessage],
-) -> (Vec<(String, serde_json::Value)>, Vec<ToolOutcomeClass>) {
+) -> (
+    Vec<(String, serde_json::Value)>,
+    Vec<Option<ToolOutcomeClass>>,
+) {
     let Some(last_assistant_idx) = new_messages
         .iter()
         .rposition(|msg| matches!(msg, AgentMessage::Assistant(_)))
@@ -390,7 +430,7 @@ pub(super) fn latest_assistant_turn_calls_and_outcomes(
     }
     let outcomes = call_ids
         .into_iter()
-        .filter_map(|id| outcomes_by_id.get(id).copied())
+        .map(|id| outcomes_by_id.get(id).copied())
         .collect();
     (calls, outcomes)
 }

@@ -20,12 +20,15 @@ use rpi_ai::types::{
 use crate::loop_runner::ModelRoute;
 
 pub mod openai_provider;
+mod provider_errors;
 mod stream_telemetry;
 
 pub use openai_provider::{
     OpenAiModelProvider, TRUNCATED_TOOL_CALL_ARGS_CODE,
-    guard_truncated_tool_calls, map_assistant_error_to_provider_error,
-    parse_retry_after_ms,
+    adapt_assistant_event_stream, guard_truncated_tool_calls,
+};
+pub use provider_errors::{
+    map_assistant_error_to_provider_error, parse_retry_after_ms,
 };
 pub(crate) use stream_telemetry::instrument_stream_fn;
 
