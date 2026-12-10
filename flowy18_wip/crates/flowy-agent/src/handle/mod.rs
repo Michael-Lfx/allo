@@ -1489,6 +1489,7 @@ impl AgentHandle {
         task_id: &str,
         target_wal_seq: u64,
     ) -> Result<flowy_agent_store::RollbackReport, String> {
+        let session_id = session_id.trim();
         let candidate_sessions =
             self.owned_session_scope(session_id).ok_or_else(|| {
                 format!(

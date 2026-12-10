@@ -23,7 +23,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flowy_agent::{AgentHandle, AgentWorkspace, ChildWorkState, SessionRole};
+use flowy_agent::{
+    AgentHandle, AgentWorkspace, ChildWorkState, SessionRole, TurnStatus,
+};
 use flowy_agent_store::{
     BootId, ContentDigest, HostImmutableConfig, ReportStaleReason,
     RuntimeStore, WalIntentState, WorkQueueStatus,
@@ -988,4 +990,291 @@ fn live_agent_handle_blocks_cross_turn_and_partial_multi_file_office_bypasses()
             "SQLite work_queue must record WorkQueueStatus::Failed for {wid}"
         );
     }
+}
+
+#[test]
+fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output_root()
+ {
+    let scratch = IsolatedWorkspace::new("live-home-office-paths");
+    let data_root = scratch.join("data");
+    fs::create_dir_all(&data_root).expect("create data root");
+
+    let valid_budget_xlsx = build_minimal_xlsx(
+        false,
+        r#"<row r="1"><c r="A1" t="n"><v>99</v></c></row>"#,
+        &[],
+    );
+    let gate = PromptGate::new();
+    let step_collision = Arc::new(AtomicUsize::new(0));
+    let step_collision_c = Arc::clone(&step_collision);
+    let step_budget = Arc::new(AtomicUsize::new(0));
+    let step_budget_c = Arc::clone(&step_budget);
+    let captured_collision_paths: Arc<
+        Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
+    > = Arc::new(Mutex::new(None));
+    let captured_collision_paths_c = Arc::clone(&captured_collision_paths);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            let parse_home_dirs =
+                || -> (std::path::PathBuf, std::path::PathBuf) {
+                    let out_dir = req
+                        .system_prompt
+                        .split("current turn output directory: ")
+                        .nth(1)
+                        .and_then(|s| s.split(". Use write_file").next())
+                        .expect("Home worker prompt includes output directory");
+                    let output_root = std::path::PathBuf::from(out_dir);
+                    let home_ws = output_root
+                        .parent()
+                        .and_then(std::path::Path::parent)
+                        .expect("output_root sits under <ws>/outputs/<sub_id>")
+                        .to_path_buf();
+                    (home_ws, output_root)
+                };
+
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() {
+                    if req.last_user.contains("home-pptx-collision") {
+                        return MockReply::ToolCalls(vec![(
+                            "c-home-coll".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "w-home-pptx-collision",
+                                "mode": "read_write",
+                                "request_id": "req-home-coll-1"
+                            }),
+                        )]);
+                    }
+                    if req.last_user.contains("home-xlsx-verified") {
+                        return MockReply::ToolCalls(vec![(
+                            "c-home-xlsx".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "brief": "w-home-xlsx-verified",
+                                "mode": "read_write",
+                                "request_id": "req-home-xlsx-1"
+                            }),
+                        )]);
+                    }
+                }
+                return MockReply::Text("Dispatched Home task.".into());
+            }
+
+            if req.last_user.contains("w-home-pptx-collision") {
+                match step_collision_c.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        let (home_ws, output_root) = parse_home_dirs();
+                        *captured_collision_paths_c.lock().unwrap_or_else(
+                            std::sync::PoisonError::into_inner,
+                        ) = Some((
+                            home_ws.join("report.pptx"),
+                            output_root.join("report.pptx"),
+                        ));
+                        MockReply::ToolCalls(vec![(
+                            "c-wf-pptx".into(),
+                            "write_file".into(),
+                            json!({
+                                "path": "report.pptx",
+                                "content": "unverified corrupt root pptx"
+                            }),
+                        )])
+                    }
+                    1 => MockReply::ToolCalls(vec![(
+                        "c-cd-pptx".into(),
+                        "create_deck".into(),
+                        json!({
+                            "path": "report.pptx",
+                            "title": "Q4 Plan",
+                            "slides": ["Executive Summary"]
+                        }),
+                    )]),
+                    2 => MockReply::ToolCalls(vec![(
+                        "c-va-pptx".into(),
+                        "verify_artifact".into(),
+                        json!({
+                            "path": "report.pptx",
+                            "slides": 1
+                        }),
+                    )]),
+                    _ => {
+                        g.record_arrival("home-a-finished");
+                        MockReply::Text(
+                            "Created and verified report.pptx.".into(),
+                        )
+                    }
+                }
+            } else if req.last_user.contains("w-home-xlsx-verified") {
+                match step_budget_c.fetch_add(1, Ordering::SeqCst) {
+                    0 => MockReply::ToolCalls(vec![(
+                        "c-wf-xlsx".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "budget.xlsx",
+                            "content": "initial-placeholder"
+                        }),
+                    )]),
+                    1 => {
+                        let (home_ws, _output_root) = parse_home_dirs();
+                        let budget_path = home_ws.join("budget.xlsx");
+                        fs::write(&budget_path, &valid_budget_xlsx).expect(
+                            "populate valid xlsx bytes at <ws>/budget.xlsx",
+                        );
+                        MockReply::ToolCalls(vec![(
+                            "c-va-xlsx".into(),
+                            "verify_artifact".into(),
+                            json!({
+                                "path": budget_path.to_string_lossy(),
+                                "anchors": [{"anchor": "A1", "value": "99"}]
+                            }),
+                        )])
+                    }
+                    _ => {
+                        g.record_arrival("home-b-finished");
+                        MockReply::Text(
+                            "Wrote and verified budget.xlsx.".into(),
+                        )
+                    }
+                }
+            } else {
+                MockReply::Text("ok".into())
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle
+        .create_router_session()
+        .expect("create Home router session");
+
+    // (a) Home `write_file("report.pptx")` + `create_deck("report.pptx")` +
+    // `verify_artifact("report.pptx")` MUST FAIL because `write_file` wrote
+    // unverified `<ws>/report.pptx` while `create_deck`/`verify_artifact`
+    // targeted `<ws>/outputs/<sub_id>/report.pptx`.
+    handle
+        .submit_router_message(&router_id, 40_001, "home-pptx-collision")
+        .expect("submit home collision turn");
+    gate.wait_for_key("home-a-finished", Duration::from_secs(10));
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 1
+                && !matches!(
+                    handle.child_works(&router_id)[0].state,
+                    ChildWorkState::Idle
+                        | ChildWorkState::Running
+                        | ChildWorkState::Queued
+                        | ChildWorkState::Verifying
+                )
+        },
+        "Home collision worker settled",
+    );
+    let (cwd_pptx, out_pptx) = captured_collision_paths
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .expect("captured Home pptx paths");
+    assert_ne!(cwd_pptx, out_pptx, "cwd and output_root paths must differ");
+    assert!(
+        cwd_pptx.is_file(),
+        "write_file must have written {cwd_pptx:?}"
+    );
+    assert!(
+        out_pptx.is_file(),
+        "create_deck must have written {out_pptx:?}"
+    );
+    let w_a = handle.child_works(&router_id)[0].clone();
+    assert_eq!(
+        w_a.state,
+        ChildWorkState::Failed,
+        "unverified <ws>/report.pptx from write_file MUST fail Home Office gate"
+    );
+    assert_eq!(
+        handle.session_status(&w_a.work_id),
+        TurnStatus::DeliveryFailed,
+        "Home Office gate violation must mark worker TurnStatus::DeliveryFailed"
+    );
+
+    // (b) Home `write_file("budget.xlsx")` + `verify_artifact("<ws>/budget.xlsx")`
+    // MUST PASS instead of falsely looking under `<ws>/outputs/<sub_id>/budget.xlsx`.
+    handle
+        .submit_router_message(&router_id, 40_002, "home-xlsx-verified")
+        .expect("submit home verified xlsx turn");
+    gate.wait_for_key("home-b-finished", Duration::from_secs(10));
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 2
+                && handle
+                    .child_works(&router_id)
+                    .iter()
+                    .find(|w| w.title.contains("w-home-xlsx-verified"))
+                    .is_some_and(|w| {
+                        !matches!(
+                            w.state,
+                            ChildWorkState::Idle
+                                | ChildWorkState::Running
+                                | ChildWorkState::Queued
+                                | ChildWorkState::Verifying
+                        )
+                    })
+        },
+        "Home verified xlsx worker settled",
+    );
+    let w_b = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.title.contains("w-home-xlsx-verified"))
+        .expect("Home budget.xlsx worker");
+    assert!(
+        matches!(
+            w_b.state,
+            ChildWorkState::Completed | ChildWorkState::Delivered
+        ),
+        "verified <ws>/budget.xlsx in Home session MUST pass Office gate, got {:?}",
+        w_b.state
+    );
+    let summary_b = handle
+        .latest_verify_summary(&w_b.work_id)
+        .expect("verified Home worker exposes Fresh VerifyReportRecord");
+    assert!(summary_b.is_fully_passed());
+    assert!(summary_b.stale_reason.is_none());
+
+    drop(handle);
+
+    let store = RuntimeStore::open(
+        data_root.join("runtime.sqlite"),
+        BootId::generate(),
+        HostImmutableConfig::default(),
+    )
+    .expect("reopen runtime.sqlite");
+    let tids_a = store
+        .list_task_ids_for_session(&w_a.work_id)
+        .expect("list collision worker tasks");
+    assert!(
+        !tids_a.is_empty(),
+        "expected work_queue task for Home worker A"
+    );
+    let item_a = store
+        .get_work_item(&tids_a[0])
+        .expect("get item A")
+        .expect("item A exists");
+    assert_eq!(item_a.status, WorkQueueStatus::Failed);
+
+    let tids_b = store
+        .list_task_ids_for_session(&w_b.work_id)
+        .expect("list verified worker tasks");
+    assert!(
+        !tids_b.is_empty(),
+        "expected work_queue task for Home worker B"
+    );
+    let item_b = store
+        .get_work_item(&tids_b[0])
+        .expect("get item B")
+        .expect("item B exists");
+    assert_eq!(item_b.status, WorkQueueStatus::Completed);
 }

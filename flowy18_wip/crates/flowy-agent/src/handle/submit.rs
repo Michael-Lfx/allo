@@ -1,7 +1,7 @@
 //! Turn submission, tool/skill prompt assembly, and streaming execution dispatch.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -1864,21 +1864,23 @@ impl AgentRuntime {
                         ) = engine.session(&id).map_or(
                             (Vec::new(), false, None, !live_delivery_failed),
                             |rec| {
-                                let mutated = submission_mutated_files(
+                                let mutated_entries = submission_mutated_files(
                                     &rec.messages,
                                     expected_sub.as_deref(),
                                 );
                                 let mut office_paths: Vec<PathBuf> = Vec::new();
-                                for p in &mutated {
+                                for entry in &mutated_entries {
                                     if super::work::is_deterministic_office_extension(
-                                        p,
+                                        &entry.path,
                                     ) {
                                         let resolved =
-                                            crate::pptx::resolve_turn_path(
-                                                cwd.to_str(),
+                                            resolve_mutated_tool_path(
+                                                entry.tool,
+                                                &entry.path,
+                                                &cwd,
                                                 dependency_staging_output
                                                     .as_deref(),
-                                                &p.to_string_lossy(),
+                                                expected_sub.as_deref(),
                                             );
                                         if !office_paths.iter().any(|existing| {
                                             crate::verify::report_binding::paths_match_normalized(
@@ -1889,6 +1891,10 @@ impl AgentRuntime {
                                         }
                                     }
                                 }
+                                let mutated: Vec<PathBuf> = mutated_entries
+                                    .into_iter()
+                                    .map(|entry| entry.path)
+                                    .collect();
                                 let has_office = !office_paths.is_empty();
                                 let sub_outcome = expected_sub
                                     .as_deref()
@@ -2584,10 +2590,62 @@ pub(super) fn map_capability_workspace_err(
     }
 }
 
+struct MutatedToolPath {
+    tool: &'static str,
+    path: PathBuf,
+}
+
+fn resolve_mutated_tool_path(
+    tool: &str,
+    raw: &Path,
+    cwd: &Path,
+    output_root: Option<&Path>,
+    submission_id: Option<&str>,
+) -> PathBuf {
+    match tool {
+        "write_file" | "edit_file" => {
+            if raw.is_absolute() {
+                raw.to_path_buf()
+            } else {
+                cwd.join(raw)
+            }
+        }
+        "create_deck" => crate::pptx::resolve_turn_path(
+            cwd.to_str(),
+            output_root,
+            &raw.to_string_lossy(),
+        ),
+        "publish_file" => {
+            let raw_str = raw.to_string_lossy();
+            let slashed = raw_str.replace('\\', "/");
+            let trimmed = slashed.strip_prefix("./").unwrap_or(&slashed);
+            let normalized = match submission_id {
+                Some(sub) => {
+                    let expected_prefix = format!("outputs/{sub}/");
+                    trimmed.strip_prefix(&expected_prefix).unwrap_or(trimmed)
+                }
+                None => trimmed,
+            };
+            if let Some(out_root) = output_root
+                && !Path::new(normalized).is_absolute()
+            {
+                out_root.join(normalized)
+            } else {
+                crate::pptx::resolve_turn_path(
+                    cwd.to_str(),
+                    output_root,
+                    normalized,
+                )
+            }
+        }
+        _ => raw.to_path_buf(),
+    }
+}
+
 fn submission_mutated_files(
     messages: &[flowy_agent_core::Message],
     submission_id: Option<&str>,
-) -> Vec<PathBuf> {
+) -> Vec<MutatedToolPath> {
     let slice = match submission_id {
         Some(sub) => messages
             .iter()
@@ -2617,28 +2675,43 @@ fn submission_mutated_files(
             } = block
                 && !errored_ids.contains(id.as_str())
             {
-                match name.as_str() {
-                    "write_file" | "edit_file" | "create_deck"
-                    | "publish_file" => {
-                        let path = serde_json::from_str::<serde_json::Value>(
-                            arguments,
-                        )
-                        .ok()
-                        .and_then(|parsed| {
-                            parsed
-                                .get("path")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(PathBuf::from)
-                        })
-                        .unwrap_or_else(|| PathBuf::from(format!("<{name}>")));
-                        mutated.push(path);
+                let static_tool = match name.as_str() {
+                    "write_file" => Some("write_file"),
+                    "edit_file" => Some("edit_file"),
+                    "create_deck" => Some("create_deck"),
+                    "publish_file" => Some("publish_file"),
+                    "bash" => {
+                        mutated.push(MutatedToolPath {
+                            tool: "bash",
+                            path: PathBuf::from("<shell:bash>"),
+                        });
+                        None
                     }
-                    "bash" | "powershell" => {
-                        mutated.push(PathBuf::from(format!("<shell:{name}>")));
+                    "powershell" => {
+                        mutated.push(MutatedToolPath {
+                            tool: "powershell",
+                            path: PathBuf::from("<shell:powershell>"),
+                        });
+                        None
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(tool) = static_tool {
+                    let path =
+                        serde_json::from_str::<serde_json::Value>(arguments)
+                            .ok()
+                            .and_then(|parsed| {
+                                parsed
+                                    .get("path")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(PathBuf::from)
+                            })
+                            .unwrap_or_else(|| {
+                                PathBuf::from(format!("<{tool}>"))
+                            });
+                    mutated.push(MutatedToolPath { tool, path });
                 }
             }
         }
@@ -2674,4 +2747,74 @@ fn submission_invoked_mutating_file_tool(
             )
         })
     })
+}
+
+#[cfg(test)]
+mod mutated_path_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::resolve_mutated_tool_path;
+
+    #[test]
+    fn resolves_mutated_office_paths_per_tool_semantics_in_home_mode() {
+        let cwd = PathBuf::from("/home-ws");
+        let sub_id = "submission-0001";
+        let output_root = cwd.join("outputs").join(sub_id);
+
+        // write_file / edit_file always resolve relative paths against cwd.
+        assert_eq!(
+            resolve_mutated_tool_path(
+                "write_file",
+                Path::new("report.pptx"),
+                &cwd,
+                Some(&output_root),
+                Some(sub_id),
+            ),
+            cwd.join("report.pptx")
+        );
+        assert_eq!(
+            resolve_mutated_tool_path(
+                "edit_file",
+                Path::new("budget.xlsx"),
+                &cwd,
+                Some(&output_root),
+                Some(sub_id),
+            ),
+            cwd.join("budget.xlsx")
+        );
+
+        // create_deck resolves relative paths against output_root.
+        assert_eq!(
+            resolve_mutated_tool_path(
+                "create_deck",
+                Path::new("report.pptx"),
+                &cwd,
+                Some(&output_root),
+                Some(sub_id),
+            ),
+            output_root.join("report.pptx")
+        );
+
+        // publish_file normalizes backslashes, leading `./`, and `outputs/<sub>/`.
+        assert_eq!(
+            resolve_mutated_tool_path(
+                "publish_file",
+                Path::new("./report.pptx"),
+                &cwd,
+                Some(&output_root),
+                Some(sub_id),
+            ),
+            output_root.join("report.pptx")
+        );
+        assert_eq!(
+            resolve_mutated_tool_path(
+                "publish_file",
+                Path::new(r".\outputs\submission-0001\report.pptx"),
+                &cwd,
+                Some(&output_root),
+                Some(sub_id),
+            ),
+            output_root.join("report.pptx")
+        );
+    }
 }
