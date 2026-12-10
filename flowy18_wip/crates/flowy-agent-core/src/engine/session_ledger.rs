@@ -16,7 +16,7 @@ impl Engine {
     pub fn set_active(&self, id: Option<String>) -> std::io::Result<()> {
         let mut inner = self.lock_inner();
         inner.index.active = id;
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_manifest_locked(&inner);
         drop(inner);
         saved
     }
@@ -208,7 +208,7 @@ impl Engine {
         })?;
         record.origin = origin;
         record.workspace = workspace;
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         drop(inner);
         saved
     }
@@ -234,7 +234,7 @@ impl Engine {
                 .insert(sub_id.to_owned(), contract.revision);
         }
         record.work_contract = Some(contract);
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         drop(inner);
         saved
     }
@@ -258,7 +258,7 @@ impl Engine {
         record
             .submission_revisions
             .insert(submission_id.to_owned(), revision);
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         drop(inner);
         saved
     }
@@ -281,16 +281,17 @@ impl Engine {
         record
             .submission_outcomes
             .insert(submission_id.to_owned(), outcome);
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         drop(inner);
         saved
     }
 
     /// Insert or replace one durable session record.
     pub fn insert_session(&self, record: SessionRecord) -> std::io::Result<()> {
+        let session_id = record.id.clone();
         let mut inner = self.lock_inner();
         inner.index.upsert(record);
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, &session_id);
         drop(inner);
         saved
     }
@@ -314,10 +315,12 @@ impl Engine {
                 )
             })?;
             let prev = record.telemetry.clone();
-            record.append_telemetry(entries);
+            record.append_telemetry(entries.clone());
             prev
         };
-        let saved = self.persist_index_locked(&inner);
+        let saved = crate::session::SessionIndex::append_session_telemetry(
+            &self.root, id, entries,
+        );
         if saved.is_err()
             && let Some(record) = inner.index.get_mut(id)
         {
@@ -360,7 +363,7 @@ impl Engine {
             record.titled = titled;
             (prev_title, prev_titled, prev_snapshots)
         };
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.title = prev_title;
@@ -397,7 +400,7 @@ impl Engine {
             record.pinned = pinned;
             prev
         };
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pinned = prev;
@@ -428,7 +431,7 @@ impl Engine {
             record.archived = archived;
             prev
         };
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(id) {
                 record.archived = prev;
@@ -474,7 +477,7 @@ impl Engine {
                 existing.submission_id != commit.submission_id
             });
             record.delivery_commits.push(commit.clone());
-            self.persist_index_locked(&inner)
+            self.persist_session_locked(&inner, &commit.session_id)
         };
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(&commit.session_id) {
@@ -516,8 +519,10 @@ impl Engine {
         {
             return Ok(false);
         }
-        record.messages.push(message);
-        if let Err(error) = self.persist_index_locked(&inner) {
+        record.messages.push(message.clone());
+        if let Err(error) = crate::session::SessionIndex::append_session_message(
+            &self.root, session_id, &message,
+        ) {
             if let Some(record) = inner.index.get_mut(session_id) {
                 record.messages.pop();
             }
@@ -537,7 +542,13 @@ impl Engine {
         }
         let before = inner.index.clone();
         let removed = inner.index.remove(id).is_some();
-        if removed && let Err(error) = self.persist_index_locked(&inner) {
+        if removed
+            && let Err(error) = crate::session::SessionIndex::remove_session_log(
+                &self.root,
+                id,
+                inner.index.active.as_deref(),
+            )
+        {
             // A failed delete is not a source-deletion confirmation, and a
             // later unrelated save must not silently complete it.
             inner.index = before;

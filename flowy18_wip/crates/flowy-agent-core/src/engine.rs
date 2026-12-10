@@ -198,6 +198,15 @@ impl Engine {
         observer: Arc<dyn TurnObserver>,
     ) -> std::io::Result<Self> {
         let index = SessionIndex::load(&root)?;
+        let retention = std::time::Duration::from_secs(
+            crate::session::DEFAULT_ARCHIVE_RETENTION_DAYS
+                .saturating_mul(86_400),
+        );
+        let _ = SessionIndex::prune_archived_older_than(
+            &root,
+            retention,
+            std::time::SystemTime::now(),
+        );
         Ok(Self {
             root,
             inner: Mutex::new(EngineState {
@@ -221,10 +230,34 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Single Engine-layer persistence seam for mutating `SessionIndex`.
-    /// Callers retain exact lock scope and rollback/logging semantics on error.
-    fn persist_index_locked(&self, inner: &EngineState) -> std::io::Result<()> {
-        inner.index.save(&self.root)
+    /// O(1) per-session JSONL append persistence seam for `Engine`.
+    /// Touches only `sessions/<session_id>.jsonl` without rewriting sibling sessions.
+    fn persist_session_locked(
+        &self,
+        inner: &EngineState,
+        session_id: &str,
+    ) -> std::io::Result<()> {
+        let Some(record) = inner.index.get(session_id) else {
+            return Ok(());
+        };
+        SessionIndex::append_session_snapshot(
+            &self.root,
+            inner.index.active.as_deref(),
+            record,
+        )
+    }
+
+    /// Persists only the tiny `sessions/manifest.json` (`active` & schema version).
+    fn persist_manifest_locked(
+        &self,
+        inner: &EngineState,
+    ) -> std::io::Result<()> {
+        SessionIndex::save_manifest(
+            &self.root,
+            inner.index.schema_version,
+            inner.index.min_reader_version,
+            inner.index.active.as_deref(),
+        )
     }
 
     pub fn set_config(&self, config: EngineConfig) {

@@ -1,0 +1,408 @@
+//! 基于 args-only 签名的缩放死循环熔断器与零提交停滞看门狗。
+//!
+//! 只哈希 `(tool_name, canonical_args_json)` 的 SHA-256 签名（绝不掺入易变
+//! `result`），按 `max_turns` 动态缩放同参、连续全错、A-B-A-B 往复与零提交
+//! WAL 停滞阈值，并对用户拒审/取消中性错误保持计数不变。
+
+use std::collections::HashMap;
+
+use rpi_agent::AgentMessage;
+use rpi_ai::types::{Content, ToolResultMessage};
+use sha2::{Digest, Sha256};
+
+use super::same_error_breaker::canonical_tool_args_json;
+
+/// Baseline turn cap used to scale [`CycleGuardThresholds`].
+pub const CYCLE_GUARD_BASELINE_MAX_TURNS: usize = 30;
+
+/// Thresholds for [`CycleGuard`], scaled proportionally with `max_turns`.
+///
+/// Baseline at `max_turns = 30`: `8` identical calls / `5` consecutive
+/// all-error turns / `4` `A-B-A-B` rounds / `12` zero-commit stall steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CycleGuardThresholds {
+    pub max_turns: usize,
+    pub identical_call_limit: usize,
+    pub consecutive_all_error_limit: usize,
+    pub alternating_cycle_rounds: usize,
+    pub zero_commit_stall_steps: usize,
+}
+
+impl Default for CycleGuardThresholds {
+    fn default() -> Self {
+        Self::for_max_turns(CYCLE_GUARD_BASELINE_MAX_TURNS)
+    }
+}
+
+impl CycleGuardThresholds {
+    /// Computes loop-guard thresholds scaled by `max_turns` (baseline `30`).
+    #[must_use]
+    pub fn for_max_turns(max_turns: usize) -> Self {
+        let clamped = max_turns.max(1);
+        let scale = |base: usize, min_val: usize| -> usize {
+            ((clamped.saturating_mul(base) + 15) / 30).max(min_val)
+        };
+        Self {
+            max_turns: clamped,
+            identical_call_limit: scale(8, 2),
+            consecutive_all_error_limit: scale(5, 2),
+            alternating_cycle_rounds: scale(4, 2),
+            zero_commit_stall_steps: scale(12, 3),
+        }
+    }
+}
+
+/// Computes the deterministic SHA-256 hex signature of `(tool_name, canonical_args_json)`.
+#[must_use]
+pub fn args_only_call_signature(
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> String {
+    let canonical = canonical_tool_args_json(tool_name, args);
+    sha256_hex(canonical.as_bytes())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Classification of one tool result from the loop-guard perspective.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolOutcomeClass {
+    Success,
+    Error,
+    /// User denial or cancellation: neither increments nor resets counters.
+    Neutral,
+}
+
+/// Classifies a tool result text + `is_error` flag into [`ToolOutcomeClass`].
+#[must_use]
+pub fn classify_tool_outcome(
+    is_error: bool,
+    raw_text: &str,
+) -> ToolOutcomeClass {
+    if !is_error {
+        return ToolOutcomeClass::Success;
+    }
+    let upper = raw_text.to_ascii_uppercase();
+    const NEUTRAL_MARKERS: [&str; 10] = [
+        "USER_DENIED",
+        "TOOL_APPROVAL_DENIED",
+        "DENIED_BY_USER",
+        "USER_REJECTED",
+        "APPROVAL_REJECTED",
+        "TOOL_APPROVAL_REQUIRED",
+        "USER_CHOICE_REQUIRED",
+        "CANCELLED:",
+        "USER_CANCELLED",
+        "ABORTED_BY_USER",
+    ];
+    if NEUTRAL_MARKERS.iter().any(|marker| upper.contains(marker)) {
+        return ToolOutcomeClass::Neutral;
+    }
+    ToolOutcomeClass::Error
+}
+
+/// Structured trip reason emitted when [`CycleGuard`] halts a looping run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CycleTrip {
+    IdenticalCallLimit {
+        tool_name: String,
+        signature: String,
+        count: usize,
+        limit: usize,
+    },
+    ConsecutiveAllErrors {
+        streak: usize,
+        limit: usize,
+    },
+    AlternatingCycle {
+        rounds: usize,
+        limit: usize,
+        signature_a: String,
+        signature_b: String,
+    },
+    ZeroCommitStall {
+        steps: usize,
+        limit: usize,
+        committed_wal_seq: u64,
+    },
+}
+
+impl CycleTrip {
+    /// Deterministic machine-readable error message (`CYCLE_GUARD_TRIPPED: ...`).
+    #[must_use]
+    pub fn format_error(&self) -> String {
+        match self {
+            Self::IdenticalCallLimit {
+                tool_name,
+                signature,
+                count,
+                limit,
+            } => format!(
+                "CYCLE_GUARD_TRIPPED: identical args-only call to `{tool_name}` (sig={}) reached {count}/{limit}",
+                &signature[..signature.len().min(12)]
+            ),
+            Self::ConsecutiveAllErrors { streak, limit } => format!(
+                "CYCLE_GUARD_TRIPPED: consecutive all-error turns reached {streak}/{limit}"
+            ),
+            Self::AlternatingCycle { rounds, limit, .. } => format!(
+                "CYCLE_GUARD_TRIPPED: A-B-A-B alternating tool cycle reached {rounds}/{limit} rounds"
+            ),
+            Self::ZeroCommitStall {
+                steps,
+                limit,
+                committed_wal_seq,
+            } => format!(
+                "CYCLE_GUARD_TRIPPED: zero-commit stall watchdog tripped after {steps}/{limit} steps at committed_wal_seq={committed_wal_seq}"
+            ),
+        }
+    }
+}
+
+/// Stateful per-submission loop guard tracking args-only signatures,
+/// consecutive all-error turns, `A-B-A-B` alternating cycles, and
+/// `committed_wal_seq` zero-commit stalls.
+#[derive(Clone, Debug)]
+pub struct CycleGuard {
+    thresholds: CycleGuardThresholds,
+    call_counts: HashMap<String, usize>,
+    turn_signatures: Vec<String>,
+    consecutive_all_error_turns: usize,
+    last_committed_wal_seq: Option<u64>,
+    zero_commit_steps: usize,
+}
+
+impl CycleGuard {
+    #[must_use]
+    pub fn new(max_turns: usize) -> Self {
+        Self::with_thresholds(CycleGuardThresholds::for_max_turns(max_turns))
+    }
+
+    #[must_use]
+    pub fn with_thresholds(thresholds: CycleGuardThresholds) -> Self {
+        Self {
+            thresholds,
+            call_counts: HashMap::new(),
+            turn_signatures: Vec::new(),
+            consecutive_all_error_turns: 0,
+            last_committed_wal_seq: None,
+            zero_commit_steps: 0,
+        }
+    }
+
+    pub const fn seed_wal_seq(&mut self, committed_wal_seq: u64) {
+        self.last_committed_wal_seq = Some(committed_wal_seq);
+    }
+
+    #[must_use]
+    pub const fn thresholds(&self) -> CycleGuardThresholds {
+        self.thresholds
+    }
+
+    #[must_use]
+    pub const fn consecutive_all_error_turns(&self) -> usize {
+        self.consecutive_all_error_turns
+    }
+
+    #[must_use]
+    pub const fn zero_commit_steps(&self) -> usize {
+        self.zero_commit_steps
+    }
+
+    /// Records one completed tool-executing assistant turn and returns
+    /// `Some(CycleTrip)` if any guard threshold is reached.
+    pub fn record_turn(
+        &mut self,
+        calls: &[(String, serde_json::Value)],
+        outcomes: &[ToolOutcomeClass],
+        committed_wal_seq: Option<u64>,
+    ) -> Option<CycleTrip> {
+        if calls.is_empty() {
+            return None;
+        }
+        let non_neutral: Vec<ToolOutcomeClass> = outcomes
+            .iter()
+            .copied()
+            .filter(|outcome| *outcome != ToolOutcomeClass::Neutral)
+            .collect();
+        if !outcomes.is_empty() && non_neutral.is_empty() {
+            return None;
+        }
+
+        if !non_neutral.is_empty() {
+            let all_errors = non_neutral
+                .iter()
+                .all(|outcome| *outcome == ToolOutcomeClass::Error);
+            if all_errors {
+                self.consecutive_all_error_turns =
+                    self.consecutive_all_error_turns.saturating_add(1);
+                if self.consecutive_all_error_turns
+                    >= self.thresholds.consecutive_all_error_limit
+                {
+                    return Some(CycleTrip::ConsecutiveAllErrors {
+                        streak: self.consecutive_all_error_turns,
+                        limit: self.thresholds.consecutive_all_error_limit,
+                    });
+                }
+            } else {
+                self.consecutive_all_error_turns = 0;
+            }
+        }
+
+        let mut call_sigs = Vec::with_capacity(calls.len());
+        let mut first_identical_trip: Option<CycleTrip> = None;
+        for (idx, (tool_name, args)) in calls.iter().enumerate() {
+            if outcomes.get(idx).copied() == Some(ToolOutcomeClass::Neutral) {
+                continue;
+            }
+            let sig = args_only_call_signature(tool_name, args);
+            let count = self.call_counts.entry(sig.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            if *count >= self.thresholds.identical_call_limit
+                && first_identical_trip.is_none()
+            {
+                first_identical_trip = Some(CycleTrip::IdenticalCallLimit {
+                    tool_name: tool_name.clone(),
+                    signature: sig.clone(),
+                    count: *count,
+                    limit: self.thresholds.identical_call_limit,
+                });
+            }
+            call_sigs.push(sig);
+        }
+        if let Some(trip) = first_identical_trip {
+            return Some(trip);
+        }
+
+        if !call_sigs.is_empty() {
+            let turn_sig = if call_sigs.len() == 1 {
+                call_sigs.swap_remove(0)
+            } else {
+                sha256_hex(call_sigs.join("|").as_bytes())
+            };
+            self.turn_signatures.push(turn_sig);
+            if let Some((sig_a, sig_b)) = detect_alternating_cycle(
+                &self.turn_signatures,
+                self.thresholds.alternating_cycle_rounds,
+            ) {
+                return Some(CycleTrip::AlternatingCycle {
+                    rounds: self.thresholds.alternating_cycle_rounds,
+                    limit: self.thresholds.alternating_cycle_rounds,
+                    signature_a: sig_a,
+                    signature_b: sig_b,
+                });
+            }
+        }
+
+        if let Some(seq) = committed_wal_seq {
+            match self.last_committed_wal_seq {
+                Some(prev) if seq > prev => {
+                    self.last_committed_wal_seq = Some(seq);
+                    self.zero_commit_steps = 0;
+                }
+                Some(_) => {
+                    self.zero_commit_steps =
+                        self.zero_commit_steps.saturating_add(1);
+                }
+                None => {
+                    self.last_committed_wal_seq = Some(seq);
+                    self.zero_commit_steps = 1;
+                }
+            }
+            if self.zero_commit_steps >= self.thresholds.zero_commit_stall_steps
+            {
+                return Some(CycleTrip::ZeroCommitStall {
+                    steps: self.zero_commit_steps,
+                    limit: self.thresholds.zero_commit_stall_steps,
+                    committed_wal_seq: seq,
+                });
+            }
+        }
+
+        None
+    }
+}
+
+fn detect_alternating_cycle(
+    history: &[String],
+    required_rounds: usize,
+) -> Option<(String, String)> {
+    let window = required_rounds.saturating_mul(2);
+    if required_rounds < 2 || history.len() < window {
+        return None;
+    }
+    let tail = &history[history.len() - window..];
+    let sig_a = &tail[0];
+    let sig_b = &tail[1];
+    if sig_a == sig_b {
+        return None;
+    }
+    let matches = tail.iter().enumerate().all(|(idx, sig)| {
+        if idx % 2 == 0 {
+            sig == sig_a
+        } else {
+            sig == sig_b
+        }
+    });
+    matches.then(|| (sig_a.clone(), sig_b.clone()))
+}
+
+pub(super) fn latest_assistant_turn_calls_and_outcomes(
+    new_messages: &[AgentMessage],
+) -> (Vec<(String, serde_json::Value)>, Vec<ToolOutcomeClass>) {
+    let Some(last_assistant_idx) = new_messages
+        .iter()
+        .rposition(|msg| matches!(msg, AgentMessage::Assistant(_)))
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let AgentMessage::Assistant(assistant) = &new_messages[last_assistant_idx]
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut call_ids = Vec::new();
+    let mut calls = Vec::new();
+    for block in &assistant.content {
+        if let Content::ToolCall(call) = block {
+            call_ids.push(call.id.as_str());
+            calls.push((call.name.clone(), call.arguments.clone()));
+        }
+    }
+    if calls.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut outcomes_by_id: HashMap<&str, ToolOutcomeClass> = HashMap::new();
+    for msg in &new_messages[last_assistant_idx + 1..] {
+        if let AgentMessage::ToolResult(result) = msg {
+            let raw = tool_result_plain_text(result);
+            outcomes_by_id.insert(
+                result.tool_call_id.as_str(),
+                classify_tool_outcome(result.is_error, &raw),
+            );
+        }
+    }
+    let outcomes = call_ids
+        .into_iter()
+        .filter_map(|id| outcomes_by_id.get(id).copied())
+        .collect();
+    (calls, outcomes)
+}
+
+pub(super) fn tool_result_plain_text(result: &ToolResultMessage) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            Content::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
