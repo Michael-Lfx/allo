@@ -51,9 +51,9 @@ const BACKTICK_RUST_PATH_RE =
 const MERMAID_RUST_PATH_RE =
   /(?<![A-Za-z0-9_./-])(?:\.\.?\/)*(?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs(?![A-Za-z0-9_-])/g;
 
-// Workspace crates not yet included in the current CI coverage matrix; remove
-// an exemption once covered by both full cargo test and --all-targets cargo clippy.
-export const CI_CRATE_EXEMPTIONS = new Set(["flowy-mcp"]);
+// Workspace crates not yet included in the current CI coverage matrix; all 21
+// workspace crates are covered by both full cargo test and --all-targets clippy.
+export const CI_CRATE_EXEMPTIONS = new Set();
 
 const CI_FULL_COVERAGE_JOBS = new Set(["windows-core-agent", "windows-ui"]);
 const YAML_BLOCK_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?$/;

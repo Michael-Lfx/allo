@@ -345,6 +345,11 @@ async fn finalize_report(
     let summary = format_verification_summary(&report);
     let mut four_state_outcomes =
         four_state_engine::outcomes_from_legacy_report(&report);
+    if !extra_four_state_outcomes.is_empty() {
+        four_state_outcomes.retain(|entry| {
+            !is_mirrored_four_state_outcome(entry, extra_four_state_outcomes)
+        });
+    }
     four_state_outcomes.extend_from_slice(extra_four_state_outcomes);
     let four_state_verdict =
         four_state_engine::aggregate_outcomes(&four_state_outcomes);
@@ -376,6 +381,35 @@ async fn finalize_report(
     }
     let content = serde_json::to_string(&value).unwrap_or(summary);
     ToolExecutionResult::success_text(content, value)
+}
+
+fn is_mirrored_four_state_outcome(
+    legacy: &flowy_agent_store::NamedCheckOutcome,
+    extras: &[flowy_agent_store::NamedCheckOutcome],
+) -> bool {
+    let field = legacy
+        .check_name
+        .split_once(':')
+        .map_or(legacy.check_name.as_str(), |(_, rest)| rest);
+    extras.iter().any(|extra| match &extra.outcome {
+        flowy_agent_store::CheckOutcome::Pass => false,
+        flowy_agent_store::CheckOutcome::Fail { code, detail } => {
+            field == format!("{code}:{detail}")
+        }
+        flowy_agent_store::CheckOutcome::Unknown { reason } => {
+            field == format!("UNKNOWN:{}:{reason}", extra.check_name)
+                || field == format!("{}:{reason}", extra.check_name)
+        }
+        flowy_agent_store::CheckOutcome::Skipped { blocked_by, phase } => {
+            field
+                == format!("SKIPPED:{}:{blocked_by}:{phase}", extra.check_name)
+                || field
+                    == format!(
+                        "{}:skipped({blocked_by},{phase})",
+                        extra.check_name
+                    )
+        }
+    })
 }
 
 async fn execute_deck(

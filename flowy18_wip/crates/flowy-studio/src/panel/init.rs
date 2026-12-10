@@ -252,10 +252,6 @@ impl StudioPanel {
                             task_id: task_id.clone(),
                             target_wal_seq: *target_wal_seq,
                         });
-                        panel.emit_notice(
-                            Some("verify.summary.undo_requested"),
-                            cx,
-                        );
                     }
                 }
             });

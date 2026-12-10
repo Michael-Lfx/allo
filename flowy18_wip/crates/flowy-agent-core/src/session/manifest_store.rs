@@ -66,35 +66,6 @@ pub(super) fn map_store_error(err: StoreError) -> io::Error {
     }
 }
 
-fn is_windows_reserved_device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
-    matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
 pub(super) fn safe_session_filename(session_id: &str) -> String {
     let is_safe_literal = !session_id.is_empty()
         && session_id.len() <= 120
@@ -107,7 +78,7 @@ pub(super) fn safe_session_filename(session_id: &str) -> String {
                 || byte.is_ascii_digit()
                 || matches!(byte, b'-' | b'_' | b'.')
         })
-        && !is_windows_reserved_device_name(session_id);
+        && !crate::tools::is_windows_reserved_device_name(session_id);
     if is_safe_literal {
         format!("{session_id}.jsonl")
     } else {
@@ -479,4 +450,26 @@ pub(super) fn write_snapshot_file(
     let mut encoded = serde_json::to_vec(&entry).map_err(io::Error::other)?;
     encoded.push(b'\n');
     atomic_write_durable(path, &encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_session_filename;
+
+    #[test]
+    fn safe_session_filename_hashes_reserved_windows_devices_including_conin_conout()
+     {
+        assert_eq!(safe_session_filename("session-1"), "session-1.jsonl");
+        for reserved in ["con", "nul", "conin$", "conout$", "CONIN$", "com1.a"]
+        {
+            let name = safe_session_filename(reserved);
+            assert!(
+                name.starts_with("sid-")
+                    && std::path::Path::new(&name)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl")),
+                "expected hashed filename for `{reserved}`, got `{name}`"
+            );
+        }
+    }
 }

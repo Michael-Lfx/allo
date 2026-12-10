@@ -59,6 +59,7 @@ pub struct CheckpointReport {
 /// Thread-safe handle to Flowy 1.8's `SQLite` WAL persistence runtime.
 pub struct RuntimeStore {
     conn: Mutex<Connection>,
+    cas_io_lock: Mutex<()>,
     db_path: Option<PathBuf>,
     boot_id: BootId,
     config: HostImmutableConfig,
@@ -131,6 +132,7 @@ impl RuntimeStore {
 
         let store = Self {
             conn: Mutex::new(conn),
+            cas_io_lock: Mutex::new(()),
             db_path,
             boot_id,
             config,
@@ -166,6 +168,13 @@ impl RuntimeStore {
     /// Returns the schema version metadata verified during open.
     pub const fn schema_metadata(&self) -> SchemaMetadata {
         self.schema
+    }
+
+    /// Serializes CAS publish/GC disk operations with their SQLite transactions.
+    pub(crate) fn lock_cas_io(&self) -> MutexGuard<'_, ()> {
+        self.cas_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Queries and returns the live `SQLite` PRAGMA settings on this connection.

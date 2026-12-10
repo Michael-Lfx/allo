@@ -226,12 +226,12 @@ jobs:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
           cache-on-failure: true
-      - name: Core, storage, OTA, auth, skills, studio-ports, and agent-core tests
-        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core --locked
+      - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests
+        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp --locked
       - name: Agent orchestration tests (serial for Windows fsync determinism)
         run: cargo test -p flowy-agent --locked -- --test-threads=1
-      - name: Core, studio-ports, and agent clippy
-        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-agent --all-targets --locked -- -D warnings
+      - name: Core, MCP, studio-ports, and agent clippy
+        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-agent --all-targets --locked -- -D warnings
       - name: Agent production library clippy (without test-support)
         run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 
@@ -254,6 +254,7 @@ jobs:
       # the dependency blocker and skip this job. Neither is a passing build.
       - name: Validate clean-checkout patch source
         run: |
+          $ErrorActionPreference = 'Stop'
           $manifest = Get-Content -LiteralPath Cargo.toml -Raw
           # Ignore commented-out patch lines: only an active dependency can be missing.
           $activeManifest = ($manifest -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
@@ -303,10 +304,10 @@ jobs:
         run: cargo test -p flowy-studio --locked
       - name: Application regression tests
         run: cargo test -p flowy-app --locked
-      - name: Desktop tests and compile
-        run: |
-          cargo test -p flowy-desktop --locked
-          cargo check -p flowy-desktop --locked
-      # Complement windows-core-agent's 9-crate clippy set to cover all 19 workspace crates without double-checking.
+      - name: Desktop regression tests
+        run: cargo test -p flowy-desktop --locked
+      - name: Desktop compile check
+        run: cargo check -p flowy-desktop --locked
+      # Complement windows-core-agent's clippy set across all 21 workspace crates without double-checking.
       - name: UI and desktop clippy
         run: cargo clippy -p flowy-ui -p flowy-i18n -p flowy-automation -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings

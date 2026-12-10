@@ -475,3 +475,522 @@ fn broken_home_sessions_storage_returns_session_storage_failed_not_project_folde
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn ensure_store_serializes_cold_open_to_single_boot_id() {
+    let root = scratch_dir("ensure-store-single-boot");
+    let pool = Arc::new(WorkPoolCoordinator::new(root.clone()));
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let p = Arc::clone(&pool);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            p.ensure_store().expect("concurrent ensure_store")
+        }));
+    }
+    let stores: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("join thread"))
+        .collect();
+    for s in &stores[1..] {
+        assert!(
+            Arc::ptr_eq(&stores[0], s),
+            "every thread must share the exact same RuntimeStore instance"
+        );
+        assert_eq!(stores[0].boot_id(), s.boot_id());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_reconciles_orphaned_sqlite_running_rows_and_frees_slots() {
+    use flowy_agent_core::AcceptanceQueue;
+    use flowy_agent_store::{
+        BootId, RuntimeStore, SessionId, TaskId, WorkQueueItem, WorkSlotId,
+    };
+
+    let root = scratch_dir("orphan-sqlite-running");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // Seed a live AcceptanceQueue receipt (`t-queued`) plus a crashed orphan (`t-orphan`),
+    // and mark BOTH `status = 'running'` on slots 0 and 1 in `runtime.sqlite`.
+    let q = AcceptanceQueue::new(&root);
+    let live_receipt = q.accept(None, "still queued after crash", 10).unwrap();
+    {
+        let store = RuntimeStore::open(
+            root.join("runtime.sqlite"),
+            BootId::generate(),
+            HostImmutableConfig::default(),
+        )
+        .expect("open seed runtime.sqlite");
+        store
+            .with_short_write_tx(|tx| {
+                for (id, sid) in [
+                    (live_receipt.id.as_str(), "sess-live"),
+                    ("t-orphan-crashed", "sess-orphan"),
+                ] {
+                    tx.enqueue_work(&WorkQueueItem {
+                        task_id: TaskId::new(id)?,
+                        session_id: SessionId::new(sid)?,
+                        task_scope_id: None,
+                        status: WorkQueueStatus::Queued,
+                        priority: 0,
+                        assigned_slot: None,
+                        payload_json: "{}".to_owned(),
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    })?;
+                }
+                let _ = tx.claim_next_queued_work(WorkSlotId::new(0)?, 2)?;
+                let _ = tx.claim_next_queued_work(WorkSlotId::new(1)?, 3)?;
+                Ok(())
+            })
+            .expect("seed running rows");
+    }
+
+    // Boot AgentHandle: boot reconciliation must move `live_receipt` -> Queued
+    // and `t-orphan-crashed` -> Failed, freeing BOTH slots 0 and 1!
+    let handle = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let pool = &handle.inner.state.work_pool;
+    assert_eq!(
+        pool.task_status_for_test(&live_receipt.id),
+        Some(WorkQueueStatus::Queued),
+        "live receipt orphaned as running must be returned to Queued"
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-orphan-crashed"),
+        Some(WorkQueueStatus::Failed),
+        "unbacked orphaned running row must transition to Failed"
+    );
+
+    // Enqueue a fresh task and verify Slot 0 is immediately claimable without poisoning.
+    pool.enqueue_task("t-fresh", "sess-fresh", Some(&ws), "{}".to_owned())
+        .unwrap();
+    let mut lease = pool
+        .claim_slot_for_task(
+            "t-fresh",
+            "sess-fresh",
+            Some(&ws),
+            true,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .unwrap()
+        .expect("slot 0 must be claimable after orphan recovery");
+    assert_eq!(lease.slot().as_u8(), 0);
+    assert_eq!(
+        pool.task_status_for_test("t-fresh"),
+        Some(WorkQueueStatus::Running)
+    );
+    lease.settle(WorkQueueStatus::Completed);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn claim_target_work_in_tx_returns_false_when_sqlite_slot_is_busy() {
+    use flowy_agent_store::{
+        BootId, RuntimeStore, SessionId, TaskId, WorkQueueItem, WorkSlotId,
+    };
+
+    let store = RuntimeStore::open_in_memory(
+        BootId::generate(),
+        HostImmutableConfig::default(),
+    )
+    .expect("open in-memory store");
+    store
+        .with_short_write_tx(|tx| {
+            for id in ["t-occupant", "t-contender"] {
+                tx.enqueue_work(&WorkQueueItem {
+                    task_id: TaskId::new(id)?,
+                    session_id: SessionId::new("sess-slot")?,
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                })?;
+            }
+            let claimed = tx
+                .claim_next_queued_work(WorkSlotId::new(0)?, 2)?
+                .expect("claim occupant");
+            assert_eq!(claimed.task_id.as_str(), "t-occupant");
+            Ok(())
+        })
+        .unwrap();
+
+    // Contending for already-busy Slot 0 MUST return false (never swallow error as true).
+    let contender = TaskId::new("t-contender").unwrap();
+    let ok = super::work_queue_sync::claim_target_work_in_tx(
+        &store,
+        &contender,
+        WorkSlotId::new(0).unwrap(),
+        3,
+    );
+    assert!(!ok, "busy slot must fail closed and return false");
+    assert_eq!(
+        store.get_work_item(&contender).unwrap().unwrap().status,
+        WorkQueueStatus::Queued
+    );
+}
+
+#[test]
+fn boot_archive_gc_prunes_expired_archive_without_zombie_resurrection() {
+    use std::time::Duration;
+
+    let root = scratch_dir("archive-gc-no-zombie");
+    let (expired_id, fresh_archived_id, active_id) = {
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let s_exp = handle.create_session().unwrap();
+        let s_fresh = handle.create_session().unwrap();
+        let s_act = handle.create_session().unwrap();
+        handle.set_session_archived(&s_exp, true).unwrap();
+        handle.set_session_archived(&s_fresh, true).unwrap();
+        (s_exp, s_fresh, s_act)
+    };
+
+    let expired_log = flowy_agent_core::SessionIndex::archived_session_log_path(
+        &root,
+        &expired_id,
+    );
+    let fresh_log = flowy_agent_core::SessionIndex::archived_session_log_path(
+        &root,
+        &fresh_archived_id,
+    );
+    assert!(expired_log.is_file());
+    assert!(fresh_log.is_file());
+
+    // Backdate only `expired_id`'s archived JSONL mtime to 31 days (744 hours) ago.
+    let old_mtime = SystemTime::now() - Duration::from_hours(31 * 24);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&expired_log)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+
+    // Reopen AgentHandle: expired archive must be pruned from disk AND sessions/index.json.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    assert!(
+        !expired_log.exists(),
+        "expired archived JSONL must be removed"
+    );
+    assert!(
+        !flowy_agent_core::SessionIndex::session_log_path(&root, &expired_id)
+            .exists(),
+        "expired archived session must not be resurrected as active JSONL"
+    );
+    let live_ids: Vec<String> =
+        reopened.list_sessions().into_iter().map(|s| s.id).collect();
+    assert!(
+        !live_ids.contains(&expired_id),
+        "expired archived session must not remain in live sessions: {live_ids:?}"
+    );
+    assert!(
+        live_ids.contains(&fresh_archived_id),
+        "non-expired archived session must be preserved"
+    );
+    assert!(
+        live_ids.contains(&active_id),
+        "active session must be preserved"
+    );
+    let persisted_index =
+        std::fs::read_to_string(root.join("sessions/index.json")).unwrap();
+    assert!(
+        !persisted_index.contains(&expired_id),
+        "pruned archived session must be removed from sessions/index.json"
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_syncs_recovery()
+ {
+    let root = scratch_dir("revise-phase2-full");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    // Case A: Phase 2 hits WORK_QUEUE_FULL after register_work_correction ->
+    // Registered correction MUST be cancelled so restart NEVER resurrects it!
+    {
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let router_id = handle.create_router_session().unwrap();
+        let dispatched = handle
+            .inner
+            .dispatch_work_from_router(
+                &router_id,
+                crate::handle::router::DispatchWorkRequest {
+                    brief: "initial work".to_owned(),
+                    requested_mode: Some(
+                        flowy_agent_core::WorkAccessMode::ReadWrite,
+                    ),
+                    request_id: Some("req-init-1".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .expect("dispatch worker");
+        let worker_id = dispatched.work_id;
+        // Clear the initial queued task so Phase 1 pre-check passes, then saturate
+        // all 16 SQLite slots right before Phase 2 via the test hook.
+        handle.inner.state.work_pool.settle_task_status(
+            &dispatched.receipt_id,
+            WorkQueueStatus::Completed,
+        );
+        let pool_for_hook = Arc::clone(&handle.inner.state.work_pool);
+        let ws_for_hook = ws;
+        handle.set_before_revise_enqueue_hook(Some(Arc::new(move |_, _| {
+            for i in 1..=DEFAULT_MAX_QUEUED_WORK {
+                pool_for_hook
+                    .enqueue_task(
+                        &format!("filler-{i}"),
+                        &format!("sess-filler-{i}"),
+                        Some(&ws_for_hook),
+                        "{}".to_owned(),
+                    )
+                    .unwrap();
+            }
+            Ok(())
+        })));
+        let err = handle
+            .revise_work(
+                &router_id,
+                &worker_id,
+                "should not resurrect",
+                "req-full-phase2",
+            )
+            .expect_err("phase 2 queue full must reject");
+        assert_eq!(err, "WORK_QUEUE_FULL");
+        handle.set_before_revise_enqueue_hook(None);
+        drop(handle);
+
+        // Reboot host and verify the rejected revision was NOT resurrected into AcceptanceQueue!
+        let reopened = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let all_receipts =
+            flowy_agent_core::AcceptanceQueue::new(&root).all().unwrap();
+        assert!(
+            !all_receipts
+                .iter()
+                .any(|r| r.text == "should not resurrect"),
+            "rejected WORK_QUEUE_FULL revision must never resurrect on reboot: {all_receipts:?}"
+        );
+        drop(reopened);
+    }
+
+    // Case B: Genuine crash between register_work_correction and enqueue ->
+    // boot recovery creates AcceptanceQueue receipt AND syncs it into SQLite work_pool!
+    let root_b = scratch_dir("revise-crash-sync-pool");
+    {
+        let handle = crate::AgentHandle::with_config(
+            root_b.clone(),
+            crate::LlmConfig::default(),
+        );
+        let router_id = handle.create_router_session().unwrap();
+        let dispatched = handle
+            .inner
+            .dispatch_work_from_router(
+                &router_id,
+                crate::handle::router::DispatchWorkRequest {
+                    brief: "initial work b".to_owned(),
+                    requested_mode: Some(
+                        flowy_agent_core::WorkAccessMode::ReadWrite,
+                    ),
+                    request_id: Some("req-init-b".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .expect("dispatch worker b");
+        let worker_id = dispatched.work_id;
+        handle.set_before_revise_enqueue_hook(Some(Arc::new(|_, _| {
+            Err("SIMULATED_CRASH")
+        })));
+        assert_eq!(
+            handle.revise_work(
+                &router_id,
+                &worker_id,
+                "recovered revision b",
+                "req-crash-b",
+            ),
+            Err("SIMULATED_CRASH")
+        );
+        handle.set_before_revise_enqueue_hook(None);
+        drop(handle);
+
+        let reopened = crate::AgentHandle::with_config(
+            root_b.clone(),
+            crate::LlmConfig::default(),
+        );
+        let recovered = flowy_agent_core::AcceptanceQueue::new(&root_b)
+            .all()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.text == "recovered revision b")
+            .expect(
+                "crash-interrupted revision must recover into AcceptanceQueue",
+            );
+        assert_eq!(
+            reopened
+                .inner
+                .state
+                .work_pool
+                .task_status_for_test(&recovered.id),
+            Some(WorkQueueStatus::Queued),
+            "boot revision recovery must also enqueue task into SQLite work_pool"
+        );
+        drop(reopened);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&root_b);
+}
+
+#[test]
+fn reconcile_running_only_frees_running_rows_and_finish_accepted_reports_unsettled()
+ {
+    let root = scratch_dir("reconcile-running-and-unsettled");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let handle = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let pool = Arc::clone(&handle.inner.state.work_pool);
+
+    // 1. `finish_accepted_if_owned` returns `sqlite_settled == false` when no
+    //    owned claim exists, ensuring `submit.rs` runs its running-only fallback.
+    let no_claim = handle
+        .inner
+        .finish_accepted_if_owned(
+            "s-missing",
+            Some("sub-missing"),
+            true,
+            None,
+            None,
+        )
+        .expect("missing claim returns Ok");
+    assert!(!no_claim.sqlite_settled);
+    assert!(!no_claim.gave_up);
+
+    // 2. `reconcile_running_task_status` settles a stuck `Running` row to free
+    //    the slot, while preserving already-`Cancelled` and `Queued` rows intact.
+    pool.enqueue_task("t-stuck-run", "sess-1", Some(&ws), "{}".to_owned())
+        .unwrap();
+    pool.enqueue_task("t-cancelled", "sess-2", Some(&ws), "{}".to_owned())
+        .unwrap();
+    pool.enqueue_task("t-still-queued", "sess-3", Some(&ws), "{}".to_owned())
+        .unwrap();
+    let mut lease = pool
+        .claim_slot_for_task(
+            "t-stuck-run",
+            "sess-1",
+            Some(&ws),
+            true,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .unwrap()
+        .expect("claim slot 0");
+    pool.settle_task_status("t-cancelled", WorkQueueStatus::Cancelled);
+
+    pool.reconcile_running_task_status(
+        "t-stuck-run",
+        WorkQueueStatus::Completed,
+    );
+    pool.reconcile_running_task_status(
+        "t-cancelled",
+        WorkQueueStatus::Completed,
+    );
+    pool.reconcile_running_task_status(
+        "t-still-queued",
+        WorkQueueStatus::Failed,
+    );
+
+    assert_eq!(
+        pool.task_status_for_test("t-stuck-run"),
+        Some(WorkQueueStatus::Completed)
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-cancelled"),
+        Some(WorkQueueStatus::Cancelled),
+        "running-only reconciliation must not clobber Cancelled"
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-still-queued"),
+        Some(WorkQueueStatus::Queued),
+        "running-only reconciliation must not clobber Queued"
+    );
+    lease.release_slot_after_sqlite_settled();
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_skips_rehydrating_archived_record_already_pruned_before_index_crash() {
+    let root = scratch_dir("archive-gc-midboot-crash");
+    let (pruned_id, active_id) = {
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let s_arch = handle.create_session().unwrap();
+        let s_act = handle.create_session().unwrap();
+        handle.set_session_archived(&s_arch, true).unwrap();
+        (s_arch, s_act)
+    };
+
+    // Simulate a crash AFTER Engine::open deleted `sessions/archive/<id>.jsonl`
+    // and BEFORE `persist_index` removed `<id>` from `sessions/index.json`.
+    let archived_log =
+        flowy_agent_core::SessionIndex::archived_session_log_path(
+            &root, &pruned_id,
+        );
+    std::fs::remove_file(&archived_log).unwrap();
+    assert!(flowy_agent_core::SessionIndex::path(&root).is_file());
+    assert!(
+        std::fs::read_to_string(root.join("sessions/index.json"))
+            .unwrap()
+            .contains(&pruned_id)
+    );
+
+    // Next boot sees empty `pruned_archived_ids`, yet must STILL skip rehydrating
+    // the missing archived session while keeping the active session intact.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let live_ids: Vec<String> =
+        reopened.list_sessions().into_iter().map(|s| s.id).collect();
+    assert!(!live_ids.contains(&pruned_id));
+    assert!(live_ids.contains(&active_id));
+    assert!(
+        !flowy_agent_core::SessionIndex::archived_session_log_path(
+            &root, &pruned_id
+        )
+        .exists()
+    );
+    assert!(
+        !flowy_agent_core::SessionIndex::session_log_path(&root, &pruned_id)
+            .exists()
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}

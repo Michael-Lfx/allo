@@ -21,6 +21,7 @@ pub use builtin::{
     register_builtin_tools, register_builtin_tools_with_backup,
     resolve_tool_path,
 };
+pub use file_read::sensitive_credential_path_reason;
 pub use pi::{pi_shell_definition, pi_shell_definition_for_host};
 pub use provider::{ToolPolicyContext, ToolProvider, ToolProviderContext};
 pub use registry::{

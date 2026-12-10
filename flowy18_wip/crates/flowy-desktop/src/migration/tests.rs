@@ -789,12 +789,12 @@ fn migrates_through_ancestor_junction_and_rebases_logical_and_canonical_paths()
     assert!(new.join(MARKER).is_file());
 
     let history = SessionIndex::load(&new).unwrap();
+    let logical_rec = history.get("s-logical").unwrap();
+    let canonical_rec = history.get("s-canonical").unwrap();
+    let external_rec = history.get("s-external").unwrap();
+    assert_eq!(logical_rec.workspace.as_ref().unwrap().root, new_logical_ws);
     assert_eq!(
-        history.sessions[0].workspace.as_ref().unwrap().root,
-        new_logical_ws
-    );
-    assert_eq!(
-        history.sessions[0]
+        logical_rec
             .scoped_target_lock
             .as_ref()
             .unwrap()
@@ -802,21 +802,18 @@ fn migrates_through_ancestor_junction_and_rebases_logical_and_canonical_paths()
         new_logical_ws
     );
     assert_eq!(
-        history.sessions[1].workspace.as_ref().unwrap().root,
+        canonical_rec.workspace.as_ref().unwrap().root,
         new_canonical_ws
     );
     assert_eq!(
-        history.sessions[1]
+        canonical_rec
             .scoped_target_lock
             .as_ref()
             .unwrap()
             .workspace_root,
         new_canonical_ws
     );
-    assert_eq!(
-        history.sessions[2].workspace.as_ref().unwrap().root,
-        external
-    );
+    assert_eq!(external_rec.workspace.as_ref().unwrap().root, external);
 
     flowy_agent::validate_session_index(&new).unwrap();
     let projected: serde_json::Value = serde_json::from_slice(
@@ -1394,5 +1391,136 @@ fn records_relocate_prefers_longest_prefix_and_matches_unicode_case() {
     assert_eq!(
         index.sessions[1].workspace.as_ref().unwrap().root,
         new_root.join(r"sessions\workspaces\s-short")
+    );
+}
+
+#[test]
+fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
+    let fixture = Fixture::new();
+    let old_ws_active = fixture.old.join("sessions/workspaces/s-active");
+    let old_ws_archived = fixture.old.join("sessions/workspaces/s-archived");
+    let new_ws_active = fixture.new.join("sessions/workspaces/s-active");
+    let new_ws_archived = fixture.new.join("sessions/workspaces/s-archived");
+
+    // Seed pre-W1B monolithic legacy `sessions/history.json` containing both
+    // an active session (with last_stop_handoff.modified_files) and an archived session.
+    let legacy_index = SessionIndex {
+        active: Some("s-active".into()),
+        sessions: vec![
+            SessionRecord {
+                id: "s-active".into(),
+                workspace: Some(SessionWorkspace {
+                    root: old_ws_active.clone(),
+                }),
+                last_stop_handoff: Some(
+                    flowy_agent_core::StopHandoffManifest {
+                        modified_files: vec![
+                            old_ws_active
+                                .join("out.md")
+                                .to_string_lossy()
+                                .into_owned(),
+                        ],
+                        ..flowy_agent_core::StopHandoffManifest::default()
+                    },
+                ),
+                ..SessionRecord::default()
+            },
+            SessionRecord {
+                id: "s-archived".into(),
+                archived: true,
+                workspace: Some(SessionWorkspace {
+                    root: old_ws_archived.clone(),
+                }),
+                scoped_target_lock: Some(ScopedFileEditLock {
+                    rel_path: "done.md".into(),
+                    expected_sha256: "abc".into(),
+                    workspace_root: old_ws_archived,
+                    card_id: None,
+                    origin_message_id: None,
+                }),
+                ..SessionRecord::default()
+            },
+        ],
+        ..SessionIndex::default()
+    };
+    write(
+        &fixture.old,
+        "sessions/history.json",
+        &serde_json::to_vec(&legacy_index).unwrap(),
+    );
+
+    // Seed a corrupt runtime.sqlite first -> prepare MUST fail closed!
+    write(
+        &fixture.old,
+        "runtime.sqlite",
+        b"not a valid sqlite database",
+    );
+    assert_eq!(
+        prepare(&fixture.new, &fixture.old).err().unwrap().kind(),
+        ErrorKind::InvalidData
+    );
+    assert!(!fixture.new.exists());
+
+    // Replace with a genuine uncheckpointed WAL-mode runtime.sqlite + `-wal`
+    // (copied without `-shm` while a reader holds a snapshot) -> prepare MUST
+    // recover the WAL sidecar cleanly and preserve the WAL-only row!
+    fs::remove_file(fixture.old.join("runtime.sqlite")).unwrap();
+    let wal_src_dir = fixture.temp.0.join("wal-seed");
+    fs::create_dir_all(&wal_src_dir).unwrap();
+    let wal_src_db = wal_src_dir.join("runtime.sqlite");
+    {
+        let writer = rusqlite::Connection::open(&wal_src_db).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE meta(id INTEGER PRIMARY KEY, val TEXT);
+                 INSERT INTO meta VALUES (1, 'base');
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+        let reader = rusqlite::Connection::open(&wal_src_db).unwrap();
+        reader
+            .execute_batch("BEGIN TRANSACTION; SELECT COUNT(*) FROM meta;")
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO meta VALUES (2, 'wal-only-uncheckpointed')",
+                [],
+            )
+            .unwrap();
+        let wal_sidecar = wal_src_dir.join("runtime.sqlite-wal");
+        assert!(
+            fs::metadata(&wal_sidecar).unwrap().len() > 0,
+            "seed fixture must contain genuine uncheckpointed WAL frames"
+        );
+        fs::copy(&wal_src_db, fixture.old.join("runtime.sqlite")).unwrap();
+        fs::copy(&wal_sidecar, fixture.old.join("runtime.sqlite-wal")).unwrap();
+        drop(reader);
+        drop(writer);
+    }
+
+    drop(prepare(&fixture.new, &fixture.old).unwrap());
+    let migrated_db =
+        rusqlite::Connection::open(fixture.new.join("runtime.sqlite")).unwrap();
+    let recovered_val: String = migrated_db
+        .query_row("SELECT val FROM meta WHERE id = 2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(recovered_val, "wal-only-uncheckpointed");
+    drop(migrated_db);
+    let migrated = SessionIndex::load(&fixture.new).unwrap();
+    let active = migrated.get("s-active").expect("active session migrated");
+    assert_eq!(active.workspace.as_ref().unwrap().root, new_ws_active);
+    assert_eq!(
+        active.last_stop_handoff.as_ref().unwrap().modified_files,
+        vec![new_ws_active.join("out.md").to_string_lossy().into_owned()]
+    );
+    let archived = migrated
+        .get("s-archived")
+        .expect("archived session migrated");
+    assert!(archived.archived);
+    assert_eq!(archived.workspace.as_ref().unwrap().root, new_ws_archived);
+    assert_eq!(
+        archived.scoped_target_lock.as_ref().unwrap().workspace_root,
+        new_ws_archived
     );
 }

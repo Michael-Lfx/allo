@@ -316,12 +316,27 @@ pub fn outcomes_from_legacy_report(
     report
         .issues
         .iter()
-        .map(|issue| NamedCheckOutcome {
-            check_name: format!("{}:{}", issue.code, issue.field),
-            outcome: CheckOutcome::Fail {
-                code: issue.code.to_owned(),
-                detail: issue.field.clone(),
-            },
+        .map(|issue| {
+            let outcome = if let Some(rest) =
+                issue.field.strip_prefix("UNKNOWN:")
+            {
+                CheckOutcome::Unknown {
+                    reason: rest.to_owned(),
+                }
+            } else if let Some(rest) = issue.field.strip_prefix("SKIPPED:") {
+                CheckOutcome::Unknown {
+                    reason: format!("skipped:{rest}"),
+                }
+            } else {
+                CheckOutcome::Fail {
+                    code: issue.code.to_owned(),
+                    detail: issue.field.clone(),
+                }
+            };
+            NamedCheckOutcome {
+                check_name: format!("{}:{}", issue.code, issue.field),
+                outcome,
+            }
         })
         .collect()
 }

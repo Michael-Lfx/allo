@@ -34,6 +34,13 @@ const SENSITIVE_CREDENTIAL_MARKERS: &[(&str, &str)] = &[
     ("/.npmrc", "npm auth config"),
     ("/.pypirc", "PyPI credentials config"),
     ("/.git-credentials", "Git credentials store"),
+    ("/.config/gh", "GitHub CLI auth store"),
+    ("/.cargo/credentials", "Cargo registry credentials"),
+    ("/.cargo/credentials.toml", "Cargo registry credentials"),
+    ("/.gitconfig", "Git user config"),
+    ("/.netrc", "netrc credentials file"),
+    ("/.pgpass", "PostgreSQL password file"),
+    ("/.my.cnf", "MySQL client config"),
     ("/flowy/flowy/data/auth", "Flowy account auth store"),
     ("/flowystudio/data/auth", "Flowy account auth store"),
     (
@@ -59,7 +66,8 @@ const SENSITIVE_CREDENTIAL_MARKERS: &[(&str, &str)] = &[
 ];
 
 /// Returns a descriptive reason if `raw_or_path` targets a host credential store.
-pub(super) fn sensitive_credential_path_reason(
+#[must_use]
+pub fn sensitive_credential_path_reason(
     raw: &str,
     resolved: &Path,
 ) -> Option<&'static str> {
@@ -595,5 +603,45 @@ mod tests {
                 matches!(res, ToolExecutionResult::Error { ref code, .. } if code == "READ_FAILED")
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn read_file_rejects_windows_ancestor_ntfs_junction() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let dir = TempDir::new("ntfs-junc");
+        let outside = TempDir::new("ntfs-junc-outside");
+        let target_sub = outside.0.join("sub");
+        std::fs::create_dir_all(&target_sub).unwrap();
+        std::fs::write(target_sub.join("secret.txt"), "top-secret").unwrap();
+
+        let real_sub = dir.0.join("real").join("sub");
+        std::fs::create_dir_all(&real_sub).unwrap();
+        std::fs::write(real_sub.join("ok.txt"), "safe-content").unwrap();
+
+        let junc = dir.0.join("junc");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside.0)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+
+        // Positive: normal relative path succeeds.
+        let ok = dir.ok(json!({ "path": "real/sub/ok.txt" })).await;
+        assert_eq!(ok["content"], "safe-content");
+
+        // Hostile: reading through an ancestor NTFS junction fails closed.
+        let blocked = dir.read(json!({ "path": "junc/sub/secret.txt" })).await;
+        assert!(
+            matches!(blocked, ToolExecutionResult::Error { ref code, .. } if code == "READ_FAILED"),
+            "expected READ_FAILED through ancestor junction, got {blocked:?}"
+        );
+
+        let _ = std::fs::remove_dir(&junc);
     }
 }

@@ -1083,15 +1083,33 @@ pub(super) fn verify_xlsx_file(
             path, &bytes,
         );
     for entry in &four_state.outcomes {
-        if let flowy_agent_store::CheckOutcome::Fail { code, detail } =
-            &entry.outcome
-        {
-            let mapped = if code == "XLSX_FORMULA_CACHE_STALE" {
-                VALUE_MISMATCH
-            } else {
-                STRUCTURE
-            };
-            push_unique(&mut issues, mapped, &format!("{code}:{detail}"));
+        match &entry.outcome {
+            flowy_agent_store::CheckOutcome::Pass => {}
+            flowy_agent_store::CheckOutcome::Fail { code, detail } => {
+                let mapped = if code == "XLSX_FORMULA_CACHE_STALE" {
+                    VALUE_MISMATCH
+                } else {
+                    STRUCTURE
+                };
+                push_unique(&mut issues, mapped, &format!("{code}:{detail}"));
+            }
+            flowy_agent_store::CheckOutcome::Unknown { reason } => {
+                push_unique(
+                    &mut issues,
+                    STRUCTURE,
+                    &format!("UNKNOWN:{}:{reason}", entry.check_name),
+                );
+            }
+            flowy_agent_store::CheckOutcome::Skipped { blocked_by, phase } => {
+                push_unique(
+                    &mut issues,
+                    STRUCTURE,
+                    &format!(
+                        "SKIPPED:{}:{blocked_by}:{phase}",
+                        entry.check_name
+                    ),
+                );
+            }
         }
     }
     Ok(VerifiedArtifact {

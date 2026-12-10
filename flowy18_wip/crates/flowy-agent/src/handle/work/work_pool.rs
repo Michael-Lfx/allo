@@ -192,28 +192,42 @@ impl WorkSlotLease {
         self.default_drop_status = WorkQueueStatus::Failed;
     }
 
-    /// Synchronously drops `ScopedBusinessWrite` and frees the in-memory slot
-    /// WITHOUT touching SQLite (so the caller can settle SQLite once inside
-    /// `spawn_blocking`). Returns `Some((task_id, in_store))` if not yet settled.
-    pub(in crate::handle) fn release_memory_only(
-        &mut self,
-    ) -> Option<(String, bool)> {
+    /// Revokes `ScopedBusinessWrite` immediately after turn execution while
+    /// keeping the in-memory slot reserved until SQLite settles out of `Running`.
+    pub(in crate::handle) fn revoke_business_write(&mut self) {
+        drop(self.business_write.take());
+    }
+
+    /// Returns `(task_id, in_store)` while this lease is still unsettled so the
+    /// caller can settle SQLite inside `spawn_blocking` before releasing the slot.
+    #[must_use]
+    pub(in crate::handle) fn sqlite_target(&self) -> Option<(String, bool)> {
+        (!self.settled).then(|| (self.task_id.clone(), self.in_store))
+    }
+
+    /// Releases the in-memory slot AFTER SQLite `work_queue` settlement completes.
+    pub(in crate::handle) fn release_slot_after_sqlite_settled(&mut self) {
         if self.settled {
-            return None;
+            return;
         }
         self.settled = true;
         drop(self.business_write.take());
         self.pool.release_slot_entry(self.slot, &self.task_id);
-        Some((self.task_id.clone(), self.in_store))
     }
 
-    /// Drops `ScopedBusinessWrite`, frees the slot, and records `status` in SQLite.
+    /// Drops `ScopedBusinessWrite`, settles SQLite out of `Running` FIRST, and
+    /// THEN frees the in-memory slot so no concurrent claim can collide on the
+    /// same `assigned_slot`.
     pub(in crate::handle) fn settle(&mut self, status: WorkQueueStatus) {
-        if let Some((task_id, in_store)) = self.release_memory_only()
-            && in_store
-        {
-            self.pool.settle_task_status(&task_id, status);
+        if self.settled {
+            return;
         }
+        self.settled = true;
+        drop(self.business_write.take());
+        if self.in_store {
+            self.pool.settle_task_status(&self.task_id, status);
+        }
+        self.pool.release_slot_entry(self.slot, &self.task_id);
     }
 }
 
@@ -269,12 +283,15 @@ impl WorkPoolCoordinator {
     }
 
     /// Lazily opens or returns the persistent Wave 0 `RuntimeStore` (`runtime.sqlite`).
+    ///
+    /// Serialized behind `self.store` so only one thread can ever invoke
+    /// `RuntimeStore::open` with a fresh `BootId` per coordinator instance.
     pub(in crate::handle) fn ensure_store(
         &self,
     ) -> StoreResult<Arc<RuntimeStore>> {
-        let cached = lock(&self.store).clone();
-        if let Some(existing) = cached {
-            return Ok(existing);
+        let mut guard = lock(&self.store);
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
         }
         let db_path = self.root.join("runtime.sqlite");
         let opened = Arc::new(RuntimeStore::open(
@@ -282,10 +299,6 @@ impl WorkPoolCoordinator {
             BootId::generate(),
             HostImmutableConfig::default(),
         )?);
-        let mut guard = lock(&self.store);
-        if let Some(existing) = guard.clone() {
-            return Ok(existing);
-        }
         *guard = Some(Arc::clone(&opened));
         drop(guard);
         Ok(opened)
@@ -521,6 +534,44 @@ impl WorkPoolCoordinator {
                 current_timestamp_i64(),
             );
         }
+    }
+
+    /// Transitions `task_id` to `status` ONLY when SQLite still holds `Running`,
+    /// freeing a stuck slot without overwriting concurrent `Cancelled`/terminal state.
+    pub(in crate::handle) fn reconcile_running_task_status(
+        &self,
+        task_id: &str,
+        status: WorkQueueStatus,
+    ) {
+        if let Some((store, tid)) = self.existing_task(task_id) {
+            super::work_queue_sync::reconcile_running_status_in_store(
+                &store,
+                &tid,
+                status,
+                current_timestamp_i64(),
+            );
+        }
+    }
+
+    /// Reconciles orphaned SQLite `status = 'running'` rows not backed by any
+    /// active in-process slot claim, preventing crash-poisoned slots on boot.
+    pub(in crate::handle) fn reconcile_orphaned_running_rows(
+        &self,
+        queued_in_acceptance: &std::collections::BTreeSet<String>,
+    ) -> usize {
+        let Some(store) = self.existing_store() else {
+            return 0;
+        };
+        let active_ids: std::collections::HashSet<String> = lock(&self.slots)
+            .iter()
+            .filter_map(|slot| slot.as_ref().map(|entry| entry.task_id.clone()))
+            .collect();
+        super::work_queue_sync::reconcile_orphaned_running_in_store(
+            &store,
+            &active_ids,
+            queued_in_acceptance,
+            current_timestamp_i64(),
+        )
     }
 
     /// Marks every receipt ID in `task_ids` as `Cancelled` in SQLite `work_queue`.
