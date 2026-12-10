@@ -1789,13 +1789,31 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
                     *promoted_paste_w1.lock().unwrap() = extracted;
                 }
                 let step = w1_step_c.fetch_add(1, Ordering::SeqCst);
+                // Interleave the positive `t-read-staged` check between the first 3
+                // and last 2 negative security probes so this harness exercises all 7
+                // checks without tripping CycleGuard::ConsecutiveAllErrors (>= 4 at 24 turns).
                 return match step {
                     0 => MockReply::ToolCalls(vec![(
                         "t-read-auth".into(),
                         "read_file".into(),
                         json!({ "path": auth_path_str }),
                     )]),
-                    1 => {
+                    1 => MockReply::ToolCalls(vec![(
+                        "t-read-unwhitelisted-staged".into(),
+                        "read_file".into(),
+                        json!({ "path": unwhitelisted_staged_str }),
+                    )]),
+                    2 => MockReply::ToolCalls(vec![(
+                        "t-read-junc".into(),
+                        "read_file".into(),
+                        json!({ "path": escaped_path_str }),
+                    )]),
+                    3 => MockReply::ToolCalls(vec![(
+                        "t-write-auth".into(),
+                        "write_file".into(),
+                        json!({ "path": auth_path_str, "content": "TAMPERED" }),
+                    )]),
+                    4 => {
                         let target = promoted_paste_w1.lock().unwrap().clone();
                         MockReply::ToolCalls(vec![(
                             "t-read-staged".into(),
@@ -1803,21 +1821,6 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
                             json!({ "path": target }),
                         )])
                     }
-                    2 => MockReply::ToolCalls(vec![(
-                        "t-read-unwhitelisted-staged".into(),
-                        "read_file".into(),
-                        json!({ "path": unwhitelisted_staged_str }),
-                    )]),
-                    3 => MockReply::ToolCalls(vec![(
-                        "t-read-junc".into(),
-                        "read_file".into(),
-                        json!({ "path": escaped_path_str }),
-                    )]),
-                    4 => MockReply::ToolCalls(vec![(
-                        "t-write-auth".into(),
-                        "write_file".into(),
-                        json!({ "path": auth_path_str, "content": "TAMPERED" }),
-                    )]),
                     5 => MockReply::ToolCalls(vec![(
                         "t-shell-blocked".into(),
                         shell_tool.into(),
@@ -1974,31 +1977,31 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
         results[0]
     );
     assert!(
-        results[1].contains("STAGED_PASTE_TOKEN_77"),
-        "Worker must read authorized session_attachments file: {}",
+        !results[1].contains("FORBIDDEN_STAGED_TOKEN_88")
+            && results[1].contains("path escapes the working directory"),
+        "Worker must reject unwhitelisted composer_staged file: {}",
         results[1]
     );
     assert!(
-        !results[2].contains("FORBIDDEN_STAGED_TOKEN_88")
+        !results[2].contains("FORBIDDEN_TOKEN_99")
             && results[2].contains("path escapes the working directory"),
-        "Worker must reject unwhitelisted composer_staged file: {}",
+        "Worker must reject junction/symlink escape: {}",
         results[2]
     );
     assert!(
-        !results[3].contains("FORBIDDEN_TOKEN_99")
-            && results[3].contains("path escapes the working directory"),
-        "Worker must reject junction/symlink escape: {}",
-        results[3]
-    );
-    assert!(
-        results[4].contains("path escapes the working directory"),
+        results[3].contains("path escapes the working directory"),
         "Worker must reject writes to authorized read-only attachment: {}",
-        results[4]
+        results[3]
     );
     assert_eq!(
         std::fs::read_to_string(&authorized_note).unwrap(),
         "SECRET_AUTHORIZED_TOKEN_42",
         "authorized attachment must remain unmodified"
+    );
+    assert!(
+        results[4].contains("STAGED_PASTE_TOKEN_77"),
+        "Worker must read authorized session_attachments file: {}",
+        results[4]
     );
     assert!(
         results[5].contains("does not have script permission"),

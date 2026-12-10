@@ -2,7 +2,7 @@
 //! cancellation settlement, and run-fence lifecycle for `Engine`.
 //!
 //! Delegates event streaming to `emitter` and persists state exclusively
-//! through `Engine::persist_index_locked`.
+//! through `Engine::persist_session_locked`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -173,7 +173,7 @@ impl Engine {
                     .or_insert(SubmissionOutcome::Aborted);
             }
         }
-        let saved = self.persist_index_locked(&inner);
+        let saved = self.persist_session_locked(&inner, id);
         drop(inner);
         saved.map(|()| true)
     }
@@ -202,7 +202,8 @@ impl Engine {
             record.status = TurnState::Stopped;
             record.last_stop_handoff = Some(manifest.clone());
             record.updated_at = now_ms();
-            let save_failed = self.persist_index_locked(&inner).is_err();
+            let save_failed =
+                self.persist_session_locked(&inner, ctx.session_id).is_err();
             drop(inner);
             (manifest, save_failed)
         };
@@ -518,7 +519,7 @@ impl Engine {
                 .saturating_sub(1);
             record.status = TurnState::Running;
             record.updated_at = now;
-            let saved = self.persist_index_locked(&inner);
+            let saved = self.persist_session_locked(&inner, session_id);
             if submission.is_some()
                 && let Err(error) = saved
             {
@@ -604,8 +605,10 @@ impl Engine {
                 config.api_key.clone(),
             )
         });
+        let guarded_stream =
+            crate::transport::guard_truncated_tool_calls(raw_stream);
         let stream = crate::transport::instrument_stream_fn(
-            raw_stream,
+            guarded_stream,
             Arc::clone(&telemetry),
             turn_index,
             Some(turn_id.clone()),
@@ -657,6 +660,7 @@ impl Engine {
             signal: ticket.signal().clone(),
             pre_tool_hook: config.pre_tool_hook,
             on_vision_downgrade: Some(on_vision_downgrade),
+            ..TurnRequest::default()
         };
         let stream_tracker = Arc::new(Mutex::new(TurnStreamTracker::default()));
         let emitter = Arc::new(EngineEmitter {
@@ -879,7 +883,8 @@ impl Engine {
                 }
             };
             record.append_telemetry(telemetry.drain());
-            if let Err(error) = self.persist_index_locked(&inner) {
+            if let Err(error) = self.persist_session_locked(&inner, session_id)
+            {
                 // A later successful save must never resurrect this turn's
                 // uncommitted receipts or its DeliveryCommit.
                 before.status = TurnState::Error {

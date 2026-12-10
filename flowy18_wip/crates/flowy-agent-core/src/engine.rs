@@ -163,6 +163,55 @@ impl std::fmt::Display for RunError {
     }
 }
 
+/// Compact a session's `.jsonl` log into one durable snapshot after this many
+/// incremental delta appends so replay latency and disk usage stay bounded.
+const SESSION_DELTA_COMPACT_THRESHOLD: usize = 48;
+
+#[derive(Clone, Debug, Default)]
+struct SessionLogCursor {
+    persisted_messages: usize,
+    last_message_id: Option<String>,
+    persisted_telemetry_len: usize,
+    last_telemetry: Option<crate::InvocationTelemetryRecord>,
+    delta_count: usize,
+    archived_on_disk: bool,
+}
+
+impl SessionLogCursor {
+    fn from_record(record: &SessionRecord, delta_count: usize) -> Self {
+        Self {
+            persisted_messages: record.messages.len(),
+            last_message_id: record.messages.last().map(|m| m.id.clone()),
+            persisted_telemetry_len: record.telemetry.len(),
+            last_telemetry: record.telemetry.last().cloned(),
+            delta_count,
+            archived_on_disk: record.archived,
+        }
+    }
+
+    fn can_append_delta(&self, record: &SessionRecord) -> bool {
+        if self.archived_on_disk != record.archived
+            || self.delta_count >= SESSION_DELTA_COMPACT_THRESHOLD
+        {
+            return false;
+        }
+        let messages_append_only = record.messages.len()
+            >= self.persisted_messages
+            && (self.persisted_messages == 0
+                || record
+                    .messages
+                    .get(self.persisted_messages - 1)
+                    .map(|m| m.id.as_str())
+                    == self.last_message_id.as_deref());
+        let telemetry_append_only = record.telemetry.len()
+            >= self.persisted_telemetry_len
+            && (self.persisted_telemetry_len == 0
+                || record.telemetry.get(self.persisted_telemetry_len - 1)
+                    == self.last_telemetry.as_ref());
+        messages_append_only && telemetry_append_only
+    }
+}
+
 struct EngineState {
     index: SessionIndex,
     config: EngineConfig,
@@ -175,6 +224,7 @@ struct EngineState {
 pub struct Engine {
     root: PathBuf,
     inner: Mutex<EngineState>,
+    log_cursors: Mutex<HashMap<String, SessionLogCursor>>,
     observer: Arc<dyn TurnObserver>,
 }
 
@@ -197,7 +247,38 @@ impl Engine {
         config: EngineConfig,
         observer: Arc<dyn TurnObserver>,
     ) -> std::io::Result<Self> {
-        let index = SessionIndex::load(&root)?;
+        let mut index = SessionIndex::load(&root)?;
+        let retention = std::time::Duration::from_secs(
+            crate::session::DEFAULT_ARCHIVE_RETENTION_DAYS
+                .saturating_mul(86_400),
+        );
+        if let Ok(pruned) = SessionIndex::prune_archived_older_than(
+            &root,
+            retention,
+            std::time::SystemTime::now(),
+        ) && pruned > 0
+        {
+            index.sessions.retain(|record| {
+                !record.archived
+                    || std::fs::symlink_metadata(
+                        SessionIndex::archived_session_log_path(
+                            &root, &record.id,
+                        ),
+                    )
+                    .is_ok()
+                    || std::fs::symlink_metadata(
+                        SessionIndex::session_log_path(&root, &record.id),
+                    )
+                    .is_ok()
+            });
+        }
+        let mut cursors = HashMap::with_capacity(index.sessions.len());
+        for record in &index.sessions {
+            cursors.insert(
+                record.id.clone(),
+                SessionLogCursor::from_record(record, 0),
+            );
+        }
         Ok(Self {
             root,
             inner: Mutex::new(EngineState {
@@ -206,6 +287,7 @@ impl Engine {
                 fences: HashMap::new(),
                 finalizing: HashSet::new(),
             }),
+            log_cursors: Mutex::new(cursors),
             observer,
         })
     }
@@ -221,10 +303,160 @@ impl Engine {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Single Engine-layer persistence seam for mutating `SessionIndex`.
-    /// Callers retain exact lock scope and rollback/logging semantics on error.
-    fn persist_index_locked(&self, inner: &EngineState) -> std::io::Result<()> {
-        inner.index.save(&self.root)
+    /// O(1) incremental per-session JSONL persistence seam for `Engine`.
+    ///
+    /// Appends ONLY newly added messages, telemetry, and a stripped metadata
+    /// patch when history grew append-only, and compacts atomically after
+    /// `SESSION_DELTA_COMPACT_THRESHOLD` deltas (or on non-append rewrites) so
+    /// per-session storage stays O(T) rather than O(T²).
+    fn persist_session_locked(
+        &self,
+        inner: &EngineState,
+        session_id: &str,
+    ) -> std::io::Result<()> {
+        let Some(record) = inner.index.get(session_id) else {
+            return Ok(());
+        };
+        let mut cursors = self
+            .log_cursors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cursor) = cursors.get(session_id)
+            && cursor.can_append_delta(record)
+        {
+            let new_messages = &record.messages[cursor.persisted_messages..];
+            let new_telemetry =
+                &record.telemetry[cursor.persisted_telemetry_len..];
+            let metadata = record.metadata_only_clone();
+            SessionIndex::append_session_delta(
+                &self.root,
+                inner.index.active.as_deref(),
+                cursor.archived_on_disk,
+                session_id,
+                new_messages,
+                new_telemetry,
+                &metadata,
+            )?;
+            let next_delta = cursor.delta_count.saturating_add(1);
+            cursors.insert(
+                session_id.to_owned(),
+                SessionLogCursor::from_record(record, next_delta),
+            );
+            drop(cursors);
+            return Ok(());
+        }
+        SessionIndex::compact_session_snapshot(
+            &self.root,
+            inner.index.active.as_deref(),
+            record,
+        )?;
+        cursors.insert(
+            session_id.to_owned(),
+            SessionLogCursor::from_record(record, 0),
+        );
+        drop(cursors);
+        Ok(())
+    }
+
+    fn compact_session_locked(
+        &self,
+        inner: &EngineState,
+        session_id: &str,
+    ) -> std::io::Result<()> {
+        let Some(record) = inner.index.get(session_id) else {
+            return Ok(());
+        };
+        SessionIndex::compact_session_snapshot(
+            &self.root,
+            inner.index.active.as_deref(),
+            record,
+        )?;
+        self.log_cursors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                session_id.to_owned(),
+                SessionLogCursor::from_record(record, 0),
+            );
+        Ok(())
+    }
+
+    fn note_direct_append_locked(&self, inner: &EngineState, session_id: &str) {
+        let Some(record) = inner.index.get(session_id) else {
+            return;
+        };
+        let mut cursors = self
+            .log_cursors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let next_delta = cursors
+            .get(session_id)
+            .map_or(1, |c| c.delta_count.saturating_add(1));
+        cursors.insert(
+            session_id.to_owned(),
+            SessionLogCursor::from_record(record, next_delta),
+        );
+    }
+
+    fn persist_archive_transition_locked(
+        &self,
+        inner: &EngineState,
+        session_id: &str,
+        prev_archived: bool,
+        next_archived: bool,
+    ) -> std::io::Result<()> {
+        let Some(record) = inner.index.get(session_id) else {
+            return Ok(());
+        };
+        let moved = if next_archived == prev_archived {
+            false
+        } else if next_archived {
+            SessionIndex::archive_session_log(&self.root, session_id)?.is_some()
+        } else {
+            SessionIndex::unarchive_session_log(&self.root, session_id)?
+                .is_some()
+        };
+        let metadata = record.metadata_only_clone();
+        if let Err(error) = SessionIndex::append_session_delta(
+            &self.root,
+            inner.index.active.as_deref(),
+            next_archived,
+            session_id,
+            &[],
+            &[],
+            &metadata,
+        ) {
+            if moved {
+                let _ = if next_archived {
+                    SessionIndex::unarchive_session_log(&self.root, session_id)
+                } else {
+                    SessionIndex::archive_session_log(&self.root, session_id)
+                };
+            }
+            return Err(error);
+        }
+        self.note_direct_append_locked(inner, session_id);
+        Ok(())
+    }
+
+    fn clear_session_cursor(&self, session_id: &str) {
+        self.log_cursors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id);
+    }
+
+    /// Persists only the tiny `sessions/manifest.json` (`active` & schema version).
+    fn persist_manifest_locked(
+        &self,
+        inner: &EngineState,
+    ) -> std::io::Result<()> {
+        SessionIndex::save_manifest(
+            &self.root,
+            inner.index.schema_version,
+            inner.index.min_reader_version,
+            inner.index.active.as_deref(),
+        )
     }
 
     pub fn set_config(&self, config: EngineConfig) {

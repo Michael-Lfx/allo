@@ -1,0 +1,267 @@
+//! Router/Worker coordination records, open-goal continuation, task revisions,
+//! and committed question results persisted inside [`super::state_types::SessionRecord`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::types::PromptSubmission;
+
+/// Role of a durable session inside the Router / Worker concurrency architecture.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRole {
+    #[default]
+    Standard,
+    Router,
+    Worker,
+}
+
+impl SessionRole {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+}
+
+/// Workspace access capability assigned to a Worker session upon creation.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkAccessMode {
+    ReadOnly,
+    #[default]
+    ReadWrite,
+}
+
+impl WorkAccessMode {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::ReadWrite)
+    }
+}
+
+/// One durable FIFO user follow-up accepted while a Router session is busy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingRouterFollowup {
+    pub submission_id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_object_id: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<PromptSubmission>,
+}
+
+/// Durable lineage linking one executed `submission_id` (or accepted receipt)
+/// to its originating Router conversation, original user prompt, dispatch/resume
+/// identity, acceptance receipt, and claim attempt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmissionAttribution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+}
+
+impl SubmissionAttribution {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.router_session_id.is_none()
+            && self.origin_message_id.is_none()
+            && self.dispatch_identity.is_none()
+            && self.receipt_id.is_none()
+            && self.attempt_id.is_none()
+    }
+}
+
+/// Durable idempotency record for one Router `dispatch_work` / `revise_work` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchRecord {
+    pub request_id: String,
+    pub fingerprint: String,
+    pub worker_id: String,
+    pub receipt_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_identity: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+/// How far an open user request has progressed.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalPhase {
+    #[default]
+    Active,
+    Blocked,
+    Done,
+}
+
+/// One dispatched step of an [`OpenGoal`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalStep {
+    pub work_id: String,
+    pub brief_hash: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brief_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_sig: Option<String>,
+}
+
+const fn default_goal_budget() -> u32 {
+    GOAL_CONTINUATION_BUDGET
+}
+
+/// Automatic continuation dispatches allowed after the opening step.
+pub const GOAL_CONTINUATION_BUDGET: u32 = 4;
+
+/// Host-owned record of a user request that one worker step did not finish.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenGoal {
+    pub origin_message_id: String,
+    pub objective: String,
+    #[serde(default)]
+    pub phase: GoalPhase,
+    #[serde(default)]
+    pub continuations_used: u32,
+    #[serde(default = "default_goal_budget")]
+    pub budget: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<GoalStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_through_work_id: Option<String>,
+}
+
+/// Stable brief identity used to reject a repeated path.
+#[must_use]
+pub fn brief_fingerprint(brief: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in brief.trim().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// How a dependent Worker binds to a predecessor Worker's task version.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyMode {
+    #[default]
+    CurrentValid,
+    PinnedVersion,
+}
+
+/// Durable single-predecessor dependency specification persisted on a Worker.
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+pub struct WorkDependencySpec {
+    pub depends_on_work_id: String,
+    #[serde(default)]
+    pub mode: DependencyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<u32>,
+}
+
+/// Lifecycle state of one durable revision entry in `revision_ledger`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionStatus {
+    #[default]
+    Registered,
+    ReceiptEnqueued,
+    Superseded,
+    Completed,
+}
+
+/// Durable record of a requested task revision persisted BEFORE cancelling prior
+/// receipts or in-flight Worker turns.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectionRecord {
+    pub correction_id: String,
+    pub brief: String,
+    pub target_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub status: CorrectionStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: u64,
+}
+
+/// Durable committed conclusion for one dispatched/revised Worker turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResultRecord {
+    pub result_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_message_id: Option<String>,
+    #[serde(default)]
+    pub worker_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub worker_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+    #[serde(default)]
+    pub contract_revision: u32,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_error: bool,
+    #[serde(default)]
+    pub updated_at_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_fallback: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivered_to_chat: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delivered_via_router_message: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_router_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_contract_revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary_result_keys: Vec<String>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes the field by reference"
+)]
+pub(super) const fn is_false(value: &bool) -> bool {
+    !*value
+}

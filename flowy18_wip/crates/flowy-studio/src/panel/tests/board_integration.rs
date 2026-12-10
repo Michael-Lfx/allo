@@ -3033,6 +3033,14 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
             let _ = panel
                 .agent
                 .cancel_task(flowy_agent::TaskTarget::Session(sid2.clone()));
+            let settle_deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while panel.agent.has_busy_session()
+                && std::time::Instant::now() < settle_deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = panel.agent.drain_updates();
             assert!(
                 panel.agent.has_messages(),
                 "sid2 must synchronously have messages after send()"

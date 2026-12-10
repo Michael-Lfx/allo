@@ -864,13 +864,7 @@ impl AgentHandle {
 }
 
 fn recover_corrupt_history(root: &Path) -> std::io::Result<()> {
-    let path = flowy_agent_core::SessionIndex::path(root);
-    if !path.exists() {
-        return Ok(());
-    }
-    let backup =
-        path.with_file_name(format!("history.corrupt-{}.json", now_ms()));
-    std::fs::rename(path, backup)
+    flowy_agent_core::SessionIndex::quarantine_corrupt_storage(root)
 }
 
 fn quarantine_index(root: &Path, tag: &str) -> std::io::Result<()> {

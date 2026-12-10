@@ -309,7 +309,7 @@ async fn run_turn_stops_at_max_tool_turns_cap() {
             kind: rpi_ai::types::ToolCallType,
             id: format!("loop-call-{idx}"),
             name: "noop_tool".into(),
-            arguments: serde_json::json!({}),
+            arguments: serde_json::json!({"step": idx}),
             thought_signature: None,
             namespace: None,
             recorded: None,
@@ -405,7 +405,7 @@ async fn final_turn_keeps_mutating_tools_available() {
             kind: rpi_ai::types::ToolCallType,
             id: format!("mixed-{idx}"),
             name: "scan".into(),
-            arguments: serde_json::json!({}),
+            arguments: serde_json::json!({"step": idx}),
             thought_signature: None,
             namespace: None,
             recorded: None,
@@ -2063,7 +2063,9 @@ async fn engine_persists_image_metadata_without_base64_and_enforces_k3_window()
             .iter()
             .any(|b| matches!(b, ContentBlock::Image { .. }))
     }));
-    let hp = flowy_agent_core::session::SessionIndex::path(&root);
+    let hp = flowy_agent_core::session::SessionIndex::session_log_path(
+        &root, "s-k3",
+    );
     let raw = std::fs::read_to_string(&hp).unwrap();
     assert!(raw.contains("\"image\"") && !raw.contains("data:image"));
     assert!(!raw.contains("iVBORw0KGgo"));

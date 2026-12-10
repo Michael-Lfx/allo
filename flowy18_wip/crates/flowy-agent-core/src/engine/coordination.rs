@@ -45,7 +45,7 @@ impl Engine {
         let prev_updated = record.updated_at;
         record.pending_router_followups.push(item);
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.pending_router_followups.pop();
                 record.updated_at = prev_updated;
@@ -92,7 +92,7 @@ impl Engine {
         let prev_updated = record.updated_at;
         let removed = record.pending_router_followups.remove(pos);
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.pending_router_followups.insert(pos, removed);
                 record.updated_at = prev_updated;
@@ -126,7 +126,7 @@ impl Engine {
             return Ok(false);
         }
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.open_goals = previous;
                 record.updated_at = previous_updated;
@@ -223,7 +223,7 @@ impl Engine {
             }
         }
         record.updated_at = std::cmp::max(record.updated_at, updated_at);
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
                 record.updated_at = prev_updated;
@@ -271,7 +271,7 @@ impl Engine {
         if !changed {
             return Ok(());
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
             }
@@ -349,7 +349,7 @@ impl Engine {
                 entry.summary_result_keys.clear();
             }
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(record) = inner.index.get_mut(router_id) {
                 record.question_results = previous;
             }
@@ -395,7 +395,7 @@ impl Engine {
                 evicted.push((oldest_key, removed));
             }
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(session) = inner.index.get_mut(router_id) {
                 if let Some(old) = previous {
                     session.dispatch_requests.insert(key, old);
@@ -447,7 +447,7 @@ impl Engine {
         if session.dispatch_requests.len() == before.len() {
             return Ok(());
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, router_id) {
             if let Some(session) = inner.index.get_mut(router_id) {
                 session.dispatch_requests = before;
             }
@@ -508,7 +508,7 @@ impl Engine {
         let prev = record
             .receipt_attributions
             .insert(receipt_id.to_owned(), attribution);
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 if let Some(old) = prev {
                     record
@@ -550,7 +550,7 @@ impl Engine {
         record.pending_cards.clear();
         record.status = next_status;
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.status = prev_status;
@@ -583,7 +583,7 @@ impl Engine {
         if !record.dismissed_attentions.insert(event_key.to_owned()) {
             return Ok(false);
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.dismissed_attentions.remove(event_key);
             }
@@ -649,7 +649,7 @@ impl Engine {
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.card_origins = prev_card_origins;
@@ -698,7 +698,7 @@ impl Engine {
             record.status = next_status;
         }
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards.insert(pos, removed);
                 record.work_contract = prev_contract;
@@ -801,7 +801,7 @@ impl Engine {
             record.work_contract = Some(contract);
         }
         record.updated_at = now;
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards.insert(pos, removed);
                 record.work_contract = prev_contract;
@@ -869,7 +869,7 @@ impl Engine {
             record.status = next_status;
         }
         record.updated_at = now;
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards.insert(pos, removed);
                 record.status = prev_status;
@@ -944,7 +944,7 @@ impl Engine {
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.card_origins = prev_card_origins;
@@ -1022,7 +1022,7 @@ impl Engine {
         }
         record.status = TurnState::WaitingForUser;
         record.updated_at = now_ms();
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.pending_cards = prev_cards;
                 record.card_origins = prev_card_origins;
@@ -1063,7 +1063,7 @@ impl Engine {
                 .target_candidates
                 .insert(cand.candidate_id.clone(), cand);
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.target_candidates = prev;
             }
@@ -1088,7 +1088,7 @@ impl Engine {
         })?;
         let prev = record.scoped_target_lock.clone();
         record.scoped_target_lock = target_lock;
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.scoped_target_lock = prev;
             }
@@ -1113,7 +1113,7 @@ impl Engine {
         })?;
         let prev = record.active_task_version;
         record.active_task_version = Some(version.max(1));
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.active_task_version = prev;
             }
@@ -1138,7 +1138,7 @@ impl Engine {
         })?;
         let prev = record.dependency.clone();
         record.dependency = dependency;
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.dependency = prev;
             }
@@ -1176,7 +1176,7 @@ impl Engine {
         ) {
             record.status = TurnState::Idle;
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, session_id) {
             if let Some(record) = inner.index.get_mut(session_id) {
                 record.delivery_commits = prev_commits;
                 record.submission_outcomes = prev_outcomes;
@@ -1245,7 +1245,7 @@ impl Engine {
             wc.revision = target_version;
         }
         record.updated_at = now_ms;
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.revision_ledger = prev_ledger;
                 record.active_task_version = prev_active;
@@ -1296,7 +1296,7 @@ impl Engine {
                 entry.status = crate::CorrectionStatus::Superseded;
             }
         }
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, worker_id) {
             if let Some(record) = inner.index.get_mut(worker_id) {
                 record.revision_ledger = prev_ledger;
             }
@@ -1322,7 +1322,7 @@ impl Engine {
         })?;
         let prev = record.resolved_target_locks.clone();
         record.resolved_target_locks.insert(key, target_lock);
-        if let Err(error) = self.persist_index_locked(&inner) {
+        if let Err(error) = self.persist_session_locked(&inner, id) {
             if let Some(record) = inner.index.get_mut(id) {
                 record.resolved_target_locks = prev;
             }

@@ -1,0 +1,542 @@
+//! Main turn execution orchestration and `ContextLimitExceeded` non-rollback guard.
+//!
+//! Wires [`super::cycle_guard::CycleGuard`], [`super::prompt_cache_fence::PromptCacheFence`],
+//! [`super::loop_hooks`], and [`crate::transport::guard_truncated_tool_calls`].
+//! On `ContextLimitExceeded`, already-written files remain 100% intact on disk
+//! (never auto-rolled back) and are returned inside [`super::TurnResult`].
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use rpi_agent::hooks::AgentLoopConfig;
+use rpi_agent::{
+    AgentContext, AgentEmitter, AgentEvent, AgentMessage, StreamFn,
+    run_agent_loop,
+};
+use rpi_ai::types::{AssistantMessageEvent, UserContent, UserMessage};
+
+use super::context_compaction::{
+    DEFAULT_CONTEXT_CHAR_BUDGET, compact_context_messages,
+    prepare_outbound_inputs,
+};
+use super::cycle_guard::{CycleGuard, CycleTrip};
+use super::loop_hooks::{
+    StopHookInputs, TOOL_TURN_FINAL_TEXT, TOOL_TURN_STEERING_AT,
+    TOOL_TURN_STEERING_TEXT, build_before_tool_call, build_prepare_next_turn,
+    build_should_stop_hook, build_steering_hook, unknown_tool_hint_hook,
+};
+use super::message_codec::{log_preview, to_host_messages};
+use super::prompt_cache_fence::{CacheReadTelemetry, PromptCacheFence};
+use super::retry_boundary::RetryBoundaryController;
+use super::retry_stream_guard::wrap_stream_with_retry_boundary;
+use super::same_error_breaker::{SameErrorTrip, normalize_signature};
+use super::turn_outcome::{
+    collect_written_files, failure_detail, has_assistant_or_tool_output,
+    is_context_limit_exceeded_error, outcome_of,
+};
+use super::{
+    IncompleteStopReason, LoopOutcome, MAX_TOOL_TURNS_PER_SUBMISSION,
+    TurnRequest, TurnResult,
+};
+use crate::multimodal::{
+    VisionDowngradeReason, is_vision_unsupported_400_error,
+};
+use crate::session::PendingCard;
+use crate::types::{ContentBlock, Role};
+
+struct OutputTrackingEmitter {
+    inner: Arc<dyn AgentEmitter>,
+    emitted_output: Arc<AtomicBool>,
+}
+
+impl AgentEmitter for OutputTrackingEmitter {
+    fn emit(&self, event: AgentEvent) -> BoxFuture<'static, ()> {
+        let mark = match &event {
+            AgentEvent::MessageUpdate {
+                assistant_message_event,
+                ..
+            } => {
+                matches!(
+                    assistant_message_event.as_ref(),
+                    AssistantMessageEvent::TextDelta { delta, .. }
+                        | AssistantMessageEvent::ThinkingDelta { delta, .. }
+                        if !delta.is_empty()
+                ) || matches!(
+                    assistant_message_event.as_ref(),
+                    AssistantMessageEvent::ToolCallStart { .. }
+                        | AssistantMessageEvent::ToolCallDelta { .. }
+                        | AssistantMessageEvent::ToolCallEnd { .. }
+                )
+            }
+            AgentEvent::ToolExecutionStart { .. } => true,
+            _ => false,
+        };
+        if mark {
+            self.emitted_output.store(true, Ordering::Release);
+        }
+        self.inner.emit(event)
+    }
+}
+
+struct TurnAttemptOutcome {
+    result: Result<TurnResult, String>,
+    attempted_live_images: usize,
+    emitted_output: bool,
+}
+
+/// Run one turn.
+///
+/// `Err` means the loop itself failed to start or returned an error; a provider
+/// failure that settled as a terminal message yields
+/// `Ok(TurnResult { outcome: Failed, .. })` so callers cannot mistake it for
+/// success.
+pub async fn run_turn(
+    request: TurnRequest,
+    stream_fn: StreamFn,
+    emit: Arc<dyn AgentEmitter>,
+) -> Result<TurnResult, String> {
+    let has_prompt_images = request
+        .prompt_images
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }));
+
+    if !request.route.supports_vision {
+        let downgrade = has_prompt_images
+            .then_some(VisionDowngradeReason::ModelDoesNotSupportVision);
+        if let Some(reason) = downgrade
+            && let Some(hook) = request.on_vision_downgrade.as_ref()
+        {
+            hook(reason);
+        }
+        let attempt = run_turn_attempt(&request, false, stream_fn, emit).await;
+        return attempt.result.map(|mut res| {
+            res.vision_downgraded = downgrade;
+            res
+        });
+    }
+
+    let first = run_turn_attempt(
+        &request,
+        true,
+        Arc::clone(&stream_fn),
+        Arc::clone(&emit),
+    )
+    .await;
+    let should_fallback_retry = first.attempted_live_images > 0
+        && !first.emitted_output
+        && !request.signal.is_cancelled()
+        && match &first.result {
+            Ok(TurnResult {
+                outcome: LoopOutcome::Failed,
+                error: Some(err),
+                ..
+            })
+            | Err(err) => is_vision_unsupported_400_error(err),
+            _ => false,
+        };
+    if !should_fallback_retry {
+        return first.result;
+    }
+
+    tracing::warn!(
+        target: "flowy.prompt",
+        stage = "run_turn",
+        model = %request.route.model,
+        attempted_live_images = first.attempted_live_images,
+        "gateway rejected multimodal image input with HTTP 400 before assistant output; retrying once as text-only"
+    );
+    if let Some(hook) = request.on_vision_downgrade.as_ref() {
+        hook(VisionDowngradeReason::GatewayRejectedImageInput);
+    }
+    let retry = run_turn_attempt(&request, false, stream_fn, emit).await;
+    retry.result.map(|mut res| {
+        res.vision_downgraded =
+            Some(VisionDowngradeReason::GatewayRejectedImageInput);
+        res
+    })
+}
+
+async fn run_turn_attempt(
+    request: &TurnRequest,
+    supports_vision: bool,
+    stream_fn: StreamFn,
+    emit: Arc<dyn AgentEmitter>,
+) -> TurnAttemptOutcome {
+    let max_turns = request
+        .max_turns
+        .unwrap_or(MAX_TOOL_TURNS_PER_SUBMISSION)
+        .max(1);
+    let steering_at = if max_turns == MAX_TOOL_TURNS_PER_SUBMISSION {
+        TOOL_TURN_STEERING_AT
+    } else {
+        max_turns.saturating_sub(4).max(1)
+    };
+    let final_at = max_turns.saturating_sub(1);
+
+    let prompt_chars = request.prompt.chars().count();
+    let dynamic_context_tail = request
+        .dynamic_context_tail
+        .as_deref()
+        .map(str::trim)
+        .filter(|tail| !tail.is_empty())
+        .map(str::to_owned);
+
+    let has_any_images = request
+        .prompt_images
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+        || request.history.iter().any(|message| {
+            message.role == Role::User
+                && message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, ContentBlock::Image { .. }))
+        });
+    let outbound_result = if supports_vision && has_any_images {
+        let history = request.history.clone();
+        let prompt = request.prompt.clone();
+        let prompt_images = request.prompt_images.clone();
+        tokio::task::spawn_blocking(move || {
+            prepare_outbound_inputs(&history, &prompt, &prompt_images, true)
+        })
+        .await
+        .map_err(|err| format!("multimodal preparation task failed: {err}"))
+        .and_then(|res| res)
+    } else {
+        prepare_outbound_inputs(
+            &request.history,
+            &request.prompt,
+            &request.prompt_images,
+            supports_vision,
+        )
+    };
+    let outbound = match outbound_result {
+        Ok(outbound) => outbound,
+        Err(error) => {
+            return TurnAttemptOutcome {
+                result: Err(error),
+                attempted_live_images: 0,
+                emitted_output: false,
+            };
+        }
+    };
+    let attempted_live_images = outbound.live_image_count;
+
+    let mut initial_tools = request.tools.clone();
+    PromptCacheFence::canonicalize_tool_order(&mut initial_tools);
+    let frozen_fence = match PromptCacheFence::freeze(
+        &request.system,
+        &initial_tools,
+        &request.core_skills,
+    ) {
+        Ok(fence) => fence,
+        Err(error) => {
+            return TurnAttemptOutcome {
+                result: Err(error),
+                attempted_live_images,
+                emitted_output: false,
+            };
+        }
+    };
+    let outbound_system = frozen_fence.outbound_system_prompt().to_owned();
+    let cache_fence = Arc::new(Mutex::new(frozen_fence));
+    let active_tools_snapshot = Arc::new(Mutex::new(initial_tools.clone()));
+    let prepare_next_turn = Some(build_prepare_next_turn(
+        &initial_tools,
+        request.deferred_tools.clone(),
+        request.activated_tools.clone(),
+        request.read_only_tools.clone(),
+        Arc::clone(&active_tools_snapshot),
+        final_at,
+        max_turns,
+    ));
+    let context = AgentContext {
+        system_prompt: outbound_system,
+        messages: outbound.history,
+        tools: initial_tools,
+    };
+    let mut attempt_route = request.route.clone();
+    attempt_route.supports_vision = supports_vision;
+    let pi_model = attempt_route.rpi_model();
+    let char_budget = if attempt_route.context_window > 0 {
+        usize::try_from(attempt_route.context_window)
+            .unwrap_or(usize::MAX / 4)
+            .saturating_mul(3)
+            .max(16_000)
+    } else {
+        DEFAULT_CONTEXT_CHAR_BUDGET
+    };
+    let fence_for_transform = Arc::clone(&cache_fence);
+    let tools_for_transform = Arc::clone(&active_tools_snapshot);
+    let transform_context: rpi_agent::hooks::TransformContext =
+        Arc::new(move |messages, _signal| {
+            let fence = Arc::clone(&fence_for_transform);
+            let tools = Arc::clone(&tools_for_transform);
+            let tail = dynamic_context_tail.clone();
+            Box::pin(async move {
+                let mut compacted =
+                    compact_context_messages(messages, char_budget);
+                let stable_count = compacted.len();
+                let current_tools = tools
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let layout = fence
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .plan_turn(stable_count, tail, &current_tools);
+                if let Some(block) = layout.trailing_dynamic_block {
+                    compacted.push(AgentMessage::User(UserMessage::new(
+                        UserContent::Text(block),
+                        0,
+                    )));
+                }
+                compacted
+            })
+        });
+
+    let suspended_card: Arc<Mutex<Option<PendingCard>>> =
+        Arc::new(Mutex::new(None));
+    let before_tool_call = request.pre_tool_hook.clone().map(|hook| {
+        build_before_tool_call(
+            hook,
+            request.signal.clone(),
+            Arc::clone(&suspended_card),
+        )
+    });
+
+    let cap_truncated = Arc::new(AtomicBool::new(false));
+    let steering_pending = Arc::new(AtomicBool::new(false));
+    let steering_sent = Arc::new(AtomicBool::new(false));
+    let final_pending = Arc::new(AtomicBool::new(false));
+    let final_sent = Arc::new(AtomicBool::new(false));
+    let tripped_breaker: Arc<Mutex<Option<SameErrorTrip>>> =
+        Arc::new(Mutex::new(None));
+    let tripped_cycle: Arc<Mutex<Option<CycleTrip>>> =
+        Arc::new(Mutex::new(None));
+    let mut initial_cycle_guard = CycleGuard::new(max_turns);
+    if let Some(wal_observer) = request.committed_wal_seq.as_ref() {
+        initial_cycle_guard.seed_wal_seq(wal_observer());
+    }
+    let cycle_guard = Arc::new(Mutex::new(initial_cycle_guard));
+    let evaluated_turns = Arc::new(AtomicUsize::new(0));
+    let normalized_readonly: Arc<HashSet<String>> = Arc::new(
+        request
+            .read_only_tools
+            .iter()
+            .map(|name| normalize_signature(name, 80))
+            .collect(),
+    );
+
+    let should_stop_after_turn = build_should_stop_hook(StopHookInputs {
+        max_turns,
+        steering_at,
+        final_at,
+        stop_slot: Arc::clone(&suspended_card),
+        cap_slot: Arc::clone(&cap_truncated),
+        steering_pending: Arc::clone(&steering_pending),
+        steering_sent: Arc::clone(&steering_sent),
+        final_pending: Arc::clone(&final_pending),
+        final_sent: Arc::clone(&final_sent),
+        breaker_slot: Arc::clone(&tripped_breaker),
+        cycle_slot: Arc::clone(&tripped_cycle),
+        cycle_guard: Arc::clone(&cycle_guard),
+        cache_fence: Arc::clone(&cache_fence),
+        evaluated_turns: Arc::clone(&evaluated_turns),
+        normalized_readonly: Arc::clone(&normalized_readonly),
+        committed_wal_seq: request.committed_wal_seq.clone(),
+    });
+    let get_steering_messages = build_steering_hook(
+        steering_pending,
+        steering_sent,
+        final_pending,
+        final_sent,
+    );
+
+    let config = AgentLoopConfig {
+        model: pi_model,
+        convert_to_llm: rpi_agent::hooks::default_convert_to_llm_fn(),
+        convert_to_llm_incremental: None,
+        transform_context: Some(transform_context),
+        get_api_key: None,
+        should_stop_after_turn: Some(should_stop_after_turn),
+        prepare_next_turn,
+        after_tool_results: None,
+        get_steering_messages: Some(get_steering_messages),
+        get_follow_up_messages: None,
+        pending_message_count: None,
+        before_tool_call,
+        after_tool_call: Some(unknown_tool_hint_hook()),
+        provider_hooks: None,
+        tool_execution: rpi_agent::ToolExecutionMode::Sequential,
+        thinking_level: rpi_ai::types::ThinkingLevel::Off,
+        api_key: None,
+        timeout: None,
+        stream_idle_timeout: None,
+        max_retries: Some(0),
+        max_retry_delay: None,
+        cache_retention: rpi_ai::provider::CacheRetention::default(),
+        session_id: request.session_id.clone(),
+        signal: request.signal.inner(),
+    };
+    let emitted_output = Arc::new(AtomicBool::new(false));
+    let tracked_emit: Arc<dyn AgentEmitter> = Arc::new(OutputTrackingEmitter {
+        inner: emit,
+        emitted_output: Arc::clone(&emitted_output),
+    });
+    let needs_verification_slot: Arc<Mutex<Option<IncompleteStopReason>>> =
+        Arc::new(Mutex::new(None));
+    let retry_controller = request
+        .retry_boundary
+        .clone()
+        .unwrap_or_else(RetryBoundaryController::zero_auto_retry);
+    let guarded_stream = wrap_stream_with_retry_boundary(
+        crate::transport::guard_truncated_tool_calls(stream_fn),
+        retry_controller,
+        request.signal.clone(),
+        Arc::clone(&needs_verification_slot),
+    );
+    let new_messages = match run_agent_loop(
+        outbound.prompts,
+        context,
+        config,
+        tracked_emit,
+        guarded_stream,
+    )
+    .await
+    {
+        Ok(messages) => messages,
+        Err(error) => {
+            return TurnAttemptOutcome {
+                result: Err(error.to_string()),
+                attempted_live_images,
+                emitted_output: emitted_output.load(Ordering::Acquire),
+            };
+        }
+    };
+
+    let mut pending_approval = suspended_card
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let breaker_trip = tripped_breaker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let cycle_trip = tripped_cycle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let needs_verification = needs_verification_slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let hit_cap_truncated = cap_truncated.load(Ordering::SeqCst);
+    let written_files =
+        collect_written_files(&new_messages, &normalized_readonly);
+    let raw_outcome = outcome_of(&new_messages, hit_cap_truncated);
+    let raw_failure = failure_detail(&new_messages);
+    let mut incomplete = None;
+
+    let (outcome, error) = if raw_outcome == LoopOutcome::Aborted
+        || request.signal.is_cancelled()
+    {
+        pending_approval = None;
+        (LoopOutcome::Aborted, None)
+    } else if pending_approval.is_some() {
+        (LoopOutcome::WaitingForUser, None)
+    } else if let Some(nv @ IncompleteStopReason::NeedsVerification { .. }) =
+        needs_verification
+    {
+        let reason = match &nv {
+            IncompleteStopReason::NeedsVerification { reason } => {
+                reason.clone()
+            }
+            IncompleteStopReason::ContextLimitExceeded { .. } => String::new(),
+        };
+        incomplete = Some(nv);
+        (LoopOutcome::Failed, Some(reason))
+    } else if let Some(trip) = cycle_trip {
+        (LoopOutcome::Failed, Some(trip.format_error()))
+    } else if let Some(trip) = breaker_trip {
+        (
+            LoopOutcome::Failed,
+            Some(format!(
+                "SAME_ERROR_CIRCUIT_BREAKER: tool `{}` failed {} consecutive times with identical error ({}) and zero new evidence",
+                trip.tool_name,
+                trip.streak,
+                log_preview(&trip.error_sig, 120),
+            )),
+        )
+    } else if raw_outcome == LoopOutcome::Failed
+        && raw_failure
+            .as_deref()
+            .is_some_and(is_context_limit_exceeded_error)
+    {
+        let detail = raw_failure.unwrap_or_default();
+        incomplete = Some(IncompleteStopReason::ContextLimitExceeded {
+            written_files: written_files.clone(),
+        });
+        let files_summary = if written_files.is_empty() {
+            "none".to_owned()
+        } else {
+            written_files.join(", ")
+        };
+        (
+            LoopOutcome::Failed,
+            Some(format!(
+                "incomplete: context_limit_exceeded (written_files=[{files_summary}]; preserved intact without rollback): {detail}"
+            )),
+        )
+    } else if hit_cap_truncated && raw_outcome == LoopOutcome::Failed {
+        (
+            LoopOutcome::Failed,
+            Some(format!(
+                "MAX_TOOL_TURNS_REACHED: reached maximum tool turn limit ({max_turns}) without completing a final answer"
+            )),
+        )
+    } else {
+        (raw_outcome, raw_failure)
+    };
+
+    let messages = to_host_messages(
+        &new_messages,
+        TOOL_TURN_STEERING_TEXT,
+        TOOL_TURN_FINAL_TEXT,
+    );
+    let cache_telemetry: CacheReadTelemetry = cache_fence
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .telemetry()
+        .clone();
+    let has_emitted_output = emitted_output.load(Ordering::Acquire)
+        || has_assistant_or_tool_output(&new_messages);
+    if outcome == LoopOutcome::Failed {
+        tracing::warn!(
+            target: "flowy.prompt",
+            stage = "run_turn",
+            ?outcome,
+            new_messages = messages.len(),
+            error = error.as_deref().unwrap_or(""),
+            prompt_chars,
+            written_files = written_files.len(),
+            "done"
+        );
+    }
+    TurnAttemptOutcome {
+        result: Ok(TurnResult {
+            messages,
+            outcome,
+            error,
+            pending_approval,
+            vision_downgraded: None,
+            incomplete,
+            written_files,
+            cache_telemetry,
+        }),
+        attempted_live_images,
+        emitted_output: has_emitted_output,
+    }
+}

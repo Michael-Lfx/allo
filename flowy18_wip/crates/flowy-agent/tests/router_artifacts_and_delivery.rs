@@ -490,10 +490,11 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
                         }),
                     )]);
                 }
+                // Distinct patterns exercise the 24-turn MAX_TOOL_TURNS_REACHED cap rather than the identical-args CycleGuard.
                 return MockReply::ToolCalls(vec![(
                     format!("w1-glob-{idx}"),
                     "glob".into(),
-                    json!({ "pattern": "*.md" }),
+                    json!({ "pattern": format!("*_turn{idx}.md") }),
                 )]);
             }
 
@@ -761,10 +762,11 @@ fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and
                         }),
                     )]);
                 }
+                // Distinct patterns exercise the 24-turn MAX_TOOL_TURNS_REACHED cap rather than the identical-args CycleGuard.
                 return MockReply::ToolCalls(vec![(
                     format!("t2a-v2-g-{idx}"),
                     "glob".into(),
-                    json!({ "pattern": "*.md" }),
+                    json!({ "pattern": format!("*_turn{idx}.md") }),
                 )]);
             }
 

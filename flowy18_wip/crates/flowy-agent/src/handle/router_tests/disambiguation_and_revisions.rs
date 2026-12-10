@@ -2457,7 +2457,7 @@ fn s2_t2c_counterexamples_cross_root_stale_revision_corrupt_trashed_never_guess(
     assert!(corrupt_res.is_error());
     std::fs::write(&payload, original).unwrap();
 
-    let history = root.join("sessions/history.json");
+    let history = flowy_agent_core::SessionIndex::path(&root);
     let backup = root.join("history-before-read.json");
     std::fs::rename(&history, &backup).unwrap();
     std::fs::create_dir(&history).unwrap();
