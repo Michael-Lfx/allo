@@ -112,8 +112,8 @@ jobs:
         with:
           shared-key: flowy18-linux-core
           workspaces: "flowy18_wip -> build.noindex"
-      - name: Agent core tests
-        run: cargo test -p flowy-agent-core --locked
+      - name: Agent core and persistence store tests
+        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-agent-core --locked
       - name: Agent orchestration and studio-ports tests
         run: cargo test -p flowy-agent -p flowy-studio-ports --locked
       - name: Agent and studio-ports clippy (without test-support)
@@ -191,7 +191,7 @@ jobs:
           test "$(id -u)" -ne 0
           test -x /usr/bin/sandbox-exec
       - name: Agent core and orchestration tests
-        run: cargo test -p flowy-agent-core -p flowy-agent --locked
+        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-agent-core -p flowy-agent --locked
       - name: Nonprivileged macOS sandbox integration
         run: cargo test -p flowy-agent-core --locked --lib macos_seatbelt_ -- --ignored --test-threads=1
       - name: Agent core Clippy
@@ -227,11 +227,11 @@ jobs:
           workspaces: "flowy18_wip -> build.noindex"
           cache-on-failure: true
       - name: Core, storage, OTA, auth, skills, studio-ports, and agent-core tests
-        run: cargo test -p flowy-core -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core --locked
+        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core --locked
       - name: Agent orchestration tests (serial for Windows fsync determinism)
         run: cargo test -p flowy-agent --locked -- --test-threads=1
       - name: Core, studio-ports, and agent clippy
-        run: cargo clippy -p flowy-core -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-agent --all-targets --locked -- -D warnings
+        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-agent --all-targets --locked -- -D warnings
       - name: Agent production library clippy (without test-support)
         run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 

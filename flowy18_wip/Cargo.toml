@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/flowy-core",
+    "crates/flowy-agent-store",
     "crates/flowy-app",
     "crates/flowy-auth",
     "crates/flowy-desktop",
@@ -24,6 +25,7 @@ members = [
 ]
 default-members = [
     "crates/flowy-core",
+    "crates/flowy-agent-store",
     "crates/flowy-app",
     "crates/flowy-auth",
     "crates/flowy-desktop",
@@ -69,6 +71,8 @@ similar = "2"
 url = "2.5"
 undoc = { version = "=0.30.0", default-features = false, features = ["docx", "xlsx", "pptx"] }
 flowy-core = { path = "crates/flowy-core" }
+# Pre-registered in Wave 0 so Wave 1 parallel worktrees do not collide on Cargo.toml.
+flowy-agent-store = { path = "crates/flowy-agent-store" }
 flowy-app = { path = "crates/flowy-app" }
 flowy-auth = { path = "crates/flowy-auth" }
 flowy-agent = { path = "crates/flowy-agent" }

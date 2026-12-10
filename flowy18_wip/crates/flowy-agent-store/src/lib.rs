@@ -1,0 +1,36 @@
+//! Zero-UI, zero-HTTP, zero-LLM persistence contracts and `SQLite` WAL runtime for Flowy 1.8.
+
+pub mod capability;
+pub mod ids;
+pub mod schema;
+pub mod session_jsonl;
+pub mod sqlite_runtime;
+pub mod store_error;
+pub mod verdict;
+
+pub use capability::{
+    ActionReversibility, BudgetPolicyTable, DEFAULT_APPROVAL_TTL_SECS,
+    DEFAULT_MAX_QUEUED_WORK, DEFAULT_ROLLBACK_RESERVE_BYTES,
+    HostImmutableConfig, ManagedPlanWrite, ScopedBusinessWrite,
+    SecurityPolicyTable, VerificationPolicyTable,
+};
+pub use ids::{
+    BootId, ContentDigest, MAX_WAL_ENTRIES_PER_TASK, MAX_WORK_SLOTS, RunId,
+    SessionId, TaskId, TaskScopeId, TicketId, VolumeFileId, WalSeq, WorkSlotId,
+};
+pub use schema::{
+    CURRENT_SCHEMA_VERSION, DEFAULT_TOTAL_QUOTA_BYTES,
+    INITIAL_MIN_READER_VERSION, READER_SCHEMA_VERSION, SchemaMetadata,
+};
+pub use session_jsonl::{JsonlRecoveryReport, SessionJsonlLog};
+pub use sqlite_runtime::{
+    ApprovalConsumeOutcome, ApprovalTicketRecord, ApprovalTicketStatus,
+    CheckpointReport, DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
+    MutationWalEntry, QuotaReservationKind, RuntimePragmas, RuntimeStore,
+    SQLITE_BUSY_TIMEOUT_MS, ShortWriteTx, TaskResourceKind, TaskScopeRecord,
+    WalIntentState, WorkQueueItem, WorkQueueStatus,
+};
+pub use store_error::{StoreError, StoreResult};
+pub use verdict::{
+    CheckOutcome, NamedCheckOutcome, ReportStaleReason, VerifyReportRecord,
+};

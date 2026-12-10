@@ -1,0 +1,176 @@
+//! Versioned append-only `SQLite` schema migrations with fail-closed reader checks.
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use crate::store_error::{StoreError, StoreResult};
+
+/// Latest schema version created by this binary.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// Highest `min_reader_version` supported by this binary.
+pub const READER_SCHEMA_VERSION: u32 = 1;
+
+/// Minimum reader version stamped into newly initialized databases.
+pub const INITIAL_MIN_READER_VERSION: u32 = 1;
+
+/// Default total CAS quota budget (1 GiB) seeded when initializing `quota_ledger`.
+pub const DEFAULT_TOTAL_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
+
+const V1_INITIAL_SQL: &str = include_str!("v1_initial.sql");
+
+/// Metadata read from `schema_meta` for compatibility checks and diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemaMetadata {
+    pub current_version: u32,
+    pub min_reader_version: u32,
+}
+
+/// Applies all pending append-only migrations and verifies `min_reader_version`.
+pub(crate) fn apply_migrations(
+    conn: &mut Connection,
+    rollback_reserve_bytes: u64,
+    now_ms: i64,
+) -> StoreResult<SchemaMetadata> {
+    if let Some(meta) = read_existing_schema_meta(conn)? {
+        if meta.min_reader_version > READER_SCHEMA_VERSION {
+            return Err(StoreError::SchemaMismatch {
+                db_min_reader_version: meta.min_reader_version,
+                reader_version: READER_SCHEMA_VERSION,
+            });
+        }
+        if meta.current_version >= CURRENT_SCHEMA_VERSION {
+            return Ok(meta);
+        }
+    }
+
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(StoreError::from_sqlite)?;
+
+    if let Some(meta) = read_existing_schema_meta(&tx)? {
+        if meta.min_reader_version > READER_SCHEMA_VERSION {
+            return Err(StoreError::SchemaMismatch {
+                db_min_reader_version: meta.min_reader_version,
+                reader_version: READER_SCHEMA_VERSION,
+            });
+        }
+        if meta.current_version >= CURRENT_SCHEMA_VERSION {
+            tx.commit().map_err(StoreError::from_sqlite)?;
+            return Ok(meta);
+        }
+    }
+
+    tx.execute_batch(V1_INITIAL_SQL)
+        .map_err(StoreError::from_sqlite)?;
+
+    let v1_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if v1_applied.is_none() {
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![1_i64, "v1_initial", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
+    tx.execute(
+        "INSERT OR IGNORE INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+         VALUES (1, ?1, ?2, ?3)",
+        params![
+            i64::from(CURRENT_SCHEMA_VERSION),
+            i64::from(INITIAL_MIN_READER_VERSION),
+            now_ms
+        ],
+    )
+    .map_err(StoreError::from_sqlite)?;
+
+    let total_limit = DEFAULT_TOTAL_QUOTA_BYTES.max(rollback_reserve_bytes);
+    tx.execute(
+        "INSERT OR IGNORE INTO quota_ledger (
+            ledger_id, total_limit_bytes, rollback_reserve_bytes,
+            used_regular_bytes, used_rollback_bytes, updated_at_ms
+        ) VALUES (1, ?1, ?2, 0, 0, ?3)",
+        params![
+            i64::try_from(total_limit).unwrap_or(i64::MAX),
+            i64::try_from(rollback_reserve_bytes).unwrap_or(i64::MAX),
+            now_ms
+        ],
+    )
+    .map_err(StoreError::from_sqlite)?;
+
+    let meta =
+        read_existing_schema_meta(&tx)?.ok_or(StoreError::SchemaMismatch {
+            db_min_reader_version: u32::MAX,
+            reader_version: READER_SCHEMA_VERSION,
+        })?;
+
+    if meta.min_reader_version > READER_SCHEMA_VERSION {
+        return Err(StoreError::SchemaMismatch {
+            db_min_reader_version: meta.min_reader_version,
+            reader_version: READER_SCHEMA_VERSION,
+        });
+    }
+
+    tx.commit().map_err(StoreError::from_sqlite)?;
+    Ok(meta)
+}
+
+fn read_existing_schema_meta(
+    conn: &Connection,
+) -> StoreResult<Option<SchemaMetadata>> {
+    let table_exists: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if table_exists.is_none() {
+        return Ok(None);
+    }
+
+    let raw = conn
+        .query_row(
+            "SELECT current_version, min_reader_version FROM schema_meta WHERE id = 1",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    raw.map(|(current_raw, min_reader_raw)| {
+        let min_reader_version = decode_positive_u32(min_reader_raw).ok_or(
+            StoreError::SchemaMismatch {
+                db_min_reader_version: u32::MAX,
+                reader_version: READER_SCHEMA_VERSION,
+            },
+        )?;
+        let current_version = decode_positive_u32(current_raw).ok_or(
+            StoreError::SchemaMismatch {
+                db_min_reader_version: u32::MAX,
+                reader_version: READER_SCHEMA_VERSION,
+            },
+        )?;
+        Ok(SchemaMetadata {
+            current_version,
+            min_reader_version,
+        })
+    })
+    .transpose()
+}
+
+fn decode_positive_u32(raw: i64) -> Option<u32> {
+    if raw < 1 {
+        return None;
+    }
+    u32::try_from(raw).ok()
+}
