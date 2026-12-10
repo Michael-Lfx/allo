@@ -8,6 +8,7 @@
 mod audit_log;
 mod bound_verdict_gate;
 mod exemption_policy;
+mod host_done_gate;
 mod journal_cache;
 mod jsonl_journal;
 mod override_gate;
@@ -27,12 +28,12 @@ use sha2::{Digest, Sha256};
 pub use self::audit_log::OverrideIndex;
 pub use self::bound_verdict_gate::{
     BoundDeliveryGateVerdict, BoundReportBinding, DELIVERY_REPORT_STALE,
-    HostDoneGateRequest, HostDoneVerdict,
 };
 pub use self::exemption_policy::{
     EXEMPT_NO_VERIFIER_V0, EXEMPT_NO_VERIFIER_V0_EXTENSIONS,
     exemption_code_for_path,
 };
+pub use self::host_done_gate::{HostDoneGateRequest, HostDoneVerdict};
 #[cfg(test)]
 use self::journal_cache::{
     CachedKind, JournalBoundaryDigest, JsonlCacheEntry, MAX_CACHE_ENTRIES,

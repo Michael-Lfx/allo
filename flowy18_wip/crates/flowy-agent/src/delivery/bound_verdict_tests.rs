@@ -366,11 +366,72 @@ fn report_binding_enforces_wal_digest_match_subsequent_wal_stale_and_safe_slot_p
         }
     ));
 
-    // Path traversal inside task_id/run_id is rejected fail-closed.
-    let bad_task = TaskId::new("../escape").expect("string id");
+    // Path traversal, drive-relative Windows paths, trailing dots, and
+    // forbidden filename chars inside task_id/run_id fail closed.
+    assert!(TaskId::new("task ").is_err());
+    for bad_raw in [
+        "../escape",
+        "C:escaped",
+        "D:pwned",
+        "task.",
+        "a<b",
+        "a|b",
+        "a?b",
+        "a*b",
+        "a\"b",
+    ] {
+        let bad_task = TaskId::new(bad_raw).expect("string id");
+        assert!(
+            matches!(
+                reserved_report_slot_path(&root, &bad_task, &run_id),
+                Err(ReportBindingError::UnsafePath { .. })
+            ),
+            "expected UnsafePath for task_id '{bad_raw}'"
+        );
+        let bad_run = RunId::new(bad_raw).expect("string id");
+        assert!(
+            matches!(
+                reserved_report_slot_path(&root, &task_id, &bad_run),
+                Err(ReportBindingError::UnsafePath { .. })
+            ),
+            "expected UnsafePath for run_id '{bad_raw}'"
+        );
+    }
+
+    // Confirm `.flowy/reports/` mirror was synced when already stale via WAL.
+    let mirror_slot =
+        reserved_report_slot_path(&root, &task_id, &run_id).expect("slot path");
+    let mirrored: PersistedBoundReport = serde_json::from_slice(
+        &std::fs::read(&mirror_slot).expect("read synced mirror"),
+    )
+    .expect("parse synced mirror");
+    assert!(mirrored.report.is_stale());
+
+    // WAL target_path mismatch fails closed even when digest and wal_seq match.
+    let other_artifact = root.join("other-deck.pptx");
+    std::fs::write(&other_artifact, b"PK\x03\x04v1").expect("write other");
+    let other_report = VerifyReportRecord {
+        run_id: RunId::new("run-wal-mismatch-path").expect("run id"),
+        task_id,
+        artifact_sha256: digest_v1,
+        wal_seq: WalSeq::new(3),
+        outcomes: vec![NamedCheckOutcome {
+            check_name: "ooxml_zip".to_owned(),
+            outcome: CheckOutcome::Pass,
+        }],
+        stale_reason: None,
+    };
+    let path_mismatch = bind_and_persist_report(
+        &runtime_store,
+        &root,
+        &other_artifact,
+        &other_report,
+        16,
+    )
+    .expect_err("WAL target_path mismatch must fail");
     assert!(matches!(
-        reserved_report_slot_path(&root, &bad_task, &run_id),
-        Err(ReportBindingError::UnsafePath { .. })
+        path_mismatch,
+        ReportBindingError::WalTargetPathMismatch { .. }
     ));
 
     // Symlink target fails closed when computing host-verified digest.
@@ -488,5 +549,164 @@ fn host_done_gate_honors_exemptions_and_blocks_unverified_business_mutations() {
         .expect("read events");
     assert!(events.contains(EXEMPT_NO_VERIFIER_V0));
     assert!(events.contains("DELIVERY_NOT_VERIFIED"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn host_done_gate_blocks_multi_file_exemption_and_mismatched_artifact_spoofing()
+{
+    let root = scratch_dir("done-gate-multifile");
+    let runtime_store = open_test_runtime_store(&root);
+    let delivery_store = DeliveryStore::new(root.join("delivery"));
+
+    let xlsx_a = root.join("budget.xlsx");
+    let xlsx_b = root.join("second.xlsx");
+    let csv = root.join("export.csv");
+    let other_csv = root.join("unrelated.csv");
+    let valid_bytes = minimal_valid_xlsx_bytes();
+    std::fs::write(&xlsx_a, &valid_bytes).expect("write budget.xlsx");
+    std::fs::write(&xlsx_b, &valid_bytes).expect("write second.xlsx");
+    std::fs::write(&csv, "a,b\n1,2\n").expect("write csv");
+    std::fs::write(&other_csv, "x,y\n3,4\n").expect("write other csv");
+
+    let task_id = TaskId::new("task-multi").expect("task");
+    let run_id = RunId::new("run-multi-1").expect("run");
+    let digest = ContentDigest::from_bytes(&valid_bytes);
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id: task_id.clone(),
+                wal_seq: WalSeq::new(1),
+                target_path: xlsx_a.display().to_string(),
+                before_sha256: None,
+                after_sha256: Some(digest),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 100,
+            })
+        })
+        .expect("append wal");
+    let (bound, _) = delivery_store
+        .verify_and_bind_xlsx_report(
+            &runtime_store,
+            &root,
+            &xlsx_a,
+            BoundReportBinding {
+                run_id: run_id.clone(),
+                task_id,
+                wal_seq: WalSeq::new(1),
+                now_ms: 101,
+            },
+        )
+        .expect("verify xlsx_a");
+    assert!(bound.is_fully_passed());
+
+    // Hostile 1: mutated [budget.xlsx, export.csv], caller supplies artifact = export.csv
+    // MUST NEVER return DoneExempt!
+    let missing_run = RunId::new("run-missing-multi").expect("run");
+    let bypass_attempt = delivery_store
+        .evaluate_host_done_gate(
+            &runtime_store,
+            HostDoneGateRequest {
+                report_root: Some(&root),
+                run_id: Some(&missing_run),
+                mutated_files: &[xlsx_a.clone(), csv.clone()],
+                managed_plan_root: None,
+                artifact: Some(&csv),
+                now_ms: 110,
+            },
+        )
+        .expect("evaluate bypass attempt");
+    assert_eq!(
+        bypass_attempt,
+        HostDoneVerdict::Blocked {
+            reason: BlockReason::MissingReport,
+            report: None,
+        }
+    );
+
+    // Hostile 2: mutated [budget.xlsx, second.xlsx], only budget.xlsx is verified -> Blocked!
+    let partial_verify = delivery_store
+        .evaluate_host_done_gate(
+            &runtime_store,
+            HostDoneGateRequest {
+                report_root: Some(&root),
+                run_id: Some(&run_id),
+                mutated_files: &[xlsx_a.clone(), xlsx_b.clone()],
+                managed_plan_root: None,
+                artifact: Some(&xlsx_a),
+                now_ms: 111,
+            },
+        )
+        .expect("evaluate partial verify");
+    assert_eq!(
+        partial_verify,
+        HostDoneVerdict::Blocked {
+            reason: BlockReason::MissingReport,
+            report: None,
+        }
+    );
+
+    // Hostile 3: mutated [second.xlsx], caller passes unrelated verified budget.xlsx -> Blocked!
+    let spoofed_artifact = delivery_store
+        .evaluate_host_done_gate(
+            &runtime_store,
+            HostDoneGateRequest {
+                report_root: Some(&root),
+                run_id: Some(&run_id),
+                mutated_files: std::slice::from_ref(&xlsx_b),
+                managed_plan_root: None,
+                artifact: Some(&xlsx_a),
+                now_ms: 112,
+            },
+        )
+        .expect("evaluate spoofed artifact");
+    assert_eq!(
+        spoofed_artifact,
+        HostDoneVerdict::Blocked {
+            reason: BlockReason::MissingReport,
+            report: None,
+        }
+    );
+
+    // Hostile 4: mutated [export.csv], caller names unrelated other.csv -> Blocked!
+    let mismatched_exempt = delivery_store
+        .evaluate_host_done_gate(
+            &runtime_store,
+            HostDoneGateRequest {
+                report_root: Some(&root),
+                run_id: Some(&missing_run),
+                mutated_files: std::slice::from_ref(&csv),
+                managed_plan_root: None,
+                artifact: Some(&other_csv),
+                now_ms: 113,
+            },
+        )
+        .expect("evaluate mismatched exempt");
+    assert_eq!(
+        mismatched_exempt,
+        HostDoneVerdict::Blocked {
+            reason: BlockReason::MissingReport,
+            report: None,
+        }
+    );
+
+    // Positive: mutated [budget.xlsx, export.csv] with verified budget.xlsx covers
+    // the sole non-exempt business file -> DoneVerified.
+    let valid_mixed = delivery_store
+        .evaluate_host_done_gate(
+            &runtime_store,
+            HostDoneGateRequest {
+                report_root: Some(&root),
+                run_id: Some(&run_id),
+                mutated_files: &[xlsx_a, csv],
+                managed_plan_root: None,
+                artifact: Some(&root.join("budget.xlsx")),
+                now_ms: 114,
+            },
+        )
+        .expect("evaluate valid mixed");
+    assert!(matches!(valid_mixed, HostDoneVerdict::DoneVerified { .. }));
+
     let _ = std::fs::remove_dir_all(&root);
 }

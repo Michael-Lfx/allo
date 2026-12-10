@@ -193,6 +193,7 @@ async fn finalize_report(
     report: VerifyReport,
     verified_bytes: &[u8],
     snippets: Option<&[(String, String)]>,
+    extra_four_state_outcomes: &[flowy_agent_store::NamedCheckOutcome],
     provenance: &[ProvenanceClaim],
     contract_revision: Option<u32>,
     failures: Option<&VerifyFailureTracker>,
@@ -342,8 +343,9 @@ async fn finalize_report(
         "artifact verification completed"
     );
     let summary = format_verification_summary(&report);
-    let four_state_outcomes =
+    let mut four_state_outcomes =
         four_state_engine::outcomes_from_legacy_report(&report);
+    four_state_outcomes.extend_from_slice(extra_four_state_outcomes);
     let four_state_verdict =
         four_state_engine::aggregate_outcomes(&four_state_outcomes);
     let mut value = report.to_value_with_meta(
@@ -366,6 +368,10 @@ async fn finalize_report(
         obj.insert(
             "four_state_allows_delivery".to_owned(),
             json!(four_state_verdict.allows_delivery()),
+        );
+        obj.insert(
+            "four_state_outcomes".to_owned(),
+            json!(four_state_outcomes),
         );
     }
     let content = serde_json::to_string(&value).unwrap_or(summary);
@@ -428,6 +434,7 @@ async fn execute_deck(
                 verified.report,
                 &verified.bytes,
                 Some(&verified.shapes),
+                &[],
                 &args.provenance,
                 revision,
                 failures,
@@ -531,6 +538,7 @@ async fn execute_artifact(
                 report: verified.report,
                 bytes: verified.bytes,
                 snippets: verified.shapes,
+                four_state_outcomes: Vec::new(),
             }),
             None => Err(
                 "pptx verification requires expected slide count (`slides`)"
@@ -558,8 +566,8 @@ async fn execute_artifact(
                         &pptx_bytes,
                         &cross_anchors_owned,
                     );
-                for entry in cross_outcomes {
-                    match entry.outcome {
+                for entry in &cross_outcomes {
+                    match &entry.outcome {
                         flowy_agent_store::CheckOutcome::Pass => {}
                         flowy_agent_store::CheckOutcome::Fail {
                             code,
@@ -593,6 +601,7 @@ async fn execute_artifact(
                         }
                     }
                 }
+                verified.four_state_outcomes.extend(cross_outcomes);
                 verified.report.ok = verified.report.issues.is_empty();
             }
             Ok(verified)
@@ -609,6 +618,7 @@ async fn execute_artifact(
                 verified.report,
                 &verified.bytes,
                 Some(&verified.snippets),
+                &verified.four_state_outcomes,
                 &args.provenance,
                 revision,
                 failures,
@@ -744,7 +754,21 @@ pub fn artifact_definition_with_options(
                         "additionalProperties": false
                     }
                 },
-                "provenance": provenance_schema()
+                "provenance": provenance_schema(),
+                "cross_file_pptx": {"type": "string", "minLength": 1},
+                "cross_file_anchors": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string", "minLength": 1},
+                            "xlsx_anchor": {"type": "string", "minLength": 1},
+                            "pptx_shape": {"type": "string", "minLength": 1}
+                        },
+                        "required": ["label", "xlsx_anchor", "pptx_shape"],
+                        "additionalProperties": false
+                    }
+                }
             },
             "required": ["path", "anchors"],
             "additionalProperties": false

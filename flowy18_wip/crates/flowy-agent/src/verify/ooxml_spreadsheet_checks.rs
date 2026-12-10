@@ -10,6 +10,7 @@ use std::path::Path;
 
 use flowy_agent_store::CheckOutcome;
 
+use self::cross_file_consistency::currency_from_text_or_format;
 pub use self::cross_file_consistency::{
     CrossFileAmountAnchor, check_xlsx_pptx_amount_consistency,
 };
@@ -19,8 +20,16 @@ use super::four_state_engine::{
     PHASE_L2_DETERMINISTIC, run_four_state_pipeline,
 };
 use super::ooxml::{
-    MAX_ARCHIVE_XML_BYTES, read_zip_xml_budgeted, resolve_xlsx_sheets,
+    MAX_ARCHIVE_XML_BYTES, MAX_PPTX_ENTRIES, MAX_XLSX_CELLS,
+    read_zip_xml_budgeted, resolve_xlsx_sheets,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CellFormula {
+    None,
+    Inline(String),
+    EmptyOrShared,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CurrencyCode {
@@ -39,7 +48,7 @@ struct CellRecord {
     cell_type: Option<String>,
     style_idx: Option<usize>,
     cached_value: Option<String>,
-    formula: Option<String>,
+    formula: CellFormula,
     display_text: String,
 }
 
@@ -108,43 +117,31 @@ fn is_date_format_code(code: &str) -> bool {
         || primary.contains('日')
 }
 
-fn currency_from_text_or_format(raw: &str) -> Option<CurrencyCode> {
-    let upper = raw.to_ascii_uppercase();
-    if raw.contains('¥')
-        || raw.contains('￥')
-        || upper.contains("CNY")
-        || upper.contains("RMB")
-        || raw.contains("人民币")
-        || raw.contains('元')
-        || raw.contains('万')
-        || raw.contains('亿')
-    {
-        Some(CurrencyCode::Cny)
-    } else if raw.contains('$') || upper.contains("USD") || raw.contains("美元")
-    {
-        Some(CurrencyCode::Usd)
-    } else if raw.contains('€') || upper.contains("EUR") || raw.contains("欧元")
-    {
-        Some(CurrencyCode::Eur)
-    } else if raw.contains('£') || upper.contains("GBP") || raw.contains("英镑")
-    {
-        Some(CurrencyCode::Gbp)
-    } else {
-        None
+fn read_optional_zip_xml_strict(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    entry_name: &str,
+    xml_budget: &mut u64,
+) -> Result<Option<String>, String> {
+    match archive.by_name(entry_name) {
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(err) => return Err(format!("unreadable {entry_name}: {err}")),
+        Ok(_) => {}
     }
+    read_zip_xml_budgeted(archive, entry_name, xml_budget)
+        .map(Some)
+        .ok_or_else(|| format!("oversized or invalid UTF-8 {entry_name}"))
 }
 
 fn parse_styles(
     styles_xml: Option<&str>,
-) -> (BTreeSet<usize>, BTreeMap<usize, CurrencyCode>) {
+) -> Result<(BTreeSet<usize>, BTreeMap<usize, CurrencyCode>), String> {
     let mut date_styles = BTreeSet::new();
     let mut currencies = BTreeMap::new();
     let Some(xml) = styles_xml else {
-        return (date_styles, currencies);
+        return Ok((date_styles, currencies));
     };
-    let Ok(doc) = roxmltree::Document::parse(xml) else {
-        return (date_styles, currencies);
-    };
+    let doc = roxmltree::Document::parse(xml)
+        .map_err(|err| format!("malformed xl/styles.xml: {err}"))?;
     let mut custom_fmts: HashMap<u32, String> = HashMap::new();
     for node in doc
         .descendants()
@@ -183,12 +180,17 @@ fn parse_styles(
             }
         }
     }
-    (date_styles, currencies)
+    Ok((date_styles, currencies))
 }
 
 fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|err| format!("invalid xlsx zip archive: {err}"))?;
+    if archive.len() > MAX_PPTX_ENTRIES {
+        return Err(format!(
+            "xlsx archive exceeds maximum entry count ({MAX_PPTX_ENTRIES})"
+        ));
+    }
     let mut xml_budget = MAX_ARCHIVE_XML_BYTES;
     let wb_xml =
         read_zip_xml_budgeted(&mut archive, "xl/workbook.xml", &mut xml_budget)
@@ -201,19 +203,24 @@ fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
         .and_then(|n| n.attribute("date1904"))
         .is_some_and(|val| val == "1" || val.eq_ignore_ascii_case("true"));
 
-    let styles_xml =
-        read_zip_xml_budgeted(&mut archive, "xl/styles.xml", &mut xml_budget);
+    let styles_xml = read_optional_zip_xml_strict(
+        &mut archive,
+        "xl/styles.xml",
+        &mut xml_budget,
+    )?;
     let (date_style_indices, currency_by_style) =
-        parse_styles(styles_xml.as_deref());
+        parse_styles(styles_xml.as_deref())?;
 
-    let shared_strings: Vec<String> = read_zip_xml_budgeted(
+    let shared_strings: Vec<String> = match read_optional_zip_xml_strict(
         &mut archive,
         "xl/sharedStrings.xml",
         &mut xml_budget,
-    )
-    .and_then(|xml| {
-        let doc = roxmltree::Document::parse(&xml).ok()?;
-        Some(
+    )? {
+        None => Vec::new(),
+        Some(xml) => {
+            let doc = roxmltree::Document::parse(&xml).map_err(|err| {
+                format!("malformed xl/sharedStrings.xml: {err}")
+            })?;
             doc.descendants()
                 .filter(|n| n.is_element() && n.tag_name().name() == "si")
                 .map(|si| {
@@ -224,10 +231,9 @@ fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
                         .filter_map(|n| n.text())
                         .collect::<String>()
                 })
-                .collect(),
-        )
-    })
-    .unwrap_or_default();
+                .collect()
+        }
+    };
 
     let resolved_sheets =
         resolve_xlsx_sheets(&mut archive, &wb_doc, &mut xml_budget);
@@ -286,12 +292,19 @@ fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
                     .and_then(|n| n.text())
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty());
-                let formula = cell
+                let formula = match cell
                     .children()
                     .find(|n| n.is_element() && n.tag_name().name() == "f")
-                    .and_then(|n| n.text())
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty());
+                {
+                    None => CellFormula::None,
+                    Some(f_node) => f_node
+                        .text()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map_or(CellFormula::EmptyOrShared, |expr| {
+                            CellFormula::Inline(expr.to_owned())
+                        }),
+                };
                 let display_text = match cell_type.as_deref() {
                     Some("s") => cached_value
                         .as_deref()
@@ -313,6 +326,11 @@ fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
                         (sheet_lower.clone(), col.clone()),
                         display_text.trim().to_owned(),
                     );
+                }
+                if cells.len() >= MAX_XLSX_CELLS {
+                    return Err(format!(
+                        "xlsx cell count exceeds maximum budget ({MAX_XLSX_CELLS})"
+                    ));
                 }
                 cells.insert(
                     (sheet_lower.clone(), cell_ref.clone()),
@@ -408,14 +426,12 @@ fn check_model_dates_and_calendar(model: &SpreadsheetModel) -> CheckOutcome {
     });
 
     for cell in ordered_cells {
-        if cell.row_num <= 1 {
-            continue;
-        }
         let sheet_lower = cell.sheet.to_ascii_lowercase();
-        let in_date_col = model
-            .headers
-            .get(&(sheet_lower, cell.col.clone()))
-            .is_some_and(|h| is_date_header(h));
+        let in_date_col = cell.row_num > 1
+            && model
+                .headers
+                .get(&(sheet_lower, cell.col.clone()))
+                .is_some_and(|h| is_date_header(h));
         let has_date_style = cell
             .style_idx
             .is_some_and(|idx| model.date_style_indices.contains(&idx));

@@ -88,14 +88,14 @@ pub(super) struct VerifiedDeck {
     pub(super) shapes: Vec<(String, String)>,
 }
 
-/// Maximum ZIP entries accepted in a `.pptx` archive before full parse.
-const MAX_PPTX_ENTRIES: usize = 4_096;
+/// Maximum ZIP entries accepted in an OOXML archive before full parse.
+pub(super) const MAX_PPTX_ENTRIES: usize = 4_096;
 /// Maximum cumulative declared uncompressed size for `.pptx` preflight (64 MiB).
 const MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 /// Cumulative decompressed XML budget per OOXML archive (32 MiB).
 pub(super) const MAX_ARCHIVE_XML_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum total populated cells processed across all sheets of one `.xlsx`.
-const MAX_XLSX_CELLS: usize = 200_000;
+pub(super) const MAX_XLSX_CELLS: usize = 200_000;
 /// Maximum embedded chart `.xlsx` files inspected per `.pptx` deck.
 const MAX_EMBEDDED_XLSX_FILES: usize = 32;
 /// Maximum cumulative uncompressed bytes across embedded chart `.xlsx` entries (16 MiB).
@@ -271,6 +271,7 @@ pub(super) struct VerifiedArtifact {
     pub(super) report: VerifyReport,
     pub(super) bytes: Vec<u8>,
     pub(super) snippets: Vec<(String, String)>,
+    pub(super) four_state_outcomes: Vec<flowy_agent_store::NamedCheckOutcome>,
 }
 
 pub(super) fn read_zip_xml_budgeted(
@@ -357,6 +358,7 @@ pub(super) fn verify_docx_file(
             report: report_for(path, "bookmark", issues),
             bytes,
             snippets: Vec::new(),
+            four_state_outcomes: Vec::new(),
         });
     };
     let mut xml_budget = MAX_ARCHIVE_XML_BYTES;
@@ -370,6 +372,7 @@ pub(super) fn verify_docx_file(
             report: report_for(path, "bookmark", issues),
             bytes,
             snippets: Vec::new(),
+            four_state_outcomes: Vec::new(),
         });
     };
     let Ok(doc) = roxmltree::Document::parse(&xml) else {
@@ -378,6 +381,7 @@ pub(super) fn verify_docx_file(
             report: report_for(path, "bookmark", issues),
             bytes,
             snippets: Vec::new(),
+            four_state_outcomes: Vec::new(),
         });
     };
     let mut non_empty_paragraphs = 0_usize;
@@ -443,6 +447,7 @@ pub(super) fn verify_docx_file(
         report: report_for(path, "bookmark", issues),
         bytes,
         snippets,
+        four_state_outcomes: Vec::new(),
     })
 }
 
@@ -940,6 +945,7 @@ pub(super) fn verify_xlsx_file(
                 report: report_for(path, "row_key", issues),
                 bytes,
                 snippets: Vec::new(),
+                four_state_outcomes: Vec::new(),
             });
         }
         Err(XlsxParseFailure::InvalidWorkbook) => {
@@ -948,6 +954,7 @@ pub(super) fn verify_xlsx_file(
                 report: report_for(path, "row_key", issues),
                 bytes,
                 snippets: Vec::new(),
+                four_state_outcomes: Vec::new(),
             });
         }
         Err(XlsxParseFailure::NoSheets) => {
@@ -956,6 +963,7 @@ pub(super) fn verify_xlsx_file(
                 report: report_for(path, "row_key", issues),
                 bytes,
                 snippets: Vec::new(),
+                four_state_outcomes: Vec::new(),
             });
         }
     };
@@ -1074,9 +1082,9 @@ pub(super) fn verify_xlsx_file(
         super::ooxml_spreadsheet_checks::run_xlsx_four_state_checks(
             path, &bytes,
         );
-    for entry in four_state.outcomes {
+    for entry in &four_state.outcomes {
         if let flowy_agent_store::CheckOutcome::Fail { code, detail } =
-            entry.outcome
+            &entry.outcome
         {
             let mapped = if code == "XLSX_FORMULA_CACHE_STALE" {
                 VALUE_MISMATCH
@@ -1090,6 +1098,7 @@ pub(super) fn verify_xlsx_file(
         report: report_for(path, "row_key", issues),
         bytes,
         snippets,
+        four_state_outcomes: four_state.outcomes,
     })
 }
 

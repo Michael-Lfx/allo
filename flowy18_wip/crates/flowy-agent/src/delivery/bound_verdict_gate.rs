@@ -1,5 +1,5 @@
 //! WAL-bound verification report binding, 1-byte stale re-verification, and
-//! host-only `done` verdict gating integrated with `verify::report_binding`.
+//! bound delivery execution integrated with `verify::report_binding`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,13 +9,11 @@ use flowy_agent_store::{
     VerifyReportRecord, WalSeq,
 };
 
-use crate::verify::four_state_engine::{
-    EXEMPT_NO_BUSINESS_MUTATIONS, business_mutated_files,
-};
 use crate::verify::ooxml_spreadsheet_checks::run_xlsx_four_state_checks;
 use crate::verify::report_binding::{
     FreshnessVerdict, ReportBindingError, bind_and_persist_report,
-    read_host_verified_bytes, verify_report_freshness,
+    read_host_verified_bytes, sync_stale_report_mirror,
+    verify_report_freshness,
 };
 
 use super::exemption_policy::{
@@ -56,46 +54,7 @@ pub struct BoundReportBinding {
     pub now_ms: i64,
 }
 
-/// Request inputs for [`DeliveryStore::evaluate_host_done_gate`].
-#[derive(Clone, Copy, Debug)]
-pub struct HostDoneGateRequest<'a> {
-    pub report_root: Option<&'a Path>,
-    pub run_id: Option<&'a RunId>,
-    pub mutated_files: &'a [PathBuf],
-    pub managed_plan_root: Option<&'a Path>,
-    pub artifact: Option<&'a Path>,
-    pub now_ms: u64,
-}
-
-/// Host-owned terminal `done` verdict: an agent's self-reported text can never
-/// mint `DoneVerified`; only fresh deterministic reports or explicit exemptions pass.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostDoneVerdict {
-    /// Deterministic verification report is fresh and every check passed.
-    DoneVerified { report: VerifyReportRecord },
-    /// Explicitly exempt (no business files mutated, or V0 non-verifier extension).
-    DoneExempt { reason: &'static str },
-    /// Blocked because the bound verification report became stale.
-    BlockedStale {
-        report: VerifyReportRecord,
-        reason: ReportStaleReason,
-    },
-    /// Blocked because verification is missing or did not fully pass.
-    Blocked {
-        reason: BlockReason,
-        report: Option<VerifyReportRecord>,
-    },
-}
-
-impl HostDoneVerdict {
-    /// Returns `true` strictly for explicit allowlisted done states.
-    #[must_use]
-    pub const fn is_done(&self) -> bool {
-        matches!(self, Self::DoneVerified { .. } | Self::DoneExempt { .. })
-    }
-}
-
-fn binding_error_to_io(error: ReportBindingError) -> io::Error {
+pub(super) fn binding_error_to_io(error: ReportBindingError) -> io::Error {
     match error {
         ReportBindingError::Io(io_err) => io_err,
         other => io::Error::other(other.to_string()),
@@ -198,114 +157,28 @@ impl DeliveryStore {
         }
     }
 
-    /// Host-only `done` verdict gate combining mutation-scope exemption,
-    /// `report_binding` 1-byte stale re-verification, and audit logging.
-    pub fn evaluate_host_done_gate(
+    pub(super) fn audit_exempt_file(
         &self,
-        runtime_store: &RuntimeStore,
-        request: HostDoneGateRequest<'_>,
-    ) -> io::Result<HostDoneVerdict> {
-        if runtime_store
-            .config()
-            .verification()
-            .allow_self_report_pass()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "host policy forbids allow_self_report_pass",
-            ));
-        }
-
-        let business_files = business_mutated_files(
-            request.mutated_files,
-            request.managed_plan_root,
-        );
-        if business_files.is_empty() {
-            return Ok(HostDoneVerdict::DoneExempt {
-                reason: EXEMPT_NO_BUSINESS_MUTATIONS,
-            });
-        }
-
-        let (Some(run_id), Some(artifact)) = (request.run_id, request.artifact)
-        else {
-            let delivery_id =
-                format!("delivery-{}-{}", request.now_ms, next_id());
-            let path_display = request
-                .artifact
-                .map_or_else(String::new, |p| p.display().to_string());
-            self.append_blocked_event(
-                &delivery_id,
-                &path_display,
-                "",
-                BlockReason::MissingReport.code(),
-                Vec::new(),
-                request.now_ms,
-            )?;
-            return Ok(HostDoneVerdict::Blocked {
-                reason: BlockReason::MissingReport,
-                report: None,
-            });
-        };
-
-        let verdict = self.check_bound_report(
-            runtime_store,
-            request.report_root,
-            run_id,
-            artifact,
-        )?;
-        let delivery_id = format!("delivery-{}-{}", request.now_ms, next_id());
-        let path_display = artifact.display().to_string();
-
-        match verdict {
-            BoundDeliveryGateVerdict::Clear { report } => {
-                Ok(HostDoneVerdict::DoneVerified { report })
-            }
-            BoundDeliveryGateVerdict::Exempt { exemption_code } => {
-                let bytes = read_host_verified_bytes(
-                    artifact,
-                    crate::MAX_ARTIFACT_BYTES,
-                )
+        delivery_id: String,
+        artifact: &Path,
+        exemption_code: &'static str,
+        now_ms: u64,
+    ) -> io::Result<(Vec<u8>, String)> {
+        let bytes =
+            read_host_verified_bytes(artifact, crate::MAX_ARTIFACT_BYTES)
                 .map_err(binding_error_to_io)?;
-                Self::append_json(
-                    &self.events_path(),
-                    &build_exemption_audit_event(
-                        delivery_id,
-                        path_display,
-                        hash_bytes(&bytes),
-                        exemption_code,
-                        request.now_ms,
-                    ),
-                )?;
-                Ok(HostDoneVerdict::DoneExempt {
-                    reason: exemption_code,
-                })
-            }
-            BoundDeliveryGateVerdict::Stale { report, reason } => {
-                self.append_blocked_event(
-                    &delivery_id,
-                    &path_display,
-                    &report.artifact_sha256.to_hex(),
-                    DELIVERY_REPORT_STALE,
-                    Vec::new(),
-                    request.now_ms,
-                )?;
-                Ok(HostDoneVerdict::BlockedStale { report, reason })
-            }
-            BoundDeliveryGateVerdict::Blocked { reason, report } => {
-                let artifact_hash = report
-                    .as_ref()
-                    .map_or_else(String::new, |r| r.artifact_sha256.to_hex());
-                self.append_blocked_event(
-                    &delivery_id,
-                    &path_display,
-                    &artifact_hash,
-                    reason.code(),
-                    Vec::new(),
-                    request.now_ms,
-                )?;
-                Ok(HostDoneVerdict::Blocked { reason, report })
-            }
-        }
+        let hash_hex = hash_bytes(&bytes);
+        Self::append_json(
+            &self.events_path(),
+            &build_exemption_audit_event(
+                delivery_id,
+                artifact.display().to_string(),
+                hash_hex.clone(),
+                exemption_code,
+                now_ms,
+            ),
+        )?;
+        Ok((bytes, hash_hex))
     }
 
     /// Delivers `artifact` through `send` strictly after passing the WAL-bound
@@ -349,6 +222,7 @@ impl DeliveryStore {
                     let _ = runtime_store.with_short_write_tx(|tx| {
                         tx.mark_verify_report_stale(run_id, &reason)
                     });
+                    sync_stale_report_mirror(report_root, artifact, &report);
                     self.append_blocked_event(
                         &delivery_id,
                         &path_display,
@@ -381,21 +255,11 @@ impl DeliveryStore {
                 Ok((BoundDeliveryGateVerdict::Clear { report }, Some(value)))
             }
             BoundDeliveryGateVerdict::Exempt { exemption_code } => {
-                let bytes = read_host_verified_bytes(
+                let (bytes, hash_hex) = self.audit_exempt_file(
+                    delivery_id.clone(),
                     artifact,
-                    crate::MAX_ARTIFACT_BYTES,
-                )
-                .map_err(binding_error_to_io)?;
-                let hash_hex = hash_bytes(&bytes);
-                Self::append_json(
-                    &self.events_path(),
-                    &build_exemption_audit_event(
-                        delivery_id.clone(),
-                        path_display.clone(),
-                        hash_hex.clone(),
-                        exemption_code,
-                        now_ms,
-                    ),
+                    exemption_code,
+                    now_ms,
                 )?;
                 let value = self.run_intent_and_send(
                     &delivery_id,

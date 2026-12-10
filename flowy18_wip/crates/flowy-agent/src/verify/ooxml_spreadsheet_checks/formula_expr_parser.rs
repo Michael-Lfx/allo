@@ -2,8 +2,9 @@
 
 use super::super::ooxml::column_letters;
 use super::formula_cents_eval::{
-    EvalOutcome, FIXED_SCALE, FormulaEvaluator, fixed_div, fixed_mul,
-    parse_cell_coords, parse_fixed_scaled, split_sheet_ref,
+    EvalOutcome, FIXED_SCALE, FixedDivError, FormulaEvaluator, MAX_EVAL_DEPTH,
+    fixed_div, fixed_mul, parse_cell_coords, parse_fixed_scaled,
+    split_sheet_ref,
 };
 
 const MAX_RANGE_CELLS: usize = 50_000;
@@ -122,11 +123,33 @@ impl ExprParser<'_, '_, '_> {
             } else {
                 match fixed_div(lhs, rhs) {
                     Ok(v) => v,
-                    Err(msg) => return EvalOutcome::ErrorCell(msg.to_owned()),
+                    Err(FixedDivError::DivByZero) => {
+                        return EvalOutcome::ErrorCell("#DIV/0!".to_owned());
+                    }
+                    Err(FixedDivError::Overflow) => {
+                        return EvalOutcome::Unsupported(
+                            "division overflow".to_owned(),
+                        );
+                    }
                 }
             };
         }
         EvalOutcome::Value(lhs)
+    }
+
+    fn with_depth<F>(&mut self, f: F) -> EvalOutcome
+    where
+        F: FnOnce(&mut Self) -> EvalOutcome,
+    {
+        if self.eval.depth >= MAX_EVAL_DEPTH {
+            return EvalOutcome::Unsupported(format!(
+                "formula nesting depth exceeds limit ({MAX_EVAL_DEPTH})"
+            ));
+        }
+        self.eval.depth += 1;
+        let out = f(self);
+        self.eval.depth -= 1;
+        out
     }
 
     fn parse_unary(&mut self) -> EvalOutcome {
@@ -134,11 +157,11 @@ impl ExprParser<'_, '_, '_> {
         match self.peek() {
             Some('+') => {
                 self.pos += 1;
-                self.parse_unary()
+                self.with_depth(Self::parse_unary)
             }
             Some('-') => {
                 self.pos += 1;
-                match self.parse_unary() {
+                match self.with_depth(Self::parse_unary) {
                     EvalOutcome::Value(v) => v.checked_neg().map_or_else(
                         || EvalOutcome::Unsupported("overflow".to_owned()),
                         EvalOutcome::Value,
@@ -155,7 +178,10 @@ impl ExprParser<'_, '_, '_> {
         self.skip_ws();
         if self.peek() == Some('(') {
             self.pos += 1;
-            let inner = self.parse_add_sub();
+            let inner = self.with_depth(Self::parse_add_sub);
+            if !matches!(inner, EvalOutcome::Value(_) | EvalOutcome::Empty) {
+                return inner;
+            }
             self.skip_ws();
             if self.peek() != Some(')') {
                 return EvalOutcome::Unsupported(
@@ -232,7 +258,8 @@ impl ExprParser<'_, '_, '_> {
         self.skip_ws();
         if self.peek() == Some('(') {
             self.pos += 1;
-            return self.parse_function_call(&token.to_ascii_uppercase());
+            let fn_name = token.to_ascii_uppercase();
+            return self.with_depth(|p| p.parse_function_call(&fn_name));
         }
         let (target_sheet, cell_ref) =
             split_sheet_ref(self.sheet_lower, &token);
@@ -273,10 +300,12 @@ impl ExprParser<'_, '_, '_> {
             return EvalOutcome::Unsupported(format!("unclosed {name}(...)"));
         }
         match name {
-            "SUM" => self.eval_aggregate(&args, AggregateOp::Sum),
-            "AVERAGE" => self.eval_aggregate(&args, AggregateOp::Average),
-            "MIN" => self.eval_aggregate(&args, AggregateOp::Min),
-            "MAX" => self.eval_aggregate(&args, AggregateOp::Max),
+            "SUM" => self.eval_aggregate(&args, AggregateOp::Sum, false),
+            "AVERAGE" => {
+                self.eval_aggregate(&args, AggregateOp::Average, false)
+            }
+            "MIN" => self.eval_aggregate(&args, AggregateOp::Min, false),
+            "MAX" => self.eval_aggregate(&args, AggregateOp::Max, false),
             "ABS" if args.len() == 1 => {
                 match self.eval.eval_expr(self.sheet_lower, &args[0]) {
                     EvalOutcome::Value(v) => v.checked_abs().map_or_else(
@@ -294,20 +323,34 @@ impl ExprParser<'_, '_, '_> {
                     EvalOutcome::Empty => 0,
                     other => return other,
                 };
-                let digits =
+                let digits_scaled =
                     match self.eval.eval_expr(self.sheet_lower, &args[1]) {
-                        EvalOutcome::Value(d) => (d / FIXED_SCALE) as i32,
+                        EvalOutcome::Value(d) => d,
                         other => return other,
                     };
-                let shift = 4_i32.saturating_sub(digits).clamp(0, 12) as u32;
+                let digits_i128 = digits_scaled / FIXED_SCALE;
+                let Ok(digits) = i32::try_from(digits_i128) else {
+                    return EvalOutcome::Unsupported(format!(
+                        "unsupported ROUND digits {digits_i128}"
+                    ));
+                };
+                if !(-8..=4).contains(&digits) {
+                    return EvalOutcome::Unsupported(format!(
+                        "ROUND digits {digits} outside supported range (-8..=4)"
+                    ));
+                }
+                let shift = (4 - digits) as u32;
                 let unit = 10_i128.pow(shift);
                 let half = unit / 2;
                 let adj = if val >= 0 {
-                    val.saturating_add(half)
+                    val.checked_add(half)
                 } else {
-                    val.saturating_sub(half)
+                    val.checked_sub(half)
                 };
-                EvalOutcome::Value((adj / unit).saturating_mul(unit))
+                adj.and_then(|v| (v / unit).checked_mul(unit)).map_or_else(
+                    || EvalOutcome::Unsupported("ROUND overflow".to_owned()),
+                    EvalOutcome::Value,
+                )
             }
             "SUBTOTAL" if args.len() >= 2 => {
                 let code = match self.eval.eval_expr(self.sheet_lower, &args[0])
@@ -316,17 +359,22 @@ impl ExprParser<'_, '_, '_> {
                     other => return other,
                 };
                 let op = match code {
-                    1 | 101 => AggregateOp::Average,
-                    4 | 104 => AggregateOp::Max,
-                    5 | 105 => AggregateOp::Min,
-                    9 | 109 => AggregateOp::Sum,
+                    1 => AggregateOp::Average,
+                    4 => AggregateOp::Max,
+                    5 => AggregateOp::Min,
+                    9 => AggregateOp::Sum,
+                    101 | 104 | 105 | 109 => {
+                        return EvalOutcome::Unsupported(format!(
+                            "SUBTOTAL code {code} depends on hidden-row visibility"
+                        ));
+                    }
                     _ => {
                         return EvalOutcome::Unsupported(format!(
                             "unsupported SUBTOTAL code {code}"
                         ));
                     }
                 };
-                self.eval_aggregate(&args[1..], op)
+                self.eval_aggregate(&args[1..], op, true)
             }
             _ => EvalOutcome::Unsupported(format!(
                 "unsupported Excel function {name}"
@@ -338,9 +386,18 @@ impl ExprParser<'_, '_, '_> {
         &mut self,
         args: &[String],
         op: AggregateOp,
+        reject_nested_subtotal: bool,
     ) -> EvalOutcome {
         let mut values = Vec::new();
         for arg in args {
+            if reject_nested_subtotal
+                && arg.to_ascii_uppercase().contains("SUBTOTAL")
+            {
+                return EvalOutcome::Unsupported(
+                    "nested SUBTOTAL is not deterministically evaluated"
+                        .to_owned(),
+                );
+            }
             if let Some((start_raw, end_raw)) = arg.split_once(':') {
                 let (sheet, start_ref) =
                     split_sheet_ref(self.sheet_lower, start_raw.trim());
@@ -364,6 +421,15 @@ impl ExprParser<'_, '_, '_> {
                 for row in min_r..=max_r {
                     for col in min_c..=max_c {
                         let cell_ref = format!("{}{row}", column_letters(col));
+                        if reject_nested_subtotal
+                            && self
+                                .eval
+                                .cell_has_subtotal_formula(&sheet, &cell_ref)
+                        {
+                            return EvalOutcome::Unsupported(format!(
+                                "nested SUBTOTAL reference at {sheet}!{cell_ref}"
+                            ));
+                        }
                         match self.eval.eval_cell(&sheet, &cell_ref) {
                             EvalOutcome::Value(v) => values.push(v),
                             EvalOutcome::Empty => {}
@@ -372,6 +438,20 @@ impl ExprParser<'_, '_, '_> {
                     }
                 }
             } else {
+                if reject_nested_subtotal {
+                    let (sheet, cell_ref) =
+                        split_sheet_ref(self.sheet_lower, arg.trim());
+                    if parse_cell_coords(cell_ref).is_some()
+                        && self.eval.cell_has_subtotal_formula(
+                            &sheet,
+                            &cell_ref.replace('$', ""),
+                        )
+                    {
+                        return EvalOutcome::Unsupported(format!(
+                            "nested SUBTOTAL reference at {sheet}!{cell_ref}"
+                        ));
+                    }
+                }
                 match self.eval.eval_expr(self.sheet_lower, arg) {
                     EvalOutcome::Value(v) => values.push(v),
                     EvalOutcome::Empty => {}
@@ -400,7 +480,15 @@ impl ExprParser<'_, '_, '_> {
                     );
                 };
                 let half = count / 2;
-                let adj = if sum >= 0 { sum + half } else { sum - half };
+                let Some(adj) = (if sum >= 0 {
+                    sum.checked_add(half)
+                } else {
+                    sum.checked_sub(half)
+                }) else {
+                    return EvalOutcome::Unsupported(
+                        "AVERAGE overflow".to_owned(),
+                    );
+                };
                 EvalOutcome::Value(adj / count)
             }
             AggregateOp::Min => {

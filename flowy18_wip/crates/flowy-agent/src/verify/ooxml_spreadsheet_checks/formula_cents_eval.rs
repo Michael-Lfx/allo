@@ -6,12 +6,13 @@ use flowy_agent_store::CheckOutcome;
 
 use super::super::ooxml::is_excel_error_literal;
 use super::formula_expr_parser::eval_formula_expr;
-use super::{CellRecord, SpreadsheetModel};
+use super::{CellFormula, CellRecord, SpreadsheetModel};
 
 /// Internal fixed-point scale (`10^4`) preserving 4 fractional digits before
 /// exact half-away-from-zero conversion into integer cents (`i64`).
 pub(super) const FIXED_SCALE: i128 = 10_000;
 const MAX_FORMULA_CELLS: usize = 50_000;
+pub(super) const MAX_EVAL_DEPTH: usize = 64;
 
 /// Parses a decimal string (optional sign and `e`/`E` exponent) into exact
 /// fixed-point `i128` scaled by `10^4` without `f64` rounding drift.
@@ -52,7 +53,7 @@ pub(super) fn parse_fixed_scaled(raw: &str) -> Option<i128> {
     let scaled = if shift >= 0 {
         val.checked_mul(10_i128.checked_pow(u32::try_from(shift).ok()?)?)?
     } else {
-        let denom = 10_i128.checked_pow(u32::try_from(-shift).ok()?)?;
+        let denom = 10_i128.checked_pow(shift.unsigned_abs())?;
         val.checked_add(denom / 2)? / denom
     };
     Some(if neg { scaled.checked_neg()? } else { scaled })
@@ -79,20 +80,21 @@ pub(super) fn fixed_mul(a: i128, b: i128) -> Option<i128> {
     Some(adj / FIXED_SCALE)
 }
 
-pub(super) fn fixed_div(a: i128, b: i128) -> Result<i128, &'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FixedDivError {
+    DivByZero,
+    Overflow,
+}
+
+pub(super) fn fixed_div(a: i128, b: i128) -> Result<i128, FixedDivError> {
     if b == 0 {
-        return Err("division by zero");
+        return Err(FixedDivError::DivByZero);
     }
-    let num = a.checked_mul(FIXED_SCALE).ok_or("numeric overflow")?;
-    let half = b.abs() / 2;
-    let delta = if (num >= 0) == (b >= 0) {
-        if num >= 0 { half } else { -half }
-    } else if num >= 0 {
-        -half
-    } else {
-        half
-    };
-    Ok(num.checked_add(delta).ok_or("numeric overflow")? / b)
+    let num = a.checked_mul(FIXED_SCALE).ok_or(FixedDivError::Overflow)?;
+    let half = b.checked_abs().ok_or(FixedDivError::Overflow)? / 2;
+    let delta = if num >= 0 { half } else { -half };
+    let adjusted = num.checked_add(delta).ok_or(FixedDivError::Overflow)?;
+    adjusted.checked_div(b).ok_or(FixedDivError::Overflow)
 }
 
 pub(super) fn parse_cell_coords(raw: &str) -> Option<(usize, u32)> {
@@ -138,6 +140,7 @@ pub(super) struct FormulaEvaluator<'model> {
     model: &'model SpreadsheetModel,
     memo: HashMap<(String, String), EvalOutcome>,
     visiting: HashSet<(String, String)>,
+    pub(super) depth: usize,
 }
 
 impl<'model> FormulaEvaluator<'model> {
@@ -146,7 +149,26 @@ impl<'model> FormulaEvaluator<'model> {
             model,
             memo: HashMap::new(),
             visiting: HashSet::new(),
+            depth: 0,
         }
+    }
+
+    pub(super) fn cell_has_subtotal_formula(
+        &self,
+        sheet_lower: &str,
+        cell_ref: &str,
+    ) -> bool {
+        let key = (sheet_lower.to_owned(), cell_ref.to_ascii_uppercase());
+        self.model
+            .cells
+            .get(&key)
+            .is_some_and(|cell| match &cell.formula {
+                CellFormula::Inline(expr) => {
+                    expr.to_ascii_uppercase().contains("SUBTOTAL")
+                }
+                CellFormula::EmptyOrShared => true,
+                CellFormula::None => false,
+            })
     }
 
     pub(super) fn eval_cell(
@@ -158,9 +180,15 @@ impl<'model> FormulaEvaluator<'model> {
         if let Some(cached) = self.memo.get(&key) {
             return cached.clone();
         }
+        if self.depth >= MAX_EVAL_DEPTH {
+            return EvalOutcome::Unsupported(format!(
+                "formula evaluation depth exceeds limit ({MAX_EVAL_DEPTH})"
+            ));
+        }
         if !self.visiting.insert(key.clone()) {
             return EvalOutcome::Cycle(format!("{sheet_lower}!{cell_ref}"));
         }
+        self.depth += 1;
         let outcome = match self.model.cells.get(&key) {
             None => EvalOutcome::Empty,
             Some(cell) => {
@@ -171,19 +199,43 @@ impl<'model> FormulaEvaluator<'model> {
                         "{}!{}: {}",
                         cell.sheet, cell.cell_ref, cell.display_text
                     ))
-                } else if let Some(formula) = cell.formula.as_deref() {
-                    self.eval_expr(sheet_lower, formula)
-                } else if matches!(cell.cell_type.as_deref(), None | Some("n"))
-                {
-                    cell.cached_value
-                        .as_deref()
-                        .and_then(parse_fixed_scaled)
-                        .map_or(EvalOutcome::Empty, EvalOutcome::Value)
                 } else {
-                    EvalOutcome::Empty
+                    match &cell.formula {
+                        CellFormula::Inline(formula) => {
+                            self.eval_expr(sheet_lower, formula)
+                        }
+                        CellFormula::EmptyOrShared => EvalOutcome::Unsupported(
+                            format!(
+                                "{}!{}: shared/empty <f> formula cannot be deterministically recomputed",
+                                cell.sheet, cell.cell_ref
+                            ),
+                        ),
+                        CellFormula::None
+                            if matches!(
+                                cell.cell_type.as_deref(),
+                                None | Some("n")
+                            ) =>
+                        {
+                            match cell.cached_value.as_deref() {
+                                None => EvalOutcome::Empty,
+                                Some(raw) => parse_fixed_scaled(raw)
+                                    .map_or_else(
+                                        || {
+                                            EvalOutcome::Unsupported(format!(
+                                                "{}!{}: unparseable numeric value `{raw}`",
+                                                cell.sheet, cell.cell_ref
+                                            ))
+                                        },
+                                        EvalOutcome::Value,
+                                    ),
+                            }
+                        }
+                        CellFormula::None => EvalOutcome::Empty,
+                    }
                 }
             }
         };
+        self.depth -= 1;
         self.visiting.remove(&key);
         self.memo.insert(key, outcome.clone());
         outcome
@@ -207,7 +259,7 @@ pub(super) fn check_model_formula_cache(
     let mut formula_cells: Vec<&CellRecord> = model
         .cells
         .values()
-        .filter(|cell| cell.formula.is_some())
+        .filter(|cell| !matches!(cell.formula, CellFormula::None))
         .collect();
     if formula_cells.is_empty() {
         return CheckOutcome::Pass;
@@ -244,13 +296,24 @@ pub(super) fn check_model_formula_cache(
                 ),
             };
         }
+        let formula_text = match &cell.formula {
+            CellFormula::Inline(expr) => expr.as_str(),
+            CellFormula::EmptyOrShared => {
+                first_unknown.get_or_insert_with(|| {
+                    format!(
+                        "{}!{}: shared/empty <f> formula cannot be deterministically recomputed",
+                        cell.sheet, cell.cell_ref
+                    )
+                });
+                continue;
+            }
+            CellFormula::None => continue,
+        };
         let Some(cached_raw) = cell.cached_value.as_deref() else {
             first_unknown.get_or_insert_with(|| {
                 format!(
-                    "{}!{}: formula `{}` has no cached value",
-                    cell.sheet,
-                    cell.cell_ref,
-                    cell.formula.as_deref().unwrap_or("")
+                    "{}!{}: formula `{formula_text}` has no cached value",
+                    cell.sheet, cell.cell_ref
                 )
             });
             continue;
@@ -270,21 +333,21 @@ pub(super) fn check_model_formula_cache(
         match evaluator.eval_cell(&sheet_lower, &cell.cell_ref) {
             EvalOutcome::Value(scaled) => {
                 let Some(recomputed_cents) = fixed_to_cents_i64(scaled) else {
-                    return CheckOutcome::Unknown {
-                        reason: format!(
+                    first_unknown.get_or_insert_with(|| {
+                        format!(
                             "{}!{}: recomputed value out of i64 cent range",
                             cell.sheet, cell.cell_ref
-                        ),
-                    };
+                        )
+                    });
+                    continue;
                 };
                 if recomputed_cents != cached_cents {
                     return CheckOutcome::Fail {
                         code: "XLSX_FORMULA_CACHE_STALE".to_owned(),
                         detail: format!(
-                            "{}!{}: formula `{}` evaluates to {} cents, cached {} cents",
+                            "{}!{}: formula `{formula_text}` evaluates to {} cents, cached {} cents",
                             cell.sheet,
                             cell.cell_ref,
-                            cell.formula.as_deref().unwrap_or(""),
                             recomputed_cents,
                             cached_cents
                         ),

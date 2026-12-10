@@ -9,9 +9,34 @@ use serde::Deserialize;
 use super::super::ooxml::preflight_pptx_archive;
 use super::formula_cents_eval::{fixed_to_cents_i64, parse_fixed_scaled};
 use super::{
-    CellRecord, CurrencyCode, SpreadsheetModel, currency_from_text_or_format,
-    parse_spreadsheet_model,
+    CellRecord, CurrencyCode, SpreadsheetModel, parse_spreadsheet_model,
 };
+
+pub(super) fn currency_from_text_or_format(raw: &str) -> Option<CurrencyCode> {
+    let upper = raw.to_ascii_uppercase();
+    if raw.contains('$') || upper.contains("USD") || raw.contains("美元") {
+        Some(CurrencyCode::Usd)
+    } else if raw.contains('€') || upper.contains("EUR") || raw.contains("欧元")
+    {
+        Some(CurrencyCode::Eur)
+    } else if raw.contains('£') || upper.contains("GBP") || raw.contains("英镑")
+    {
+        Some(CurrencyCode::Gbp)
+    } else if raw.contains('¥')
+        || raw.contains('￥')
+        || upper.contains("CNY")
+        || upper.contains("RMB")
+        || raw.contains("人民币")
+        || (raw.contains('元')
+            && !["日元", "韩元", "港元", "加元", "澳元", "新元"]
+                .iter()
+                .any(|other| raw.contains(other)))
+    {
+        Some(CurrencyCode::Cny)
+    } else {
+        None
+    }
+}
 
 /// Anchor pair linking one `.xlsx` cell to one `.pptx` shape for cross-file
 /// amount and currency consistency verification.
@@ -26,7 +51,8 @@ pub struct CrossFileAmountAnchor {
 fn parse_monetary_cents(raw: &str) -> Option<(i64, Option<CurrencyCode>)> {
     let currency = currency_from_text_or_format(raw);
     let chars: Vec<(usize, char)> = raw.char_indices().collect();
-    for idx in 0..chars.len() {
+    let mut idx = 0;
+    while idx < chars.len() {
         let ch = chars[idx].1;
         let starts_num = ch.is_ascii_digit()
             || (ch == '-'
@@ -34,8 +60,11 @@ fn parse_monetary_cents(raw: &str) -> Option<(i64, Option<CurrencyCode>)> {
                     .get(idx + 1)
                     .is_some_and(|(_, next)| next.is_ascii_digit()));
         if !starts_num {
+            idx += 1;
             continue;
         }
+        let prev_char =
+            idx.checked_sub(1).and_then(|i| chars.get(i)).map(|c| c.1);
         let start_byte = chars[idx].0;
         let mut end_idx = idx + 1;
         while end_idx < chars.len() {
@@ -51,11 +80,34 @@ fn parse_monetary_cents(raw: &str) -> Option<(i64, Option<CurrencyCode>)> {
             }
         }
         let end_byte = chars.get(end_idx).map_or(raw.len(), |(p, _)| *p);
+        let tail = raw[end_byte..].trim_start();
+        // Skip calendar/quarter prefixes such as `2026年Q3`, `2026-04-01`, `Q3`, `4月`.
+        let is_quarter_num = matches!(prev_char, Some('Q' | 'q' | 'H' | 'h'))
+            && end_idx - idx == 1;
+        let is_calendar_unit = tail.starts_with(['年', '月', '日', '季']);
+        let is_iso_date_part = (tail.starts_with('-') || tail.starts_with('/'))
+            && tail.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
+            && end_idx - idx == 4;
+        if is_iso_date_part {
+            let mut skip_idx = end_idx;
+            while skip_idx < chars.len()
+                && (chars[skip_idx].1.is_ascii_digit()
+                    || matches!(chars[skip_idx].1, '-' | '/'))
+            {
+                skip_idx += 1;
+            }
+            idx = skip_idx;
+            continue;
+        }
+        if is_quarter_num || is_calendar_unit {
+            idx = end_idx;
+            continue;
+        }
         let num_str = raw[start_byte..end_byte].replace(',', "");
         let Some(base) = parse_fixed_scaled(&num_str) else {
+            idx = end_idx;
             continue;
         };
-        let tail = raw[end_byte..].trim_start();
         let multiplier: i128 = if tail.starts_with('万') {
             10_000
         } else if tail.starts_with('亿') {

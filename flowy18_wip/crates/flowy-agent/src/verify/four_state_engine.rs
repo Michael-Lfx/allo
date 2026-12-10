@@ -10,7 +10,8 @@ use flowy_agent_store::{
 
 use super::VerifyReport;
 use crate::local_path::{
-    is_lexical_unsafe_path, is_within_local_dir, strip_verbatim_prefix,
+    is_lexical_unsafe_path, is_link_or_unsafe_reparse, is_within_local_dir,
+    strip_verbatim_prefix,
 };
 
 /// Canonical verification phase identifier for L1 structural checks.
@@ -113,22 +114,50 @@ impl FourStateRun {
     }
 }
 
+/// Walks existing path components top-down and returns `true` when any
+/// component is a symlink, Windows NTFS junction, or unreadable reparse point
+/// (while allowing non-link cloud placeholders such as `OneDrive`).
+pub(in crate::verify) fn has_unsafe_reparse_ancestor(path: &Path) -> bool {
+    let mut cur = PathBuf::new();
+    for component in path.components() {
+        cur.push(component.as_os_str());
+        if matches!(
+            component,
+            std::path::Component::Prefix(_) | std::path::Component::RootDir
+        ) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if is_link_or_unsafe_reparse(&cur, &meta) {
+                    return true;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 fn normalize_for_scope_check(path: &Path) -> Option<PathBuf> {
-    if is_lexical_unsafe_path(path) {
+    if is_lexical_unsafe_path(path) || has_unsafe_reparse_ancestor(path) {
         return None;
     }
     if let Ok(canon) = std::fs::canonicalize(path) {
-        return Some(strip_verbatim_prefix(&canon));
+        let stripped = strip_verbatim_prefix(&canon);
+        if has_unsafe_reparse_ancestor(&stripped) {
+            return None;
+        }
+        return Some(stripped);
     }
+    // Fail closed when `canonicalize` fails: never lexically fold `..` over a
+    // non-existent or unverified ancestor.
     let mut clean = PathBuf::new();
     for component in path.components() {
         match component {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !clean.pop() {
-                    return None;
-                }
-            }
+            std::path::Component::ParentDir => return None,
             other => clean.push(other.as_os_str()),
         }
     }
@@ -138,7 +167,7 @@ fn normalize_for_scope_check(path: &Path) -> Option<PathBuf> {
 /// Filters `mutated_files` down to business artifacts that require deterministic
 /// verification, exempting files strictly inside `managed_plan_root`.
 ///
-/// Any lexically unsafe, relative, or symlink-ambiguous path is retained
+/// Any lexically unsafe, relative, or symlink/junction-ambiguous path is retained
 /// (fail-closed, never exempted).
 #[must_use]
 pub fn business_mutated_files(
@@ -148,24 +177,14 @@ pub fn business_mutated_files(
     if mutated_files.is_empty() {
         return Vec::new();
     }
-    let normalized_plan_root = managed_plan_root.and_then(|root| {
-        if flowy_core::persistence::ensure_no_symlink_components(root).is_err()
-        {
-            return None;
-        }
-        normalize_for_scope_check(root)
-    });
+    let normalized_plan_root =
+        managed_plan_root.and_then(normalize_for_scope_check);
     mutated_files
         .iter()
         .filter(|path| {
             let Some(plan_root) = normalized_plan_root.as_deref() else {
                 return true;
             };
-            if flowy_core::persistence::ensure_no_symlink_components(path)
-                .is_err()
-            {
-                return true;
-            }
             let Some(norm_path) = normalize_for_scope_check(path) else {
                 return true;
             };

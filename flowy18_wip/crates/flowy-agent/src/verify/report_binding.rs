@@ -1,7 +1,8 @@
 //! 核验报告与 WAL 提交指纹强绑定，以及 `.flowy/reports/<task_id>/` 保留槽落盘。
 
+use std::ffi::OsStr;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use flowy_agent_core::safe_file::open_pinned_absolute;
 use flowy_agent_store::{
@@ -14,7 +15,8 @@ use flowy_core::persistence::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::local_path::is_lexical_unsafe_path;
+use super::four_state_engine::has_unsafe_reparse_ancestor;
+use crate::local_path::{is_lexical_unsafe_path, strip_verbatim_prefix};
 
 /// Schema version for `.flowy/reports/<task_id>/<run_id>.json` snapshots.
 pub const BOUND_REPORT_SCHEMA_VERSION: u32 = 1;
@@ -66,6 +68,10 @@ pub enum ReportBindingError {
         committed_seq: WalSeq,
         report_seq: WalSeq,
     },
+    #[error(
+        "artifact path '{observed}' does not match WAL last_committed target_path '{expected}'"
+    )]
+    WalTargetPathMismatch { expected: String, observed: String },
     #[error("verification report '{run_id}' was not found")]
     ReportNotFound { run_id: String },
     #[error("store error: {0}")]
@@ -95,10 +101,24 @@ fn validate_safe_slot_segment(
     label: &str,
     raw: &str,
 ) -> Result<(), ReportBindingError> {
+    let bad_char = raw.chars().any(|ch| {
+        ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\' | '\0' | ':' | '<' | '>' | '"' | '|' | '?' | '*'
+            )
+    });
+    let mut comps = Path::new(raw).components();
+    let is_single_normal = matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(seg)), None) if seg == OsStr::new(raw)
+    );
     if raw.is_empty()
         || raw == "."
         || raw == ".."
-        || raw.contains(['/', '\\', '\0'])
+        || bad_char
+        || raw.ends_with(['.', ' '])
+        || !is_single_normal
         || flowy_agent_core::tools::has_reserved_device_component(Path::new(
             raw,
         ))
@@ -108,6 +128,68 @@ fn validate_safe_slot_segment(
         });
     }
     Ok(())
+}
+
+/// Returns `true` strictly when `a` and `b` are lexically safe, reparse-safe
+/// existing files that canonicalize to the same target path.
+#[must_use]
+pub fn paths_match_normalized(a: &Path, b: &Path) -> bool {
+    let normalize = |path: &Path| -> Option<PathBuf> {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::path::absolute(path).ok()?
+        };
+        if is_lexical_unsafe_path(&abs) || has_unsafe_reparse_ancestor(&abs) {
+            return None;
+        }
+        let canon = std::fs::canonicalize(&abs).ok()?;
+        let stripped = strip_verbatim_prefix(&canon);
+        if has_unsafe_reparse_ancestor(&stripped) {
+            return None;
+        }
+        Some(stripped)
+    };
+    let (Some(na), Some(nb)) = (normalize(a), normalize(b)) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        na.to_string_lossy()
+            .eq_ignore_ascii_case(&nb.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        na == nb
+    }
+}
+
+/// Best-effort sync of the `.flowy/reports/<task_id>/<run_id>.json` mirror
+/// whenever a bound report is observed or marked stale.
+pub fn sync_stale_report_mirror(
+    report_root: Option<&Path>,
+    artifact_path: &Path,
+    record: &VerifyReportRecord,
+) {
+    let Some(root) = report_root else {
+        return;
+    };
+    let Ok(slot_path) =
+        reserved_report_slot_path(root, &record.task_id, &record.run_id)
+    else {
+        return;
+    };
+    let envelope = PersistedBoundReport {
+        schema_version: BOUND_REPORT_SCHEMA_VERSION,
+        min_reader_version: BOUND_REPORT_MIN_READER_VERSION,
+        artifact_path: artifact_path.display().to_string(),
+        report: record.clone(),
+        recorded_at_ms: i64::try_from(crate::handle::now_ms())
+            .unwrap_or(i64::MAX),
+    };
+    if let Ok(encoded) = serde_json::to_vec_pretty(&envelope) {
+        let _ = atomic_write_durable(&slot_path, &encoded);
+    }
 }
 
 /// Computes the reserved `.flowy/reports/<task_id>/<run_id>.json` slot path.
@@ -250,6 +332,15 @@ pub fn bind_and_persist_report(
             report_seq: report.wal_seq,
         });
     }
+    if !paths_match_normalized(
+        Path::new(&last_committed.target_path),
+        artifact_path,
+    ) {
+        return Err(ReportBindingError::WalTargetPathMismatch {
+            expected: last_committed.target_path.clone(),
+            observed: artifact_path.display().to_string(),
+        });
+    }
     if report.artifact_sha256 != committed_digest {
         return Err(ReportBindingError::WalDigestMismatch {
             expected: committed_digest,
@@ -300,6 +391,7 @@ pub fn verify_report_freshness(
         }
     })?;
     if let Some(reason) = record.stale_reason.clone() {
+        sync_stale_report_mirror(report_root, artifact_path, &record);
         return Ok(FreshnessVerdict::Stale {
             report: record,
             reason,
@@ -318,22 +410,7 @@ pub fn verify_report_freshness(
         store.with_short_write_tx(|tx| {
             tx.mark_verify_report_stale(run_id, &reason)
         })?;
-        if let Some(root) = report_root
-            && let Ok(slot_path) =
-                reserved_report_slot_path(root, &record.task_id, &record.run_id)
-        {
-            let envelope = PersistedBoundReport {
-                schema_version: BOUND_REPORT_SCHEMA_VERSION,
-                min_reader_version: BOUND_REPORT_MIN_READER_VERSION,
-                artifact_path: artifact_path.display().to_string(),
-                report: record.clone(),
-                recorded_at_ms: i64::try_from(crate::handle::now_ms())
-                    .unwrap_or(i64::MAX),
-            };
-            if let Ok(encoded) = serde_json::to_vec_pretty(&envelope) {
-                let _ = atomic_write_durable(&slot_path, &encoded);
-            }
-        }
+        sync_stale_report_mirror(report_root, artifact_path, &record);
         return Ok(FreshnessVerdict::Stale {
             report: record,
             reason,

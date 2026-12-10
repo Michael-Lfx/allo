@@ -582,5 +582,381 @@ fn cross_file_xlsx_pptx_consistency_checks_amount_currency_and_marks_missing_anc
         CheckOutcome::Unknown { .. }
     ));
     assert!(!aggregate_outcomes(&missing_outcomes).allows_delivery());
+
+    // 5. Foreign currency wording containing '元'/'万' ("35 万美元", "350,000 欧元")
+    // MUST classify as USD/EUR (never CNY) and fail against ¥350,000!
+    let cn_usd_pptx = build_deck_bytes(
+        &root,
+        "cn-usd.pptx",
+        &[("Quote", "本次报价合计 35 万美元")],
+    );
+    let cn_usd_outcomes = check_xlsx_pptx_amount_consistency(
+        &xlsx_bytes,
+        &cn_usd_pptx,
+        &[CrossFileAmountAnchor {
+            label: "usd_wan".to_owned(),
+            xlsx_anchor: "Summary!B2".to_owned(),
+            pptx_shape: "S0-body".to_owned(),
+        }],
+    );
+    assert!(matches!(
+        &cn_usd_outcomes[0].outcome,
+        CheckOutcome::Fail { code, .. } if code == "CROSS_FILE_CURRENCY_MISMATCH"
+    ));
+
+    let cn_eur_pptx = build_deck_bytes(
+        &root,
+        "cn-eur.pptx",
+        &[("Quote", "总价 350,000 欧元")],
+    );
+    let cn_eur_outcomes = check_xlsx_pptx_amount_consistency(
+        &xlsx_bytes,
+        &cn_eur_pptx,
+        &[CrossFileAmountAnchor {
+            label: "eur_cn".to_owned(),
+            xlsx_anchor: "Summary!B2".to_owned(),
+            pptx_shape: "S0-body".to_owned(),
+        }],
+    );
+    assert!(matches!(
+        &cn_eur_outcomes[0].outcome,
+        CheckOutcome::Fail { code, .. } if code == "CROSS_FILE_CURRENCY_MISMATCH"
+    ));
+
+    // 6. Calendar/year prefixes ("2026年Q3营收 ¥350,000", "2026-04-01 报价 ¥350,000")
+    // are skipped so the true monetary amount matches cleanly.
+    let prefixed_pptx = build_deck_bytes(
+        &root,
+        "prefixed.pptx",
+        &[("2026年Q3汇报", "2026年Q3营收 ¥350,000")],
+    );
+    let prefixed_outcomes = check_xlsx_pptx_amount_consistency(
+        &xlsx_bytes,
+        &prefixed_pptx,
+        &[CrossFileAmountAnchor {
+            label: "prefixed_cny".to_owned(),
+            xlsx_anchor: "Summary!B2".to_owned(),
+            pptx_shape: "S0-body".to_owned(),
+        }],
+    );
+    assert_eq!(prefixed_outcomes[0].outcome, CheckOutcome::Pass);
+
+    let iso_prefixed_pptx = build_deck_bytes(
+        &root,
+        "iso-prefixed.pptx",
+        &[("报价", "2026-04-01 正式报价 ¥350,000")],
+    );
+    let iso_outcomes = check_xlsx_pptx_amount_consistency(
+        &xlsx_bytes,
+        &iso_prefixed_pptx,
+        &[CrossFileAmountAnchor {
+            label: "iso_prefixed".to_owned(),
+            xlsx_anchor: "Summary!B2".to_owned(),
+            pptx_shape: "S0-body".to_owned(),
+        }],
+    );
+    assert_eq!(iso_outcomes[0].outcome, CheckOutcome::Pass);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn hostile_formula_edge_cases_rounding_depth_caps_exponents_and_shared_formulas()
+ {
+    let root = scratch_dir("hostile-formulas");
+
+    // 1. Negative-quotient rounding: -15/2999 = -0.0050016... -> -1 cent.
+    let neg_div_ok = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>-15/2999</f><v>-0.01</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let neg_div_ok_run =
+        run_xlsx_four_state_checks(&root.join("neg-div-ok.xlsx"), &neg_div_ok);
+    assert_eq!(neg_div_ok_run.verdict, AggregateVerdict::Pass);
+
+    let neg_div_stale = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f>-15/2999</f><v>0</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let neg_div_stale_run = run_xlsx_four_state_checks(
+        &root.join("neg-div-stale.xlsx"),
+        &neg_div_stale,
+    );
+    assert!(matches!(
+        neg_div_stale_run.verdict,
+        AggregateVerdict::Fail { .. }
+    ));
+
+    // 2. Deeply nested parens, unary minuses, and extreme negative exponent (no stack overflow / panic).
+    let deep_parens = format!("{}1{}", "(".repeat(96), ")".repeat(96));
+    let deep_unary = format!("{}1", "-".repeat(96));
+    for (tag, formula) in [
+        ("parens", deep_parens.as_str()),
+        ("unary", deep_unary.as_str()),
+        ("extreme-exp", "1e-2147483648"),
+        ("round-range", "ROUND(12.345, 9)"),
+        ("subtotal-109", "SUBTOTAL(109, B1:B2)"),
+    ] {
+        let sheet = format!(
+            r#"<worksheet><sheetData><row r="1"><c r="B1"><v>10</v></c><c r="A1"><f>{formula}</f><v>1</v></c></row></sheetData></worksheet>"#
+        );
+        let bytes = build_zip_bytes(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ]);
+        let run = run_xlsx_four_state_checks(
+            &root.join(format!("{tag}.xlsx")),
+            &bytes,
+        );
+        assert!(
+            matches!(run.verdict, AggregateVerdict::Unknown { .. }),
+            "expected Unknown for hostile formula '{tag}', got {:?}",
+            run.verdict
+        );
+    }
+
+    // 3. Empty shared formula follower `<f t="shared" si="0"/>` MUST emit Unknown, never Pass!
+    let shared_f = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" si="0"/><v>999</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let shared_run =
+        run_xlsx_four_state_checks(&root.join("shared.xlsx"), &shared_f);
+    assert!(matches!(
+        shared_run.verdict,
+        AggregateVerdict::Unknown { .. }
+    ));
+
+    // 4. Nested SUBTOTAL and unparseable referenced numeric <v> both emit Unknown.
+    let nested_sub = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>10</v></c><c r="A2"><f>SUBTOTAL(9,A1:A1)</f><v>10</v></c><c r="A3"><f>SUBTOTAL(9,A1:A2)</f><v>10</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let nested_run =
+        run_xlsx_four_state_checks(&root.join("nested-sub.xlsx"), &nested_sub);
+    assert!(matches!(
+        nested_run.verdict,
+        AggregateVerdict::Unknown { .. }
+    ));
+
+    let bad_num_ref = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>not-a-number</v></c><c r="B1"><f>A1+1</f><v>1</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let bad_num_run =
+        run_xlsx_four_state_checks(&root.join("bad-num.xlsx"), &bad_num_ref);
+    assert!(matches!(
+        bad_num_run.verdict,
+        AggregateVerdict::Unknown { .. }
+    ));
+
+    // 5. Malformed styles.xml and sharedStrings.xml fail closed (L1 Fail + L2 Skipped).
+    for (bad_entry, bad_xml) in [
+        ("xl/styles.xml", "<styleSheet><broken"),
+        ("xl/sharedStrings.xml", "<sst><si><t>broken"),
+    ] {
+        let bytes = build_zip_bytes(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+            ),
+            (bad_entry, bad_xml),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#,
+            ),
+        ]);
+        let run =
+            run_xlsx_four_state_checks(&root.join("malformed.xlsx"), &bytes);
+        assert!(matches!(run.verdict, AggregateVerdict::Fail { .. }));
+        assert!(matches!(
+            &run.outcomes[1].outcome,
+            CheckOutcome::Skipped { blocked_by, .. } if blocked_by == "ooxml_archive_structure"
+        ));
+    }
+
+    // 6. Row 1 text fake-date and Row 1 date-styled serial 60 are caught (while normal Row 1 header still passes).
+    let row1_fake_date = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="S" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>2026-04-01</t></is></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    let row1_run = run_xlsx_four_state_checks(
+        &root.join("row1-date.xlsx"),
+        &row1_fake_date,
+    );
+    assert!(matches!(
+        &row1_run.outcomes[1].outcome,
+        CheckOutcome::Fail { code, .. } if code == "XLSX_TEXT_FAKE_DATE"
+    ));
+
+    // 7. Excessive ZIP entry count (> 4096) fails closed at L1.
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for idx in 0..4_097 {
+            let name = format!("dummy/{idx}.txt");
+            zip.start_file(&name, opts).expect("start dummy entry");
+            zip.write_all(b"x").expect("write dummy entry");
+        }
+        zip.finish().expect("finish huge zip");
+    }
+    let huge_run = run_xlsx_four_state_checks(
+        &root.join("huge.xlsx"),
+        &cursor.into_inner(),
+    );
+    assert!(matches!(huge_run.verdict, AggregateVerdict::Fail { .. }));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scope_exemption_rejects_parent_dir_nonexistent_and_junction_or_symlink() {
+    let root = scratch_dir("scope-hardening");
+    let plan_root = root.join(".flowy").join("plans");
+    let outside_dir = root.join("outside");
+    std::fs::create_dir_all(&plan_root).expect("plan dir");
+    std::fs::create_dir_all(&outside_dir).expect("outside dir");
+    std::fs::write(outside_dir.join("secret.xlsx"), b"data")
+        .expect("write outside");
+
+    // 1. Non-existent path containing `..` MUST NOT be lexically folded into plan_root!
+    let dotdot_nonexistent =
+        plan_root.join("nonexistent-sub").join("..").join("plan.md");
+    let filtered = business_mutated_files(
+        std::slice::from_ref(&dotdot_nonexistent),
+        Some(&plan_root),
+    );
+    assert_eq!(filtered, vec![dotdot_nonexistent]);
+
+    // 2. Windows NTFS junction (or Unix symlink) inside plan_root pointing outside
+    // MUST NEVER be exempted!
+    let link_dir = plan_root.join("escape-link");
+    #[cfg(windows)]
+    let link_created = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&outside_dir)
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    #[cfg(unix)]
+    let link_created =
+        std::os::unix::fs::symlink(&outside_dir, &link_dir).is_ok();
+    if link_created {
+        let escaped_file = link_dir.join("secret.xlsx");
+        let filtered_link = business_mutated_files(
+            std::slice::from_ref(&escaped_file),
+            Some(&plan_root),
+        );
+        assert_eq!(
+            filtered_link,
+            vec![escaped_file],
+            "junction/symlink inside plan_root must never be exempted"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn verify_artifact_propagates_four_state_unknown_and_exposes_cross_file_schema()
+ {
+    let root = scratch_dir("verify-artifact-unknown");
+    let xlsx_path = root.join("vlookup.xlsx");
+    let bytes = build_zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Val</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Row1</t></is></c><c r="B2"><f>VLOOKUP(A2,A1:B2,2,0)</f><v>42</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    std::fs::write(&xlsx_path, bytes).expect("write vlookup.xlsx");
+
+    let tool = super::artifact_definition(None, None);
+    // Schema includes optional cross_file_pptx and cross_file_anchors.
+    let props = &tool.parameters["properties"];
+    assert!(props.get("cross_file_pptx").is_some());
+    assert!(props.get("cross_file_anchors").is_some());
+
+    let ctx = flowy_agent_core::ToolRunContext {
+        signal: flowy_agent_core::CancelToken::new(),
+        agent_id: Some("s-verify-4state".to_owned()),
+        cwd: Some(root.display().to_string()),
+        todos: None,
+        submission_id: Some("sub-verify-4state".to_owned()),
+        session_origin: flowy_agent_core::SessionOrigin::Home,
+        output_root: Some(root.clone()),
+        artifact_delivery_available: true,
+    };
+    let flowy_agent_core::ToolExecutionResult::Success { value, .. } = (tool
+        .execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "c-vlookup".to_owned(),
+            name: "verify_artifact".to_owned(),
+            arguments: serde_json::json!({
+                "path": "vlookup.xlsx",
+                "anchors": [{"anchor": "B2", "value": "42"}],
+            }),
+        },
+        ctx,
+    )
+    .await
+    else {
+        panic!("expected structured verify_artifact report");
+    };
+    assert_eq!(value["four_state_verdict"], "unknown", "got {value}");
+    assert_eq!(value["four_state_allows_delivery"], false, "got {value}");
+    assert!(
+        value["four_state_outcomes"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
