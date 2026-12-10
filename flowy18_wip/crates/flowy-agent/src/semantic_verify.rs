@@ -25,8 +25,12 @@ use serde_json::{Value, json};
 
 pub const SEMANTIC_VERDICT_TOOL: &str = "submit_semantic_verdict";
 
+/// Strict tool allowlist for L3 semantic review: strictly read-only verdict
+/// submission, zero file/shell/delivery write tools and zero write capability tokens.
+pub const SEMANTIC_ALLOWED_TOOLS: &[&str] = &[SEMANTIC_VERDICT_TOOL];
+
 pub const SEMANTIC_SYSTEM_PROMPT: &str = "\
-你是交付物语义复核器（L3）。\
+你是交付物语义复核器（L3，仅作只读审阅提示，不触发自动返修，不调用任何写入工具）。\
 只依据简报的字面要求。简报没要求的，缺了不算问题。\
 只复核文件名与产物正文内容是否与简报字面要求一致；忽略流程性指令（如先核验、再交付、发送给我等，这些由程序硬门保证，不写在产物正文里）。\
 请调用 submit_semantic_verdict 工具提交核验结论（其中 ok 必须是 JSON 布尔值，issues 必须是数组；若 ok 为 false，issues 至少包含一条带非空 where / what / why 的记录）。";
@@ -79,6 +83,11 @@ pub fn semantic_verdict_schema() -> Value {
 pub type SemanticTelemetrySink =
     Arc<dyn Fn(Vec<InvocationTelemetryRecord>) + Send + Sync>;
 
+/// Strictly read-only context for L3 advisory semantic review.
+///
+/// Intentionally carries ZERO write capability tokens (`ManagedPlanWrite` /
+/// `ScopedBusinessWrite`), ZERO `ToolRegistry`, and ZERO filesystem handles so
+/// L3 semantic probing can never mutate artifacts or trigger auto-repair.
 #[derive(Clone)]
 pub struct SemanticContext {
     pub brief: String,
@@ -149,6 +158,27 @@ impl SemanticOutcome {
             Self::Inconclusive { reason } => reason.as_str(),
             Self::Skipped | Self::Passed | Self::Flagged { .. } => "",
         }
+    }
+
+    /// L3 semantic review is permanently advisory-only.
+    #[must_use]
+    pub const fn is_advisory_only(&self) -> bool {
+        let _ = self;
+        true
+    }
+
+    /// L3 semantic review never holds authority to trigger automatic repair loops.
+    #[must_use]
+    pub const fn may_trigger_auto_repair(&self) -> bool {
+        let _ = self;
+        false
+    }
+
+    /// L3 semantic review never blocks the deterministic delivery gate.
+    #[must_use]
+    pub const fn blocks_delivery(&self) -> bool {
+        let _ = self;
+        false
     }
 
     #[must_use]
@@ -330,7 +360,7 @@ async fn probe_deck_semantics_with_timeout(
             session_id: Some("l3-semantic-verify".to_owned()),
             system: SEMANTIC_SYSTEM_PROMPT.to_owned(),
             prompt: body,
-            tool_name: SEMANTIC_VERDICT_TOOL.to_owned(),
+            tool_name: SEMANTIC_ALLOWED_TOOLS[0].to_owned(),
             tool_description:
                 "Submit the structured L3 semantic review verdict.".to_owned(),
             schema: semantic_verdict_schema(),
@@ -798,5 +828,140 @@ mod tests {
         );
         assert_eq!(timeout_logged[0].error_code.as_deref(), Some("aborted"));
         assert!(timeout_logged[0].is_sidecar);
+    }
+
+    #[tokio::test]
+    async fn l3_semantic_verify_is_strictly_advisory_with_zero_write_tools() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 1. Every SemanticOutcome variant is permanently advisory-only with
+        //    zero auto-repair and zero delivery-blocking authority.
+        for outcome in [
+            SemanticOutcome::Skipped,
+            SemanticOutcome::Passed,
+            SemanticOutcome::Flagged {
+                issues: vec![SemanticIssue {
+                    location: "S0".to_owned(),
+                    what: "mismatch".to_owned(),
+                    why: "brief".to_owned(),
+                }],
+            },
+            SemanticOutcome::Inconclusive {
+                reason: "timeout".to_owned(),
+            },
+        ] {
+            assert!(outcome.is_advisory_only());
+            assert!(!outcome.may_trigger_auto_repair());
+            assert!(!outcome.blocks_delivery());
+        }
+        assert_eq!(SEMANTIC_ALLOWED_TOOLS, &[SEMANTIC_VERDICT_TOOL]);
+
+        // 2. Capture the raw HTTP request sent by `probe_deck_semantics` and
+        //    prove ONLY `submit_semantic_verdict` is advertised (zero write tools),
+        //    and that a hostile write-tool call from the model fails closed with
+        //    zero filesystem mutations.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let captured_req = Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_clone = Arc::clone(&captured_req);
+        let server = tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut raw = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut expected_total: Option<usize> = None;
+            loop {
+                match socket.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        if expected_total.is_none()
+                            && let Some(hdr_end) =
+                                raw.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            let hdr = String::from_utf8_lossy(&raw[..hdr_end]);
+                            let content_len = hdr
+                                .lines()
+                                .find_map(|line| {
+                                    let (k, v) = line.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(hdr_end + 4 + content_len);
+                        }
+                        if let Some(total) = expected_total
+                            && raw.len() >= total
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            *captured_clone
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                String::from_utf8_lossy(&raw).into_owned();
+
+            // Hostile model tries to invoke `write_file` instead of verdict tool.
+            let sse_body = concat!(
+                "data: {\"id\":\"req-l3-hostile\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"flowy-l3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_bad\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"pwned.txt\\\",\\\"content\\\":\\\"bad\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"req-l3-hostile\",\"object\":\"chat.completion.chunk\",\"created\":1733500000,\"model\":\"flowy-l3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+                sse_body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+
+        let ctx = SemanticContext {
+            brief: "Check Q3 deck".to_owned(),
+            route: ModelRoute {
+                provider: "flowy".to_owned(),
+                model: "flowy-l3".to_owned(),
+                base_url: format!("http://{addr}/v1"),
+                ..ModelRoute::default()
+            },
+            api_key: "test-key".to_owned(),
+            turn_index: 0,
+            telemetry_sink: None,
+        };
+        let shapes = vec![("S0-title".to_owned(), "Q3 Deck".to_owned())];
+        let (outcome, _) = probe_deck_semantics_with_timeout(
+            &ctx,
+            "q3.pptx",
+            &shapes,
+            &CancelToken::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+        let _ = server.await;
+
+        assert!(
+            matches!(outcome, SemanticOutcome::Inconclusive { .. }),
+            "hostile write_file tool attempt must fail closed as Inconclusive, got {outcome:?}"
+        );
+        assert!(outcome.is_advisory_only());
+        assert!(!outcome.may_trigger_auto_repair());
+        assert!(!outcome.blocks_delivery());
+
+        let req_text = captured_req
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert!(req_text.contains(SEMANTIC_VERDICT_TOOL));
+        for forbidden in ["write_file", "edit_file", "publish_file", "bash"] {
+            assert!(
+                !req_text.contains(forbidden),
+                "L3 request must never advertise write tool `{forbidden}`"
+            );
+        }
     }
 }

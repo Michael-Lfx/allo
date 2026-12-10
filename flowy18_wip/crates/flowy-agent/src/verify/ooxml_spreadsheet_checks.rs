@@ -1,0 +1,516 @@
+//! OOXML 电子表格确定性断言：类型优先日期检查、历法边界、整数分公式守恒与跨文件金额比对。
+
+mod cross_file_consistency;
+mod formula_cents_eval;
+mod formula_expr_parser;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Cursor;
+use std::path::Path;
+
+use flowy_agent_store::CheckOutcome;
+
+pub use self::cross_file_consistency::{
+    CrossFileAmountAnchor, check_xlsx_pptx_amount_consistency,
+};
+use self::formula_cents_eval::check_model_formula_cache;
+use super::four_state_engine::{
+    DeterministicCheckStep, FourStateRun, PHASE_L1_STRUCTURE,
+    PHASE_L2_DETERMINISTIC, run_four_state_pipeline,
+};
+use super::ooxml::{
+    MAX_ARCHIVE_XML_BYTES, read_zip_xml_budgeted, resolve_xlsx_sheets,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CurrencyCode {
+    Cny,
+    Usd,
+    Eur,
+    Gbp,
+}
+
+#[derive(Clone, Debug)]
+struct CellRecord {
+    sheet: String,
+    col: String,
+    row_num: u32,
+    cell_ref: String,
+    cell_type: Option<String>,
+    style_idx: Option<usize>,
+    cached_value: Option<String>,
+    formula: Option<String>,
+    display_text: String,
+}
+
+#[derive(Debug)]
+struct SpreadsheetModel {
+    date1904: bool,
+    date_style_indices: BTreeSet<usize>,
+    currency_by_style: BTreeMap<usize, CurrencyCode>,
+    sheets_order: Vec<String>,
+    /// Keyed by `(sheet_name_lower, cell_ref_upper)`.
+    cells: HashMap<(String, String), CellRecord>,
+    /// Per-sheet header labels keyed by `(sheet_name_lower, col_upper)`.
+    headers: HashMap<(String, String), String>,
+}
+
+const fn is_builtin_date_num_fmt(id: u32) -> bool {
+    matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58)
+}
+
+fn strip_format_quotes_and_brackets(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut in_quotes = false;
+    let mut in_brackets = false;
+    let mut escape = false;
+    for ch in code.chars() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if ch == '\\' {
+            escape = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if in_quotes {
+            continue;
+        }
+        if ch == '[' {
+            in_brackets = true;
+            continue;
+        }
+        if ch == ']' {
+            in_brackets = false;
+            continue;
+        }
+        if !in_brackets {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_date_format_code(code: &str) -> bool {
+    let primary = code.split(';').next().unwrap_or(code);
+    let cleaned =
+        strip_format_quotes_and_brackets(primary).to_ascii_lowercase();
+    cleaned.contains("yy")
+        || cleaned.contains("dd")
+        || (cleaned.contains("mm")
+            && (cleaned.contains('-') || cleaned.contains('/')))
+        || primary.contains('年')
+        || primary.contains('月')
+        || primary.contains('日')
+}
+
+fn currency_from_text_or_format(raw: &str) -> Option<CurrencyCode> {
+    let upper = raw.to_ascii_uppercase();
+    if raw.contains('¥')
+        || raw.contains('￥')
+        || upper.contains("CNY")
+        || upper.contains("RMB")
+        || raw.contains("人民币")
+        || raw.contains('元')
+        || raw.contains('万')
+        || raw.contains('亿')
+    {
+        Some(CurrencyCode::Cny)
+    } else if raw.contains('$') || upper.contains("USD") || raw.contains("美元")
+    {
+        Some(CurrencyCode::Usd)
+    } else if raw.contains('€') || upper.contains("EUR") || raw.contains("欧元")
+    {
+        Some(CurrencyCode::Eur)
+    } else if raw.contains('£') || upper.contains("GBP") || raw.contains("英镑")
+    {
+        Some(CurrencyCode::Gbp)
+    } else {
+        None
+    }
+}
+
+fn parse_styles(
+    styles_xml: Option<&str>,
+) -> (BTreeSet<usize>, BTreeMap<usize, CurrencyCode>) {
+    let mut date_styles = BTreeSet::new();
+    let mut currencies = BTreeMap::new();
+    let Some(xml) = styles_xml else {
+        return (date_styles, currencies);
+    };
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return (date_styles, currencies);
+    };
+    let mut custom_fmts: HashMap<u32, String> = HashMap::new();
+    for node in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "numFmt")
+    {
+        if let (Some(id_raw), Some(code)) =
+            (node.attribute("numFmtId"), node.attribute("formatCode"))
+            && let Ok(id) = id_raw.parse::<u32>()
+        {
+            custom_fmts.insert(id, code.to_owned());
+        }
+    }
+    if let Some(cell_xfs) = doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "cellXfs")
+    {
+        for (idx, xf) in cell_xfs
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "xf")
+            .enumerate()
+        {
+            if let Some(fmt_id) =
+                xf.attribute("numFmtId").and_then(|s| s.parse::<u32>().ok())
+            {
+                let custom = custom_fmts.get(&fmt_id).map(String::as_str);
+                if is_builtin_date_num_fmt(fmt_id)
+                    || custom.is_some_and(is_date_format_code)
+                {
+                    date_styles.insert(idx);
+                }
+                if let Some(code) = custom
+                    && let Some(curr) = currency_from_text_or_format(code)
+                {
+                    currencies.insert(idx, curr);
+                }
+            }
+        }
+    }
+    (date_styles, currencies)
+}
+
+fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|err| format!("invalid xlsx zip archive: {err}"))?;
+    let mut xml_budget = MAX_ARCHIVE_XML_BYTES;
+    let wb_xml =
+        read_zip_xml_budgeted(&mut archive, "xl/workbook.xml", &mut xml_budget)
+            .ok_or_else(|| "missing or oversized xl/workbook.xml".to_owned())?;
+    let wb_doc = roxmltree::Document::parse(&wb_xml)
+        .map_err(|err| format!("malformed xl/workbook.xml: {err}"))?;
+    let date1904 = wb_doc
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "workbookPr")
+        .and_then(|n| n.attribute("date1904"))
+        .is_some_and(|val| val == "1" || val.eq_ignore_ascii_case("true"));
+
+    let styles_xml =
+        read_zip_xml_budgeted(&mut archive, "xl/styles.xml", &mut xml_budget);
+    let (date_style_indices, currency_by_style) =
+        parse_styles(styles_xml.as_deref());
+
+    let shared_strings: Vec<String> = read_zip_xml_budgeted(
+        &mut archive,
+        "xl/sharedStrings.xml",
+        &mut xml_budget,
+    )
+    .and_then(|xml| {
+        let doc = roxmltree::Document::parse(&xml).ok()?;
+        Some(
+            doc.descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "si")
+                .map(|si| {
+                    si.descendants()
+                        .filter(|n| {
+                            n.is_element() && n.tag_name().name() == "t"
+                        })
+                        .filter_map(|n| n.text())
+                        .collect::<String>()
+                })
+                .collect(),
+        )
+    })
+    .unwrap_or_default();
+
+    let resolved_sheets =
+        resolve_xlsx_sheets(&mut archive, &wb_doc, &mut xml_budget);
+    if resolved_sheets.is_empty() {
+        return Err("xlsx workbook contains no worksheets".to_owned());
+    }
+
+    let mut sheets_order = Vec::with_capacity(resolved_sheets.len());
+    let mut cells = HashMap::new();
+    let mut headers = HashMap::new();
+
+    for (sheet_title, sheet_path) in resolved_sheets {
+        let sheet_xml =
+            read_zip_xml_budgeted(&mut archive, &sheet_path, &mut xml_budget)
+                .ok_or_else(|| format!("unreadable worksheet {sheet_path}"))?;
+        let doc = roxmltree::Document::parse(&sheet_xml).map_err(|err| {
+            format!("malformed worksheet {sheet_path}: {err}")
+        })?;
+        let sheet_lower = sheet_title.to_ascii_lowercase();
+        sheets_order.push(sheet_title.clone());
+
+        for (row_idx, row) in doc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "row")
+            .enumerate()
+        {
+            let row_num = row
+                .attribute("r")
+                .and_then(|r| r.parse::<u32>().ok())
+                .unwrap_or(row_idx as u32 + 1);
+            for (col_idx, cell) in row
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "c")
+                .enumerate()
+            {
+                let cell_ref = cell.attribute("r").map_or_else(
+                    || {
+                        format!(
+                            "{}{}",
+                            super::ooxml::column_letters(col_idx),
+                            row_num
+                        )
+                    },
+                    str::to_ascii_uppercase,
+                );
+                let col: String = cell_ref
+                    .chars()
+                    .take_while(char::is_ascii_alphabetic)
+                    .collect();
+                let cell_type = cell.attribute("t").map(str::to_owned);
+                let style_idx =
+                    cell.attribute("s").and_then(|s| s.parse::<usize>().ok());
+                let cached_value = cell
+                    .children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "v")
+                    .and_then(|n| n.text())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let formula = cell
+                    .children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "f")
+                    .and_then(|n| n.text())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let display_text = match cell_type.as_deref() {
+                    Some("s") => cached_value
+                        .as_deref()
+                        .and_then(|idx| idx.parse::<usize>().ok())
+                        .and_then(|idx| shared_strings.get(idx))
+                        .cloned()
+                        .unwrap_or_default(),
+                    Some("inlineStr") => cell
+                        .descendants()
+                        .filter(|n| {
+                            n.is_element() && n.tag_name().name() == "t"
+                        })
+                        .filter_map(|n| n.text())
+                        .collect::<String>(),
+                    _ => cached_value.clone().unwrap_or_default(),
+                };
+                if row_num == 1 && !display_text.trim().is_empty() {
+                    headers.insert(
+                        (sheet_lower.clone(), col.clone()),
+                        display_text.trim().to_owned(),
+                    );
+                }
+                cells.insert(
+                    (sheet_lower.clone(), cell_ref.clone()),
+                    CellRecord {
+                        sheet: sheet_title.clone(),
+                        col,
+                        row_num,
+                        cell_ref,
+                        cell_type,
+                        style_idx,
+                        cached_value,
+                        formula,
+                        display_text,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(SpreadsheetModel {
+        date1904,
+        date_style_indices,
+        currency_by_style,
+        sheets_order,
+        cells,
+        headers,
+    })
+}
+
+fn is_date_header(header: &str) -> bool {
+    let lower = header.to_ascii_lowercase();
+    ["date", "日期", "时间", "截止", "有效期", "交付日", "签发"]
+        .iter()
+        .any(|cue| lower.contains(cue))
+}
+
+fn looks_like_date_literal(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.len() < 8 || s.len() > 24 {
+        return false;
+    }
+    for sep in ['-', '/', '.'] {
+        let parts: Vec<&str> = s.split(sep).collect();
+        if let [y, m, d] = parts.as_slice()
+            && y.len() == 4
+            && y.bytes().all(|b| b.is_ascii_digit())
+            && (1..=2).contains(&m.len())
+            && (1..=2).contains(&d.len())
+            && let (Ok(yv), Ok(mv), Ok(dv)) =
+                (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>())
+            && (1900..=2100).contains(&yv)
+            && (1..=12).contains(&mv)
+            && (1..=31).contains(&dv)
+        {
+            return true;
+        }
+    }
+    if let Some((y, rest)) = s.split_once('年')
+        && let Some((m, rest)) = rest.split_once('月')
+        && let Some(d) = rest.strip_suffix('日')
+        && let (Ok(yv), Ok(mv), Ok(dv)) = (
+            y.trim().parse::<u32>(),
+            m.trim().parse::<u32>(),
+            d.trim().parse::<u32>(),
+        )
+        && (1900..=2100).contains(&yv)
+        && (1..=12).contains(&mv)
+        && (1..=31).contains(&dv)
+    {
+        return true;
+    }
+    false
+}
+
+/// Type-first calendar and date check on an `.xlsx` workbook:
+/// catches `date1904="1"`, `t="s"` / string fake-dates, and 1900 leap-day `serial == 60`.
+fn check_model_dates_and_calendar(model: &SpreadsheetModel) -> CheckOutcome {
+    if model.date1904 {
+        return CheckOutcome::Fail {
+            code: "XLSX_DATE1904_CALENDAR".to_owned(),
+            detail: "workbook enables date1904=\"1\" calendar system"
+                .to_owned(),
+        };
+    }
+
+    let mut ordered_cells: Vec<&CellRecord> = model.cells.values().collect();
+    ordered_cells.sort_by(|a, b| {
+        (&a.sheet, a.row_num, &a.cell_ref).cmp(&(
+            &b.sheet,
+            b.row_num,
+            &b.cell_ref,
+        ))
+    });
+
+    for cell in ordered_cells {
+        if cell.row_num <= 1 {
+            continue;
+        }
+        let sheet_lower = cell.sheet.to_ascii_lowercase();
+        let in_date_col = model
+            .headers
+            .get(&(sheet_lower, cell.col.clone()))
+            .is_some_and(|h| is_date_header(h));
+        let has_date_style = cell
+            .style_idx
+            .is_some_and(|idx| model.date_style_indices.contains(&idx));
+        let trimmed = cell.display_text.trim();
+
+        match cell.cell_type.as_deref() {
+            Some(t @ ("s" | "inlineStr" | "str")) => {
+                if !trimmed.is_empty()
+                    && (in_date_col
+                        || has_date_style
+                        || looks_like_date_literal(trimmed))
+                {
+                    return CheckOutcome::Fail {
+                        code: "XLSX_TEXT_FAKE_DATE".to_owned(),
+                        detail: format!(
+                            "{}!{}: text cell (t=\"{t}\") stores date-like text \"{trimmed}\"",
+                            cell.sheet, cell.cell_ref
+                        ),
+                    };
+                }
+            }
+            None | Some("n") => {
+                if (in_date_col || has_date_style)
+                    && let Some(raw_v) = cell.cached_value.as_deref()
+                    && let Ok(serial) = raw_v.parse::<f64>()
+                {
+                    if serial.is_finite() && (60.0..61.0).contains(&serial) {
+                        return CheckOutcome::Fail {
+                            code: "XLSX_SERIAL_60_LEAP_BUG".to_owned(),
+                            detail: format!(
+                                "{}!{}: invalid 1900 leap-day Excel date serial {raw_v}",
+                                cell.sheet, cell.cell_ref
+                            ),
+                        };
+                    }
+                    if has_date_style && (!serial.is_finite() || serial < 1.0) {
+                        return CheckOutcome::Fail {
+                            code: "XLSX_INVALID_DATE_SERIAL".to_owned(),
+                            detail: format!(
+                                "{}!{}: invalid Excel date serial {raw_v}",
+                                cell.sheet, cell.cell_ref
+                            ),
+                        };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    CheckOutcome::Pass
+}
+
+/// Runs L1 + L2 deterministic spreadsheet checks through the four-state engine.
+#[must_use]
+pub fn run_xlsx_four_state_checks(
+    xlsx_path: &Path,
+    bytes: &[u8],
+) -> FourStateRun {
+    let parsed = parse_spreadsheet_model(bytes);
+    let parsed_ref = &parsed;
+    let steps = vec![
+        DeterministicCheckStep {
+            check_name: "ooxml_archive_structure".to_owned(),
+            phase: PHASE_L1_STRUCTURE.to_owned(),
+            depends_on: Vec::new(),
+            execute: Box::new(move || match parsed_ref {
+                Ok(_) => CheckOutcome::Pass,
+                Err(detail) => CheckOutcome::Fail {
+                    code: "XLSX_STRUCTURE".to_owned(),
+                    detail: detail.clone(),
+                },
+            }),
+        },
+        DeterministicCheckStep {
+            check_name: "xlsx_calendar_and_dates".to_owned(),
+            phase: PHASE_L2_DETERMINISTIC.to_owned(),
+            depends_on: vec!["ooxml_archive_structure".to_owned()],
+            execute: Box::new(move || match parsed_ref {
+                Ok(model) => check_model_dates_and_calendar(model),
+                Err(detail) => CheckOutcome::Unknown {
+                    reason: detail.clone(),
+                },
+            }),
+        },
+        DeterministicCheckStep {
+            check_name: "xlsx_formula_cache".to_owned(),
+            phase: PHASE_L2_DETERMINISTIC.to_owned(),
+            depends_on: vec!["ooxml_archive_structure".to_owned()],
+            execute: Box::new(move || match parsed_ref {
+                Ok(model) => check_model_formula_cache(model),
+                Err(detail) => CheckOutcome::Unknown {
+                    reason: detail.clone(),
+                },
+            }),
+        },
+    ];
+    run_four_state_pipeline(&[xlsx_path.to_path_buf()], None, steps)
+}

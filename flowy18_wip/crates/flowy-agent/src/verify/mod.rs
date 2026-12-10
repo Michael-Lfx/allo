@@ -11,10 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use flowy_agent_core::tools::{ToolDefinition, ToolSource};
-use flowy_agent_core::{
-    RequiredDeliverable, ToolCallArgs, ToolExecutionResult, ToolRunContext,
-    WorkContract,
-};
+use flowy_agent_core::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -99,8 +96,13 @@ pub struct DeckAnchor {
 }
 
 mod contract;
+pub mod four_state_engine;
+#[cfg(test)]
+mod four_state_tests;
 mod ooxml;
+pub mod ooxml_spreadsheet_checks;
 mod provenance;
+pub mod report_binding;
 pub mod resolver;
 #[cfg(test)]
 mod tests;
@@ -108,7 +110,7 @@ mod tests;
 pub use self::contract::BriefContract;
 pub use self::contract::{extract_explicit_filenames, parse_deliverable_specs};
 use self::ooxml::{
-    SlideL1Stats, VerifiedArtifact, push_unique, verify_deck_file_with_shapes,
+    VerifiedArtifact, push_unique, verify_deck_file_with_shapes,
     verify_docx_file, verify_xlsx_file,
 };
 pub use self::provenance::PROVENANCE_INVALID;
@@ -333,10 +335,17 @@ async fn finalize_report(
         l3_status = l3_outcome.status_code(),
         l3_reason = l3_outcome.reason(),
         l3_issue_count = l3_outcome.issue_count(),
+        l3_advisory_only = l3_outcome.is_advisory_only(),
+        l3_blocks_delivery = l3_outcome.blocks_delivery(),
+        l3_auto_repair = l3_outcome.may_trigger_auto_repair(),
         l3_duration_ms,
         "artifact verification completed"
     );
     let summary = format_verification_summary(&report);
+    let four_state_outcomes =
+        four_state_engine::outcomes_from_legacy_report(&report);
+    let four_state_verdict =
+        four_state_engine::aggregate_outcomes(&four_state_outcomes);
     let mut value = report.to_value_with_meta(
         &summary,
         &report_id,
@@ -349,6 +358,14 @@ async fn finalize_report(
         obj.insert(
             "provenance_warnings".to_owned(),
             json!(provenance_warnings),
+        );
+        obj.insert(
+            "four_state_verdict".to_owned(),
+            json!(four_state_verdict.status_code()),
+        );
+        obj.insert(
+            "four_state_allows_delivery".to_owned(),
+            json!(four_state_verdict.allows_delivery()),
         );
     }
     let content = serde_json::to_string(&value).unwrap_or(summary);
@@ -445,6 +462,11 @@ async fn execute_artifact(
         anchors: Vec<DeckAnchor>,
         #[serde(default)]
         provenance: Vec<ProvenanceClaim>,
+        #[serde(default)]
+        cross_file_pptx: Option<String>,
+        #[serde(default)]
+        cross_file_anchors:
+            Vec<ooxml_spreadsheet_checks::CrossFileAmountAnchor>,
     }
     let Ok(args) = serde_json::from_value::<VerifyArtifactArgs>(arguments)
     else {
@@ -477,6 +499,20 @@ async fn execute_artifact(
             ),
         );
     }
+    let cross_pptx_path = match args.cross_file_pptx.as_deref() {
+        Some(raw) => match crate::pptx::resolve_confined_turn_path(
+            context.cwd.as_deref(),
+            context.output_root.as_deref(),
+            raw,
+        ) {
+            Ok(resolved) => Some(resolved),
+            Err(error) => {
+                return ToolExecutionResult::error("INVALID_PATH", error);
+            }
+        },
+        None => None,
+    };
+    let cross_anchors_owned = args.cross_file_anchors.clone();
     let verify_path = path.clone();
     let anchors_owned = args.anchors.clone();
     let contract_owned = contract.cloned();
@@ -505,7 +541,61 @@ async fn execute_artifact(
             verify_docx_file(&verify_path, &anchors_owned, contract_owned.as_ref())
         }
         Some("xlsx") => {
-            verify_xlsx_file(&verify_path, &anchors_owned, contract_owned.as_ref())
+            let mut verified = verify_xlsx_file(
+                &verify_path,
+                &anchors_owned,
+                contract_owned.as_ref(),
+            )?;
+            if let Some(pptx_path) = cross_pptx_path.as_deref() {
+                let pptx_bytes = report_binding::read_host_verified_bytes(
+                    pptx_path,
+                    crate::MAX_ARTIFACT_BYTES,
+                )
+                .map_err(|error| error.to_string())?;
+                let cross_outcomes =
+                    ooxml_spreadsheet_checks::check_xlsx_pptx_amount_consistency(
+                        &verified.bytes,
+                        &pptx_bytes,
+                        &cross_anchors_owned,
+                    );
+                for entry in cross_outcomes {
+                    match entry.outcome {
+                        flowy_agent_store::CheckOutcome::Pass => {}
+                        flowy_agent_store::CheckOutcome::Fail {
+                            code,
+                            detail,
+                        } => {
+                            push_unique(
+                                &mut verified.report.issues,
+                                VALUE_MISMATCH,
+                                &format!("{code}:{detail}"),
+                            );
+                        }
+                        flowy_agent_store::CheckOutcome::Unknown { reason } => {
+                            push_unique(
+                                &mut verified.report.issues,
+                                ANCHOR_MISSING,
+                                &format!("{}:{reason}", entry.check_name),
+                            );
+                        }
+                        flowy_agent_store::CheckOutcome::Skipped {
+                            blocked_by,
+                            phase,
+                        } => {
+                            push_unique(
+                                &mut verified.report.issues,
+                                STRUCTURE,
+                                &format!(
+                                    "{}:skipped({blocked_by},{phase})",
+                                    entry.check_name
+                                ),
+                            );
+                        }
+                    }
+                }
+                verified.report.ok = verified.report.issues.is_empty();
+            }
+            Ok(verified)
         }
         _ => Err("unsupported format".to_owned()),
     })

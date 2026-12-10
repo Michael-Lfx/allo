@@ -93,7 +93,7 @@ const MAX_PPTX_ENTRIES: usize = 4_096;
 /// Maximum cumulative declared uncompressed size for `.pptx` preflight (64 MiB).
 const MAX_PPTX_TOTAL_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 /// Cumulative decompressed XML budget per OOXML archive (32 MiB).
-const MAX_ARCHIVE_XML_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE_XML_BYTES: u64 = 32 * 1024 * 1024;
 /// Maximum total populated cells processed across all sheets of one `.xlsx`.
 const MAX_XLSX_CELLS: usize = 200_000;
 /// Maximum embedded chart `.xlsx` files inspected per `.pptx` deck.
@@ -458,7 +458,7 @@ fn numeric_sheet_order_key(name: &str) -> (u32, String) {
     (num, lower)
 }
 
-fn resolve_xlsx_sheets(
+pub(super) fn resolve_xlsx_sheets(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     wb_doc: &roxmltree::Document<'_>,
     xml_budget: &mut u64,
@@ -579,7 +579,7 @@ struct ParsedXlsxWorkbook {
     hit_cell_limit: bool,
 }
 
-fn is_excel_error_literal(value: &str) -> bool {
+pub(super) fn is_excel_error_literal(value: &str) -> bool {
     let trimmed = value.trim();
     EXCEL_ERROR_LITERALS
         .iter()
@@ -1069,6 +1069,22 @@ pub(super) fn verify_xlsx_file(
     }
     if let Some(contract) = contract {
         contract.check_pinned_facts_for_path(path, &all_text, &mut issues);
+    }
+    let four_state =
+        super::ooxml_spreadsheet_checks::run_xlsx_four_state_checks(
+            path, &bytes,
+        );
+    for entry in four_state.outcomes {
+        if let flowy_agent_store::CheckOutcome::Fail { code, detail } =
+            entry.outcome
+        {
+            let mapped = if code == "XLSX_FORMULA_CACHE_STALE" {
+                VALUE_MISMATCH
+            } else {
+                STRUCTURE
+            };
+            push_unique(&mut issues, mapped, &format!("{code}:{detail}"));
+        }
     }
     Ok(VerifiedArtifact {
         report: report_for(path, "row_key", issues),
