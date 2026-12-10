@@ -18,6 +18,11 @@ use crate::types::ToolRunContext;
 pub type PreWriteBackupHook =
     Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
+/// Optional host hook invoked right after `atomic_write_durable` succeeds
+/// (e.g. to commit the prepared `mutation_wal` entry with `after_sha256`).
+pub type PostWriteCommitHook =
+    Arc<dyn Fn(&Path, &[u8]) -> Result<(), String> + Send + Sync>;
+
 #[must_use]
 pub fn is_windows_reserved_device_name(name: &str) -> bool {
     let trimmed = name.trim_end_matches([' ', '.']);
@@ -120,9 +125,22 @@ pub fn register_builtin_tools_with_backup(
     registry: &ToolRegistry,
     pre_write_backup: Option<PreWriteBackupHook>,
 ) {
+    register_builtin_tools_with_hooks(registry, pre_write_backup, None);
+}
+
+/// Register every built-in tool, wiring optional pre-write backup and
+/// post-write WAL commit hooks into `write_file` and `edit_file`.
+pub fn register_builtin_tools_with_hooks(
+    registry: &ToolRegistry,
+    pre_write_backup: Option<PreWriteBackupHook>,
+    post_write_commit: Option<PostWriteCommitHook>,
+) {
     registry.register(read_file_tool());
-    registry.register(write_file_tool(pre_write_backup.clone()));
-    registry.register(edit_file_tool(pre_write_backup));
+    registry.register(write_file_tool(
+        pre_write_backup.clone(),
+        post_write_commit.clone(),
+    ));
+    registry.register(edit_file_tool(pre_write_backup, post_write_commit));
     registry.register(glob_tool());
     registry.register(grep_tool());
     registry.register(todo_write_tool());

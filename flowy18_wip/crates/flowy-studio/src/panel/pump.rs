@@ -422,12 +422,23 @@ impl StudioPanel {
         } else {
             None
         };
+        let verify_summary = if refresh_attention || status != self.status {
+            Some(crate::feed::project_session_verify_summary(
+                &self.agent,
+                session.as_deref(),
+            ))
+        } else {
+            None
+        };
         self.feed.update(cx, |feed, cx| {
             feed.set_suppress_trailing_stopped(suppress_trailing_stopped);
             if let Some(turn_attentions) = turn_attentions {
                 feed.set_turn_attentions(turn_attentions, cx);
             }
             feed.sync_history(session, history, cx);
+            if let Some(summary) = verify_summary {
+                feed.set_verify_summary(summary, cx);
+            }
         });
         self.sync_drawer_files(cx);
         if status == self.status {
@@ -638,6 +649,7 @@ impl StudioPanel {
         self.stale_attention_notice = None;
         self.feed.update(cx, |feed, cx| {
             feed.set_verify_summary(None, cx);
+            feed.set_verify_undo_in_flight(false, cx);
         });
         self.expanded_reason_keys.clear();
         self.revision_target = None;

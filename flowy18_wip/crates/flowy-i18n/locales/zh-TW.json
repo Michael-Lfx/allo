@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "核驗結果已失效",
   "verify.summary.stale_body": "檔案或寫入紀錄在核驗後已變更，交付前需要重新核驗。",
   "verify.summary.undo": "復原修改",
-  "verify.summary.undo_requested": "已送出復原修改請求"
+  "verify.summary.undo_requested": "已送出復原修改請求",
+  "verify.summary.undo_succeeded": "已復原修改並還原檔案",
+  "verify.summary.undo_failed": "復原修改失敗，請檢查檔案狀態"
 }

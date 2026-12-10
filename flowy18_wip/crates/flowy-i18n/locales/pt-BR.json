@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Resultado da verificação desatualizado",
   "verify.summary.stale_body": "O arquivo ou registro de gravação mudou após a verificação. Verifique novamente antes de entregar.",
   "verify.summary.undo": "Desfazer alterações",
-  "verify.summary.undo_requested": "Solicitação para desfazer enviada"
+  "verify.summary.undo_requested": "Solicitação para desfazer enviada",
+  "verify.summary.undo_succeeded": "Alterações desfeitas e arquivos restaurados",
+  "verify.summary.undo_failed": "Não foi possível desfazer as alterações"
 }

@@ -8,13 +8,42 @@
 use std::rc::Rc;
 
 use flowy_i18n::I18n;
-use flowy_studio_ports::VerifySummaryProjection;
+use flowy_studio_ports::{UndoTargetSummary, VerifySummaryProjection};
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{
     App, FontWeight, IntoElement, RenderOnce, SharedString, Window, div,
     prelude::*, px,
 };
+
+use crate::pending_card::stable_card_hash;
+
+/// Projects the active session's latest live freshness-checked verification
+/// report (and active rollback anchors) from [`flowy_agent::AgentHandle`].
+#[must_use]
+pub fn project_session_verify_summary(
+    agent: &flowy_agent::AgentHandle,
+    session_id: Option<&str>,
+) -> Option<VerifySummaryProjection> {
+    let sid = session_id?;
+    let ctx = agent.latest_verify_summary_context(sid)?;
+    let undo_targets = ctx
+        .undo_targets
+        .into_iter()
+        .map(|target| {
+            UndoTargetSummary::new(
+                target.task_id,
+                &target.path.to_string_lossy(),
+                target.target_wal_seq,
+            )
+        })
+        .collect();
+    Some(VerifySummaryProjection::from_report_record(
+        &ctx.report,
+        &ctx.artifact_path.to_string_lossy(),
+        undo_targets,
+    ))
+}
 
 /// User-side callback invoked when clicking "Undo" on [`VerifySummaryBanner`].
 ///
@@ -71,23 +100,10 @@ impl std::fmt::Debug for VerifySummaryBanner {
     }
 }
 
-fn stable_banner_hash(parts: &[&str]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in parts {
-        for byte in part.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
 impl RenderOnce for VerifySummaryBanner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme_override.unwrap_or_else(|| cx.theme());
-        let hash = stable_banner_hash(&[
+        let hash = stable_card_hash(&[
             &self.projection.run_id,
             &self.projection.task_id,
             &self.projection.artifact_sha256_short,

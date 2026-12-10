@@ -217,6 +217,65 @@ impl RuntimeStore {
         Ok(entries)
     }
 
+    /// Lists all `task_id` values in `work_queue` owned by `session_id`, newest first.
+    pub fn list_task_ids_for_session(
+        &self,
+        session_id: &str,
+    ) -> StoreResult<Vec<TaskId>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT task_id FROM work_queue
+                 WHERE session_id = ?1
+                 ORDER BY updated_at_ms DESC, rowid DESC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt
+            .query(params![session_id])
+            .map_err(StoreError::from_sqlite)?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            let raw: String = row.get(0).map_err(StoreError::from_sqlite)?;
+            ids.push(TaskId::new(raw)?);
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(ids)
+    }
+
+    /// Returns the highest persisted `wal_seq` for `task_id` (or `WalSeq::ZERO`).
+    pub fn latest_wal_seq(&self, task_id: &TaskId) -> StoreResult<WalSeq> {
+        let conn = self.lock_conn()?;
+        let max_existing: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal WHERE task_id = ?1",
+                params![task_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from_sqlite)?;
+        drop(conn);
+        Ok(WalSeq::new(max_existing.max(0) as u64))
+    }
+
+    /// Returns the highest `Committed` `wal_seq` for `task_id` (or `WalSeq::ZERO`).
+    pub fn latest_committed_wal_seq(
+        &self,
+        task_id: &TaskId,
+    ) -> StoreResult<WalSeq> {
+        let conn = self.lock_conn()?;
+        let max_committed: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal
+                 WHERE task_id = ?1 AND intent_state = 'committed'",
+                params![task_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from_sqlite)?;
+        drop(conn);
+        Ok(WalSeq::new(max_committed.max(0) as u64))
+    }
+
     /// Fetches a persisted deterministic verification report by [`RunId`].
     pub fn get_verify_report(
         &self,
@@ -228,46 +287,110 @@ impl RuntimeStore {
                 "SELECT run_id, task_id, artifact_sha256, wal_seq, outcomes_json, stale_reason_json
                  FROM verify_reports WHERE run_id = ?1",
                 params![run_id.as_str()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                    ))
-                },
+                read_verify_report_tuple,
             )
             .optional()
             .map_err(StoreError::from_sqlite)?;
         drop(conn);
-
-        row.map(
-            |(
-                run_id,
-                task_id,
-                digest_hex,
-                wal_seq,
-                outcomes_json,
-                stale_reason_json,
-            )| {
-                let outcomes: Vec<NamedCheckOutcome> =
-                    serde_json::from_str(&outcomes_json)?;
-                let stale_reason: Option<ReportStaleReason> = stale_reason_json
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()?;
-                Ok(VerifyReportRecord {
-                    run_id: RunId::new(run_id)?,
-                    task_id: TaskId::new(task_id)?,
-                    artifact_sha256: ContentDigest::from_hex(&digest_hex)?,
-                    wal_seq: WalSeq::new(wal_seq.max(0) as u64),
-                    outcomes,
-                    stale_reason,
-                })
-            },
-        )
-        .transpose()
+        row.map(decode_verify_report_tuple).transpose()
     }
+
+    /// Fetches the most recently persisted [`VerifyReportRecord`] for `task_id`.
+    pub fn latest_verify_report_for_task(
+        &self,
+        task_id: &TaskId,
+    ) -> StoreResult<Option<VerifyReportRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT run_id, task_id, artifact_sha256, wal_seq, outcomes_json, stale_reason_json
+                 FROM verify_reports
+                 WHERE task_id = ?1
+                 ORDER BY created_at_ms DESC, wal_seq DESC, rowid DESC
+                 LIMIT 1",
+                params![task_id.as_str()],
+                read_verify_report_tuple,
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)?;
+        drop(conn);
+        row.map(decode_verify_report_tuple).transpose()
+    }
+
+    /// Fetches the newest persisted [`VerifyReportRecord`] across `task_ids`.
+    pub fn latest_verify_report_for_tasks(
+        &self,
+        task_ids: &[TaskId],
+    ) -> StoreResult<Option<VerifyReportRecord>> {
+        if task_ids.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock_conn()?;
+        let mut best: Option<(i64, u64, VerifyReportTuple)> = None;
+        let mut stmt = conn
+            .prepare(
+                "SELECT run_id, task_id, artifact_sha256, wal_seq, outcomes_json, stale_reason_json, created_at_ms
+                 FROM verify_reports
+                 WHERE task_id = ?1
+                 ORDER BY created_at_ms DESC, wal_seq DESC, rowid DESC
+                 LIMIT 1",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        for task_id in task_ids {
+            let row = stmt
+                .query_row(params![task_id.as_str()], |r| {
+                    Ok((read_verify_report_tuple(r)?, r.get::<_, i64>(6)?))
+                })
+                .optional()
+                .map_err(StoreError::from_sqlite)?;
+            if let Some((tuple, created_at_ms)) = row {
+                let seq = tuple.3.max(0) as u64;
+                let replace =
+                    best.as_ref().is_none_or(|(best_ts, best_seq, _)| {
+                        (created_at_ms, seq) > (*best_ts, *best_seq)
+                    });
+                if replace {
+                    best = Some((created_at_ms, seq, tuple));
+                }
+            }
+        }
+        drop(stmt);
+        drop(conn);
+        best.map(|(_, _, tuple)| decode_verify_report_tuple(tuple))
+            .transpose()
+    }
+}
+
+type VerifyReportTuple = (String, String, String, i64, String, Option<String>);
+
+fn read_verify_report_tuple(
+    r: &rusqlite::Row<'_>,
+) -> rusqlite::Result<VerifyReportTuple> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, i64>(3)?,
+        r.get::<_, String>(4)?,
+        r.get::<_, Option<String>>(5)?,
+    ))
+}
+
+fn decode_verify_report_tuple(
+    (run_id, task_id, digest_hex, wal_seq, outcomes_json, stale_reason_json): VerifyReportTuple,
+) -> StoreResult<VerifyReportRecord> {
+    let outcomes: Vec<NamedCheckOutcome> =
+        serde_json::from_str(&outcomes_json)?;
+    let stale_reason: Option<ReportStaleReason> = stale_reason_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
+    Ok(VerifyReportRecord {
+        run_id: RunId::new(run_id)?,
+        task_id: TaskId::new(task_id)?,
+        artifact_sha256: ContentDigest::from_hex(&digest_hex)?,
+        wal_seq: WalSeq::new(wal_seq.max(0) as u64),
+        outcomes,
+        stale_reason,
+    })
 }

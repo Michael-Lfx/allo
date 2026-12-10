@@ -192,12 +192,24 @@ pub(crate) fn write_deck(
     Ok(slides.len())
 }
 
-/// Shared execution path for tests and the tool definition.
+/// Shared execution path for tests.
+#[cfg(test)]
 fn execute(
     available: bool,
     arguments: Value,
     cwd: Option<&str>,
     output_root: Option<&Path>,
+) -> ToolExecutionResult {
+    execute_with_hooks(available, arguments, cwd, output_root, None, None)
+}
+
+fn execute_with_hooks(
+    available: bool,
+    arguments: Value,
+    cwd: Option<&str>,
+    output_root: Option<&Path>,
+    pre_write_backup: Option<&flowy_agent_core::tools::PreWriteBackupHook>,
+    post_write_commit: Option<&flowy_agent_core::tools::PostWriteCommitHook>,
 ) -> ToolExecutionResult {
     if !available {
         return missing_result();
@@ -214,8 +226,34 @@ fn execute(
             return ToolExecutionResult::error("INVALID_PATH", error);
         }
     };
+    if let Some(backup) = pre_write_backup
+        && let Err(reason) = backup(&path)
+    {
+        return ToolExecutionResult::error("BACKUP_FAILED", reason);
+    }
     match write_deck(&path, &args.title, &args.slides) {
         Ok(count) => {
+            if let Some(commit) = post_write_commit {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        if let Err(reason) = commit(&path, &bytes) {
+                            return ToolExecutionResult::error(
+                                "WAL_COMMIT_FAILED",
+                                reason,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        return ToolExecutionResult::error(
+                            "WAL_COMMIT_FAILED",
+                            format!(
+                                "could not read {} after write for WAL commit: {error}",
+                                path.display()
+                            ),
+                        );
+                    }
+                }
+            }
             let mut anchors = Vec::with_capacity(count * 2);
             for (index, body) in args.slides.iter().enumerate() {
                 anchors.push(format!("S{index}-title"));
@@ -244,7 +282,15 @@ fn execute(
     }
 }
 
+#[cfg(test)]
 pub fn definition() -> Arc<ToolDefinition> {
+    definition_with_hooks(None, None)
+}
+
+pub fn definition_with_hooks(
+    pre_write_backup: Option<flowy_agent_core::tools::PreWriteBackupHook>,
+    post_write_commit: Option<flowy_agent_core::tools::PostWriteCommitHook>,
+) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "create_deck",
         "Create a PowerPoint (.pptx) deck in one call. Use this when the user asks for slides or a deck. Each 0-based slide index i creates named shape anchors S{i}-title (slide 0 has title, slide i>0 has '{title} · {i+1}') and S{i}-body (for non-empty body text). The generator is provided by the environment; a missing generator is reported as status=missing, not as a failure.",
@@ -264,18 +310,22 @@ pub fn definition() -> Arc<ToolDefinition> {
             "required": ["path", "title", "slides"],
             "additionalProperties": false
         }),
-        |args: ToolCallArgs, context: flowy_agent_core::ToolRunContext| {
+        move |args: ToolCallArgs, context: flowy_agent_core::ToolRunContext| {
+            let pre_hook = pre_write_backup.clone();
+            let post_hook = post_write_commit.clone();
             Box::pin(async move {
                 let available = generator_available();
                 let arguments = args.arguments;
                 let cwd = context.cwd;
                 let output_root = context.output_root;
                 tokio::task::spawn_blocking(move || {
-                    execute(
+                    execute_with_hooks(
                         available,
                         arguments,
                         cwd.as_deref(),
                         output_root.as_deref(),
+                        pre_hook.as_ref(),
+                        post_hook.as_ref(),
                     )
                 })
                 .await

@@ -16,10 +16,10 @@ mod todo_list;
 
 pub use adapter::RegistryTool;
 pub use builtin::{
-    PreWriteBackupHook, has_reserved_device_component,
+    PostWriteCommitHook, PreWriteBackupHook, has_reserved_device_component,
     is_windows_reparse_point, is_windows_reserved_device_name,
     register_builtin_tools, register_builtin_tools_with_backup,
-    resolve_tool_path,
+    register_builtin_tools_with_hooks, resolve_tool_path,
 };
 pub use file_read::sensitive_credential_path_reason;
 pub use pi::{pi_shell_definition, pi_shell_definition_for_host};

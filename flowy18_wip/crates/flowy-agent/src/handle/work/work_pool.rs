@@ -93,32 +93,93 @@ pub(in crate::handle) fn effective_concurrency_for_pressure(
     }
 }
 
-/// Host state-machine decision governing terminal `done` transition for a Work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::handle) enum HostTerminalDecision {
-    /// Zero business files mutated (Q&A, research, or managed Plan writes) -> exempt.
-    DoneExemptNoMutations,
-    /// Business files mutated and deterministic host verification passed.
-    DoneVerified,
-    /// Business files mutated without host verification -> never mark `done`.
-    BlockedNeedsVerification,
+/// Returns `true` for Office formats requiring deterministic host verification
+/// (`.xlsx`, `.docx`, `.pptx`, case-insensitive).
+#[must_use]
+pub(in crate::handle) fn is_deterministic_office_extension(
+    path: &Path,
+) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("xlsx")
+                || ext.eq_ignore_ascii_case("docx")
+                || ext.eq_ignore_ascii_case("pptx")
+        })
 }
 
 /// Evaluates whether the host state machine may transition a Work into terminal
-/// `Completed` (`done`), strictly ignoring any model self-report.
+/// `Completed` (`done`), delegating strictly to the unified [`crate::delivery::HostDoneVerdict`]
+/// and ignoring any model self-report.
 #[must_use]
-pub(in crate::handle) const fn evaluate_host_terminal_done(
+pub(in crate::handle) fn evaluate_host_terminal_done(
     mutated_files: &[PathBuf],
-    verification_passed: bool,
+    bound_freshness: Option<crate::verify::report_binding::FreshnessVerdict>,
+    legacy_verified_ok: bool,
+    has_office_mutation: bool,
     policy: VerificationPolicyTable,
-) -> HostTerminalDecision {
+) -> crate::delivery::HostDoneVerdict {
+    use crate::delivery::{
+        BlockReason, EXEMPT_NO_VERIFIER_V0, HostDoneVerdict,
+    };
+    use crate::verify::four_state_engine::EXEMPT_NO_BUSINESS_MUTATIONS;
+    use crate::verify::report_binding::FreshnessVerdict;
+
     if mutated_files.is_empty() {
-        return HostTerminalDecision::DoneExemptNoMutations;
+        return HostDoneVerdict::DoneExempt {
+            reason: EXEMPT_NO_BUSINESS_MUTATIONS,
+        };
     }
-    if verification_passed && !policy.allow_self_report_pass() {
-        return HostTerminalDecision::DoneVerified;
+    if policy.allow_self_report_pass() {
+        return HostDoneVerdict::Blocked {
+            reason: BlockReason::MissingReport,
+            report: None,
+        };
     }
-    HostTerminalDecision::BlockedNeedsVerification
+    if let Some(freshness) = bound_freshness {
+        return match freshness {
+            FreshnessVerdict::Stale { report, reason } => {
+                HostDoneVerdict::BlockedStale { report, reason }
+            }
+            FreshnessVerdict::FreshNotPassed(report) => {
+                HostDoneVerdict::Blocked {
+                    reason: BlockReason::VerificationFailed,
+                    report: Some(report),
+                }
+            }
+            FreshnessVerdict::FreshPassed(report) => {
+                if legacy_verified_ok {
+                    HostDoneVerdict::DoneVerified { report }
+                } else {
+                    HostDoneVerdict::Blocked {
+                        reason: BlockReason::VerificationFailed,
+                        report: Some(report),
+                    }
+                }
+            }
+        };
+    }
+    if has_office_mutation {
+        if legacy_verified_ok {
+            HostDoneVerdict::DoneExempt {
+                reason: "verified_via_host_delivery_commit",
+            }
+        } else {
+            HostDoneVerdict::Blocked {
+                reason: BlockReason::MissingReport,
+                report: None,
+            }
+        }
+    } else if legacy_verified_ok {
+        HostDoneVerdict::DoneExempt {
+            reason: EXEMPT_NO_VERIFIER_V0,
+        }
+    } else {
+        HostDoneVerdict::Blocked {
+            reason: BlockReason::MissingReport,
+            report: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -302,6 +363,23 @@ impl WorkPoolCoordinator {
         *guard = Some(Arc::clone(&opened));
         drop(guard);
         Ok(opened)
+    }
+
+    /// Returns the single shared `Arc<RuntimeStore>` across `AgentHandle`,
+    /// lazily opening `<root>/runtime.sqlite` once with a single `BootId`.
+    pub(in crate::handle) fn runtime_store(
+        &self,
+    ) -> Result<Arc<RuntimeStore>, &'static str> {
+        self.ensure_store()
+            .map_err(|_| "notice.session_storage_failed")
+    }
+
+    /// Returns the shared `Arc<RuntimeStore>` if already initialized or present
+    /// on disk without eagerly creating a brand-new database file.
+    pub(in crate::handle) fn existing_runtime_store(
+        &self,
+    ) -> Option<Arc<RuntimeStore>> {
+        self.existing_store()
     }
 
     /// Effective concurrency ceiling after applying the hard cap (`4`) and

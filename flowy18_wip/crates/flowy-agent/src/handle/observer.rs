@@ -1254,6 +1254,19 @@ pub(super) fn capture_turn_artifacts(
     };
     let turn_revision = session.submission_revisions.get(&turn_id).copied();
     let gate = crate::delivery::DeliveryStore::new(state.root.join("delivery"));
+    if let Some(workspace) = session.workspace.as_ref()
+        && let Some(rt_store) = state.work_pool.existing_runtime_store()
+    {
+        reconcile_turn_bound_verify_reports(
+            &rt_store,
+            &gate,
+            state,
+            session_id,
+            &workspace.root,
+            &turn_id,
+            &writes,
+        );
+    }
     let commits =
         crate::conversation_artifacts::prepare_conversation_artifacts_gated(
             &store,
@@ -1324,6 +1337,112 @@ pub(super) fn persist_conversation_commits(
         imported = true;
     }
     imported
+}
+
+/// Ensures any Office artifact written during this turn has its bound
+/// `VerifyReportRecord` freshness synced (catching post-verify writes) and
+/// persists a four-state bound report into `RuntimeStore` + `.flowy/reports/`
+/// if a legacy `DeliveryStore` report exists without a runtime-store row yet.
+fn reconcile_turn_bound_verify_reports(
+    rt_store: &flowy_agent_store::RuntimeStore,
+    gate: &crate::delivery::DeliveryStore,
+    state: &HostState,
+    session_id: &str,
+    workspace_root: &Path,
+    turn_id: &str,
+    writes: &[crate::conversation_artifacts::ConversationWrite],
+) {
+    let hinted = lock(&state.latest_verify_refs).get(session_id).cloned();
+    if let Some(hint) = hinted
+        && let Ok(Some(record)) = rt_store.get_verify_report(&hint.run_id)
+    {
+        let _ = super::work::evaluate_live_freshness(
+            rt_store,
+            Some(&hint.workspace_root),
+            &record,
+            &hint.artifact_path,
+        );
+        return;
+    }
+    let Ok(task_id) = flowy_agent_store::TaskId::new(turn_id) else {
+        return;
+    };
+    if let Ok(Some(existing)) = rt_store.latest_verify_report_for_task(&task_id)
+    {
+        if let Some(path) = super::work::resolve_report_artifact_path(
+            rt_store,
+            &existing,
+            Some(workspace_root),
+            None,
+        ) {
+            let _ = super::work::evaluate_live_freshness(
+                rt_store,
+                Some(workspace_root),
+                &existing,
+                &path,
+            );
+        }
+        return;
+    }
+    for write in writes.iter().rev() {
+        let candidate = {
+            let p = Path::new(&write.raw_path);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                workspace_root.join(p)
+            }
+        };
+        if !super::work::is_deterministic_office_extension(&candidate) {
+            continue;
+        }
+        let Ok(Some(legacy)) = gate.latest_report(&candidate) else {
+            continue;
+        };
+        let Ok(run_id) = flowy_agent_store::RunId::new(&legacy.id) else {
+            continue;
+        };
+        let outcomes = if legacy.issues.is_empty() {
+            vec![flowy_agent_store::NamedCheckOutcome {
+                check_name: "delivery_verify".to_owned(),
+                outcome: flowy_agent_store::CheckOutcome::Pass,
+            }]
+        } else {
+            legacy
+                .issues
+                .iter()
+                .map(|issue| flowy_agent_store::NamedCheckOutcome {
+                    check_name: format!("{}:{}", issue.code, issue.field),
+                    outcome: flowy_agent_store::CheckOutcome::Fail {
+                        code: issue.code.clone(),
+                        detail: issue.field.clone(),
+                    },
+                })
+                .collect()
+        };
+        if let Ok((persisted, _)) =
+            crate::verify::report_binding::persist_live_verify_report(
+                rt_store,
+                workspace_root,
+                &candidate,
+                &run_id,
+                &task_id,
+                outcomes,
+                super::work::now_ms_i64(),
+            )
+        {
+            lock(&state.latest_verify_refs).insert(
+                session_id.to_owned(),
+                super::work::LatestVerifyRef {
+                    run_id: persisted.run_id,
+                    task_id: persisted.task_id,
+                    workspace_root: workspace_root.to_path_buf(),
+                    artifact_path: candidate,
+                },
+            );
+            break;
+        }
+    }
 }
 
 /// Confirm `deliver` audit events strictly after `commit`'s Library delivery

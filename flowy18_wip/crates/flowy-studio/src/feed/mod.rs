@@ -47,7 +47,9 @@ pub use settlement::session_verification_summary;
 pub use settlement::{
     DeliverableItem, DeliverableVerifyBadge, FailedVerificationItem,
 };
-pub use verify_summary_banner::{VerifySummaryBanner, VerifyUndoCallback};
+pub use verify_summary_banner::{
+    VerifySummaryBanner, VerifyUndoCallback, project_session_verify_summary,
+};
 
 pub struct ChatFeed {
     pub(in crate::feed) lines: Vec<ChatLine>,
@@ -92,6 +94,7 @@ pub struct ChatFeed {
     pub(in crate::feed) theme: ResolvedTheme,
     pub(in crate::feed) i18n: I18n,
     verify_summary: Option<flowy_studio_ports::VerifySummaryProjection>,
+    verify_undo_in_flight: bool,
     _theme_sub: Subscription,
     #[cfg(test)]
     rendered: usize,
@@ -165,6 +168,7 @@ impl ChatFeed {
             theme,
             i18n,
             verify_summary: None,
+            verify_undo_in_flight: false,
             _theme_sub: theme_sub,
             #[cfg(test)]
             rendered: 0,
@@ -331,6 +335,13 @@ impl ChatFeed {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub const fn verify_summary(
+        &self,
+    ) -> Option<&flowy_studio_ports::VerifySummaryProjection> {
+        self.verify_summary.as_ref()
+    }
+
     pub fn set_verify_summary(
         &mut self,
         summary: Option<flowy_studio_ports::VerifySummaryProjection>,
@@ -338,6 +349,17 @@ impl ChatFeed {
     ) {
         if self.verify_summary != summary {
             self.verify_summary = summary;
+            cx.notify();
+        }
+    }
+
+    pub fn set_verify_undo_in_flight(
+        &mut self,
+        in_flight: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.verify_undo_in_flight != in_flight {
+            self.verify_undo_in_flight = in_flight;
             cx.notify();
         }
     }
@@ -466,6 +488,7 @@ impl Render for ChatFeed {
         };
         let undo_weak = cx.weak_entity();
         let banner = VerifySummaryBanner::new(summary, self.i18n.clone())
+            .undo_in_flight(self.verify_undo_in_flight)
             .theme(self.theme)
             .on_undo(std::rc::Rc::new(
                 move |run_id, task_id, target_wal_seq, _, cx| {

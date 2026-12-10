@@ -1,5 +1,12 @@
-//! OpenAI-compatible [`ModelProvider`] streaming adapter and `stopReason == "length"`
-//! truncated tool-call interceptor.
+//! OpenAI-compatible [`ModelProvider`] text-streaming adapter and
+//! `stopReason == "length"` truncated tool-call interceptor.
+//!
+//! Current scope (Wave 0–2.5): [`OpenAiModelProvider`] implements the Wave 0
+//! text-only [`ModelProvider`] contract (leaving `Context.tools` empty, without
+//! provider tool-schema serialization or multimodal blocks yet). Live
+//! tool-calling turns continue using [`super::openai_stream_fn`] wrapped in
+//! [`guard_truncated_tool_calls`]; full tool/multimodal [`ModelProvider`]
+//! transport is scheduled for Wave 3.
 //!
 //! Enforces Wave 0 [`PinnedModelId`] immutability (rejecting floating aliases)
 //! and converts `length`-truncated tool calls into non-retryable errors BEFORE

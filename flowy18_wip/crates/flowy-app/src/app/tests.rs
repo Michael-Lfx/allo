@@ -2241,3 +2241,56 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn undo_verified_mutation_event_runs_on_background_worker_and_surfaces_honest_failure(
+    cx: &mut TestAppContext,
+) {
+    let root = test_root();
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut app =
+            FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        app
+    });
+
+    app.update(cx, |app, cx| {
+        app.on_studio_event(
+            &flowy_studio::StudioEvent::UndoVerifiedMutation {
+                run_id: "run-missing-1".into(),
+                task_id: "task-missing-1".into(),
+                target_wal_seq: 0,
+            },
+            cx,
+        );
+        assert_eq!(
+            app.studio.read(cx).notice,
+            Some("verify.summary.undo_requested"),
+            "undo start must immediately surface requested notice"
+        );
+        assert!(
+            app.undo_verify_task.is_some(),
+            "undo must run asynchronously on background_worker"
+        );
+    });
+
+    // Wait for the background worker (`flowy-undo-wal`) to complete and settle
+    // back onto the UI thread with an honest failure notice.
+    crate::app::test_support::wait_for_background_worker(
+        cx,
+        std::time::Duration::from_secs(5),
+        "background_worker undo_failed settlement",
+        || {
+            cx.read_entity(&app, |app, cx| {
+                app.undo_verify_task.is_none()
+                    && app.studio.read(cx).notice
+                        == Some("verify.summary.undo_failed")
+            })
+        },
+    );
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}

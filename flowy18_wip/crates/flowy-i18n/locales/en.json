@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Verification result is stale",
   "verify.summary.stale_body": "The file or write log changed after verification. Re-verify before delivery.",
   "verify.summary.undo": "Undo changes",
-  "verify.summary.undo_requested": "Undo request submitted"
+  "verify.summary.undo_requested": "Undo request submitted",
+  "verify.summary.undo_succeeded": "Changes restored",
+  "verify.summary.undo_failed": "Could not undo changes"
 }

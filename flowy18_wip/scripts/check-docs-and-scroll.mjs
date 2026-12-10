@@ -637,6 +637,7 @@ export function selfTest() {
   check(() => assert.equal(ledger(sampleWorkflow, sampleAgents, new Set()).length, 2, "commented-out commands cannot satisfy coverage"));
   check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-ui"]))[0] ?? "", /stale exemption 'flowy-ui'/));
   check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-nonexistent"]))[0] ?? "", /'flowy-nonexistent' does not exist/));
+  check(() => assert.equal(CI_CRATE_EXEMPTIONS.size, 0, "CI_CRATE_EXEMPTIONS must stay permanently empty"));
 
   check(() => assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []));
   check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));

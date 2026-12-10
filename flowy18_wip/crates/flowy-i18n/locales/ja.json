@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "検証結果が無効になりました",
   "verify.summary.stale_body": "検証後にファイルまたは書き込みログが変更されました。納品前に再検証してください。",
   "verify.summary.undo": "変更を元に戻す",
-  "verify.summary.undo_requested": "変更の取り消しを要求しました"
+  "verify.summary.undo_requested": "変更の取り消しを要求しました",
+  "verify.summary.undo_succeeded": "変更を取り消し、ファイルを復元しました",
+  "verify.summary.undo_failed": "変更の取り消しに失敗しました"
 }

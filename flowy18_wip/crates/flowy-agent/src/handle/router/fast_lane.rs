@@ -174,8 +174,8 @@ fn control_work_tool(
     ))
 }
 
-/// Build the Router's system prompt plus a bounded (~200 tokens / 900 chars)
-/// read-only status header summarizing up to 8 recent child Works.
+/// Build the Router's static L0 system prompt (kept byte-stable across Worker
+/// status ticks and per-turn submission metadata so Breakpoint #1 KV cache hits).
 pub(in crate::handle) fn build_router_system_prompt(
     harness: &AgentRuntime,
     router_id: &str,
@@ -199,8 +199,8 @@ pub(in crate::handle) fn build_router_system_prompt(
             "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)`. Leave IDs unset for a follow-up about the latest dispatched question. Pass specific IDs only if the user refers to another known task or file; NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound scan of empty workspace folders.",
         );
     }
-    let works = harness.child_works(router_id);
     if is_announcement {
+        let works = harness.child_works(router_id);
         let (active_running, waiting_user) =
             crate::handle::work_events::sibling_work_counts(&works);
         if active_running > 0 && waiting_user == 0 {
@@ -214,62 +214,82 @@ pub(in crate::handle) fn build_router_system_prompt(
         }
     }
     append_worker_capabilities_section(harness, &mut out);
-    if works.is_empty() {
-        return out;
-    }
-    let mut header = String::from("\n\n[ChildWorksReadOnlySnapshot]\n");
-    for work in works.iter().take(MAX_HEADER_WORKS) {
-        let mode = match work.access_mode {
-            WorkAccessMode::ReadOnly => "ro",
-            WorkAccessMode::ReadWrite => "rw",
-        };
-        let rev = work
-            .contract_revision
-            .map_or_else(|| "-".to_owned(), |r| format!("v{r}"));
-        let cards = work.pending_cards.len();
-        let delivered = work.delivered_artifact_ids.len();
-        let obj_tags: Vec<String> = work
-            .objects
-            .iter()
-            .take(3)
-            .map(|o| {
-                let k = match o.kind {
-                    TrackedObjectKind::Deliverable => "D",
-                    TrackedObjectKind::Record => "R",
-                };
-                format!("{}:{k}:{}", o.object_id, o.display_label())
-            })
-            .collect();
-        let line = format!(
-            "- {}|{}|{}|{}|deliv={}|cards={}|objs=[{}]\n",
-            work.work_id,
-            mode,
-            work.state.as_str(),
-            rev,
-            delivered,
-            cards,
-            obj_tags.join(",")
-        );
-        if header.chars().count() + line.chars().count()
-            > MAX_STATUS_HEADER_CHARS
-        {
-            header.push_str("...[truncated]\n");
-            break;
-        }
-        header.push_str(&line);
-    }
-    out.push_str(&header);
     out
 }
 
-pub(in crate::handle) fn append_router_turn_submission_guidance(
+/// Builds the volatile per-turn Router dynamic context tail (`[ChildWorksReadOnlySnapshot]`
+/// and `[ActiveTurnSubmissionContext]`) placed strictly after Breakpoint #2 via
+/// `TurnRequest::dynamic_context_tail` so the L0 `system_prompt` stays byte-identical.
+pub(in crate::handle) fn build_router_dynamic_context_tail(
+    harness: &AgentRuntime,
+    router_id: &str,
+    is_announcement: bool,
+    turn_ctx: &RouterTurnSubmissionContext,
+) -> Option<String> {
+    let mut out = String::new();
+    let works = harness.child_works(router_id);
+    if !works.is_empty() {
+        let mut header = String::from("[ChildWorksReadOnlySnapshot]\n");
+        for work in works.iter().take(MAX_HEADER_WORKS) {
+            let mode = match work.access_mode {
+                WorkAccessMode::ReadOnly => "ro",
+                WorkAccessMode::ReadWrite => "rw",
+            };
+            let rev = work
+                .contract_revision
+                .map_or_else(|| "-".to_owned(), |r| format!("v{r}"));
+            let cards = work.pending_cards.len();
+            let delivered = work.delivered_artifact_ids.len();
+            let obj_tags: Vec<String> = work
+                .objects
+                .iter()
+                .take(3)
+                .map(|o| {
+                    let k = match o.kind {
+                        TrackedObjectKind::Deliverable => "D",
+                        TrackedObjectKind::Record => "R",
+                    };
+                    format!("{}:{k}:{}", o.object_id, o.display_label())
+                })
+                .collect();
+            let line = format!(
+                "- {}|{}|{}|{}|deliv={}|cards={}|objs=[{}]\n",
+                work.work_id,
+                mode,
+                work.state.as_str(),
+                rev,
+                delivered,
+                cards,
+                obj_tags.join(",")
+            );
+            if header.chars().count() + line.chars().count()
+                > MAX_STATUS_HEADER_CHARS
+            {
+                header.push_str("...[truncated]\n");
+                break;
+            }
+            header.push_str(&line);
+        }
+        out.push_str(header.trim_end());
+    }
+    if !is_announcement && !turn_ctx.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        append_router_turn_submission_guidance(&mut out, turn_ctx);
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn append_router_turn_submission_guidance(
     out: &mut String,
     ctx: &RouterTurnSubmissionContext,
 ) {
     if ctx.is_empty() {
         return;
     }
-    out.push_str("\n\n[ActiveTurnSubmissionContext]\n");
+    out.push_str("[ActiveTurnSubmissionContext]\n");
     if !ctx.inherited_skills.is_empty() {
         let labels = ctx
             .inherited_skills

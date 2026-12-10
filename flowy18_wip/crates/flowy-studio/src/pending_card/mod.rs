@@ -211,7 +211,7 @@ pub(crate) fn card_resolve_should_surface_notice(
 
 /// Deterministic 64-bit FNV-1a hash so element IDs derive from stable
 /// `(session_id, card_id, subkey)` tuples instead of positional list indices.
-fn stable_card_hash(parts: &[&str]) -> u64 {
+pub(crate) fn stable_card_hash(parts: &[&str]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for byte in part.as_bytes() {
@@ -243,15 +243,42 @@ fn pending_card_shell(
     badge: Option<String>,
     focused: bool,
 ) -> Stateful<gpui::Div> {
+    let icon = theme::icons::circle_alert()
+        .size(px(14.))
+        .text_color(theme.status_attention())
+        .into_any_element();
+    let trailing = badge.map(|tag| {
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(theme.radius_control())
+            .bg(theme.soft())
+            .text_xs()
+            .text_color(theme.muted())
+            .child(crate::selectable::label(tag))
+            .into_any_element()
+    });
+    pending_card_shell_with_header(
+        theme, id, debug_sel, icon, title, a11y_title, trailing, focused,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pending_card_shell_with_header(
+    theme: theme::ResolvedTheme,
+    id: (&'static str, u64),
+    debug_sel: &'static str,
+    icon: AnyElement,
+    title: String,
+    a11y_title: Option<String>,
+    trailing: Option<AnyElement>,
+    focused: bool,
+) -> Stateful<gpui::Div> {
     let header_title = div()
         .flex()
         .items_center()
         .gap(theme.space(6.))
-        .child(
-            theme::icons::circle_alert()
-                .size(px(14.))
-                .text_color(theme.status_attention()),
-        )
+        .child(icon)
         .child(
             div()
                 .text_xs()
@@ -265,18 +292,7 @@ fn pending_card_shell(
         .justify_between()
         .gap(theme.space(8.))
         .child(header_title)
-        .when_some(badge, |row, tag| {
-            row.child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(theme.radius_control())
-                    .bg(theme.soft())
-                    .text_xs()
-                    .text_color(theme.muted())
-                    .child(crate::selectable::label(tag)),
-            )
-        });
+        .when_some(trailing, gpui::ParentElement::child);
     div()
         .id(id)
         .debug_selector(move || debug_sel.to_owned())

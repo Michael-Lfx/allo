@@ -2174,6 +2174,21 @@ impl Drop for S2MockCleanup {
     }
 }
 
+fn is_dynamic_context_tail_msg(m: &serde_json::Value) -> bool {
+    m["role"].as_str() == Some("user")
+        && m["content"].as_str().is_some_and(|text| {
+            let trimmed = text.trim_start();
+            trimmed.starts_with("[ChildWorksReadOnlySnapshot]")
+                || trimmed.starts_with("[ActiveTurnSubmissionContext]")
+        })
+}
+
+fn latest_non_tail_message(
+    msgs: &[serde_json::Value],
+) -> Option<&serde_json::Value> {
+    msgs.iter().rev().find(|m| !is_dynamic_context_tail_msg(m))
+}
+
 fn parse_mock_chat_req(
     req: &serde_json::Value,
 ) -> (Vec<String>, bool, String, bool) {
@@ -2187,6 +2202,7 @@ fn parse_mock_chat_req(
     let last_user = msgs
         .iter()
         .rev()
+        .filter(|m| !is_dynamic_context_tail_msg(m))
         .find_map(|m| {
             (m["role"].as_str() == Some("user"))
                 .then(|| m["content"].as_str())
@@ -2194,8 +2210,7 @@ fn parse_mock_chat_req(
         })
         .unwrap_or("")
         .to_owned();
-    let has_tool_res = msgs
-        .last()
+    let has_tool_res = latest_non_tail_message(&msgs)
         .is_some_and(|m| m["role"].as_str() == Some("tool"));
     (tools, is_router, last_user, has_tool_res)
 }
@@ -3081,7 +3096,10 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
                     .and_then(|m| m["content"].as_str())
                     .unwrap_or("");
                 let last_tool_text = has_tool_res
-                    .then(|| msgs.last().and_then(|m| m["content"].as_str()))
+                    .then(|| {
+                        latest_non_tail_message(&msgs)
+                            .and_then(|m| m["content"].as_str())
+                    })
                     .flatten()
                     .map(str::to_owned);
 
@@ -3226,6 +3244,32 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
                                     "path": "_scratch_note.txt",
                                     "delivery_key": "k-feed-t0",
                                     "display_name": "_scratch_note.txt"
+                                }),
+                            )],
+                        );
+                        return;
+                    }
+                    // Advance committed_wal_seq periodically so the live
+                    // zero-WAL-commit stall watchdog does not trip before
+                    // exercising the 24-turn MAX_TOOL_TURNS_REACHED cap.
+                    if idx == 9 || idx == 18 {
+                        let out_dir = sys
+                            .split("current turn output directory: ")
+                            .nth(1)
+                            .and_then(|s| s.split(". Use write_file").next())
+                            .unwrap_or(".");
+                        let out = std::path::Path::new(out_dir)
+                            .join(format!("_scratch_progress_{idx}.txt"))
+                            .display()
+                            .to_string();
+                        write_sse_tool_calls(
+                            &mut sock,
+                            &[(
+                                &format!("fw1-progress-{idx}"),
+                                "write_file",
+                                serde_json::json!({
+                                    "path": out,
+                                    "content": format!("step-{idx}")
                                 }),
                             )],
                         );
@@ -3457,7 +3501,10 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
                         .to_string()
                 };
                 let last_tool_text = has_tool_res
-                    .then(|| msgs.last().and_then(|m| m["content"].as_str()))
+                    .then(|| {
+                        latest_non_tail_message(&msgs)
+                            .and_then(|m| m["content"].as_str())
+                    })
                     .flatten()
                     .map(str::to_owned);
 
@@ -3814,7 +3861,10 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
                 let msgs =
                     req["messages"].as_array().cloned().unwrap_or_default();
                 let last_tool_text = has_tool_res
-                    .then(|| msgs.last().and_then(|m| m["content"].as_str()))
+                    .then(|| {
+                        latest_non_tail_message(&msgs)
+                            .and_then(|m| m["content"].as_str())
+                    })
                     .flatten()
                     .map(str::to_owned);
 

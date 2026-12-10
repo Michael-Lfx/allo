@@ -15,7 +15,7 @@ use gpui::{
     App, FontWeight, IntoElement, RenderOnce, Window, div, prelude::*, px,
 };
 
-use super::stable_card_hash;
+use super::{pending_card_shell_with_header, stable_card_hash};
 
 const MAX_VISIBLE_TARGETS: usize = 6;
 
@@ -168,37 +168,26 @@ impl RenderOnce for ScopeConfirmCard {
             }
         });
 
-        let mut card = theme::PanelCard::new("")
-            .id(("scope-confirm-card", hash))
-            .debug_selector("chat-scope-confirm-card")
-            .header_leading(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(theme.space(6.))
-                    .child(
-                        theme::icons::shield_check().size(px(14.)).text_color(
-                            if self.projection.reversibility.is_high_risk() {
-                                theme.danger()
-                            } else {
-                                theme.accent()
-                            },
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.ink())
-                            .child(crate::selectable::label(
-                                self.i18n.t("card.scope_confirm_title"),
-                            )),
-                    ),
-            )
-            .trailing(tier_pill)
-            .theme(theme)
-            .w_full()
-            .max_w(px(crate::STAGE_MAX_W));
+        let title = self.i18n.t("card.scope_confirm_title");
+        let icon = theme::icons::shield_check()
+            .size(px(14.))
+            .text_color(if self.projection.reversibility.is_high_risk() {
+                theme.danger()
+            } else {
+                theme.accent()
+            })
+            .into_any_element();
+        let mut card = pending_card_shell_with_header(
+            theme,
+            ("scope-confirm-card", hash),
+            "chat-scope-confirm-card",
+            icon,
+            title,
+            None,
+            Some(tier_pill.into_any_element()),
+            false,
+        )
+        .max_w(px(crate::STAGE_MAX_W));
 
         if !summary.is_empty() {
             card = card.child(

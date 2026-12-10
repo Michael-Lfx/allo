@@ -171,9 +171,12 @@ fn router_dispatches_write_worker_takes_second_message_durably_and_reconciles_ac
     assert!(
         server.recorded().iter().any(|r| {
             is_router_req(r)
-                && r.system_prompt.contains("[ChildWorksReadOnlySnapshot]")
+                && !r.system_prompt.contains("[ChildWorksReadOnlySnapshot]")
+                && r.dynamic_context_tail
+                    .as_deref()
+                    .is_some_and(|t| t.contains("[ChildWorksReadOnlySnapshot]"))
         }),
-        "Router turns must inject bounded [ChildWorksReadOnlySnapshot] read-only status header"
+        "Router turns must inject bounded [ChildWorksReadOnlySnapshot] in dynamic_context_tail while keeping L0 system_prompt stable"
     );
 }
 
@@ -792,9 +795,12 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
     assert!(
         server.recorded().iter().any(|r| {
             is_router_req(r)
-                && r.system_prompt.contains("[ChildWorksReadOnlySnapshot]")
+                && !r.system_prompt.contains("[ChildWorksReadOnlySnapshot]")
+                && r.dynamic_context_tail
+                    .as_deref()
+                    .is_some_and(|t| t.contains("[ChildWorksReadOnlySnapshot]"))
         }),
-        "Router turns must inject bounded [ChildWorksReadOnlySnapshot] read-only status header"
+        "Router turns must inject bounded [ChildWorksReadOnlySnapshot] in dynamic_context_tail while keeping L0 system_prompt stable"
     );
 }
 

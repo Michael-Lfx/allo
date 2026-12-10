@@ -9,4 +9,5 @@
 
 mod contention_matrix;
 mod fixture;
+mod live_agent_handle_e2e;
 mod p0_trust_chain;

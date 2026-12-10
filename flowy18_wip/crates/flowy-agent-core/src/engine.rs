@@ -105,6 +105,12 @@ pub struct EngineConfig {
     /// Deferred tool names pre-activated at Step 1 of this turn (used e.g. when
     /// resuming after `PendingCard::ToolApproval`).
     pub pre_activated_tools: Vec<String>,
+    /// Optional live committed WAL sequence reader driving `CycleGuard`'s
+    /// 12-step zero-commit stall watchdog.
+    pub committed_wal_seq: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    /// Volatile per-turn context appended strictly after Breakpoint #2 so the
+    /// L0 `system` prompt stays byte-stable for KV cache hits.
+    pub dynamic_context_tail: Option<String>,
 }
 
 impl std::fmt::Debug for EngineConfig {

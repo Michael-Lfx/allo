@@ -23,6 +23,23 @@ use crate::semantic_verify::{
 
 pub type VerifyFailureTracker = Arc<Mutex<HashMap<String, u32>>>;
 
+/// Host runtime sink passed into `verify_deck` / `verify_artifact` so every
+/// live verification persists a four-state `VerifyReportRecord` into the single
+/// shared `RuntimeStore` and `<workspace>/.flowy/reports/<task_id>/`.
+#[derive(Clone)]
+pub struct BoundVerifyStore {
+    pub runtime_store: Arc<flowy_agent_store::RuntimeStore>,
+    pub task_id: String,
+    pub report_root: PathBuf,
+    pub on_persisted: Option<
+        Arc<
+            dyn Fn(flowy_agent_store::VerifyReportRecord, PathBuf)
+                + Send
+                + Sync,
+        >,
+    >,
+}
+
 pub const ANCHOR_MISSING: &str = "ANCHOR_MISSING";
 pub const ANCHOR_DUPLICATE: &str = "ANCHOR_DUPLICATE";
 pub const ANCHOR_INVALID: &str = "ANCHOR_INVALID";
@@ -185,7 +202,7 @@ fn next_action_for(report: &VerifyReport) -> &'static str {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "shared verification finalizer keeps report, verified bytes, revision, failure budget, and telemetry in one path"
+    reason = "shared verification finalizer keeps report, verified bytes, revision, failure budget, bound runtime store, and telemetry in one path"
 )]
 async fn finalize_report(
     path: &Path,
@@ -199,87 +216,149 @@ async fn finalize_report(
     failures: Option<&VerifyFailureTracker>,
     context: &ToolRunContext,
     store: Option<&DeliveryStore>,
+    bound_store: Option<&BoundVerifyStore>,
     semantic: Option<&SemanticContext>,
 ) -> ToolExecutionResult {
     let provenance_vec = provenance.to_vec();
     let cwd_owned = context.cwd.clone().map(PathBuf::from);
     let signal_clone = context.signal.clone();
     let store_owned = store.cloned();
+    let bound_owned = bound_store.cloned();
+    let extra_outcomes_owned = extra_four_state_outcomes.to_vec();
     let path_owned = path.to_path_buf();
     let verified_vec = verified_bytes.to_vec();
     let mut report_for_blocking = report;
-    let (report, provenance_warnings, report_id, artifact_hash) =
-        tokio::task::spawn_blocking(move || {
-            let provenance_eval = provenance::evaluate_provenance_with_signal(
-                &provenance_vec,
-                cwd_owned.as_deref(),
-                Some(&signal_clone),
+    let (
+        report,
+        provenance_warnings,
+        report_id,
+        artifact_hash,
+        four_state_outcomes,
+    ) = tokio::task::spawn_blocking(move || {
+        let provenance_eval = provenance::evaluate_provenance_with_signal(
+            &provenance_vec,
+            cwd_owned.as_deref(),
+            Some(&signal_clone),
+        );
+        for issue in provenance_eval.issues {
+            push_unique(
+                &mut report_for_blocking.issues,
+                issue.code,
+                &issue.field,
             );
-            for issue in provenance_eval.issues {
-                push_unique(
-                    &mut report_for_blocking.issues,
-                    issue.code,
-                    &issue.field,
-                );
+        }
+        report_for_blocking.ok = report_for_blocking.issues.is_empty();
+        let provenance_warnings = provenance_eval.warnings;
+        let mut four_state_outcomes =
+            four_state_engine::outcomes_from_legacy_report(
+                &report_for_blocking,
+            );
+        if !extra_outcomes_owned.is_empty() {
+            four_state_outcomes.retain(|entry| {
+                !is_mirrored_four_state_outcome(entry, &extra_outcomes_owned)
+            });
+        }
+        four_state_outcomes.extend(extra_outcomes_owned);
+
+        let mut report_id = String::new();
+        let mut artifact_hash = delivery::hash_bytes(&verified_vec);
+        let verified_at_ms = now_ms();
+        if let Some(store) = &store_owned {
+            let issues = report_for_blocking
+                .issues
+                .iter()
+                .map(|issue| delivery::Issue {
+                    code: issue.code.to_owned(),
+                    field: issue.field.clone(),
+                })
+                .collect();
+            match store.record_report_bytes_with_revision(
+                &path_owned,
+                &verified_vec,
+                issues,
+                contract_revision,
+                verified_at_ms,
+            ) {
+                Ok(persisted) => {
+                    report_id = persisted.id;
+                    artifact_hash = persisted.artifact_hash;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "flowy.delivery",
+                        %error,
+                        path = %path_owned.display(),
+                        "could not persist the verification report"
+                    );
+                }
             }
-            report_for_blocking.ok = report_for_blocking.issues.is_empty();
-            let provenance_warnings = provenance_eval.warnings;
-            let mut report_id = String::new();
-            let mut artifact_hash = delivery::hash_bytes(&verified_vec);
-            if let Some(store) = &store_owned {
-                let issues = report_for_blocking
-                    .issues
-                    .iter()
-                    .map(|issue| delivery::Issue {
-                        code: issue.code.to_owned(),
-                        field: issue.field.clone(),
-                    })
-                    .collect();
-                match store.record_report_bytes_with_revision(
+        }
+        if let Some(bound) = &bound_owned {
+            let run_id_raw = if report_id.is_empty() {
+                format!("vr-{verified_at_ms}-{}", next_verify_run_seq())
+            } else {
+                report_id.clone()
+            };
+            if let (Ok(run_id), Ok(task_id)) = (
+                flowy_agent_store::RunId::new(run_id_raw),
+                flowy_agent_store::TaskId::new(&bound.task_id),
+            ) {
+                let ts_i64 = i64::try_from(verified_at_ms).unwrap_or(i64::MAX);
+                match report_binding::persist_live_verify_report(
+                    &bound.runtime_store,
+                    &bound.report_root,
                     &path_owned,
-                    &verified_vec,
-                    issues,
-                    contract_revision,
-                    now_ms(),
+                    &run_id,
+                    &task_id,
+                    four_state_outcomes.clone(),
+                    ts_i64,
                 ) {
-                    Ok(persisted) => {
-                        report_id = persisted.id;
-                        artifact_hash = persisted.artifact_hash;
+                    Ok((persisted, _slot)) => {
+                        if report_id.is_empty() {
+                            persisted.run_id.as_str().clone_into(&mut report_id);
+                        }
+                        if let Some(cb) = &bound.on_persisted {
+                            cb(persisted, path_owned.clone());
+                        }
                     }
                     Err(error) => {
                         tracing::warn!(
-                            target: "flowy.delivery",
+                            target: "flowy.verify",
                             %error,
                             path = %path_owned.display(),
-                            "could not persist the verification report"
+                            task_id = %bound.task_id,
+                            "could not persist four-state bound VerifyReportRecord"
                         );
                     }
                 }
             }
-            (
-                report_for_blocking,
-                provenance_warnings,
-                report_id,
-                artifact_hash,
-            )
-        })
-        .await
-        .unwrap_or_else(|_| {
-            (
-                VerifyReport {
-                    artifact: path.display().to_string(),
-                    anchor: "shape_name",
-                    ok: false,
-                    issues: vec![VerifyIssue {
-                        code: STRUCTURE,
-                        field: "verify_task_failed".to_owned(),
-                    }],
-                },
-                Vec::new(),
-                String::new(),
-                String::new(),
-            )
-        });
+        }
+        (
+            report_for_blocking,
+            provenance_warnings,
+            report_id,
+            artifact_hash,
+            four_state_outcomes,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            VerifyReport {
+                artifact: path.display().to_string(),
+                anchor: "shape_name",
+                ok: false,
+                issues: vec![VerifyIssue {
+                    code: STRUCTURE,
+                    field: "verify_task_failed".to_owned(),
+                }],
+            },
+            Vec::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+        )
+    });
     // Hard cap on rerender_once: the second failed verification of the same
     // artifact within one turn locks next_action to clarify_or_rebuild.
     let mut next_action = next_action_for(&report);
@@ -343,14 +422,6 @@ async fn finalize_report(
         "artifact verification completed"
     );
     let summary = format_verification_summary(&report);
-    let mut four_state_outcomes =
-        four_state_engine::outcomes_from_legacy_report(&report);
-    if !extra_four_state_outcomes.is_empty() {
-        four_state_outcomes.retain(|entry| {
-            !is_mirrored_four_state_outcome(entry, extra_four_state_outcomes)
-        });
-    }
-    four_state_outcomes.extend_from_slice(extra_four_state_outcomes);
     let four_state_verdict =
         four_state_engine::aggregate_outcomes(&four_state_outcomes);
     let mut value = report.to_value_with_meta(
@@ -412,10 +483,17 @@ fn is_mirrored_four_state_outcome(
     })
 }
 
+fn next_verify_run_seq() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 async fn execute_deck(
     arguments: Value,
     context: &ToolRunContext,
     store: Option<&DeliveryStore>,
+    bound_store: Option<&BoundVerifyStore>,
     semantic: Option<&SemanticContext>,
     contract: Option<&BriefContract>,
     failures: Option<&VerifyFailureTracker>,
@@ -474,6 +552,7 @@ async fn execute_deck(
                 failures,
                 context,
                 store,
+                bound_store,
                 semantic,
             )
             .await
@@ -489,6 +568,7 @@ async fn execute_artifact(
     arguments: Value,
     context: &ToolRunContext,
     store: Option<&DeliveryStore>,
+    bound_store: Option<&BoundVerifyStore>,
     semantic: Option<&SemanticContext>,
     contract: Option<&BriefContract>,
     failures: Option<&VerifyFailureTracker>,
@@ -658,6 +738,7 @@ async fn execute_artifact(
                 failures,
                 context,
                 store,
+                bound_store,
                 semantic,
             )
             .await
@@ -701,8 +782,19 @@ pub fn definition_with_semantic_and_contract(
     definition_with_options(store, semantic, contract, None)
 }
 
+#[cfg(test)]
 pub fn definition_with_options(
     store: Option<DeliveryStore>,
+    semantic: Option<SemanticContext>,
+    contract: Option<BriefContract>,
+    failures: Option<VerifyFailureTracker>,
+) -> Arc<ToolDefinition> {
+    definition_with_bound_store(store, None, semantic, contract, failures)
+}
+
+pub fn definition_with_bound_store(
+    store: Option<DeliveryStore>,
+    bound_store: Option<BoundVerifyStore>,
     semantic: Option<SemanticContext>,
     contract: Option<BriefContract>,
     failures: Option<VerifyFailureTracker>,
@@ -734,6 +826,7 @@ pub fn definition_with_options(
         }),
         move |args: ToolCallArgs, context: ToolRunContext| {
             let store = store.clone();
+            let bound_store = bound_store.clone();
             let semantic = semantic.clone();
             let contract = contract.clone();
             let failures = failures.clone();
@@ -742,6 +835,7 @@ pub fn definition_with_options(
                     args.arguments,
                     &context,
                     store.as_ref(),
+                    bound_store.as_ref(),
                     semantic.as_ref(),
                     contract.as_ref(),
                     failures.as_ref(),
@@ -759,11 +853,12 @@ pub fn artifact_definition(
     store: Option<DeliveryStore>,
     contract: Option<BriefContract>,
 ) -> Arc<ToolDefinition> {
-    artifact_definition_with_options(store, None, contract, None)
+    artifact_definition_with_bound_store(store, None, None, contract, None)
 }
 
-pub fn artifact_definition_with_options(
+pub fn artifact_definition_with_bound_store(
     store: Option<DeliveryStore>,
+    bound_store: Option<BoundVerifyStore>,
     semantic: Option<SemanticContext>,
     contract: Option<BriefContract>,
     failures: Option<VerifyFailureTracker>,
@@ -809,6 +904,7 @@ pub fn artifact_definition_with_options(
         }),
         move |args: ToolCallArgs, context: ToolRunContext| {
             let store = store.clone();
+            let bound_store = bound_store.clone();
             let semantic = semantic.clone();
             let contract = contract.clone();
             let failures = failures.clone();
@@ -817,6 +913,7 @@ pub fn artifact_definition_with_options(
                     args.arguments,
                     &context,
                     store.as_ref(),
+                    bound_store.as_ref(),
                     semantic.as_ref(),
                     contract.as_ref(),
                     failures.as_ref(),

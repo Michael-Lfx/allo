@@ -765,6 +765,28 @@ impl StudioPanel {
             ),
         }
     }
+
+    /// Re-projects the active session's live verification banner into `ChatFeed`.
+    pub fn refresh_verify_summary(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        let session = self.agent.active_session_id();
+        let summary = crate::feed::project_session_verify_summary(
+            &self.agent,
+            session.as_deref(),
+        );
+        self.feed
+            .update(cx, |feed, cx| feed.set_verify_summary(summary, cx));
+    }
+
+    /// Updates the in-flight state of the user-side verification undo button.
+    pub fn set_verify_undo_in_flight(
+        &mut self,
+        in_flight: bool,
+        cx: &mut gpui::Context<'_, Self>,
+    ) {
+        self.feed.update(cx, |feed, cx| {
+            feed.set_verify_undo_in_flight(in_flight, cx);
+        });
+    }
 }
 
 #[cfg(test)]

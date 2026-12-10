@@ -304,18 +304,81 @@ impl FlowyApp {
                 task_id,
                 target_wal_seq,
             } => {
-                tracing::info!(
-                    target: "flowy.app.verify",
-                    %run_id,
-                    %task_id,
-                    target_wal_seq,
-                    "received user-side UndoVerifiedMutation event from Studio"
+                self.start_undo_verified_mutation(
+                    run_id.clone(),
+                    task_id.clone(),
+                    *target_wal_seq,
+                    cx,
                 );
             }
         }
         if section_synced {
             cx.notify();
         }
+    }
+
+    fn start_undo_verified_mutation(
+        &mut self,
+        run_id: String,
+        task_id: String,
+        target_wal_seq: u64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.undo_verify_task.is_some() {
+            return;
+        }
+        let agent = self.studio.read(cx).agent.clone();
+        let session_id = agent.active_session_id().unwrap_or_default();
+        self.studio.update(cx, |panel, cx| {
+            panel.set_verify_undo_in_flight(true, cx);
+        });
+        self.note("verify.summary.undo_requested", cx);
+        let log_run_id = run_id;
+        let log_task_id = task_id.clone();
+        self.undo_verify_task =
+            crate::app::runtime::background_worker::spawn_one_shot(
+                self,
+                cx,
+                "flowy-undo-wal",
+                move || {
+                    agent.undo_verified_mutation(
+                        &session_id,
+                        &task_id,
+                        target_wal_seq,
+                    )
+                },
+                |failure| Err(failure.to_string()),
+                move |app, outcome, cx| {
+                    app.undo_verify_task = None;
+                    app.studio.update(cx, |panel, cx| {
+                        panel.set_verify_undo_in_flight(false, cx);
+                        panel.refresh_verify_summary(cx);
+                    });
+                    match outcome {
+                        Ok(report) => {
+                            tracing::info!(
+                                target: "flowy.app.verify",
+                                run_id = %log_run_id,
+                                task_id = %log_task_id,
+                                steps = report.steps_executed,
+                                files = report.files_mutated,
+                                "verified mutation rollback succeeded"
+                            );
+                            app.note("verify.summary.undo_succeeded", cx);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "flowy.app.verify",
+                                run_id = %log_run_id,
+                                task_id = %log_task_id,
+                                error = %error,
+                                "verified mutation rollback failed"
+                            );
+                            app.note("verify.summary.undo_failed", cx);
+                        }
+                    }
+                },
+            );
     }
 
     fn pick_draft_workspace_folder(&mut self, cx: &Context<'_, Self>) {

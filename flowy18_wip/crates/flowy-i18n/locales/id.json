@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Hasil verifikasi sudah usang",
   "verify.summary.stale_body": "Berkas atau log penulisan berubah setelah verifikasi. Verifikasi ulang sebelum pengiriman.",
   "verify.summary.undo": "Batalkan perubahan",
-  "verify.summary.undo_requested": "Permintaan pembatalan perubahan dikirim"
+  "verify.summary.undo_requested": "Permintaan pembatalan perubahan dikirim",
+  "verify.summary.undo_succeeded": "Perubahan dibatalkan dan file dipulihkan",
+  "verify.summary.undo_failed": "Gagal membatalkan perubahan"
 }

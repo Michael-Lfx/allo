@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "核验结果已失效",
   "verify.summary.stale_body": "文件或写入记录在核验后已发生变化，交付前需要重新核验。",
   "verify.summary.undo": "撤销修改",
-  "verify.summary.undo_requested": "已提交撤销修改请求"
+  "verify.summary.undo_requested": "已提交撤销修改请求",
+  "verify.summary.undo_succeeded": "已撤销修改并恢复文件",
+  "verify.summary.undo_failed": "撤销修改失败，请检查文件状态"
 }

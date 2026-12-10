@@ -384,11 +384,15 @@ impl Engine {
                 .as_deref()
                 .and_then(crate::transport::normalize_turn_id)
                 .unwrap_or_else(crate::transport::generate_turn_id);
-            let output_root = record.workspace.as_ref().and_then(|workspace| {
-                submission_id.as_ref().map(|submission| {
-                    workspace.root.join("outputs").join(submission)
+            let output_root = (record.origin == SessionOrigin::Home)
+                .then(|| {
+                    record.workspace.as_ref().and_then(|workspace| {
+                        submission_id.as_ref().map(|submission| {
+                            workspace.root.join("outputs").join(submission)
+                        })
+                    })
                 })
-            });
+                .flatten();
             let previous_resolutions = record.pending_card_resolutions.clone();
             let previous_active_task_version = record.active_task_version;
             let previous = (
@@ -660,6 +664,8 @@ impl Engine {
             signal: ticket.signal().clone(),
             pre_tool_hook: config.pre_tool_hook,
             on_vision_downgrade: Some(on_vision_downgrade),
+            committed_wal_seq: config.committed_wal_seq,
+            dynamic_context_tail: config.dynamic_context_tail,
             ..TurnRequest::default()
         };
         let stream_tracker = Arc::new(Mutex::new(TurnStreamTracker::default()));

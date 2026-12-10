@@ -245,6 +245,29 @@ pub(in crate::handle) fn build_pre_tool_hook(
                     ),
                 };
             }
+            if matches!(tool_name, "write_file" | "edit_file" | "create_deck")
+                && let Some(raw_path) =
+                    args.get("path").and_then(serde_json::Value::as_str)
+            {
+                let target = std::path::Path::new(raw_path);
+                if let Some(code) =
+                    crate::handle::work::reserved_flowy_write_denial(
+                        &cwd, target,
+                    )
+                {
+                    return flowy_agent_core::PreToolDecision::Deny {
+                        reason: format!(
+                            "{code}: model tool `{tool_name}` cannot write inside .flowy/ host metadata or reports: {raw_path}"
+                        ),
+                    };
+                }
+            }
+            if !flowy_agent_core::is_host_orchestration_tool(tool_name)
+                && let Some(reason) =
+                    validate_immutable_config_args(tool_name, args)
+            {
+                return flowy_agent_core::PreToolDecision::Deny { reason };
+            }
         }
         if matches!(tool_name, "bash" | "powershell")
             && let Some(command) =
@@ -356,4 +379,29 @@ pub(in crate::handle) fn build_pre_tool_hook(
         }
         allow(flowy_agent_core::PreToolDecision::Allow)
     })
+}
+
+fn validate_immutable_config_args(
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> Option<String> {
+    let obj = args.as_object()?;
+    let guard = crate::scope::HostConfigGuard::default();
+    let lower_tool = tool_name.to_ascii_lowercase();
+    let config_tool = lower_tool.contains("config")
+        || lower_tool.contains("setting")
+        || lower_tool.contains("policy");
+    let candidate_keys: &[&str] = if config_tool {
+        &["config_key", "setting_key", "policy_key", "key", "field"]
+    } else {
+        &["config_key", "setting_key", "policy_key"]
+    };
+    for field in candidate_keys {
+        if let Some(value) = obj.get(*field).and_then(serde_json::Value::as_str)
+            && let Err(err) = guard.validate_model_config_key(value)
+        {
+            return Some(format!("IMMUTABLE_HOST_CONFIG: {err}"));
+        }
+    }
+    None
 }

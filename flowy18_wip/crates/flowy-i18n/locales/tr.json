@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Doğrulama sonucu güncel değil",
   "verify.summary.stale_body": "Doğrulamadan sonra dosya veya yazma günlüğü değişti. Teslimden önce yeniden doğrulayın.",
   "verify.summary.undo": "Değişiklikleri geri al",
-  "verify.summary.undo_requested": "Geri alma isteği gönderildi"
+  "verify.summary.undo_requested": "Geri alma isteği gönderildi",
+  "verify.summary.undo_succeeded": "Değişiklikler geri alındı ve dosyalar kurtarıldı",
+  "verify.summary.undo_failed": "Değişiklikler geri alınamadı"
 }

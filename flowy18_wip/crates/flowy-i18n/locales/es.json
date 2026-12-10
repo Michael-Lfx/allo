@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "El resultado de verificación quedó obsoleto",
   "verify.summary.stale_body": "El archivo o registro de escritura cambió tras la verificación. Vuelve a verificar antes de entregar.",
   "verify.summary.undo": "Deshacer cambios",
-  "verify.summary.undo_requested": "Solicitud de deshacer enviada"
+  "verify.summary.undo_requested": "Solicitud de deshacer enviada",
+  "verify.summary.undo_succeeded": "Cambios deshechos y archivos restaurados",
+  "verify.summary.undo_failed": "No se pudieron deshacer los cambios"
 }

@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "ผลการตรวจสอบล้าสมัยแล้ว",
   "verify.summary.stale_body": "ไฟล์หรือบันทึกการเขียนมีการเปลี่ยนแปลงหลังการตรวจสอบ กรุณาตรวจสอบใหม่ก่อนส่งมอบ",
   "verify.summary.undo": "ย้อนกลับการแก้ไข",
-  "verify.summary.undo_requested": "ส่งคำขอย้อนกลับการแก้ไขแล้ว"
+  "verify.summary.undo_requested": "ส่งคำขอย้อนกลับการแก้ไขแล้ว",
+  "verify.summary.undo_succeeded": "ย้อนกลับการแก้ไขและกู้คืนไฟล์แล้ว",
+  "verify.summary.undo_failed": "ไม่สามารถย้อนกลับการแก้ไขได้"
 }

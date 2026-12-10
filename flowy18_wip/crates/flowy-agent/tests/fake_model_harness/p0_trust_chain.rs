@@ -257,6 +257,8 @@ fn p0_scenario_1_storage_wal_concurrency_and_monotonic_clock() {
         work_contract: None,
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     };
     let engine = Arc::new(
         Engine::open(

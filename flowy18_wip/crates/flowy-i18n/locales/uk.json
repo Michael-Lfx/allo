@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Результат перевірки застарів",
   "verify.summary.stale_body": "Файл або журнал запису змінився після перевірки. Повторіть перевірку перед передачею.",
   "verify.summary.undo": "Скасувати зміни",
-  "verify.summary.undo_requested": "Запит на скасування змін надіслано"
+  "verify.summary.undo_requested": "Запит на скасування змін надіслано",
+  "verify.summary.undo_succeeded": "Зміни скасовано, файли відновлено",
+  "verify.summary.undo_failed": "Не вдалося скасувати зміни"
 }

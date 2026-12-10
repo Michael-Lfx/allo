@@ -756,12 +756,13 @@ impl AgentRuntime {
                     .as_ref()
                     .map_or_default(|sub| sub.attachments.clone()),
             };
-            if !is_router_announcement && !router_turn_context.is_empty() {
-                router::append_router_turn_submission_guidance(
-                    &mut run_config.system,
+            run_config.dynamic_context_tail =
+                router::build_router_dynamic_context_tail(
+                    self,
+                    &id,
+                    is_router_announcement,
                     &router_turn_context,
                 );
-            }
             if !is_internal_event_turn
                 && !router_turn_context.is_empty()
                 && let Some(sub) = submission
@@ -820,7 +821,8 @@ impl AgentRuntime {
                     err,
                 )
             };
-            if core_session.role == SessionRole::Worker
+            let live_runtime_store = state.work_pool.runtime_store().ok();
+            let write_root = if core_session.role == SessionRole::Worker
                 || pending_claim.is_some()
             {
                 let lease = state
@@ -838,29 +840,87 @@ impl AgentRuntime {
                     lease.business_write().ok_or_else(|| {
                         map_capability_err("project.folder_unavailable")
                     })?;
+                let ws_root = business_write.workspace_root().to_path_buf();
+                let write_hooks = live_runtime_store.as_ref().map(|rt_store| {
+                    super::work::build_live_write_hooks(
+                        Arc::clone(rt_store),
+                        pool_task_id.clone(),
+                        ws_root.clone(),
+                    )
+                });
                 run_config.registry = scoped_write_tool_registry(
                     business_write,
                     &state.root,
                     &skills,
                     active_skills,
                     authorized_attachments,
+                    write_hooks,
                 );
                 work_slot_lease = Some(lease);
+                ws_root
             } else {
                 let cap = super::work::issue_task_business_write(
                     &pool_task_id,
                     cwd.clone(),
                 )
                 .map_err(map_capability_err)?;
+                let ws_root = cap.workspace_root().to_path_buf();
+                let write_hooks = live_runtime_store.as_ref().map(|rt_store| {
+                    super::work::build_live_write_hooks(
+                        Arc::clone(rt_store),
+                        pool_task_id.clone(),
+                        ws_root.clone(),
+                    )
+                });
                 run_config.registry = scoped_write_tool_registry(
                     &cap,
                     &state.root,
                     &skills,
                     active_skills,
                     authorized_attachments,
+                    write_hooks,
                 );
                 direct_business_write = Some(cap);
+                ws_root
+            };
+            if let (Some(rt_store), Ok(tid)) = (
+                live_runtime_store.as_ref().map(Arc::clone),
+                flowy_agent_store::TaskId::new(&pool_task_id),
+            ) {
+                run_config.committed_wal_seq = Some(Arc::new(move || {
+                    rt_store
+                        .latest_committed_wal_seq(&tid)
+                        .map_or(0, flowy_agent_store::WalSeq::as_u64)
+                }));
             }
+            let bound_verify_store =
+                live_runtime_store.as_ref().map(|rt_store| {
+                    let state_for_verify = Arc::clone(state);
+                    let sid_for_verify = id.clone();
+                    let ws_for_verify = write_root.clone();
+                    crate::verify::BoundVerifyStore {
+                        runtime_store: Arc::clone(rt_store),
+                        task_id: pool_task_id.clone(),
+                        report_root: write_root.clone(),
+                        on_persisted: Some(Arc::new(
+                            move |record, artifact_path| {
+                                lock(&state_for_verify.latest_verify_refs)
+                                    .insert(
+                                        sid_for_verify.clone(),
+                                        super::work::LatestVerifyRef {
+                                            run_id: record.run_id,
+                                            task_id: record.task_id,
+                                            workspace_root: ws_for_verify
+                                                .clone(),
+                                            artifact_path,
+                                        },
+                                    );
+                                state_for_verify
+                                    .stream_changed(&sid_for_verify);
+                            },
+                        )),
+                    }
+                });
             register_builtin_web_tools(state, &run_config.registry, &id);
             if scoped_target_lock.is_some() {
                 run_config.registry.unregister("powershell");
@@ -1035,16 +1095,18 @@ impl AgentRuntime {
                 let failures: crate::verify::VerifyFailureTracker =
                     Arc::new(Mutex::new(HashMap::new()));
                 run_config.registry.register(
-                    crate::verify::definition_with_options(
+                    crate::verify::definition_with_bound_store(
                         Some(delivery.clone()),
+                        bound_verify_store.clone(),
                         semantic.clone(),
                         Some(contract.clone()),
                         Some(Arc::clone(&failures)),
                     ),
                 );
                 run_config.registry.register(
-                    crate::verify::artifact_definition_with_options(
+                    crate::verify::artifact_definition_with_bound_store(
                         Some(delivery.clone()),
+                        bound_verify_store,
                         semantic,
                         Some(contract),
                         Some(failures),
@@ -1086,8 +1148,35 @@ impl AgentRuntime {
                     "{BASE_BEHAVIOR_PROMPT} Files to deliver to this user must be created in the current turn output directory: {}. Use write_file (or create_deck for .pptx presentations) with a path inside that directory. Before calling publish_file, verify every .pptx file with verify_deck and every .docx/.xlsx file with verify_artifact. If verification returns next_action=\"rerender_once\", fix and re-verify at most once; if verification still fails or returns next_action=\"clarify_or_rebuild\", stop and explain the issues instead of calling publish_file. publish_file only stages files; delivery occurs after the whole turn completes successfully. Do not treat ordinary text links or intermediate files as delivered artifacts. Maximum 8 files, 128 MiB each, 256 MiB per turn.{empty_hint}",
                     output_root.display()
                 );
-            } else if run_config.system.trim().is_empty() {
-                BASE_BEHAVIOR_PROMPT.clone_into(&mut run_config.system);
+            } else {
+                if scoped_target_lock.is_none() {
+                    let delivery = crate::delivery::DeliveryStore::new(
+                        state.root.join("delivery"),
+                    );
+                    let failures: crate::verify::VerifyFailureTracker =
+                        Arc::new(Mutex::new(HashMap::new()));
+                    run_config.registry.register(
+                        crate::verify::definition_with_bound_store(
+                            Some(delivery.clone()),
+                            bound_verify_store.clone(),
+                            None,
+                            None,
+                            Some(Arc::clone(&failures)),
+                        ),
+                    );
+                    run_config.registry.register(
+                        crate::verify::artifact_definition_with_bound_store(
+                            Some(delivery),
+                            bound_verify_store,
+                            None,
+                            None,
+                            Some(failures),
+                        ),
+                    );
+                }
+                if run_config.system.trim().is_empty() {
+                    BASE_BEHAVIOR_PROMPT.clone_into(&mut run_config.system);
+                }
             }
             run_config.system =
                 append_skill_listing(&run_config.system, &skills);
@@ -1735,63 +1824,6 @@ impl AgentRuntime {
                     matches!(outcome, Ok(LoopOutcome::WaitingForUser)),
                 );
             }
-            // A Worker started by an automation run reports through the run:
-            // the host writes its result back itself, so neither the Router's
-            // announcement nor a per-question result applies.
-            let run_worker = session_role == SessionRole::Worker
-                && session_root_id.as_deref().is_some_and(|root| {
-                    root != id && Self::is_run_worker(&engine, root, &id)
-                });
-            let is_worker_failure = matches!(
-                outcome,
-                Ok(LoopOutcome::Failed) | Err(_)
-            );
-            let saved_result = if !dep_superseded
-                && !run_worker
-                && session_role == SessionRole::Worker
-                && (matches!(outcome, Ok(LoopOutcome::Completed))
-                    || is_worker_failure)
-                && let Some(root_id) = session_root_id.as_deref()
-                && root_id != id
-            {
-                work_events::commit_worker_question_result(
-                    &engine,
-                    &state,
-                    work_events::CommitResultInput {
-                        router_id: root_id,
-                        worker_id: &id,
-                        receipt_id: None,
-                        attempt_id: None,
-                        submission_id: expected_sub.as_deref(),
-                        is_error: is_worker_failure,
-                        error_body: is_worker_failure.then(|| {
-                            work_events::worker_failure_error_key(
-                                &engine,
-                                &id,
-                                expected_sub.as_deref(),
-                            )
-                        }),
-                    },
-                )
-            } else {
-                Ok(None)
-            };
-            let result_storage_failed = saved_result.is_err();
-            if result_storage_failed {
-                state.report_storage_error();
-                // Leave the durable claim bound to the finished submission. Drain
-                // recovery will post that result before it can claim this work again.
-                lock(&state.active_claims).retain(|_, claim| {
-                    claim.session_id != id
-                        || Some(claim.submission_id.as_str())
-                            != expected_sub.as_deref()
-                });
-            }
-            let committed_is_error = saved_result
-                .as_ref()
-                .ok()
-                .and_then(Option::as_ref)
-                .is_some_and(|c| c.record.is_error);
             let (live_delivery_failed, live_verified_passed) = lock(&state.live)
                 .get(&id)
                 .map_or((false, None), |session| {
@@ -1802,33 +1834,76 @@ impl AgentRuntime {
                         ),
                     )
                 });
-            // Evaluate host-only terminal `done` gate AFTER both
-            // `capture_turn_artifacts` and `commit_worker_question_result` have
-            // persisted authoritative host verification/delivery outcomes.
-            let (terminal_blocked, fallback_pool_status) = if dep_superseded {
-                (false, flowy_agent_store::WorkQueueStatus::Queued)
+            // Evaluate host-only terminal `done` gate AFTER `capture_turn_artifacts`
+            // and BEFORE committing any Worker result back to Router, so an
+            // unverified Office mutation is durably marked `Failed` in session
+            // outcomes, live status, `work_queue`, and `WorkEventKind`.
+            let (terminal_blocked, office_unverified_blocked, mut fallback_pool_status) = if dep_superseded {
+                (false, false, flowy_agent_store::WorkQueueStatus::Queued)
             } else {
                 match &outcome {
                     Ok(LoopOutcome::WaitingForUser) => {
-                        (false, flowy_agent_store::WorkQueueStatus::Completed)
+                        (false, false, flowy_agent_store::WorkQueueStatus::Completed)
                     }
                     Ok(LoopOutcome::Aborted) => {
-                        (false, flowy_agent_store::WorkQueueStatus::Cancelled)
+                        (false, false, flowy_agent_store::WorkQueueStatus::Cancelled)
                     }
                     Ok(LoopOutcome::Completed) => {
-                        let (mutated_files, verified_ok) = engine
-                            .session(&id)
-                            .map_or(
-                                (
-                                    Vec::new(),
-                                    !live_delivery_failed
-                                        && !committed_is_error,
-                                ),
+                        let bound_freshness = state
+                            .work_pool
+                            .existing_runtime_store()
+                            .and_then(|rt_store| {
+                                let tid = flowy_agent_store::TaskId::new(
+                                    &pool_task_id,
+                                )
+                                .ok()?;
+                                let record = rt_store
+                                    .latest_verify_report_for_task(&tid)
+                                    .ok()??;
+                                let hint = lock(&state.latest_verify_refs)
+                                    .get(&id)
+                                    .filter(|r| r.run_id == record.run_id)
+                                    .cloned();
+                                let ws_root = hint.as_ref().map_or_else(
+                                    || cwd.clone(),
+                                    |h| h.workspace_root.clone(),
+                                );
+                                let artifact_path =
+                                    super::work::resolve_report_artifact_path(
+                                        &rt_store,
+                                        &record,
+                                        Some(&ws_root),
+                                        hint.as_ref()
+                                            .map(|h| h.artifact_path.as_path()),
+                                    )?;
+                                Some(super::work::evaluate_live_freshness(
+                                    &rt_store,
+                                    Some(&ws_root),
+                                    &record,
+                                    &artifact_path,
+                                ))
+                            });
+                        let bound_fresh_passed = matches!(
+                            bound_freshness,
+                            Some(
+                                crate::verify::report_binding::FreshnessVerdict::FreshPassed(
+                                    _,
+                                )
+                            )
+                        );
+                        let (mutated_files, has_office_mutation, verified_ok) =
+                            engine.session(&id).map_or(
+                                (Vec::new(), false, !live_delivery_failed),
                                 |rec| {
                                     let mutated = submission_mutated_files(
                                         &rec.messages,
                                         expected_sub.as_deref(),
                                     );
+                                    let has_office = mutated.iter().any(|p| {
+                                        super::work::is_deterministic_office_extension(
+                                            p,
+                                        )
+                                    });
                                     let sub_outcome = expected_sub
                                         .as_deref()
                                         .and_then(|sub| {
@@ -1857,51 +1932,152 @@ impl AgentRuntime {
                                                 },
                                             )
                                         });
-                                    let positive_signal =
-                                        if rec.work_contract.is_some() {
-                                            explicit_completed
-                                                || has_durable_ok_commit
-                                                || live_verified_passed
-                                                    == Some(true)
-                                        } else {
-                                            true
-                                        };
+                                    // Office mutations (`.xlsx`/`.docx`/`.pptx`)
+                                    // MUST earn real host verification even when
+                                    // `work_contract` is absent. In `Home` sessions
+                                    // `publish_file` already enforces `DeliveryStore`
+                                    // before recording a durable commit; in `Project`
+                                    // sessions never trust `explicit_completed` or
+                                    // plain-text commits alone.
+                                    let positive_signal = if has_office {
+                                        bound_fresh_passed
+                                            || live_verified_passed
+                                                == Some(true)
+                                            || (rec.origin == SessionOrigin::Home
+                                                && has_durable_ok_commit)
+                                    } else if rec.work_contract.is_some() {
+                                        bound_fresh_passed
+                                            || explicit_completed
+                                            || has_durable_ok_commit
+                                            || live_verified_passed
+                                                == Some(true)
+                                    } else {
+                                        true
+                                    };
                                     (
                                         mutated,
+                                        has_office,
                                         !live_delivery_failed
                                             && !sub_partial_or_failed
-                                            && !committed_is_error
                                             && positive_signal,
                                     )
                                 },
                             );
                         let policy =
                             flowy_agent_store::HostImmutableConfig::default();
-                        match super::work::evaluate_host_terminal_done(
+                        let verdict = super::work::evaluate_host_terminal_done(
                             &mutated_files,
+                            bound_freshness,
                             verified_ok,
+                            has_office_mutation,
                             *policy.verification(),
-                        ) {
-                            super::work::HostTerminalDecision::DoneExemptNoMutations
-                            | super::work::HostTerminalDecision::DoneVerified => {
-                                (
-                                    false,
-                                    flowy_agent_store::WorkQueueStatus::Completed,
-                                )
-                            }
-                            super::work::HostTerminalDecision::BlockedNeedsVerification => {
-                                (
-                                    true,
-                                    flowy_agent_store::WorkQueueStatus::Failed,
-                                )
-                            }
+                        );
+                        if verdict.is_done() {
+                            (
+                                false,
+                                false,
+                                flowy_agent_store::WorkQueueStatus::Completed,
+                            )
+                        } else {
+                            (
+                                true,
+                                has_office_mutation,
+                                flowy_agent_store::WorkQueueStatus::Failed,
+                            )
                         }
                     }
-                    _ => (false, flowy_agent_store::WorkQueueStatus::Failed),
+                    _ => {
+                        (false, false, flowy_agent_store::WorkQueueStatus::Failed)
+                    }
                 }
             };
+            if office_unverified_blocked {
+                if let Some(sub) = expected_sub.as_deref() {
+                    let _ = engine.set_submission_outcome(
+                        &id,
+                        sub,
+                        flowy_agent_core::SubmissionOutcome::Failed {
+                            message: "DELIVERY_UNVERIFIED".to_owned(),
+                        },
+                    );
+                }
+                if let Some(session) = lock(&state.live).get_mut(&id) {
+                    session.status = TurnStatus::DeliveryFailed;
+                }
+                state.stream_changed(&id);
+                if let Some(root_id) = session_root_id.as_deref()
+                    && root_id != id
+                {
+                    state.stream_changed(root_id);
+                }
+            }
+            // A Worker started by an automation run reports through the run:
+            // the host writes its result back itself, so neither the Router's
+            // announcement nor a per-question result applies.
+            let run_worker = session_role == SessionRole::Worker
+                && session_root_id.as_deref().is_some_and(|root| {
+                    root != id && Self::is_run_worker(&engine, root, &id)
+                });
+            let is_worker_failure = matches!(
+                outcome,
+                Ok(LoopOutcome::Failed) | Err(_)
+            ) || office_unverified_blocked;
+            let saved_result = if !dep_superseded
+                && !run_worker
+                && session_role == SessionRole::Worker
+                && (matches!(outcome, Ok(LoopOutcome::Completed))
+                    || is_worker_failure)
+                && let Some(root_id) = session_root_id.as_deref()
+                && root_id != id
+            {
+                work_events::commit_worker_question_result(
+                    &engine,
+                    &state,
+                    work_events::CommitResultInput {
+                        router_id: root_id,
+                        worker_id: &id,
+                        receipt_id: None,
+                        attempt_id: None,
+                        submission_id: expected_sub.as_deref(),
+                        is_error: is_worker_failure,
+                        error_body: is_worker_failure.then(|| {
+                            if office_unverified_blocked {
+                                "DELIVERY_UNVERIFIED"
+                            } else {
+                                work_events::worker_failure_error_key(
+                                    &engine,
+                                    &id,
+                                    expected_sub.as_deref(),
+                                )
+                            }
+                        }),
+                    },
+                )
+            } else {
+                Ok(None)
+            };
+            let result_storage_failed = saved_result.is_err();
+            if result_storage_failed {
+                state.report_storage_error();
+                // Leave the durable claim bound to the finished submission. Drain
+                // recovery will post that result before it can claim this work again.
+                lock(&state.active_claims).retain(|_, claim| {
+                    claim.session_id != id
+                        || Some(claim.submission_id.as_str())
+                            != expected_sub.as_deref()
+                });
+            }
+            let committed_is_error = saved_result
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.record.is_error);
+            if committed_is_error {
+                fallback_pool_status = flowy_agent_store::WorkQueueStatus::Failed;
+            }
             let pool_status_override = if terminal_blocked
                 || live_delivery_failed
+                || committed_is_error
             {
                 Some(flowy_agent_store::WorkQueueStatus::Failed)
             } else if matches!(outcome, Ok(LoopOutcome::Aborted)) {
