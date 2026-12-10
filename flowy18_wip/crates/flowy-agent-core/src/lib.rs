@@ -9,6 +9,8 @@ pub mod engine;
 pub mod invocation_telemetry;
 pub mod loop_runner;
 pub mod multimodal;
+#[deny(dead_code)]
+pub mod provider_contract;
 pub mod retry_policy;
 pub mod run_fence;
 pub mod safe_file;
@@ -42,6 +44,10 @@ pub use multimodal::{
     VisionDowngradeReason, apply_multimodal_window,
     is_vision_unsupported_400_error, normalize_vision_image_mime,
     prepare_image_content,
+};
+pub use provider_contract::{
+    ModelEventStream, ModelProvider, ModelRequest, ModelStreamEvent,
+    PinnedModelId, PriorityHint, ProviderError,
 };
 pub use retry_policy::{
     EffectOutcome, EffectVerification, ExternalEffectVerifier, FailureClass,

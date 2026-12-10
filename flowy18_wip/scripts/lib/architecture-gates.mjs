@@ -671,6 +671,24 @@ function forbiddenDepReason(crateName, depName) {
   if (crateName === "flowy-ui" && normalizedDep.startsWith("flowy-")) {
     return "flowy-ui is the shared UI foundation and must not depend on any flowy-* workspace crate";
   }
+  if (crateName === "flowy-agent-store") {
+    if (normalizedDep.startsWith("flowy-") && normalizedDep !== "flowy-core") {
+      return "flowy-agent-store is the zero-UI/zero-HTTP/zero-LLM persistence foundation and may only depend on flowy-core within the workspace";
+    }
+    if (
+      normalizedDep === "gpui" ||
+      normalizedDep.startsWith("gpui-") ||
+      normalizedDep === "reqwest" ||
+      normalizedDep.startsWith("rpi-") ||
+      normalizedDep === "tokio" ||
+      normalizedDep.startsWith("tokio-") ||
+      normalizedDep === "futures" ||
+      normalizedDep === "futures-util" ||
+      normalizedDep === "async-trait"
+    ) {
+      return `flowy-agent-store must remain zero-UI/zero-HTTP/zero-LLM/sync-only and must not depend on ${normalizedDep}`;
+    }
+  }
   if (
     crateName === "flowy-studio-ports" &&
     (normalizedDep === "gpui" ||
@@ -943,6 +961,38 @@ export function selfTestArchitectureGates(check) {
     assert.equal(
       inspectCrateManifestDeps("flowy-studio", "[dependencies]\nflowy-app = true\nflowy-shell = true\nflowy-desktop = true\n").length,
       3,
+    ),
+  );
+  check(() =>
+    assert.deepEqual(
+      inspectCrateManifestDeps(
+        "flowy-agent-store",
+        "[dependencies]\nflowy-core = { workspace = true }\nrusqlite = { workspace = true }\nserde = { workspace = true }\nsha2 = { workspace = true }\nuuid = { workspace = true }\n",
+      ),
+      [],
+      "flowy-agent-store allows flowy-core and lightweight sync persistence dependencies",
+    ),
+  );
+  check(() =>
+    assert.equal(
+      inspectCrateManifestDeps(
+        "flowy-agent-store",
+        [
+          "[dependencies]",
+          "flowy-agent-core = { workspace = true }",
+          "flowy-ui = { workspace = true }",
+          "gpui = { workspace = true }",
+          "gpui-kit = { workspace = true }",
+          "reqwest = { workspace = true }",
+          "rpi-ai = { workspace = true }",
+          "tokio = { workspace = true }",
+          "tokio-util = { workspace = true }",
+          "futures = { workspace = true }",
+          "async-trait = { workspace = true }",
+        ].join("\n"),
+      ).length,
+      10,
+      "flowy-agent-store rejects non-core workspace crates, GPUI, HTTP, LLM, and async runtimes",
     ),
   );
 

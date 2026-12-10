@@ -21,7 +21,73 @@ use std::os::unix::fs::OpenOptionsExt;
 /// Returns an [`io::Error`] if the directory cannot be created or the file
 /// cannot be replaced.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    write_via_temp_rename(path, bytes, false)
+}
+
+/// Rejects symlinks on `path` and on any existing non-system ancestor directory.
+///
+/// Treats [`io::ErrorKind::NotFound`] as absent and fails closed on any other
+/// metadata error (such as `PermissionDenied`).
+pub fn ensure_no_symlink_components(path: &Path) -> io::Result<()> {
+    check_not_symlink(path)?;
+    for ancestor in path.ancestors().skip(1) {
+        if is_root_or_empty_ancestor(ancestor) {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        check_not_symlink(ancestor)?;
+    }
+    Ok(())
+}
+
+fn check_not_symlink(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to follow symlink path '{}'", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn is_root_or_empty_ancestor(path: &Path) -> bool {
+    if path.as_os_str().is_empty() {
+        return true;
+    }
+    path.parent().is_none()
+}
+
+/// Crash-durable atomic file replacement that rejects symlink destinations.
+///
+/// Flushes file contents via `File::sync_all` (`F_FULLFSYNC` on macOS) and, on
+/// Unix, syncs the parent directory entry before returning. The temporary file
+/// handle is explicitly dropped before renaming so Windows callers never hold a
+/// lingering file lock after returning.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::InvalidInput`] if `path` or an existing ancestor
+/// directory is a symlink, or any underlying [`io::Error`] from metadata check,
+/// directory creation, write, flush, or rename.
+pub fn atomic_write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    ensure_no_symlink_components(path)?;
+    write_via_temp_rename(path, bytes, true)
+}
+
+fn write_via_temp_rename(
+    path: &Path,
+    bytes: &[u8],
+    sync_parent_dir: bool,
+) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(parent)?;
 
     let stamp = SystemTime::now()
@@ -49,13 +115,26 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.sync_all()?;
         drop(file);
 
-        fs::rename(&temporary, path)
+        fs::rename(&temporary, path)?;
+        #[cfg(unix)]
+        if sync_parent_dir {
+            sync_directory(parent)?;
+        }
+        #[cfg(not(unix))]
+        let _ = sync_parent_dir;
+        Ok(())
     })();
 
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> io::Result<()> {
+    let dir_handle = fs::File::open(dir)?;
+    dir_handle.sync_all()
 }
 
 #[cfg(test)]
@@ -80,5 +159,76 @@ mod tests {
         atomic_write(&path, b"second").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "second");
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn atomic_write_durable_replaces_and_releases_handle() {
+        let path = scratch_path("atomic-durable");
+        atomic_write_durable(&path, b"alpha").unwrap();
+        atomic_write_durable(&path, b"beta").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "beta");
+        let reopened = OpenOptions::new().read(true).write(true).open(&path);
+        assert!(reopened.is_ok());
+        drop(reopened);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn atomic_write_durable_rejects_leaf_and_parent_symlinks() {
+        let root = scratch_path("symlink-dir");
+        fs::create_dir_all(&root).unwrap();
+        let target_file = root.join("real.txt");
+        fs::write(&target_file, b"original").unwrap();
+        let leaf_link = root.join("leaf-link.txt");
+
+        #[cfg(unix)]
+        let leaf_created = std::os::unix::fs::symlink(&target_file, &leaf_link);
+        #[cfg(windows)]
+        let leaf_created =
+            std::os::windows::fs::symlink_file(&target_file, &leaf_link);
+
+        match leaf_created {
+            Ok(()) => {
+                let err =
+                    atomic_write_durable(&leaf_link, b"hijack").unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(
+                    fs::read_to_string(&target_file).unwrap(),
+                    "original"
+                );
+            }
+            Err(err)
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) => {}
+            Err(err) => panic!("unexpected symlink_file error: {err}"),
+        }
+
+        let target_dir = root.join("real-dir");
+        fs::create_dir_all(&target_dir).unwrap();
+        let dir_link = root.join("dir-link");
+
+        #[cfg(unix)]
+        let dir_created = std::os::unix::fs::symlink(&target_dir, &dir_link);
+        #[cfg(windows)]
+        let dir_created =
+            std::os::windows::fs::symlink_dir(&target_dir, &dir_link);
+
+        match dir_created {
+            Ok(()) => {
+                let err = atomic_write_durable(
+                    &dir_link.join("child.txt"),
+                    b"hijack",
+                )
+                .unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+                assert!(!target_dir.join("child.txt").exists());
+            }
+            Err(err)
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314) => {}
+            Err(err) => panic!("unexpected symlink_dir error: {err}"),
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
