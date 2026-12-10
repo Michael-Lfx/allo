@@ -2,6 +2,9 @@
 
 pub mod adapter;
 pub mod builtin;
+mod file_read;
+mod file_search;
+mod file_write;
 pub mod matcher;
 pub mod pi;
 pub mod provider;
@@ -9,11 +12,14 @@ pub mod registry;
 pub mod sandbox;
 pub mod search;
 pub mod shell_policy;
+mod todo_list;
 
 pub use adapter::RegistryTool;
 pub use builtin::{
-    has_reserved_device_component, is_windows_reparse_point,
-    is_windows_reserved_device_name, register_builtin_tools, resolve_tool_path,
+    PreWriteBackupHook, has_reserved_device_component,
+    is_windows_reparse_point, is_windows_reserved_device_name,
+    register_builtin_tools, register_builtin_tools_with_backup,
+    resolve_tool_path,
 };
 pub use pi::{pi_shell_definition, pi_shell_definition_for_host};
 pub use provider::{ToolPolicyContext, ToolProvider, ToolProviderContext};

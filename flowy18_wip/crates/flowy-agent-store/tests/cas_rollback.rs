@@ -1,0 +1,445 @@
+//! Black-box integration tests for immutable CAS storage, quota isolation, GC,
+//! and 5-step crash-resumable rollback execution.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use flowy_agent_store::{
+    BootId, CasStore, ContentDigest, DEFAULT_ROLLBACK_RESERVE_BYTES,
+    DEFAULT_TOTAL_QUOTA_BYTES, HostImmutableConfig, QuotaReservationKind,
+    RollbackError, RollbackExecutor, RollbackPlanState, RollbackStepOutcome,
+    RuntimeStore, StoreError, TaskId, WalIntentState, WalSeq,
+};
+use flowy_core::persistence::atomic_write_durable;
+
+struct ScratchWorkspace(PathBuf);
+
+impl ScratchWorkspace {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "flowy-cas-rb-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch workspace");
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn open_stack(
+        &self,
+        boot: &str,
+    ) -> (Arc<RuntimeStore>, CasStore, RollbackExecutor) {
+        let store = Arc::new(
+            RuntimeStore::open(
+                self.path("runtime.sqlite3"),
+                BootId::new(boot).expect("valid boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open runtime store"),
+        );
+        let cas = CasStore::for_workspace(&self.0, Arc::clone(&store))
+            .expect("open cas");
+        let exec = RollbackExecutor::new(cas.clone());
+        (store, cas, exec)
+    }
+}
+
+impl Drop for ScratchWorkspace {
+    fn drop(&mut self) {
+        // Clear read-only flags inside .flowy/cas so Windows temp cleanup succeeds.
+        #[cfg(windows)]
+        {
+            let cas_dir = self.0.join(".flowy").join("cas");
+            if let Ok(entries) = fs::read_dir(&cas_dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        let mut perms = meta.permissions();
+                        if perms.readonly() {
+                            #[allow(clippy::permissions_set_readonly_false)]
+                            perms.set_readonly(false);
+                            let _ = fs::set_permissions(entry.path(), perms);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn apply_committed_edit(
+    exec: &RollbackExecutor,
+    task_id: &TaskId,
+    target: &std::path::Path,
+    new_bytes: &[u8],
+) -> WalSeq {
+    let wal = exec
+        .record_prepared_mutation(task_id, target, None)
+        .expect("record prepared mutation");
+    atomic_write_durable(target, new_bytes).expect("atomic write durable");
+    let after = ContentDigest::from_bytes(new_bytes);
+    exec.commit_mutation(task_id, wal.wal_seq, after)
+        .expect("commit mutation");
+    wal.wal_seq
+}
+
+#[test]
+fn cas_backup_is_readonly_immutable_and_never_hardlinks_mutable_source() {
+    let ws = ScratchWorkspace::new("no-hardlink");
+    let (_, cas, _) = ws.open_stack("boot-1");
+
+    let doc = ws.path("budget.xlsx");
+    fs::write(&doc, b"v0-original-workbook").expect("write original");
+
+    let rec = cas
+        .backup_file(&doc, QuotaReservationKind::RollbackPinned)
+        .expect("backup file");
+    let cas_path = cas.object_path(&rec.digest);
+    assert!(cas_path.exists());
+    assert!(
+        fs::metadata(&cas_path)
+            .expect("cas meta")
+            .permissions()
+            .readonly(),
+        "CAS object must be marked read-only"
+    );
+
+    // Mutate the original source file IN-PLACE (simulating Excel / O_TRUNC edit).
+    let mut handle = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&doc)
+        .expect("reopen source for in-place write");
+    handle
+        .write_all(b"v1-in-place-overwrite")
+        .expect("in-place write");
+    drop(handle);
+
+    // Immutable CAS snapshot must remain byte-for-byte intact.
+    assert_eq!(
+        fs::read(&cas_path).expect("read cas"),
+        b"v0-original-workbook"
+    );
+    assert_eq!(
+        cas.verify_object(&rec.digest).expect("verify cas"),
+        b"v0-original-workbook".len() as u64
+    );
+
+    // Hostile: symlink source must fail closed.
+    let link = ws.path("escape-link.xlsx");
+    #[cfg(unix)]
+    let link_res = std::os::unix::fs::symlink(&doc, &link);
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_file(&doc, &link);
+    if link_res.is_ok() {
+        assert!(
+            cas.backup_file(&link, QuotaReservationKind::Regular)
+                .is_err(),
+            "symlink source must be rejected fail-closed"
+        );
+    }
+}
+
+#[test]
+fn cas_gc_runs_refcount_valve_before_capacity_valve_and_protects_pinned() {
+    let ws = ScratchWorkspace::new("gc-valves");
+    let (_, cas, _) = ws.open_stack("boot-gc");
+
+    let stale = cas
+        .store_bytes(
+            b"unreferenced-blob-payload",
+            QuotaReservationKind::Regular,
+        )
+        .expect("store stale");
+    let live = cas
+        .store_bytes(b"live-referenced-blob", QuotaReservationKind::Regular)
+        .expect("store live");
+    let pinned = cas
+        .store_bytes(
+            b"rollback-pinned-blob",
+            QuotaReservationKind::RollbackPinned,
+        )
+        .expect("store pinned");
+
+    assert_eq!(cas.release_ref(&stale.digest).expect("release stale"), 0);
+
+    // Run GC with 0-byte capacity watermark: Phase 1 must collect `stale` ONLY,
+    // while `live` (ref_count=1) and `pinned` (rollback reserve) stay protected.
+    let report = cas.collect_garbage(0).expect("collect garbage");
+    assert_eq!(report.unreferenced_reclaimed, 1);
+    assert_eq!(report.reclaimed_bytes, stale.byte_len);
+    assert_eq!(report.retained_protected_objects, 2);
+    assert_eq!(report.remaining_over_capacity_bytes, live.byte_len);
+
+    assert!(!cas.object_path(&stale.digest).exists());
+    assert!(cas.get_object(&stale.digest).expect("query").is_none());
+    assert!(cas.object_path(&live.digest).exists());
+    assert!(cas.object_path(&pinned.digest).exists());
+
+    assert!(
+        cas.release_rollback_pin(&pinned.digest)
+            .expect("release pin")
+    );
+    assert!(!cas.object_path(&pinned.digest).exists());
+    assert_eq!(cas.quota_snapshot().expect("snap").used_rollback_bytes, 0);
+}
+
+#[test]
+fn five_edits_and_crash_at_third_prepared_intent_rollback_with_zero_false_positives()
+ {
+    let ws = ScratchWorkspace::new("five-edits-crash");
+
+    // Part A: 5 sequential committed edits on the same file, partial + full undo.
+    {
+        let (_, _, exec) = ws.open_stack("boot-a");
+        let task = TaskId::new("task-5-edits").expect("valid");
+        let file = ws.path("report.md");
+        fs::write(&file, b"version-0").expect("seed v0");
+
+        for step in 1_u64..=5 {
+            let seq = apply_committed_edit(
+                &exec,
+                &task,
+                &file,
+                format!("version-{step}").as_bytes(),
+            );
+            assert_eq!(seq, WalSeq::new(step));
+        }
+        assert_eq!(fs::read(&file).expect("read v5"), b"version-5");
+
+        let partial = exec
+            .plan_rollback(&task, WalSeq::new(2))
+            .expect("plan rollback to seq 2");
+        let report_partial =
+            exec.execute_plan(&partial.plan_id).expect("exec partial");
+        assert_eq!(report_partial.plan.state, RollbackPlanState::Completed);
+        assert_eq!(report_partial.steps_executed, 3);
+        assert_eq!(fs::read(&file).expect("read v2"), b"version-2");
+
+        let full = exec
+            .plan_rollback(&task, WalSeq::ZERO)
+            .expect("plan rollback to 0");
+        let report_full = exec.execute_plan(&full.plan_id).expect("exec full");
+        assert_eq!(report_full.plan.state, RollbackPlanState::Completed);
+        assert_eq!(fs::read(&file).expect("read v0"), b"version-0");
+    }
+
+    // Part B: 2 committed edits + 3rd edit hard-killed right at Prepared intent (before rename).
+    let crash_task = TaskId::new("task-crash-3rd").expect("valid");
+    let crash_file = ws.path("sheet.csv");
+    fs::write(&crash_file, b"row-0").expect("seed crash file");
+    {
+        let (_, _, exec) = ws.open_stack("boot-b1");
+        apply_committed_edit(&exec, &crash_task, &crash_file, b"row-1");
+        apply_committed_edit(&exec, &crash_task, &crash_file, b"row-2");
+        let prep3 = exec
+            .record_prepared_mutation(&crash_task, &crash_file, None)
+            .expect("record 3rd prepared intent");
+        assert_eq!(prep3.wal_seq, WalSeq::new(3));
+        assert_eq!(prep3.intent_state, WalIntentState::Prepared);
+        // Simulate abrupt process kill before disk write / commit.
+    }
+
+    // Restart with a fresh BootId and rollback cleanly with 0 false positives.
+    {
+        let (store, _, exec) = ws.open_stack("boot-b2");
+        let plan = exec
+            .plan_rollback(&crash_task, WalSeq::ZERO)
+            .expect("plan post-crash rollback");
+        let report = exec
+            .execute_plan(&plan.plan_id)
+            .expect("execute post-crash");
+        assert_eq!(report.plan.state, RollbackPlanState::Completed);
+        assert_eq!(report.steps_executed, 3);
+        assert_eq!(fs::read(&crash_file).expect("read restored"), b"row-0");
+        let wal = store.list_mutation_wal(&crash_task).expect("list wal");
+        assert!(
+            wal.iter()
+                .all(|e| e.intent_state == WalIntentState::RolledBack),
+            "all 3 WAL entries must transition to rolled_back"
+        );
+    }
+
+    // Part C: 3rd edit crashes AFTER disk rename landed but BEFORE commit_mutation ran.
+    let post_rename_task =
+        TaskId::new("task-crash-post-rename").expect("valid");
+    let post_file = ws.path("post.csv");
+    fs::write(&post_file, b"orig").expect("seed");
+    {
+        let (_, _, exec) = ws.open_stack("boot-c1");
+        apply_committed_edit(&exec, &post_rename_task, &post_file, b"edit-1");
+        apply_committed_edit(&exec, &post_rename_task, &post_file, b"edit-2");
+        let _prep3 = exec
+            .record_prepared_mutation(&post_rename_task, &post_file, None)
+            .expect("record prepared 3");
+        atomic_write_durable(&post_file, b"edit-3-uncommitted")
+            .expect("write 3");
+        // Killed before commit_mutation!
+    }
+    {
+        let (_, _, exec) = ws.open_stack("boot-c2");
+        let plan = exec
+            .plan_rollback(&post_rename_task, WalSeq::ZERO)
+            .expect("plan");
+        let report = exec.execute_plan(&plan.plan_id).expect("rollback");
+        assert_eq!(report.plan.state, RollbackPlanState::Completed);
+        assert_eq!(fs::read(&post_file).expect("restored"), b"orig");
+    }
+}
+
+#[test]
+fn full_regular_quota_at_99_percent_still_rolls_back_via_isolated_reserve() {
+    let ws = ScratchWorkspace::new("quota-99");
+    let (store, cas, exec) = ws.open_stack("boot-quota");
+
+    let regular_cap =
+        DEFAULT_TOTAL_QUOTA_BYTES - DEFAULT_ROLLBACK_RESERVE_BYTES;
+    let almost_full = regular_cap.saturating_sub(16);
+    store
+        .with_short_write_tx(|tx| {
+            tx.reserve_quota_bytes(
+                QuotaReservationKind::Regular,
+                almost_full,
+                1_000,
+            )
+        })
+        .expect("fill 99.9999% regular quota");
+
+    let snap = cas.quota_snapshot().expect("snapshot");
+    assert_eq!(snap.available_regular_bytes(), 16);
+    assert_eq!(
+        snap.available_rollback_bytes(),
+        DEFAULT_ROLLBACK_RESERVE_BYTES
+    );
+
+    // Regular write exceeding remaining 16 bytes fails closed with QuotaExceeded.
+    let regular_err = cas
+        .store_bytes(&[b'x'; 128], QuotaReservationKind::Regular)
+        .expect_err("regular write must fail closed when regular quota full");
+    assert!(matches!(regular_err, StoreError::QuotaExceeded { .. }));
+
+    // Rollback-pinned backup and full rollback succeed via isolated rollback_reserve_bytes.
+    let task = TaskId::new("task-quota-rb").expect("valid");
+    let doc = ws.path("important.docx");
+    let original = vec![b'A'; 4096];
+    let updated = vec![b'B'; 4096];
+    fs::write(&doc, &original).expect("seed doc");
+
+    apply_committed_edit(&exec, &task, &doc, &updated);
+    assert_eq!(fs::read(&doc).expect("updated"), updated);
+
+    let plan = exec
+        .plan_rollback(&task, WalSeq::ZERO)
+        .expect("plan rollback");
+    let report = exec.execute_plan(&plan.plan_id).expect("execute rollback");
+    assert_eq!(report.plan.state, RollbackPlanState::Completed);
+    assert_eq!(fs::read(&doc).expect("restored"), original);
+}
+
+#[test]
+fn three_file_mid_rollback_crash_resumes_cleanly_after_restart_and_detects_external_tamper()
+ {
+    let ws = ScratchWorkspace::new("three-file-resume");
+    let task = TaskId::new("task-3-files").expect("valid");
+    let f1 = ws.path("alpha.txt");
+    let f2 = ws.path("beta.txt");
+    let f3 = ws.path("gamma.txt");
+    let created = ws.path("new_file.txt");
+
+    fs::write(&f1, b"alpha-v0").expect("seed f1");
+    fs::write(&f2, b"beta-v0").expect("seed f2");
+    fs::write(&f3, b"gamma-v0").expect("seed f3");
+
+    let plan_id = {
+        let (_, _, exec) = ws.open_stack("boot-r1");
+        apply_committed_edit(&exec, &task, &f1, b"alpha-v1");
+        apply_committed_edit(&exec, &task, &f2, b"beta-v1");
+        apply_committed_edit(&exec, &task, &f3, b"gamma-v1");
+        apply_committed_edit(&exec, &task, &created, b"created-v1");
+        assert!(created.exists());
+
+        let plan = exec.plan_rollback(&task, WalSeq::ZERO).expect("plan");
+        // Step 1: removes newly created file (seq 4).
+        let s1 = exec.execute_next_step(&plan.plan_id).expect("step 1");
+        assert!(
+            matches!(s1, RollbackStepOutcome::Stepped { wal_seq, .. } if wal_seq == WalSeq::new(4))
+        );
+        assert!(!created.exists());
+
+        // Step 2: restores gamma.txt (seq 3).
+        let s2 = exec.execute_next_step(&plan.plan_id).expect("step 2");
+        assert!(
+            matches!(s2, RollbackStepOutcome::Stepped { wal_seq, .. } if wal_seq == WalSeq::new(3))
+        );
+        assert_eq!(fs::read(&f3).expect("gamma restored"), b"gamma-v0");
+
+        // Simulate crash AFTER beta.txt (seq 2) was already renamed on disk, BEFORE SQLite Step 5 ran!
+        atomic_write_durable(&f2, b"beta-v0")
+            .expect("simulate post-rename crash on f2");
+        plan.plan_id
+    };
+
+    // Restart process under a new BootId and resume incomplete rollback plans.
+    {
+        let (_, _, exec) = ws.open_stack("boot-r2");
+        let incomplete = exec.list_incomplete_plans().expect("list incomplete");
+        assert_eq!(incomplete.len(), 1);
+        assert_eq!(incomplete[0].plan_id, plan_id);
+        assert_eq!(incomplete[0].state, RollbackPlanState::InProgress);
+        assert_eq!(incomplete[0].current_wal_seq, WalSeq::new(2));
+
+        let resumed = exec.resume_incomplete_plans().expect("resume plans");
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].plan.state, RollbackPlanState::Completed);
+        assert_eq!(resumed[0].steps_executed, 2);
+        // Only f1 required disk rewrite; f2 was idempotently recognized as already restored!
+        assert_eq!(resumed[0].files_mutated, 1);
+
+        assert_eq!(
+            exec.list_incomplete_plans().expect("none left"),
+            Vec::new()
+        );
+        assert_eq!(fs::read(&f1).expect("f1"), b"alpha-v0");
+        assert_eq!(fs::read(&f2).expect("f2"), b"beta-v0");
+        assert_eq!(fs::read(&f3).expect("f3"), b"gamma-v0");
+        assert!(!created.exists());
+    }
+
+    // Hostile: external user edit after commit must fail closed without clobbering user bytes.
+    {
+        let (_, _, exec) = ws.open_stack("boot-r3");
+        let tamper_task = TaskId::new("task-tamper").expect("valid");
+        let target = ws.path("manual.txt");
+        fs::write(&target, b"base").expect("seed");
+        apply_committed_edit(&exec, &tamper_task, &target, b"agent-edit");
+        fs::write(&target, b"user-manual-edit").expect("external edit");
+
+        let plan = exec
+            .plan_rollback(&tamper_task, WalSeq::ZERO)
+            .expect("plan");
+        let err = exec
+            .execute_plan(&plan.plan_id)
+            .expect_err("external modification must fail closed");
+        assert!(matches!(
+            err,
+            RollbackError::TargetModifiedExternally { .. }
+        ));
+        assert_eq!(fs::read(&target).expect("preserved"), b"user-manual-edit");
+        assert_eq!(
+            exec.get_plan(&plan.plan_id)
+                .expect("query")
+                .expect("exists")
+                .state,
+            RollbackPlanState::Failed
+        );
+    }
+}

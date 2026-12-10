@@ -17,7 +17,7 @@ use crate::store_error::{StoreError, StoreResult};
 
 /// Synchronous short-lived write transaction handle yielded by [`super::RuntimeStore::with_short_write_tx`].
 pub struct ShortWriteTx<'a> {
-    pub(super) tx: Transaction<'a>,
+    pub(crate) tx: Transaction<'a>,
     boot_id: &'a BootId,
     pub(super) config: &'a HostImmutableConfig,
 }

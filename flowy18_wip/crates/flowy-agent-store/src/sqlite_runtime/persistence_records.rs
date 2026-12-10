@@ -163,7 +163,7 @@ pub enum WalIntentState {
 }
 
 impl WalIntentState {
-    pub(super) const fn as_db_str(self) -> &'static str {
+    pub(crate) const fn as_db_str(self) -> &'static str {
         match self {
             Self::Prepared => "prepared",
             Self::Committed => "committed",
@@ -172,7 +172,7 @@ impl WalIntentState {
         }
     }
 
-    pub(super) fn from_db_str(raw: &str) -> StoreResult<Self> {
+    pub(crate) fn from_db_str(raw: &str) -> StoreResult<Self> {
         match raw {
             "prepared" => Ok(Self::Prepared),
             "committed" => Ok(Self::Committed),
