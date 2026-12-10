@@ -11,9 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use flowy_agent_store::{
     BootId, DEFAULT_MAX_QUEUED_WORK, HostImmutableConfig, MAX_WORK_SLOTS,
-    RuntimeStore, ScopedBusinessWrite, SessionId, StoreError, StoreResult,
-    TaskId, TaskResourceKind, TaskScopeId, TaskScopeRecord,
-    VerificationPolicyTable, WorkQueueItem, WorkQueueStatus, WorkSlotId,
+    RuntimeStore, ScopedBusinessWrite, StoreError, StoreResult, TaskId,
+    TaskScopeId, VerificationPolicyTable, WorkQueueStatus, WorkSlotId,
 };
 
 use crate::handle::guards::resolve_deepest_ancestor;
@@ -193,16 +192,27 @@ impl WorkSlotLease {
         self.default_drop_status = WorkQueueStatus::Failed;
     }
 
-    /// Drops `ScopedBusinessWrite`, frees the slot, and records `status` in SQLite.
-    pub(in crate::handle) fn settle(&mut self, status: WorkQueueStatus) {
+    /// Synchronously drops `ScopedBusinessWrite` and frees the in-memory slot
+    /// WITHOUT touching SQLite (so the caller can settle SQLite once inside
+    /// `spawn_blocking`). Returns `Some((task_id, in_store))` if not yet settled.
+    pub(in crate::handle) fn release_memory_only(
+        &mut self,
+    ) -> Option<(String, bool)> {
         if self.settled {
-            return;
+            return None;
         }
         self.settled = true;
         drop(self.business_write.take());
         self.pool.release_slot_entry(self.slot, &self.task_id);
-        if self.in_store {
-            self.pool.settle_task_status(&self.task_id, status);
+        Some((self.task_id.clone(), self.in_store))
+    }
+
+    /// Drops `ScopedBusinessWrite`, frees the slot, and records `status` in SQLite.
+    pub(in crate::handle) fn settle(&mut self, status: WorkQueueStatus) {
+        if let Some((task_id, in_store)) = self.release_memory_only()
+            && in_store
+        {
+            self.pool.settle_task_status(&task_id, status);
         }
     }
 }
@@ -354,38 +364,15 @@ impl WorkPoolCoordinator {
         payload_json: String,
     ) -> StoreResult<()> {
         let store = self.ensure_store()?;
-        let tid = TaskId::new(task_id)?;
-        let sid = SessionId::new(session_id)?;
-        let scope = workspace_root.map(|ws| {
-            let scope_id = TaskScopeId::generate();
-            TaskScopeRecord {
-                scope_id,
-                task_id: tid.clone(),
-                resource_kind: TaskResourceKind::Fs,
-                root_locator: ws.display().to_string(),
-                members_json: "[]".to_owned(),
-                created_at_ms: current_timestamp_i64(),
-            }
-        });
-        let now = self.next_enqueue_timestamp_ms();
-        let item = WorkQueueItem {
-            task_id: tid,
-            session_id: sid,
-            task_scope_id: scope.as_ref().map(|rec| rec.scope_id.clone()),
-            status: WorkQueueStatus::Queued,
-            priority: 0,
-            assigned_slot: None,
+        super::work_queue_sync::enqueue_task_in_store(
+            &store,
+            task_id,
+            session_id,
+            workspace_root,
             payload_json,
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
-        store.with_short_write_tx(|tx| {
-            tx.enqueue_work(&item)?;
-            if let Some(scope_rec) = &scope {
-                tx.register_task_scope(scope_rec)?;
-            }
-            Ok(())
-        })
+            self.next_enqueue_timestamp_ms(),
+            current_timestamp_i64(),
+        )
     }
 
     pub(in crate::handle) fn claim_slot_for_task(
@@ -458,32 +445,40 @@ impl WorkPoolCoordinator {
             .flatten()
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) fn task_status_for_test(
+        &self,
+        task_id: &str,
+    ) -> Option<WorkQueueStatus> {
+        let store = self.existing_store()?;
+        let tid = TaskId::new(task_id).ok()?;
+        store.get_work_item(&tid).ok().flatten().map(|i| i.status)
+    }
+
+    /// Returns `true` iff `task_id` is currently stored as `Queued` in SQLite.
+    #[must_use]
+    pub(in crate::handle) fn is_task_queued(&self, task_id: &str) -> bool {
+        let (Some(store), Ok(tid)) =
+            (self.existing_store(), TaskId::new(task_id))
+        else {
+            return false;
+        };
+        super::work_queue_sync::is_task_queued_in_store(&store, &tid)
+    }
+
     fn try_mark_sqlite_running(&self, task_id: &str, slot: WorkSlotId) -> bool {
         let (Some(store), Ok(tid)) =
             (self.existing_store(), TaskId::new(task_id))
         else {
             return false;
         };
-        let Ok(Some(item)) = store.get_work_item(&tid) else {
-            return false;
-        };
-        if item.status != WorkQueueStatus::Queued {
-            return true;
-        }
-        let now = current_timestamp_i64();
-        let _ = store.with_short_write_tx(|tx| {
-            if tx
-                .claim_next_queued_work(slot, now)?
-                .is_some_and(|claimed| claimed.task_id == tid)
-            {
-                return Ok(());
-            }
-            Err(StoreError::InvalidIdentifier {
-                kind: "WorkQueueHead",
-                reason: "out-of-order claim deferred to settlement".to_owned(),
-            })
-        });
-        true
+        super::work_queue_sync::claim_target_work_in_tx(
+            &store,
+            &tid,
+            slot,
+            current_timestamp_i64(),
+        )
     }
 
     fn release_slot_entry(&self, slot: WorkSlotId, task_id: &str) {
@@ -509,11 +504,12 @@ impl WorkPoolCoordinator {
         else {
             return;
         };
-        let now = current_timestamp_i64();
-        let _ = store.with_short_write_tx(|tx| {
-            let _ = tx.update_work_status(&tid, status, now)?;
-            Ok(())
-        });
+        super::work_queue_sync::settle_work_status_in_store(
+            &store,
+            &tid,
+            status,
+            current_timestamp_i64(),
+        );
     }
 
     /// Marks every receipt ID in `task_ids` as `Cancelled` in SQLite `work_queue`.
@@ -531,23 +527,15 @@ impl WorkPoolCoordinator {
         let Some(store) = self.existing_store() else {
             return;
         };
-        let now = current_timestamp_i64();
-        let _ = store.with_short_write_tx(|tx| {
-            for tid in &ids {
-                let _ = tx.update_work_status(
-                    tid,
-                    WorkQueueStatus::Cancelled,
-                    now,
-                )?;
-            }
-            Ok(())
-        });
+        super::work_queue_sync::cancel_tasks_in_store(
+            &store,
+            &ids,
+            current_timestamp_i64(),
+        );
     }
 
-    /// Tier 3 (P0) clean context teardown immediately on Work completion:
-    /// wipes per-session ephemeral tool arguments, timing buffers, and
-    /// non-waiting approval grants so zero cross-task state can leak.
-    /// (P1 `270s` same-task warm reuse plugs in here later; disabled in P0.)
+    /// Tier 3 (P0) clean context teardown immediately on Work completion
+    /// (P1 `270s` same-task warm reuse plugs in here later; disabled in P0).
     pub(in crate::handle) fn teardown_worker_context(
         &self,
         state: &HostState,
@@ -569,16 +557,18 @@ impl WorkPoolCoordinator {
     }
 }
 
-/// Issues a dynamically scoped business write token for a single task workspace.
 pub(in crate::handle) fn issue_task_business_write(
     task_id: &str,
     workspace_root: PathBuf,
 ) -> Result<ScopedBusinessWrite, &'static str> {
     let tid = TaskId::new(task_id).map_err(|_| "INVALID_ARGS")?;
-    let scope_id = TaskScopeId::generate();
     let canonical = canonicalize_capability_root(&workspace_root);
-    ScopedBusinessWrite::issue_for_task_scope(tid, scope_id, canonical)
-        .map_err(|_| "project.folder_unavailable")
+    ScopedBusinessWrite::issue_for_task_scope(
+        tid,
+        TaskScopeId::generate(),
+        canonical,
+    )
+    .map_err(|_| "project.folder_unavailable")
 }
 
 fn canonicalize_capability_root(path: &Path) -> PathBuf {

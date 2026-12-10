@@ -157,6 +157,39 @@ impl AgentRuntime {
                         .rev()
                         .find_map(|c| c.origin_message_id.clone())
                 });
+            // Pre-check bounded SQLite queue capacity BEFORE persisting a
+            // `CorrectionRecord` or cancelling an actively running Worker. If
+            // `worker_id` currently owns a `Queued` SQLite item, cancelling its
+            // prior receipt will free a queue slot; otherwise fail closed now
+            // without harming the live Worker or writing a dangling correction.
+            let worker_frees_queued_slot =
+                AcceptanceQueue::new(self.state.root.clone())
+                    .all()
+                    .is_ok_and(|receipts| {
+                        receipts.iter().any(|r| {
+                            r.completed_at_ms.is_none()
+                                && !r.dead
+                                && !r.cancelled
+                                && (r.target_session_id.as_deref()
+                                    == Some(worker_id)
+                                    || r.session_hint.as_deref()
+                                        == Some(worker_id))
+                                && self.state.work_pool.is_task_queued(&r.id)
+                        })
+                    });
+            if !worker_frees_queued_slot
+                && let Err(err) = self.state.work_pool.ensure_queue_capacity()
+            {
+                return Err(
+                    if let flowy_agent_store::StoreError::QueueFull { .. } = err
+                    {
+                        "WORK_QUEUE_FULL"
+                    } else {
+                        self.state.report_storage_error();
+                        "notice.session_storage_failed"
+                    },
+                );
+            }
             // Persist `CorrectionRecord` BEFORE cancelling prior receipts or active
             // turns, closing the cancel-to-enqueue crash window deterministically.
             let target_version = engine
@@ -192,14 +225,11 @@ impl AgentRuntime {
                 };
                 origin_matches.then_some(receipt.submission).flatten()
             });
-            let cancelled_prior =
+            let _cancelled_prior =
                 crate::handle::observer::cancel_receipts_for_sessions(
                     &self.state,
                     std::iter::once(worker_id),
                 );
-            self.state
-                .work_pool
-                .cancel_tasks(cancelled_prior.iter().map(String::as_str));
             let (_cancel_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
             self.state.push_update(AgentUpdate::Session {

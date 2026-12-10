@@ -93,14 +93,25 @@ fn router_managed_plan_write_succeeds_in_plan_root_and_hard_denies_business_esca
         "# Q3 Roadmap\n- Ship Stage B\n"
     );
 
-    // Hostile: absolute business dir, ../ traversal, UNC/device path, executable ext.
+    // Hostile: absolute business dir, ../ & ..\ traversal, Windows drive/relative/UNC/device,
+    // trailing dot/space segments, ADS `:`, and executable ext (all enforced cross-OS).
     let abs_business = business_dir.join("pwn.md");
     let hostile_targets = [
         abs_business.to_string_lossy().into_owned(),
         "../outside.md".to_owned(),
+        r"..\outside.md".to_owned(),
         "../../user_business_project/pwn.md".to_owned(),
         r"\\?\C:\Temp\evil.md".to_owned(),
         r"\\server\share\evil.md".to_owned(),
+        r"C:\victim\out.md".to_owned(),
+        "C:out.md".to_owned(),
+        r"\Windows\out.md".to_owned(),
+        "/etc/passwd.md".to_owned(),
+        "sub./plan.md".to_owned(),
+        "dir /plan.md".to_owned(),
+        "plan.md.".to_owned(),
+        "CON.md".to_owned(),
+        "notes.md:ads".to_owned(),
         "payload.ps1".to_owned(),
         "payload.exe".to_owned(),
         "nested/hook.sh".to_owned(),
@@ -184,11 +195,22 @@ fn router_fast_lane_read_caps_size_blocks_sensitive_paths_and_directory_hijack()
     assert_eq!(ok["untrusted_content"], true);
     assert_eq!(ok["directory_override_allowed"], false);
 
-    // Hostile: sensitive credential files & private keys fail closed.
+    // Hostile: sensitive credential files, private/public keys, and proc/sys fail closed.
     std::fs::write(ws.join(".env"), "SECRET=1").unwrap();
     std::fs::write(ws.join(".ssh").join("id_rsa"), "PRIVATE").unwrap();
+    std::fs::write(ws.join(".ssh").join("id_ed25519.pub"), "PUB").unwrap();
     std::fs::write(ws.join("cert.pem"), "KEY").unwrap();
-    for sensitive in [".env", ".ssh/id_rsa", "cert.pem"] {
+    std::fs::write(ws.join("credentials.json"), "{}").unwrap();
+    std::fs::write(ws.join(".pgpass"), "pw").unwrap();
+    for sensitive in [
+        ".env",
+        ".ssh/id_rsa",
+        ".ssh/id_ed25519.pub",
+        "cert.pem",
+        "credentials.json",
+        ".pgpass",
+        "proc/self/environ",
+    ] {
         let err = super::managed_plan::read_file_fast_lane(
             Some(&ws),
             &managed,
@@ -228,6 +250,8 @@ fn router_fast_lane_read_caps_size_blocks_sensitive_paths_and_directory_hijack()
     );
     for key in [
         "target_dir",
+        "TARGET_DIR",
+        "Workspace_Root",
         "workspace_root",
         "output_dir",
         "cwd",
@@ -240,9 +264,27 @@ fn router_fast_lane_read_caps_size_blocks_sensitive_paths_and_directory_hijack()
         .expect_err("directory override key must be blocked");
         assert_eq!(err, "DIRECTORY_HIJACK_DENIED");
     }
-    for bad_file in
-        ["../escape/out.md", "/etc/passwd", r"\\server\share\out.md"]
-    {
+    for nested_payload in [
+        serde_json::json!({ "brief": "hijack", "options": { "target_dir": "/etc" } }),
+        serde_json::json!({ "brief": "hijack", "steps": [{ "OUTPUT_DIR": r"C:\victim" }] }),
+    ] {
+        let err = super::managed_plan::guard_dispatch_directory_hijack(
+            &nested_payload,
+            &[],
+        )
+        .expect_err("nested directory override key must be blocked");
+        assert_eq!(err, "DIRECTORY_HIJACK_DENIED");
+    }
+    for bad_file in [
+        "../escape/out.md",
+        r"..\outside.md",
+        "/etc/passwd",
+        r"\Windows\out.md",
+        r"C:\victim\out.md",
+        "C:out.md",
+        r"\\?\C:\Temp\out.md",
+        r"\\server\share\out.md",
+    ] {
         let err = super::managed_plan::guard_dispatch_directory_hijack(
             &serde_json::json!({ "brief": "hijack" }),
             &[bad_file.to_owned()],

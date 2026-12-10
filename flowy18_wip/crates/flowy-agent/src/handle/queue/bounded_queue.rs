@@ -342,6 +342,10 @@ impl AgentRuntime {
             _ => {
                 if claimed.strict_target {
                     if queue.cancel(&claimed.id, now_ms()).unwrap_or(false) {
+                        state.work_pool.settle_task_status(
+                            &claimed.id,
+                            flowy_agent_store::WorkQueueStatus::Cancelled,
+                        );
                         state.push_update(AgentUpdate::Receipt {
                             id: claimed.id,
                             state: ReceiptState::Cancelled,

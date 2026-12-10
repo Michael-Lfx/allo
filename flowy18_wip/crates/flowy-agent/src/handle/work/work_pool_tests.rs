@@ -225,3 +225,144 @@ fn work_pool_bounds_queue_at_16_reclaims_slots_isolates_business_write_and_gates
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn out_of_order_claim_behind_locked_head_preserves_head_and_allows_16_queued() {
+    let root = scratch_dir("ooo-claim");
+    let ws_a = root.join("ws-a");
+    let ws_b = root.join("ws-b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(root.clone())
+            .expect("open in-memory work pool"),
+    );
+
+    // Enqueue head task (on locked ws-a) followed by free task (on ws-b).
+    pool.enqueue_task("t-head", "sess-head", Some(&ws_a), "{}".to_owned())
+        .unwrap();
+    pool.enqueue_task("t-free", "sess-free", Some(&ws_b), "{}".to_owned())
+        .unwrap();
+    assert_eq!(pool.pending_queued_count(), 2);
+
+    // Claim `t-free` out of order behind `t-head`: SQLite MUST mark `t-free`
+    // Running while keeping `t-head` Queued so `pending_queued_count` drops to 1.
+    let mut lease_free = pool
+        .claim_slot_for_task(
+            "t-free",
+            "sess-free",
+            Some(&ws_b),
+            true,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .unwrap()
+        .expect("slot 0 claimed for t-free");
+    assert_eq!(
+        pool.task_status_for_test("t-free"),
+        Some(WorkQueueStatus::Running)
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-head"),
+        Some(WorkQueueStatus::Queued)
+    );
+    assert_eq!(pool.pending_queued_count(), 1);
+
+    // 15 more queued tasks must fit cleanly (total 16 truly queued), and 16th fails.
+    for i in 1..DEFAULT_MAX_QUEUED_WORK {
+        pool.ensure_queue_capacity().unwrap();
+        pool.enqueue_task(
+            &format!("t-extra-{i}"),
+            &format!("sess-extra-{i}"),
+            Some(&ws_a),
+            "{}".to_owned(),
+        )
+        .unwrap();
+    }
+    assert_eq!(pool.pending_queued_count(), DEFAULT_MAX_QUEUED_WORK);
+    assert!(matches!(
+        pool.ensure_queue_capacity(),
+        Err(StoreError::QueueFull {
+            limit: DEFAULT_MAX_QUEUED_WORK
+        })
+    ));
+
+    lease_free.settle(WorkQueueStatus::Completed);
+    assert_eq!(
+        pool.task_status_for_test("t-free"),
+        Some(WorkQueueStatus::Completed)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn requeue_at_16_of_16_releases_running_slot_without_sqlite_slot_poisoning() {
+    let root = scratch_dir("requeue-16-of-16");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let pool = Arc::new(
+        WorkPoolCoordinator::new_in_memory(root.clone())
+            .expect("open in-memory work pool"),
+    );
+
+    // Enqueue and claim `t-run` onto Slot 0 in SQLite.
+    pool.enqueue_task("t-run", "sess-run", Some(&ws), "{}".to_owned())
+        .unwrap();
+    let mut lease_run = pool
+        .claim_slot_for_task(
+            "t-run",
+            "sess-run",
+            Some(&ws),
+            true,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .unwrap()
+        .expect("slot 0 claimed");
+    assert_eq!(lease_run.slot().as_u8(), 0);
+    assert_eq!(
+        pool.task_status_for_test("t-run"),
+        Some(WorkQueueStatus::Running)
+    );
+
+    // Saturate all 16 queued slots in SQLite.
+    for i in 1..=DEFAULT_MAX_QUEUED_WORK {
+        pool.enqueue_task(
+            &format!("q-{i}"),
+            &format!("sess-q-{i}"),
+            Some(&ws),
+            "{}".to_owned(),
+        )
+        .unwrap();
+    }
+    assert_eq!(pool.pending_queued_count(), DEFAULT_MAX_QUEUED_WORK);
+
+    // Retry/restart tries to settle `t-run` back to `Queued` while queue is 16/16:
+    // MUST transition `t-run` out of `Running` (to `Failed`) so Slot 0 is NOT poisoned!
+    lease_run.settle(WorkQueueStatus::Queued);
+    assert_eq!(
+        pool.task_status_for_test("t-run"),
+        Some(WorkQueueStatus::Failed)
+    );
+
+    // Next queued item `q-1` MUST immediately claim Slot 0 cleanly in SQLite!
+    let mut lease_next = pool
+        .claim_slot_for_task(
+            "q-1",
+            "sess-q-1",
+            Some(&ws),
+            true,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .unwrap()
+        .expect("slot 0 must be reusable without poisoning");
+    assert_eq!(lease_next.slot().as_u8(), 0);
+    assert_eq!(
+        pool.task_status_for_test("q-1"),
+        Some(WorkQueueStatus::Running)
+    );
+    assert_eq!(pool.pending_queued_count(), DEFAULT_MAX_QUEUED_WORK - 1);
+
+    lease_next.settle(WorkQueueStatus::Completed);
+    let _ = std::fs::remove_dir_all(&root);
+}

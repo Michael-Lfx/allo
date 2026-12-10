@@ -57,9 +57,6 @@ impl AgentRuntime {
                     &self.state,
                     std::iter::once(worker_id),
                 );
-            self.state
-                .work_pool
-                .cancel_tasks(cancelled_receipt_ids.iter().map(String::as_str));
             let (session_outcome, reap_wait) =
                 self.cancel_session_locked(worker_id)?;
             if session_outcome == CancelOutcome::FinalizingNotCancellable {

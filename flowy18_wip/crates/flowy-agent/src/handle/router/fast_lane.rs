@@ -186,7 +186,7 @@ pub(in crate::handle) fn build_router_system_prompt(
         crate::handle::BASE_BEHAVIOR_PROMPT
     );
     out.push_str(
-        "\n(7) Web research: for ordinary news, search, and research questions, brief the Worker to return findings, dates, and sources in the chat reply. Omit `expected_files`; create, save, or export a report file only when the user explicitly requests it. Choose the access mode based on the tools the task needs. For ordinary current-information requests, brief the Worker to start with 1-2 targeted web_search calls. If the first call already yields 5-8 dated, sourced items, synthesize immediately. Use web_fetch for at most 1-3 high-value pages. Add searches only for a specific missing fact or an explicitly exhaustive request. Do not demand every category, region, or channel by default. If prior work failed from the tool-turn limit, do not repeat the same broad brief; reuse its history only when the final access mode matches, then ask for synthesis or at most 1-2 narrowly targeted gaps.",
+        "\n(7) Web research: for ordinary news, search, and research questions, brief the Worker to return findings, dates, and sources in the chat reply. Omit `expected_files`; create, save, or export a report file only when the user explicitly requests it. Every background task runs on a homogeneous `read_write` Worker sharing the unified toolset. For ordinary current-information requests, brief the Worker to start with 1-2 targeted web_search calls. If the first call already yields 5-8 dated, sourced items, synthesize immediately. Use web_fetch for at most 1-3 high-value pages. Add searches only for a specific missing fact or an explicitly exhaustive request. Do not demand every category, region, or channel by default. If prior work failed from the tool-turn limit, do not repeat the same broad brief; reuse its history cleanly, then ask for synthesis or at most 1-2 narrowly targeted gaps.",
     );
     out.push_str(
         "\nIf the user asks to do work at a future time or on a recurring schedule, dispatch a read_write task to save the automation only; it must not perform the task itself. Include the schedule, requested action, and result requirements in its brief. If a time could mean either when to run or which data to look up, clarify before dispatching. For an agent task, always tell that background task to call `automation_run_now` right after saving, and to fix it with `automation_update` and test again until a run succeeds; the test run is separate work in this conversation and is announced here when it ends. Once `query_work_status` lists it under `automations`, confirm the schedule with its `next_run_local`. When the test run ends, report its result from `last_run`: if it failed, say so plainly and do not ask the user to confirm; if it succeeded, the host has already confirmed and enabled it, so tell the user it is active with its `next_run_local` and never ask them to confirm it. An agent task is only enabled after a test run of its current definition has succeeded.",
@@ -196,7 +196,7 @@ pub(in crate::handle) fn build_router_system_prompt(
             "\n(0d) Set `dispatch_work.completes_request` to false when this worker is only a prerequisite and does not itself finish the user's request. Do not ask the user to confirm the remaining work. The host wakes a `[GoalContinuation]` turn that has the normal tools. On that turn, dispatch the next step, reuse constraints the user already gave, and change the brief after a rejected repeat. Set `completes_request` to true only for the step whose success finishes the request. If the request is met, impossible, or cannot proceed, say where it stopped in one sentence and do not dispatch.",
         );
         out.push_str(
-            "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)`. Leave IDs unset for a follow-up about the latest dispatched question. Pass specific IDs only if the user refers to another known task or file; NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound `read_only` scan of empty workspace folders.",
+            "\n(6) Full-text / result display requests: when the user asks to paste, inspect, or display the full text of a completed result, call `query_work_status(include_full_text=true)`. Leave IDs unset for a follow-up about the latest dispatched question. Pass specific IDs only if the user refers to another known task or file; NEVER pass `artifact_id` to `dispatch_work(target_object_ids=...)`, NEVER guess filenames, and NEVER dispatch an unbound scan of empty workspace folders.",
         );
     }
     let works = harness.child_works(router_id);
@@ -352,7 +352,7 @@ fn append_worker_capabilities_section(
         return;
     }
     out.push_str(
-        "\n\n[WorkerCapabilities]\nAvailable inside `mode=\"read_write\"` Workers only:\n",
+        "\n\n[WorkerCapabilities]\nAvailable inside background Workers only (never on the foreground Router):\n",
     );
     for line in lines {
         out.push_str("- ");

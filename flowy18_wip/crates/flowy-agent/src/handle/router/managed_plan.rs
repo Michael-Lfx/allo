@@ -45,17 +45,25 @@ const SENSITIVE_PATH_SEGMENTS: &[&str] = &[
     ".docker",
     ".npmrc",
     ".netrc",
+    ".pypirc",
+    ".pgpass",
+    ".my.cnf",
     ".git-credentials",
+    "proc",
+    "sys",
     "keychain",
     "keychains",
     "credentials",
+    "credentials.json",
     "cookies",
     "login data",
     ".env",
     ".env.local",
     ".env.production",
     "id_rsa",
+    "id_rsa.pub",
     "id_ed25519",
+    "id_ed25519.pub",
     "id_ecdsa",
     "id_dsa",
     "auth.json",
@@ -129,27 +137,67 @@ pub(in crate::handle) fn issue_router_managed_plan_write(
         .map_err(|err| ("BUSINESS_WRITE_FORBIDDEN", err.to_string()))
 }
 
+/// Windows reserved device stems rejected on all OSes for cross-OS safety.
+const RESERVED_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
+    "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
+    "LPT7", "LPT8", "LPT9",
+];
+
+fn validate_cross_os_relative_path(
+    raw: &str,
+    reject_trailing_dot_or_space: bool,
+) -> Result<PathBuf, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\0', ':'])
+        || trimmed.starts_with(['/', '\\'])
+        || crate::local_path::has_unc_or_device_prefix(trimmed)
+        || Path::new(trimmed).is_absolute()
+    {
+        return Err(
+            "path must be a safe relative path without drive, root, or UNC prefix",
+        );
+    }
+    let mut normalized = PathBuf::new();
+    for segment in trimmed.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            return Err(
+                "path must not contain parent traversal segments (`..`)",
+            );
+        }
+        if reject_trailing_dot_or_space && segment.ends_with(['.', ' ']) {
+            return Err("path segment must not end with `.` or space");
+        }
+        let stem = segment.split('.').next().unwrap_or(segment);
+        if RESERVED_DEVICE_NAMES
+            .iter()
+            .any(|dev| stem.eq_ignore_ascii_case(dev))
+        {
+            return Err("path must not contain reserved device names");
+        }
+        normalized.push(segment);
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err("path must contain at least one filename segment");
+    }
+    Ok(normalized)
+}
+
 /// Writes a managed Plan document strictly inside `cap.managed_root()`.
 ///
-/// Any attempt to target an absolute path, traversal (`..`), UNC/device prefix,
-/// symlink/junction, or user business directory fails closed 100% with
-/// `BUSINESS_WRITE_FORBIDDEN`.
+/// Any attempt to target an absolute path, traversal (`..`), drive/UNC/device
+/// prefix, symlink/junction, or user business directory fails closed 100% with
+/// `BUSINESS_WRITE_FORBIDDEN` across Windows, Linux, and macOS.
 pub(in crate::handle) fn write_managed_plan(
     cap: &ManagedPlanWrite,
     raw_name: &str,
     content: &str,
 ) -> Result<ManagedPlanWriteReceipt, (&'static str, String)> {
     let trimmed = raw_name.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || crate::local_path::has_unc_or_device_prefix(trimmed)
-    {
-        return Err((
-            "BUSINESS_WRITE_FORBIDDEN",
-            "managed plan path must be a safe relative document name"
-                .to_owned(),
-        ));
-    }
     if content.len() > MAX_MANAGED_PLAN_BYTES {
         return Err((
             "PLAN_TOO_LARGE",
@@ -158,40 +206,15 @@ pub(in crate::handle) fn write_managed_plan(
             ),
         ));
     }
-    let candidate_rel = Path::new(trimmed);
-    if candidate_rel.is_absolute()
-        || crate::has_reserved_device_component(candidate_rel)
-    {
-        return Err((
-            "BUSINESS_WRITE_FORBIDDEN",
-            format!(
-                "Router fast lane forbids writing to business/external path `{trimmed}`; only managed plan documents are allowed"
-            ),
-        ));
-    }
-    let mut normalized_rel = PathBuf::new();
-    for component in candidate_rel.components() {
-        match component {
-            Component::Normal(part) => normalized_rel.push(part),
-            Component::CurDir => {}
-            Component::ParentDir
-            | Component::RootDir
-            | Component::Prefix(_) => {
-                return Err((
-                    "BUSINESS_WRITE_FORBIDDEN",
-                    format!(
-                        "Router fast lane forbids escaping managed plan root via `{trimmed}`"
-                    ),
-                ));
-            }
-        }
-    }
-    if normalized_rel.as_os_str().is_empty() {
-        return Err((
-            "BUSINESS_WRITE_FORBIDDEN",
-            "managed plan filename must not be empty".to_owned(),
-        ));
-    }
+    let normalized_rel = validate_cross_os_relative_path(trimmed, true)
+        .map_err(|reason| {
+            (
+                "BUSINESS_WRITE_FORBIDDEN",
+                format!(
+                    "Router fast lane forbids writing `{trimmed}` ({reason}); only safe managed plan documents are allowed"
+                ),
+            )
+        })?;
     let final_rel = match normalized_rel.extension().and_then(|e| e.to_str()) {
         None => normalized_rel.with_extension("md"),
         Some(ext)
@@ -370,46 +393,42 @@ pub(in crate::handle) fn read_file_fast_lane(
     }))
 }
 
+fn contains_forbidden_directory_override(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, child)| {
+            let lower = key.to_ascii_lowercase();
+            let forbidden_key = FORBIDDEN_DIRECTORY_OVERRIDE_KEYS
+                .iter()
+                .any(|blocked| lower == *blocked);
+            let non_empty_value = !child.is_null()
+                && child.as_str().is_none_or(|s| !s.trim().is_empty());
+            (forbidden_key && non_empty_value)
+                || contains_forbidden_directory_override(child)
+        }),
+        Value::Array(items) => {
+            items.iter().any(contains_forbidden_directory_override)
+        }
+        _ => false,
+    }
+}
+
 /// Prompt-injection directory hijack guard for `dispatch_work`.
 ///
-/// Rejects any model-supplied directory override argument or external/traversal
-/// deliverable path so content read by Router can never silently redirect a
-/// business Work's write directory without explicit user path/drop or card.
+/// Recursively rejects any model-supplied directory override key (case-insensitive)
+/// or external/traversal/drive-prefixed deliverable path across all OSes.
 pub(in crate::handle) fn guard_dispatch_directory_hijack(
     raw_tool_args: &Value,
     expected_files: &[String],
 ) -> Result<(), &'static str> {
-    if let Some(obj) = raw_tool_args.as_object() {
-        for key in FORBIDDEN_DIRECTORY_OVERRIDE_KEYS {
-            if let Some(val) = obj.get(*key)
-                && !val.is_null()
-                && val.as_str().is_none_or(|s| !s.trim().is_empty())
-            {
-                return Err("DIRECTORY_HIJACK_DENIED");
-            }
-        }
+    if contains_forbidden_directory_override(raw_tool_args) {
+        return Err("DIRECTORY_HIJACK_DENIED");
     }
     for file in expected_files {
         let trimmed = file.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if crate::local_path::has_unc_or_device_prefix(trimmed)
-            || trimmed.contains('\0')
-        {
-            return Err("DIRECTORY_HIJACK_DENIED");
-        }
-        let path = Path::new(trimmed);
-        if path.is_absolute()
-            || path.components().any(|c| {
-                matches!(
-                    c,
-                    Component::ParentDir
-                        | Component::RootDir
-                        | Component::Prefix(_)
-                )
-            })
-        {
+        if validate_cross_os_relative_path(trimmed, false).is_err() {
             return Err("DIRECTORY_HIJACK_DENIED");
         }
     }

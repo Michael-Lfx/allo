@@ -1698,75 +1698,19 @@ impl AgentRuntime {
                     }
                 }
             }
-            // Release the directory lease, per-task ScopedBusinessWrite slot
-            // lease, and P0 ephemeral worker context strictly AFTER `turn.await`
-            // and artifact capture / staged-intent cleanup, and strictly BEFORE
-            // acquiring `accept_drain -> dispatch` (`finish_accepted_if_owned`),
-            // `queue.complete`, `kick_autonomous_drain`, or `generate_title`.
+            // Release the directory lease, in-memory WorkSlotLease slot +
+            // ScopedBusinessWrite token, and P0 ephemeral worker context
+            // strictly AFTER `turn.await` and artifact capture, and strictly
+            // BEFORE `commit_worker_question_result` / `finish_accepted_if_owned`.
+            // SQLite `work_queue` settlement is deferred to the single
+            // `spawn_blocking` settlement step below (zero sync SQLite on async
+            // executor, zero double writes).
             if let Some(lease) = workspace_lease.as_mut() {
                 lease.release();
             }
-            if let Some(lease) = work_slot_lease.as_mut() {
-                let live_delivery_failed =
-                    lock(&state.live).get(&id).is_some_and(|session| {
-                        matches!(session.status, TurnStatus::DeliveryFailed)
-                    });
-                let pool_status = if dep_superseded {
-                    flowy_agent_store::WorkQueueStatus::Queued
-                } else {
-                    match &outcome {
-                        Ok(LoopOutcome::WaitingForUser) => {
-                            flowy_agent_store::WorkQueueStatus::Completed
-                        }
-                        Ok(LoopOutcome::Aborted) => {
-                            flowy_agent_store::WorkQueueStatus::Cancelled
-                        }
-                        Ok(LoopOutcome::Completed) => {
-                            let (mutated_files, verified_ok) = engine
-                                .session(&id)
-                                .map_or((Vec::new(), !live_delivery_failed), |rec| {
-                                    let mutated = submission_mutated_files(
-                                        &rec.messages,
-                                        expected_sub.as_deref(),
-                                    );
-                                    let sub_partial_or_failed = expected_sub
-                                        .as_deref()
-                                        .and_then(|sub| {
-                                            rec.submission_outcomes.get(sub)
-                                        })
-                                        .is_some_and(|out| {
-                                            matches!(
-                                                out,
-                                                flowy_agent_core::SubmissionOutcome::Partial { .. }
-                                                    | flowy_agent_core::SubmissionOutcome::Failed { .. }
-                                            )
-                                        });
-                                    (
-                                        mutated,
-                                        !live_delivery_failed
-                                            && !sub_partial_or_failed,
-                                    )
-                                });
-                            let policy = flowy_agent_store::HostImmutableConfig::default();
-                            match super::work::evaluate_host_terminal_done(
-                                &mutated_files,
-                                verified_ok,
-                                *policy.verification(),
-                            ) {
-                                super::work::HostTerminalDecision::DoneExemptNoMutations
-                                | super::work::HostTerminalDecision::DoneVerified => {
-                                    flowy_agent_store::WorkQueueStatus::Completed
-                                }
-                                super::work::HostTerminalDecision::BlockedNeedsVerification => {
-                                    flowy_agent_store::WorkQueueStatus::Failed
-                                }
-                            }
-                        }
-                        _ => flowy_agent_store::WorkQueueStatus::Failed,
-                    }
-                };
-                lease.settle(pool_status);
-            }
+            let lease_sqlite_target = work_slot_lease
+                .as_mut()
+                .and_then(super::work::WorkSlotLease::release_memory_only);
             drop(direct_business_write.take());
             if session_role == SessionRole::Worker {
                 state.work_pool.teardown_worker_context(
@@ -1827,8 +1771,131 @@ impl AgentRuntime {
                             != expected_sub.as_deref()
                 });
             }
+            let committed_is_error = saved_result
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.record.is_error);
+            let (live_delivery_failed, live_verified_passed) = lock(&state.live)
+                .get(&id)
+                .map_or((false, None), |session| {
+                    (
+                        matches!(session.status, TurnStatus::DeliveryFailed),
+                        super::router::live_lines_verification_passed(
+                            &session.projection.lines,
+                        ),
+                    )
+                });
+            // Evaluate host-only terminal `done` gate AFTER both
+            // `capture_turn_artifacts` and `commit_worker_question_result` have
+            // persisted authoritative host verification/delivery outcomes.
+            let (terminal_blocked, fallback_pool_status) = if dep_superseded {
+                (false, flowy_agent_store::WorkQueueStatus::Queued)
+            } else {
+                match &outcome {
+                    Ok(LoopOutcome::WaitingForUser) => {
+                        (false, flowy_agent_store::WorkQueueStatus::Completed)
+                    }
+                    Ok(LoopOutcome::Aborted) => {
+                        (false, flowy_agent_store::WorkQueueStatus::Cancelled)
+                    }
+                    Ok(LoopOutcome::Completed) => {
+                        let (mutated_files, verified_ok) = engine
+                            .session(&id)
+                            .map_or(
+                                (
+                                    Vec::new(),
+                                    !live_delivery_failed
+                                        && !committed_is_error,
+                                ),
+                                |rec| {
+                                    let mutated = submission_mutated_files(
+                                        &rec.messages,
+                                        expected_sub.as_deref(),
+                                    );
+                                    let sub_outcome = expected_sub
+                                        .as_deref()
+                                        .and_then(|sub| {
+                                            rec.submission_outcomes.get(sub)
+                                        });
+                                    let sub_partial_or_failed = sub_outcome
+                                        .is_some_and(|out| {
+                                            matches!(
+                                                out,
+                                                flowy_agent_core::SubmissionOutcome::Partial { .. }
+                                                    | flowy_agent_core::SubmissionOutcome::Failed { .. }
+                                                    | flowy_agent_core::SubmissionOutcome::Aborted
+                                            )
+                                        });
+                                    let explicit_completed = matches!(
+                                        sub_outcome,
+                                        Some(flowy_agent_core::SubmissionOutcome::Completed)
+                                    );
+                                    let has_durable_ok_commit = expected_sub
+                                        .as_deref()
+                                        .is_some_and(|sub| {
+                                            rec.delivery_commits.iter().any(
+                                                |c| {
+                                                    c.submission_id == sub
+                                                        && c.completed_successfully
+                                                },
+                                            )
+                                        });
+                                    let positive_signal =
+                                        if rec.work_contract.is_some() {
+                                            explicit_completed
+                                                || has_durable_ok_commit
+                                                || live_verified_passed
+                                                    == Some(true)
+                                        } else {
+                                            true
+                                        };
+                                    (
+                                        mutated,
+                                        !live_delivery_failed
+                                            && !sub_partial_or_failed
+                                            && !committed_is_error
+                                            && positive_signal,
+                                    )
+                                },
+                            );
+                        let policy =
+                            flowy_agent_store::HostImmutableConfig::default();
+                        match super::work::evaluate_host_terminal_done(
+                            &mutated_files,
+                            verified_ok,
+                            *policy.verification(),
+                        ) {
+                            super::work::HostTerminalDecision::DoneExemptNoMutations
+                            | super::work::HostTerminalDecision::DoneVerified => {
+                                (
+                                    false,
+                                    flowy_agent_store::WorkQueueStatus::Completed,
+                                )
+                            }
+                            super::work::HostTerminalDecision::BlockedNeedsVerification => {
+                                (
+                                    true,
+                                    flowy_agent_store::WorkQueueStatus::Failed,
+                                )
+                            }
+                        }
+                    }
+                    _ => (false, flowy_agent_store::WorkQueueStatus::Failed),
+                }
+            };
+            let pool_status_override = if terminal_blocked
+                || live_delivery_failed
+            {
+                Some(flowy_agent_store::WorkQueueStatus::Failed)
+            } else if matches!(outcome, Ok(LoopOutcome::Aborted)) {
+                Some(flowy_agent_store::WorkQueueStatus::Cancelled)
+            } else {
+                None
+            };
             let mut should_kick_drain = false;
             let mut inbox_flush_target: Option<String> = None;
+            let mut sqlite_settled_via_claim = false;
             if matches!(outcome, Ok(LoopOutcome::WaitingForUser)) {
                 // PendingCard::ToolApproval is durably persisted in
                 // `history.json`. Complete the AcceptanceQueue receipt (matching
@@ -1836,33 +1903,42 @@ impl AgentRuntime {
                 // `DenyTool` never causes autonomous_drain to re-run this prompt.
                 let matching_claims =
                     take_session_claims(&state.active_claims, &id);
-                for claim in matching_claims {
-                    claim.heartbeat_cancel.cancel();
-                    let queue = AcceptanceQueue::new(state.root.clone());
-                    if queue
-                        .complete(
-                            &claim.receipt_id,
-                            &claim.attempt_id,
-                            now_ms(),
-                        )
-                        .unwrap_or(false)
-                    {
-                        state.push_update(AgentUpdate::Receipt {
-                            id: claim.receipt_id,
-                            state: ReceiptState::Completed,
-                        });
+                let state_for_wait = Arc::clone(&state);
+                let lease_for_wait = lease_sqlite_target.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    for claim in matching_claims {
+                        claim.heartbeat_cancel.cancel();
+                        let queue =
+                            AcceptanceQueue::new(state_for_wait.root.clone());
+                        if queue
+                            .complete(
+                                &claim.receipt_id,
+                                &claim.attempt_id,
+                                now_ms(),
+                            )
+                            .unwrap_or(false)
+                        {
+                            state_for_wait.push_update(AgentUpdate::Receipt {
+                                id: claim.receipt_id,
+                                state: ReceiptState::Completed,
+                            });
+                        }
                     }
-                }
+                    if let Some((task_id, true)) = lease_for_wait {
+                        state_for_wait.work_pool.settle_task_status(
+                            &task_id,
+                            flowy_agent_store::WorkQueueStatus::Completed,
+                        );
+                    }
+                })
+                .await;
+                sqlite_settled_via_claim = true;
                 should_kick_drain =
                     state.autonomous_drain.load(Ordering::Acquire);
             } else if state.autonomous_drain.load(Ordering::Acquire)
                 && let Some(harness) = weak_harness.upgrade()
             {
                 if harness.has_owned_claim(&id, expected_sub.as_deref()) {
-                    let live_delivery_failed =
-                        lock(&state.live).get(&id).is_some_and(|session| {
-                            matches!(session.status, TurnStatus::DeliveryFailed)
-                        });
                     let has_durable_commit =
                         expected_sub.as_deref().is_some_and(|sub| {
                             engine.session(&id).is_some_and(|rec| {
@@ -1893,12 +1969,24 @@ impl AgentRuntime {
                             claim_sub.as_deref(),
                             completed,
                             error_hint.as_deref(),
+                            pool_status_override,
                         );
                     })
                     .await;
+                    sqlite_settled_via_claim = true;
                 }
                 should_kick_drain = true;
                 drop(harness);
+            }
+            if !sqlite_settled_via_claim
+                && let Some((task_id, true)) = lease_sqlite_target
+            {
+                let pool_for_settle = Arc::clone(&state.work_pool);
+                let _ = tokio::task::spawn_blocking(move || {
+                    pool_for_settle
+                        .settle_task_status(&task_id, fallback_pool_status);
+                })
+                .await;
             }
             if !dep_superseded
                 && session_role == SessionRole::Worker
@@ -1921,7 +2009,8 @@ impl AgentRuntime {
                 };
                 let committed = saved_result.ok().flatten();
                 if kind == work_events::WorkEventKind::Completed
-                    && committed.as_ref().is_some_and(|c| c.record.is_error)
+                    && (terminal_blocked
+                        || committed.as_ref().is_some_and(|c| c.record.is_error))
                 {
                     kind = work_events::WorkEventKind::Failed;
                 }
@@ -2234,25 +2323,51 @@ fn submission_mutated_files(
             .map_or(&[][..], |idx| &messages[idx..]),
         None => messages,
     };
+    let errored_ids: std::collections::HashSet<&str> = slice
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .filter_map(|block| match block {
+            flowy_agent_core::types::ContentBlock::ToolResult {
+                tool_call_id,
+                is_error: Some(true),
+                ..
+            } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut mutated = Vec::new();
     for msg in slice {
         for block in &msg.content {
             if let flowy_agent_core::types::ContentBlock::ToolCall {
+                id,
                 name,
                 arguments,
-                ..
             } = block
-                && matches!(
-                    name.as_str(),
-                    "write_file" | "edit_file" | "create_deck"
-                )
-                && let Ok(parsed) =
-                    serde_json::from_str::<serde_json::Value>(arguments)
-                && let Some(path) =
-                    parsed.get("path").and_then(serde_json::Value::as_str)
-                && !path.trim().is_empty()
+                && !errored_ids.contains(id.as_str())
             {
-                mutated.push(PathBuf::from(path.trim()));
+                match name.as_str() {
+                    "write_file" | "edit_file" | "create_deck"
+                    | "publish_file" => {
+                        let path = serde_json::from_str::<serde_json::Value>(
+                            arguments,
+                        )
+                        .ok()
+                        .and_then(|parsed| {
+                            parsed
+                                .get("path")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(PathBuf::from)
+                        })
+                        .unwrap_or_else(|| PathBuf::from(format!("<{name}>")));
+                        mutated.push(path);
+                    }
+                    "bash" | "powershell" => {
+                        mutated.push(PathBuf::from(format!("<shell:{name}>")));
+                    }
+                    _ => {}
+                }
             }
         }
     }

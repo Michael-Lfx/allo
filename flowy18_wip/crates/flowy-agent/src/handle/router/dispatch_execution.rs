@@ -533,6 +533,10 @@ impl AgentRuntime {
                 .is_err()
                 {
                     let _ = queue.cancel(&receipt.id, now_ms());
+                    self.state.work_pool.settle_task_status(
+                        &receipt.id,
+                        flowy_agent_store::WorkQueueStatus::Cancelled,
+                    );
                     rollback_new_worker();
                     self.state.report_storage_error();
                     return Err("STORAGE_ERROR");

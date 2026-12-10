@@ -47,7 +47,7 @@ impl AgentRuntime {
         &self,
         completed: bool,
     ) -> Result<bool, &'static str> {
-        self.finish_accepted_locked(None, None, completed, None)
+        self.finish_accepted_locked(None, None, completed, None, None)
     }
 
     pub(in crate::handle) fn has_owned_claim(
@@ -68,6 +68,7 @@ impl AgentRuntime {
         submission_id: Option<&str>,
         completed: bool,
         error_hint: Option<&str>,
+        pool_status_override: Option<flowy_agent_store::WorkQueueStatus>,
     ) -> Result<bool, &'static str> {
         if !self.has_owned_claim(session_id, submission_id) {
             return Ok(false);
@@ -77,6 +78,7 @@ impl AgentRuntime {
             submission_id,
             completed,
             error_hint,
+            pool_status_override,
         )
     }
 
@@ -86,6 +88,7 @@ impl AgentRuntime {
         expected_submission: Option<&str>,
         completed: bool,
         error_hint: Option<&str>,
+        pool_status_override: Option<flowy_agent_store::WorkQueueStatus>,
     ) -> Result<bool, &'static str> {
         let _drain = lock(&self.state.accept_drain);
         let _dispatch = lock(&self.state.dispatch);
@@ -311,7 +314,7 @@ impl AgentRuntime {
         if let Ok(applied) = result {
             claim.heartbeat_cancel.cancel();
             if applied {
-                let (pool_status, next_state) = if settled_completed {
+                let (default_pool_status, next_state) = if settled_completed {
                     (
                         flowy_agent_store::WorkQueueStatus::Completed,
                         ReceiptState::Completed,
@@ -327,6 +330,8 @@ impl AgentRuntime {
                         ReceiptState::Retrying,
                     )
                 };
+                let pool_status =
+                    pool_status_override.unwrap_or(default_pool_status);
                 if verified_settled {
                     if let Some(eng) = &engine {
                         let _ = eng.clear_pending_cards(

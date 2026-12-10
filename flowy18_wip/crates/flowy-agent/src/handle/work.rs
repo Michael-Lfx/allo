@@ -16,6 +16,7 @@ mod shutdown_controls;
 mod work_pool;
 #[cfg(test)]
 mod work_pool_tests;
+mod work_queue_sync;
 
 pub(super) use self::board_projection::{
     build_offline_work_contracts, compute_board_work_contracts_from_records,

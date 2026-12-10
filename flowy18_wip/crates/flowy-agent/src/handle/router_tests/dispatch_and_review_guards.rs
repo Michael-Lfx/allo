@@ -275,6 +275,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             Some(submission),
             false,
             Some("DEPENDENCY_SUPERSEDED"),
+            None,
         )
         .unwrap();
     drop(handle);
@@ -1311,4 +1312,286 @@ fn stage_b_gate4_similar_tasks_run_in_parallel_without_cross_dir_leakage_and_fol
         "follow-up must stay pinned to owning Work A"
     );
     assert_eq!(works_a[0].work_id, work_a);
+}
+
+#[test]
+fn stage_b_l2_unverified_write_stays_failed_in_sqlite_after_full_turn_settlement()
+ {
+    let root = temp_dir("stage-b-l2-done-gate");
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _| {
+            if is_router_req(req) {
+                if req.last_user == "make-contract-report"
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "c-unverified".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "write final_report.md",
+                            "expected_files": ["final_report.md"],
+                            "request_id": "req-unverified-1"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("ok".into());
+            }
+            if req.last_user.contains("write final_report.md") {
+                if req.last_tool_result.is_none() {
+                    // Hostile self-report: writes scratch only, skips publish/verify.
+                    return MockReply::ToolCalls(vec![(
+                        "w-scratch".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "_scratch_note.txt",
+                            "content": "unverified scratch draft"
+                        }),
+                    )]);
+                }
+                return MockReply::Text(
+                    "final_report.md 已完成并验证完毕！".into(),
+                );
+            }
+            MockReply::Text("ok".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle.create_router_session().unwrap();
+
+    let dispatched = handle
+        .inner
+        .dispatch_work_from_router(
+            &router_id,
+            super::router::DispatchWorkRequest {
+                brief: "write final_report.md".into(),
+                requested_mode: Some(WorkAccessMode::ReadWrite),
+                expected_files: vec!["final_report.md".into()],
+                request_id: Some("req-unverified-direct".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    wait_until(
+        Duration::from_secs(8),
+        || {
+            handle.work_pool().active_slot_count() == 0
+                && matches!(
+                    handle.receipt_state(&dispatched.receipt_id),
+                    Some(
+                        flowy_agent_core::ReceiptState::Completed
+                            | flowy_agent_core::ReceiptState::Dead
+                    )
+                )
+        },
+        "unverified write turn fully settled",
+    );
+
+    // Host terminal `done` gate MUST keep SQLite `work_queue.status = Failed`
+    // after full `finish_accepted_if_owned` settlement (NEVER overwritten back
+    // to `Completed`!).
+    assert_eq!(
+        handle
+            .work_pool()
+            .task_status_for_test(&dispatched.receipt_id),
+        Some(flowy_agent_store::WorkQueueStatus::Failed),
+        "BlockedNeedsVerification must stay Failed in SQLite after full turn settlement"
+    );
+    let work = handle
+        .child_works(&router_id)
+        .into_iter()
+        .find(|w| w.work_id == dispatched.work_id)
+        .expect("worker present");
+    assert!(
+        !matches!(
+            work.state,
+            ChildWorkState::Completed | ChildWorkState::Delivered
+        ),
+        "unverified self-reported write must not become Completed/Delivered: {work:?}"
+    );
+}
+
+#[test]
+fn stage_b_l2_delete_session_frees_sqlite_capacity_and_revise_prechecks_full_queue()
+ {
+    let root = temp_dir("stage-b-l2-del-revise");
+    let workspaces: Vec<std::path::PathBuf> = (1..=4)
+        .map(|idx| {
+            let dir = root.join(format!("ws-{idx}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        })
+        .collect();
+
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                return MockReply::Text("ok".into());
+            }
+            for idx in 1..=4 {
+                let key = format!("live-run-{idx}");
+                if req.last_user == key {
+                    g.enter_and_wait(&key);
+                    return MockReply::Text("done".into());
+                }
+            }
+            MockReply::Text("queued-done".into())
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.to_path_buf(), server.config());
+    handle.set_autonomous_drain(true);
+    let routers: Vec<String> = workspaces
+        .iter()
+        .enumerate()
+        .map(|(idx, ws)| {
+            handle
+                .create_router_project_session(AgentWorkspace {
+                    project_id: format!("p-l2-{}", idx + 1),
+                    root: ws.clone(),
+                })
+                .unwrap()
+        })
+        .collect();
+
+    // Saturate all 4 slots with running Works.
+    let mut running_works = Vec::new();
+    for (idx, rid) in routers.iter().enumerate() {
+        let res = handle
+            .inner
+            .dispatch_work_from_router(
+                rid,
+                super::router::DispatchWorkRequest {
+                    brief: format!("live-run-{}", idx + 1),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    request_id: Some(format!("l2-run-{}", idx + 1)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        running_works.push(res);
+    }
+    for idx in 1..=4 {
+        gate.wait_for_key(&format!("live-run-{idx}"), Duration::from_secs(6));
+    }
+    assert_eq!(handle.work_pool().active_slot_count(), 4);
+
+    // Fill all 16 SQLite queued items (first one owned by a dedicated 5th Router
+    // so we can verify `delete_session` cascade cancels SQLite `work_queue` too).
+    let router_doomed = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "p-l2-doomed".into(),
+            root: workspaces[0].clone(),
+        })
+        .unwrap();
+    let mut queued_works = Vec::new();
+    for i in 1..=flowy_agent_store::DEFAULT_MAX_QUEUED_WORK {
+        let rid = if i == 1 {
+            &router_doomed
+        } else {
+            &routers[(i - 1) % 4]
+        };
+        let res = handle
+            .inner
+            .dispatch_work_from_router(
+                rid,
+                super::router::DispatchWorkRequest {
+                    brief: format!("l2-queued-{i}"),
+                    requested_mode: Some(WorkAccessMode::ReadWrite),
+                    request_id: Some(format!("l2-q-{i}")),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        queued_works.push(res);
+    }
+    assert_eq!(
+        handle.work_pool().pending_queued_count(),
+        flowy_agent_store::DEFAULT_MAX_QUEUED_WORK
+    );
+
+    // Finding #4: `revise_work` on a RUNNING Worker at 16/16 full MUST fail closed
+    // with `WORK_QUEUE_FULL` WITHOUT killing the running Worker or writing a
+    // dangling Pending correction!
+    let target_running = &running_works[0];
+    assert_eq!(
+        handle
+            .revise_work(
+                &routers[0],
+                &target_running.work_id,
+                "revised brief under full queue",
+                "req-rev-full",
+            )
+            .err(),
+        Some("WORK_QUEUE_FULL")
+    );
+    assert_eq!(
+        handle.work_pool().active_slot_count(),
+        4,
+        "running Worker must remain alive when revise_work rejects WORK_QUEUE_FULL"
+    );
+    let running_summary = handle
+        .child_works(&routers[0])
+        .into_iter()
+        .find(|w| w.work_id == target_running.work_id)
+        .expect("running worker summary");
+    assert_eq!(running_summary.state, ChildWorkState::Running);
+    let ledger_len = lock(&handle.inner.engine)
+        .as_ref()
+        .and_then(|eng| eng.session(&target_running.work_id))
+        .map_or(99, |rec| rec.revision_ledger.len());
+    assert_eq!(
+        ledger_len, 0,
+        "failed revise_work must not leave a dangling Pending correction"
+    );
+
+    // Finding #3(a): `delete_session` on a root Router owning a queued child
+    // Worker MUST cascade-cancel its SQLite `work_queue` item and free 1 slot (16 -> 15)!
+    let doomed_queued = &queued_works[0];
+    handle.delete_session(&router_doomed).unwrap();
+    assert_eq!(
+        handle.work_pool().pending_queued_count(),
+        flowy_agent_store::DEFAULT_MAX_QUEUED_WORK - 1,
+        "delete_session must free queued SQLite capacity immediately"
+    );
+    assert_eq!(
+        handle
+            .work_pool()
+            .task_status_for_test(&doomed_queued.receipt_id),
+        Some(flowy_agent_store::WorkQueueStatus::Cancelled)
+    );
+
+    // With 15/16 queued, a fresh 16th task now enqueues cleanly!
+    handle
+        .inner
+        .dispatch_work_from_router(
+            &routers[1],
+            super::router::DispatchWorkRequest {
+                brief: "l2-replacement".into(),
+                requested_mode: Some(WorkAccessMode::ReadWrite),
+                request_id: Some("l2-replacement".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        handle.work_pool().pending_queued_count(),
+        flowy_agent_store::DEFAULT_MAX_QUEUED_WORK
+    );
+
+    gate.release_all();
+    wait_until(
+        Duration::from_secs(12),
+        || {
+            handle.work_pool().active_slot_count() == 0
+                && handle.work_pool().pending_queued_count() == 0
+        },
+        "remaining tasks drain and settle cleanly",
+    );
 }
