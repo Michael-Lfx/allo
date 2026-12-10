@@ -132,8 +132,9 @@ pub(super) fn migrate_inline_manifest_sessions(
     )
 }
 
-/// Returns `true` when `legacy_path` is a symlink, unreadable, invalid JSON,
-/// or requires a newer `min_reader_version`.
+/// Returns `true` ONLY when `legacy_path` is a symlink, non-regular file, or
+/// contains invalid JSON. Future-schema files (`min_reader_version > CURRENT`)
+/// and transient read errors return `false` so fail-closed files are preserved.
 pub(super) fn is_legacy_history_corrupt(legacy_path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(legacy_path) else {
         return false;
@@ -142,13 +143,9 @@ pub(super) fn is_legacy_history_corrupt(legacy_path: &Path) -> bool {
         return true;
     }
     let Ok(bytes) = fs::read(legacy_path) else {
-        return true;
+        return false;
     };
-    let Ok(legacy) = serde_json::from_slice::<LegacyHistorySnapshot>(&bytes)
-    else {
-        return true;
-    };
-    legacy.min_reader_version > CURRENT_HISTORY_SCHEMA_VERSION
+    serde_json::from_slice::<LegacyHistorySnapshot>(&bytes).is_err()
 }
 
 fn seed_missing_session_logs(

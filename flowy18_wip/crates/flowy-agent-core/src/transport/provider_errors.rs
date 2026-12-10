@@ -5,6 +5,9 @@ use rpi_ai::types::{AssistantMessage, ErrorReason, StopReason};
 
 use crate::invocation_telemetry::parse_provider_error_meta;
 use crate::provider_contract::ProviderError;
+use crate::retry_policy::{
+    FailureClass, classify_failure, is_transient_tool_error,
+};
 
 /// Maps an `rpi_ai` terminal error message into structured Wave 0 [`ProviderError`].
 #[must_use]
@@ -49,21 +52,12 @@ pub fn map_assistant_error_to_provider_error(
             message,
         };
     }
+    if classify_failure(&message) == FailureClass::Deterministic {
+        return ProviderError::InvalidRequest { message };
+    }
     if http_status == Some(429) || lower.contains("rate limit") {
         return ProviderError::RateLimited {
             retry_after_ms: parse_retry_after_ms(&lower),
-            message,
-        };
-    }
-    if matches!(http_status, Some(500 | 502 | 503 | 504))
-        || lower.contains("bad gateway")
-        || lower.contains("service unavailable")
-        || lower.contains("gateway timeout")
-        || lower.contains("timed_out=true")
-        || lower.contains("timeout")
-    {
-        return ProviderError::TransientUpstream {
-            status_code: http_status,
             message,
         };
     }
@@ -73,16 +67,20 @@ pub fn map_assistant_error_to_provider_error(
     {
         return ProviderError::EndpointOffline { message };
     }
-    if matches!(http_status, Some(400 | 404 | 422))
-        || lower.contains("invalid_request")
-        || lower.contains("truncated_tool_call_args")
+    if matches!(http_status, Some(408 | 500 | 502 | 503 | 504))
+        || lower.contains("bad gateway")
+        || lower.contains("service unavailable")
+        || lower.contains("gateway timeout")
+        || lower.contains("timed_out=true")
+        || lower.contains("timeout")
+        || is_transient_tool_error(&message)
     {
-        return ProviderError::InvalidRequest { message };
+        return ProviderError::TransientUpstream {
+            status_code: http_status,
+            message,
+        };
     }
-    ProviderError::TransientUpstream {
-        status_code: http_status,
-        message,
-    }
+    ProviderError::InvalidRequest { message }
 }
 
 /// Extracts an optional `Retry-After` duration (in ms) from an error text.

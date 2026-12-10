@@ -218,7 +218,15 @@ fn quarantine_path(path: &Path, stamp: u128) -> io::Result<()> {
     quarantine_path_as(path, format!("{name}.corrupt-{stamp}.bak"))
 }
 
+fn is_quarantinable_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput
+    )
+}
+
 fn quarantine_corrupt_jsonl_in_dir(dir: &Path, stamp: u128) -> io::Result<()> {
+    ensure_no_symlink_components(dir)?;
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -236,7 +244,9 @@ fn quarantine_corrupt_jsonl_in_dir(dir: &Path, stamp: u128) -> io::Result<()> {
         };
         let is_corrupt = meta.file_type().is_symlink()
             || !meta.is_file()
-            || replay_session_log(&path).is_err();
+            || replay_session_log(&path)
+                .err()
+                .is_some_and(|ref err| is_quarantinable_error(err));
         if is_corrupt {
             quarantine_path(&path, stamp)?;
         }
@@ -245,15 +255,17 @@ fn quarantine_corrupt_jsonl_in_dir(dir: &Path, stamp: u128) -> io::Result<()> {
 }
 
 /// Quarantines corrupt `manifest.json`, legacy `history.json`, and any corrupt
-/// or symlinked `.jsonl` logs under `sessions/` and `sessions/archive/` so
-/// healthy sibling sessions remain intact.
+/// or symlinked `.jsonl` logs under `sessions/` and `sessions/archive/` while
+/// preserving future-schema (`Unsupported`) and transient-I/O files untouched.
 pub(super) fn quarantine_corrupt_storage(root: &Path) -> io::Result<()> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let manifest_path = SessionIndex::path(root);
     if fs::symlink_metadata(&manifest_path).is_ok()
-        && load_manifest(&manifest_path).is_err()
+        && load_manifest(&manifest_path)
+            .err()
+            .is_some_and(|ref err| is_quarantinable_error(err))
     {
         quarantine_path_as(
             &manifest_path,

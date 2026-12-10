@@ -408,22 +408,32 @@ impl Engine {
         let Some(record) = inner.index.get(session_id) else {
             return Ok(());
         };
+        let moved = if next_archived == prev_archived {
+            false
+        } else if next_archived {
+            SessionIndex::archive_session_log(&self.root, session_id)?.is_some()
+        } else {
+            SessionIndex::unarchive_session_log(&self.root, session_id)?
+                .is_some()
+        };
         let metadata = record.metadata_only_clone();
-        SessionIndex::append_session_delta(
+        if let Err(error) = SessionIndex::append_session_delta(
             &self.root,
             inner.index.active.as_deref(),
-            prev_archived,
+            next_archived,
             session_id,
             &[],
             &[],
             &metadata,
-        )?;
-        if next_archived != prev_archived {
-            if next_archived {
-                SessionIndex::archive_session_log(&self.root, session_id)?;
-            } else {
-                SessionIndex::unarchive_session_log(&self.root, session_id)?;
+        ) {
+            if moved {
+                let _ = if next_archived {
+                    SessionIndex::unarchive_session_log(&self.root, session_id)
+                } else {
+                    SessionIndex::archive_session_log(&self.root, session_id)
+                };
             }
+            return Err(error);
         }
         self.note_direct_append_locked(inner, session_id);
         Ok(())

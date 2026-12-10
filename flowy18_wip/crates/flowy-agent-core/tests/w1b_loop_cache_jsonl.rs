@@ -2154,3 +2154,119 @@ fn cycle_guard_preserves_positional_alignment_handles_overflow_and_anchors_neutr
         ToolOutcomeClass::Error
     );
 }
+
+#[tokio::test]
+async fn run_turn_zero_retries_on_deterministic_and_unknown_provider_errors() {
+    let cases = [
+        "HTTP 402 Payment Required: insufficient_quota",
+        "insufficient_quota: billing limit reached",
+        "HTTP 500 Internal Server Error: data_inspection_failed",
+        "model_not_found: gpt-999",
+        "unexpected opaque provider fault xyz",
+    ];
+    for err_text in cases {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let msg_text = err_text.to_owned();
+        let stream = rpi_agent::stream_fn(move |model, _, _| {
+            calls_ref.fetch_add(1, Ordering::SeqCst);
+            let model_id = model.id.clone();
+            let err_str = msg_text.clone();
+            let (mut producer, consumer) =
+                rpi_ai::event_stream::create_assistant_message_event_stream();
+            tokio::spawn(async move {
+                let mut msg = AssistantMessage::empty(
+                    Api::Other("test".into()),
+                    "flowy",
+                    model_id,
+                    0,
+                );
+                msg.stop_reason = StopReason::Error;
+                msg.error_message = Some(err_str);
+                let _ = producer
+                    .push(AssistantMessageEvent::Error {
+                        reason: ErrorReason::Error,
+                        error: msg,
+                    })
+                    .await;
+            });
+            consumer
+        });
+        let (emitter, _) = CollectorEmitter::new();
+        let res = run_turn(
+            TurnRequest {
+                prompt: "probe".into(),
+                route: test_route(),
+                retry_boundary: Some(
+                    RetryBoundaryController::default()
+                        .with_base_delay(Duration::from_millis(5))
+                        .with_max_retries(3),
+                ),
+                ..TurnRequest::default()
+            },
+            stream,
+            Arc::new(emitter),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.outcome, LoopOutcome::Failed, "case: {err_text}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "deterministic/unknown provider error must perform 0 auto-retries: {err_text}"
+        );
+    }
+}
+
+#[test]
+fn quarantine_corrupt_storage_isolates_corrupt_jsonl_while_preserving_future_schema_files()
+ {
+    let scratch = Scratch::new("quarantine-future-schema");
+    let sessions_dir = SessionIndex::sessions_dir(&scratch.0);
+    fs::create_dir_all(&sessions_dir).unwrap();
+
+    // 1. Future-schema manifest.json, legacy history.json, and .jsonl must remain untouched.
+    let future_manifest = SessionIndex::path(&scratch.0);
+    let future_manifest_bytes =
+        br#"{"schema_version":99,"min_reader_version":99,"active":null}"#;
+    fs::write(&future_manifest, future_manifest_bytes).unwrap();
+
+    let future_legacy = SessionIndex::legacy_history_path(&scratch.0);
+    let future_legacy_bytes = br#"{"schema_version":99,"min_reader_version":99,"active":null,"sessions":[]}"#;
+    fs::write(&future_legacy, future_legacy_bytes).unwrap();
+
+    let future_jsonl = SessionIndex::session_log_path(&scratch.0, "future-s");
+    let future_jsonl_bytes = br#"{"op":"snapshot","schema_version":99,"min_reader_version":99,"record":{"id":"future-s","updated_at":1}}
+"#;
+    fs::write(&future_jsonl, future_jsonl_bytes).unwrap();
+
+    // 2. Truly corrupt mid-file .jsonl MUST be quarantined.
+    let corrupt_jsonl = SessionIndex::session_log_path(&scratch.0, "corrupt-s");
+    fs::write(
+        &corrupt_jsonl,
+        b"{\"op\":\"bad_json_line\"\n{\"op\":\"append_message\",\"message\":{}}\n",
+    )
+    .unwrap();
+
+    SessionIndex::quarantine_corrupt_storage(&scratch.0).unwrap();
+
+    assert!(
+        !corrupt_jsonl.exists(),
+        "corrupt mid-file .jsonl must be quarantined"
+    );
+    assert_eq!(
+        fs::read(&future_manifest).unwrap(),
+        future_manifest_bytes,
+        "future-schema manifest.json must NOT be quarantined"
+    );
+    assert_eq!(
+        fs::read(&future_legacy).unwrap(),
+        future_legacy_bytes,
+        "future-schema legacy history.json must NOT be quarantined"
+    );
+    assert_eq!(
+        fs::read(&future_jsonl).unwrap(),
+        future_jsonl_bytes,
+        "future-schema .jsonl must NOT be quarantined"
+    );
+}
