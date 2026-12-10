@@ -536,6 +536,23 @@ impl WorkPoolCoordinator {
         }
     }
 
+    /// Transitions `task_id` to `status` ONLY when SQLite still holds `Running`,
+    /// freeing a stuck slot without overwriting concurrent `Cancelled`/terminal state.
+    pub(in crate::handle) fn reconcile_running_task_status(
+        &self,
+        task_id: &str,
+        status: WorkQueueStatus,
+    ) {
+        if let Some((store, tid)) = self.existing_task(task_id) {
+            super::work_queue_sync::reconcile_running_status_in_store(
+                &store,
+                &tid,
+                status,
+                current_timestamp_i64(),
+            );
+        }
+    }
+
     /// Reconciles orphaned SQLite `status = 'running'` rows not backed by any
     /// active in-process slot claim, preventing crash-poisoned slots on boot.
     pub(in crate::handle) fn reconcile_orphaned_running_rows(

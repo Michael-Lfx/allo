@@ -137,13 +137,6 @@ pub fn issue_router_managed_plan_write(
         .map_err(|err| ("BUSINESS_WRITE_FORBIDDEN", err.to_string()))
 }
 
-/// Windows reserved device stems rejected on all OSes for cross-OS safety.
-const RESERVED_DEVICE_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
-    "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-    "LPT7", "LPT8", "LPT9",
-];
-
 fn validate_cross_os_relative_path(
     raw: &str,
     reject_trailing_dot_or_space: bool,
@@ -172,11 +165,7 @@ fn validate_cross_os_relative_path(
         if reject_trailing_dot_or_space && segment.ends_with(['.', ' ']) {
             return Err("path segment must not end with `.` or space");
         }
-        let stem = segment.split('.').next().unwrap_or(segment);
-        if RESERVED_DEVICE_NAMES
-            .iter()
-            .any(|dev| stem.eq_ignore_ascii_case(dev))
-        {
+        if flowy_agent_core::tools::is_windows_reserved_device_name(segment) {
             return Err("path must not contain reserved device names");
         }
         normalized.push(segment);
@@ -315,6 +304,7 @@ fn lexical_slash_segments(raw: &str) -> Vec<String> {
 fn is_flowy_internal_store_path(
     raw: &str,
     path: &Path,
+    workspace_root: Option<&Path>,
     managed_root: &Path,
 ) -> bool {
     let path_str = path.to_string_lossy();
@@ -325,9 +315,14 @@ fn is_flowy_internal_store_path(
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("managed_plans"))
         && let Some(data_root) = plans_parent.parent()
-        && confined_to(&data_root.join("auth"), &path_str)
+        && confined_to(data_root, &path_str)
     {
-        return true;
+        let in_own_managed = confined_to(managed_root, &path_str);
+        let in_own_workspace =
+            workspace_root.is_some_and(|ws| confined_to(ws, &path_str));
+        if !in_own_managed && !in_own_workspace {
+            return true;
+        }
     }
 
     let mut candidates = vec![raw.to_owned(), path_str.into_owned()];
@@ -336,10 +331,11 @@ fn is_flowy_internal_store_path(
     }
     for candidate in &candidates {
         let segs = lexical_slash_segments(candidate);
-        if segs
-            .windows(2)
-            .any(|w| w[0] == "auth" && w[1] == "session.json")
-        {
+        if segs.windows(2).any(|w| {
+            (w[0] == "auth" && w[1] == "session.json")
+                || (w[0] == "acceptance" && w[1] == "journal.jsonl")
+                || (w[0] == "backups" && w[1].starts_with("sessions-"))
+        }) {
             return true;
         }
         if segs.iter().any(|s| {
@@ -362,7 +358,8 @@ fn is_flowy_internal_store_path(
                     | "index.json"
                     | "history.json"
                     | "history.json.migrated.bak"
-            ) {
+            ) || next.contains(".corrupt-")
+            {
                 return true;
             }
             if idx + 2 == segs.len()
@@ -396,12 +393,13 @@ fn is_flowy_internal_store_path(
 fn is_sensitive_read_path_for_router(
     raw: &str,
     path: &Path,
+    workspace_root: Option<&Path>,
     managed_root: &Path,
 ) -> bool {
     is_sensitive_read_path(path)
         || flowy_agent_core::tools::sensitive_credential_path_reason(raw, path)
             .is_some()
-        || is_flowy_internal_store_path(raw, path, managed_root)
+        || is_flowy_internal_store_path(raw, path, workspace_root, managed_root)
 }
 
 /// Restricted single-file read-only inspection for the 4F-1 Router fast lane.
@@ -425,7 +423,12 @@ pub(in crate::handle) fn read_file_fast_lane(
         ));
     }
     let raw = Path::new(trimmed);
-    if is_sensitive_read_path_for_router(trimmed, raw, managed_root) {
+    if is_sensitive_read_path_for_router(
+        trimmed,
+        raw,
+        workspace_root,
+        managed_root,
+    ) {
         return Err((
             "SENSITIVE_PATH_BLOCKED",
             format!("refused to inspect sensitive path `{trimmed}`"),
@@ -457,6 +460,7 @@ pub(in crate::handle) fn read_file_fast_lane(
     if is_sensitive_read_path_for_router(
         trimmed,
         &resolved_candidate,
+        workspace_root,
         managed_root,
     ) {
         return Err((
@@ -487,7 +491,12 @@ pub(in crate::handle) fn read_file_fast_lane(
             format!("path `{trimmed}` is blocked by symlink/junction guard"),
         ));
     }
-    if is_sensitive_read_path_for_router(trimmed, &safe_file, managed_root) {
+    if is_sensitive_read_path_for_router(
+        trimmed,
+        &safe_file,
+        workspace_root,
+        managed_root,
+    ) {
         return Err((
             "SENSITIVE_PATH_BLOCKED",
             format!("refused to inspect sensitive path `{trimmed}`"),

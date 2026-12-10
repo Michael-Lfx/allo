@@ -42,12 +42,20 @@ pub(super) fn unsettled_effect_owner(
     }
 }
 
+/// Settlement summary returned by [`AgentRuntime::finish_accepted_if_owned`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::handle) struct FinishAcceptedOutcome {
+    pub(in crate::handle) gave_up: bool,
+    pub(in crate::handle) sqlite_settled: bool,
+}
+
 impl AgentRuntime {
     pub(in crate::handle) fn finish_accepted(
         &self,
         completed: bool,
     ) -> Result<bool, &'static str> {
         self.finish_accepted_locked(None, None, completed, None, None)
+            .map(|outcome| outcome.gave_up)
     }
 
     pub(in crate::handle) fn has_owned_claim(
@@ -69,9 +77,9 @@ impl AgentRuntime {
         completed: bool,
         error_hint: Option<&str>,
         pool_status_override: Option<flowy_agent_store::WorkQueueStatus>,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<FinishAcceptedOutcome, &'static str> {
         if !self.has_owned_claim(session_id, submission_id) {
-            return Ok(false);
+            return Ok(FinishAcceptedOutcome::default());
         }
         self.finish_accepted_locked(
             Some(session_id),
@@ -89,12 +97,12 @@ impl AgentRuntime {
         completed: bool,
         error_hint: Option<&str>,
         pool_status_override: Option<flowy_agent_store::WorkQueueStatus>,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<FinishAcceptedOutcome, &'static str> {
         let _drain = lock(&self.state.accept_drain);
         let _dispatch = lock(&self.state.dispatch);
         let claim = if let Some(session_id) = expected_session {
             let Some(submission_id) = expected_submission else {
-                return Ok(false);
+                return Ok(FinishAcceptedOutcome::default());
             };
             lock(&self.state.active_claims)
                 .values()
@@ -107,7 +115,7 @@ impl AgentRuntime {
             self.primary_claim()
         };
         let Some(claim) = claim else {
-            return Ok(false);
+            return Ok(FinishAcceptedOutcome::default());
         };
         let queue = AcceptanceQueue::new(self.state.root.clone());
         let now = now_ms();
@@ -399,7 +407,10 @@ impl AgentRuntime {
                     "settled attempt and determined retry policy"
                 );
             }
-            Ok(applied && gave_up)
+            Ok(FinishAcceptedOutcome {
+                gave_up: applied && gave_up,
+                sqlite_settled: applied,
+            })
         } else {
             if let Some(restored) = removed_claim {
                 lock(&self.state.active_claims)

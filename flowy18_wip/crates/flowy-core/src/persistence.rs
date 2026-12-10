@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,11 +26,17 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Rejects symlinks on `path` and on any existing non-system ancestor directory.
 ///
+/// Strips trailing path separators (preserving filesystem roots) so OS
+/// `symlink_metadata` calls cannot silently follow a symlink or NTFS junction.
 /// Treats [`io::ErrorKind::NotFound`] as absent and fails closed on any other
 /// metadata error (such as `PermissionDenied`).
 pub fn ensure_no_symlink_components(path: &Path) -> io::Result<()> {
-    check_not_symlink(path)?;
-    for ancestor in path.ancestors().skip(1) {
+    let normalized = normalize_trailing_separators(path);
+    if is_root_or_empty_ancestor(&normalized) {
+        return Ok(());
+    }
+    check_not_symlink(&normalized)?;
+    for ancestor in normalized.ancestors().skip(1) {
         if is_root_or_empty_ancestor(ancestor) {
             continue;
         }
@@ -41,6 +47,14 @@ pub fn ensure_no_symlink_components(path: &Path) -> io::Result<()> {
         check_not_symlink(ancestor)?;
     }
     Ok(())
+}
+
+fn normalize_trailing_separators(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        normalized.push(component.as_os_str());
+    }
+    normalized
 }
 
 fn check_not_symlink(path: &Path) -> io::Result<()> {
@@ -73,7 +87,14 @@ fn is_symlink_or_link_reparse(
     }
     match fs::read_link(path) {
         Ok(_) => Ok(true),
-        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Err(err),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+            ) =>
+        {
+            Err(err)
+        }
         // Allow non-link reparse points such as Windows OneDrive cloud placeholders.
         Err(_) => Ok(false),
     }
@@ -304,6 +325,19 @@ mod tests {
         let leaf_err = ensure_no_symlink_components(&junc).unwrap_err();
         assert_eq!(leaf_err.kind(), io::ErrorKind::InvalidInput);
 
+        for trailing in [
+            format!("{}/", junc.display()),
+            format!("{}\\", junc.display()),
+        ] {
+            let err =
+                ensure_no_symlink_components(Path::new(&trailing)).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidInput,
+                "trailing separator must not bypass junction check: {trailing}"
+            );
+        }
+
         let ancestor_err = ensure_no_symlink_components(
             &junc.join("nested").join("secret.txt"),
         )
@@ -319,6 +353,29 @@ mod tests {
         assert_eq!(fs::read_to_string(&real_file).unwrap(), "original");
 
         let _ = fs::remove_dir(&junc);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_no_symlink_components_rejects_unix_dir_symlink_with_trailing_slash()
+     {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-core-unix-trailing-{}-{stamp}",
+            std::process::id()
+        ));
+        let real_dir = root.join("real-target");
+        fs::create_dir_all(&real_dir).unwrap();
+        let link = root.join("link-dir");
+        std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+
+        let trailing = PathBuf::from(format!("{}/", link.display()));
+        let err = ensure_no_symlink_components(&trailing).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
         let _ = fs::remove_dir_all(&root);
     }
 }

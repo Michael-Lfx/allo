@@ -99,9 +99,11 @@ fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
     if !path.try_exists()? {
         return Ok(());
     }
+    // `stage` is an exclusively owned staging copy, so open read-write
+    // (without CREATE) to recover uncheckpointed `-wal` sidecars cleanly.
     let connection = rusqlite::Connection::open_with_flags(
         path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )
     .map_err(invalid)?;
     let check: String = connection
@@ -112,6 +114,9 @@ fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
             "database integrity check failed: {label}"
         )));
     }
+    // Fold any uncheckpointed WAL frames into the staged DB (no-op on non-WAL DBs).
+    let _ =
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     Ok(())
 }
 

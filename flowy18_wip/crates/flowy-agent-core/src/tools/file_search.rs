@@ -224,13 +224,34 @@ async fn execute_grep(
     ToolExecutionResult::success_text(text, value)
 }
 
+fn strip_trailing_separators(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        normalized.push(component.as_os_str());
+    }
+    normalized
+}
+
 fn resolve_search_base(raw: Option<&str>, run_ctx: &ToolRunContext) -> PathBuf {
-    raw.map(|p| resolve_tool_path(run_ctx, p))
+    let resolved = raw
+        .map(|p| resolve_tool_path(run_ctx, p))
         .or_else(|| run_ctx.cwd.clone().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let cleaned = strip_trailing_separators(&resolved);
+    if cleaned.as_os_str().is_empty() {
+        resolved
+    } else {
+        cleaned
+    }
 }
 
 async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
+    let cleaned = strip_trailing_separators(base);
+    let base = if cleaned.as_os_str().is_empty() {
+        base
+    } else {
+        cleaned.as_path()
+    };
     if flowy_core::persistence::ensure_no_symlink_components(base).is_err() {
         return Vec::new();
     }
@@ -370,36 +391,124 @@ mod tests {
             };
             assert_eq!(rv.as_array().map(Vec::len), Some(1));
 
-            // Hostile: junc/sub fails closed (zero files/matches leaked).
-            let glob_blocked = reg
+            // Hostile: junc/sub, junc/, and junc\ fail closed (zero files/matches leaked).
+            for hostile_path in ["junc/sub", "junc/", r"junc\"] {
+                let glob_blocked = reg
+                    .execute(
+                        "c3".into(),
+                        "glob".into(),
+                        json!({ "pattern": "**/*.txt", "path": hostile_path }),
+                        ctx(),
+                    )
+                    .await;
+                let ToolExecutionResult::Success { value: gbv, .. } =
+                    glob_blocked
+                else {
+                    panic!("expected empty glob result for {hostile_path}");
+                };
+                assert_eq!(
+                    gbv["count"], 0,
+                    "glob leaked matches for {hostile_path}: {gbv}"
+                );
+
+                let grep_blocked = reg
+                    .execute(
+                        "c4".into(),
+                        "grep".into(),
+                        json!({ "pattern": "NEEDLE_SECRET", "path": hostile_path }),
+                        ctx(),
+                    )
+                    .await;
+                let ToolExecutionResult::Success { value: rbv, .. } =
+                    grep_blocked
+                else {
+                    panic!("expected empty grep result for {hostile_path}");
+                };
+                assert_eq!(
+                    rbv.as_array().map(Vec::len),
+                    Some(0),
+                    "grep leaked matches for {hostile_path}: {rbv}"
+                );
+            }
+
+            let _ = std::fs::remove_dir(&junc);
+            let _ = std::fs::remove_dir_all(&ws);
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+    }
+
+    #[cfg(unix)]
+    mod unix_symlink_tests {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use serde_json::json;
+
+        use crate::tools::{ToolRegistry, register_builtin_tools};
+        use crate::types::{CancelToken, ToolExecutionResult, ToolRunContext};
+
+        fn scratch_dir(tag: &str) -> PathBuf {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "flowy-search-unix-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        #[tokio::test]
+        async fn glob_and_grep_reject_unix_dir_symlink_with_trailing_slash() {
+            let ws = scratch_dir("ws");
+            let outside = scratch_dir("outside");
+            std::fs::write(outside.join("secret.txt"), "NEEDLE_SECRET")
+                .unwrap();
+            let link = ws.join("link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+            let reg = ToolRegistry::new();
+            register_builtin_tools(&reg);
+            let ctx = || ToolRunContext {
+                signal: CancelToken::new(),
+                agent_id: Some("agent-1".into()),
+                cwd: Some(ws.display().to_string()),
+                todos: None,
+                submission_id: None,
+                session_origin: crate::session::SessionOrigin::Unknown,
+                output_root: None,
+                artifact_delivery_available: false,
+            };
+
+            let glob_res = reg
                 .execute(
-                    "c3".into(),
+                    "u1".into(),
                     "glob".into(),
-                    json!({ "pattern": "**/*.txt", "path": "junc/sub" }),
+                    json!({ "pattern": "**/*.txt", "path": "link/" }),
                     ctx(),
                 )
                 .await;
-            let ToolExecutionResult::Success { value: gbv, .. } = glob_blocked
+            let ToolExecutionResult::Success { value: gv, .. } = glob_res
             else {
                 panic!("expected empty glob result");
             };
-            assert_eq!(gbv["count"], 0);
+            assert_eq!(gv["count"], 0);
 
-            let grep_blocked = reg
+            let grep_res = reg
                 .execute(
-                    "c4".into(),
+                    "u2".into(),
                     "grep".into(),
-                    json!({ "pattern": "NEEDLE_SECRET", "path": "junc/sub" }),
+                    json!({ "pattern": "NEEDLE_SECRET", "path": "link/" }),
                     ctx(),
                 )
                 .await;
-            let ToolExecutionResult::Success { value: rbv, .. } = grep_blocked
+            let ToolExecutionResult::Success { value: rv, .. } = grep_res
             else {
                 panic!("expected empty grep result");
             };
-            assert_eq!(rbv.as_array().map(Vec::len), Some(0));
+            assert_eq!(rv.as_array().map(Vec::len), Some(0));
 
-            let _ = std::fs::remove_dir(&junc);
             let _ = std::fs::remove_dir_all(&ws);
             let _ = std::fs::remove_dir_all(&outside);
         }

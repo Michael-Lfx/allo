@@ -1989,7 +1989,10 @@ impl AgentRuntime {
                         )
                     })
                     .await;
-                    sqlite_settled_via_claim = matches!(finish_res, Ok(Ok(_)));
+                    sqlite_settled_via_claim = matches!(
+                        finish_res,
+                        Ok(Ok(outcome)) if outcome.sqlite_settled
+                    );
                 }
                 should_kick_drain = true;
                 drop(harness);
@@ -1999,8 +2002,10 @@ impl AgentRuntime {
             {
                 let pool_for_settle = Arc::clone(&state.work_pool);
                 let _ = tokio::task::spawn_blocking(move || {
-                    pool_for_settle
-                        .settle_task_status(&task_id, fallback_pool_status);
+                    pool_for_settle.reconcile_running_task_status(
+                        &task_id,
+                        fallback_pool_status,
+                    );
                 })
                 .await;
             }

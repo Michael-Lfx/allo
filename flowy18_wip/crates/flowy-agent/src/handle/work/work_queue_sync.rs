@@ -160,6 +160,24 @@ pub(super) fn reconcile_non_terminal_status_in_store(
     }
 }
 
+/// Reconciles `tid` to `status` ONLY if SQLite currently still holds
+/// `WorkQueueStatus::Running`. Already-settled (`Queued`, `Completed`, `Failed`,
+/// `Cancelled`) rows are left untouched so fallback slot release can free any
+/// stuck `running` slot without clobbering concurrent cancellation or terminal state.
+pub(super) fn reconcile_running_status_in_store(
+    store: &RuntimeStore,
+    tid: &TaskId,
+    status: WorkQueueStatus,
+    now: i64,
+) {
+    let Ok(Some(item)) = store.get_work_item(tid) else {
+        return;
+    };
+    if item.status == WorkQueueStatus::Running {
+        settle_work_status_in_store(store, tid, status, now);
+    }
+}
+
 /// Marks every valid task ID as `Cancelled` inside one short SQLite transaction.
 pub(super) fn cancel_tasks_in_store(
     store: &RuntimeStore,

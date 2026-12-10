@@ -862,3 +862,135 @@ fn revise_work_rolls_back_registered_correction_on_phase2_queue_full_and_boot_sy
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&root_b);
 }
+
+#[test]
+fn reconcile_running_only_frees_running_rows_and_finish_accepted_reports_unsettled()
+ {
+    let root = scratch_dir("reconcile-running-and-unsettled");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let handle = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let pool = Arc::clone(&handle.inner.state.work_pool);
+
+    // 1. `finish_accepted_if_owned` returns `sqlite_settled == false` when no
+    //    owned claim exists, ensuring `submit.rs` runs its running-only fallback.
+    let no_claim = handle
+        .inner
+        .finish_accepted_if_owned(
+            "s-missing",
+            Some("sub-missing"),
+            true,
+            None,
+            None,
+        )
+        .expect("missing claim returns Ok");
+    assert!(!no_claim.sqlite_settled);
+    assert!(!no_claim.gave_up);
+
+    // 2. `reconcile_running_task_status` settles a stuck `Running` row to free
+    //    the slot, while preserving already-`Cancelled` and `Queued` rows intact.
+    pool.enqueue_task("t-stuck-run", "sess-1", Some(&ws), "{}".to_owned())
+        .unwrap();
+    pool.enqueue_task("t-cancelled", "sess-2", Some(&ws), "{}".to_owned())
+        .unwrap();
+    pool.enqueue_task("t-still-queued", "sess-3", Some(&ws), "{}".to_owned())
+        .unwrap();
+    let mut lease = pool
+        .claim_slot_for_task(
+            "t-stuck-run",
+            "sess-1",
+            Some(&ws),
+            true,
+            WORK_POOL_MAX_SLOTS,
+        )
+        .unwrap()
+        .expect("claim slot 0");
+    pool.settle_task_status("t-cancelled", WorkQueueStatus::Cancelled);
+
+    pool.reconcile_running_task_status(
+        "t-stuck-run",
+        WorkQueueStatus::Completed,
+    );
+    pool.reconcile_running_task_status(
+        "t-cancelled",
+        WorkQueueStatus::Completed,
+    );
+    pool.reconcile_running_task_status(
+        "t-still-queued",
+        WorkQueueStatus::Failed,
+    );
+
+    assert_eq!(
+        pool.task_status_for_test("t-stuck-run"),
+        Some(WorkQueueStatus::Completed)
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-cancelled"),
+        Some(WorkQueueStatus::Cancelled),
+        "running-only reconciliation must not clobber Cancelled"
+    );
+    assert_eq!(
+        pool.task_status_for_test("t-still-queued"),
+        Some(WorkQueueStatus::Queued),
+        "running-only reconciliation must not clobber Queued"
+    );
+    lease.release_slot_after_sqlite_settled();
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_skips_rehydrating_archived_record_already_pruned_before_index_crash() {
+    let root = scratch_dir("archive-gc-midboot-crash");
+    let (pruned_id, active_id) = {
+        let handle = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let s_arch = handle.create_session().unwrap();
+        let s_act = handle.create_session().unwrap();
+        handle.set_session_archived(&s_arch, true).unwrap();
+        (s_arch, s_act)
+    };
+
+    // Simulate a crash AFTER Engine::open deleted `sessions/archive/<id>.jsonl`
+    // and BEFORE `persist_index` removed `<id>` from `sessions/index.json`.
+    let archived_log =
+        flowy_agent_core::SessionIndex::archived_session_log_path(
+            &root, &pruned_id,
+        );
+    std::fs::remove_file(&archived_log).unwrap();
+    assert!(flowy_agent_core::SessionIndex::path(&root).is_file());
+    assert!(
+        std::fs::read_to_string(root.join("sessions/index.json"))
+            .unwrap()
+            .contains(&pruned_id)
+    );
+
+    // Next boot sees empty `pruned_archived_ids`, yet must STILL skip rehydrating
+    // the missing archived session while keeping the active session intact.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let live_ids: Vec<String> =
+        reopened.list_sessions().into_iter().map(|s| s.id).collect();
+    assert!(!live_ids.contains(&pruned_id));
+    assert!(live_ids.contains(&active_id));
+    assert!(
+        !flowy_agent_core::SessionIndex::archived_session_log_path(
+            &root, &pruned_id
+        )
+        .exists()
+    );
+    assert!(
+        !flowy_agent_core::SessionIndex::session_log_path(&root, &pruned_id)
+            .exists()
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}

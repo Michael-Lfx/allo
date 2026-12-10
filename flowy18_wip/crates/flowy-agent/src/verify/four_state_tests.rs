@@ -1026,6 +1026,17 @@ async fn verify_xlsx_unknown_formula_blocks_ok_publish_and_delivery_store_check(
             value["four_state_allows_delivery"], false,
             "{filename} must disallow delivery: {value}"
         );
+        let outcomes = value["four_state_outcomes"]
+            .as_array()
+            .expect("four_state_outcomes array");
+        assert!(
+            !outcomes.iter().any(|item| {
+                item["check_name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("STRUCTURE:UNKNOWN:"))
+            }),
+            "{filename} four_state_outcomes must not duplicate mirrored legacy entries: {outcomes:?}"
+        );
         assert_eq!(
             store.check(&xlsx_path).expect("delivery check"),
             Some(crate::delivery::BlockReason::VerificationFailed),

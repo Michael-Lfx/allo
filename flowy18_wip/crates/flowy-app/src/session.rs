@@ -249,6 +249,7 @@ pub fn snapshot_sessions_before_boot(root: &Path) -> io::Result<bool> {
     }
     let fingerprint = fnv1a_fingerprint(&captured);
     let backups = backups_dir(root);
+    flowy_core::persistence::ensure_no_symlink_components(&backups)?;
     let existing = existing_session_backups(&backups)?;
     if let Some(latest) = existing.last()
         && let Ok(saved_fp) = fs::read_to_string(latest.join(FINGERPRINT_FILE))
@@ -539,6 +540,39 @@ mod tests {
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
             let _ = fs::remove_dir(&link_archive);
         }
+
+        // Hostile: planted symlink/junction at `root/backups` fails closed without writing outside.
+        let root_b = test_dir("post-w1b-backups-link");
+        let _ = fs::remove_dir_all(&root_b);
+        let sessions_b = root_b.join("sessions");
+        fs::create_dir_all(&sessions_b).unwrap();
+        fs::write(sessions_b.join("s1.jsonl"), s1_line).unwrap();
+        let outside_backups = test_dir("post-w1b-backups-outside");
+        fs::create_dir_all(&outside_backups).unwrap();
+        let link_backups = backups_dir(&root_b);
+        #[cfg(windows)]
+        let backups_linked = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_backups)
+                .arg(&outside_backups)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        #[cfg(unix)]
+        let backups_linked =
+            std::os::unix::fs::symlink(&outside_backups, &link_backups).is_ok();
+        if backups_linked {
+            let err = snapshot_sessions_before_boot(&root_b).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read_dir(&outside_backups).unwrap().count(), 0);
+            let _ = fs::remove_dir(&link_backups);
+        }
+        let _ = fs::remove_dir_all(&outside_backups);
+        let _ = fs::remove_dir_all(&root_b);
 
         let _ = fs::remove_dir_all(&outside);
         fs::remove_dir_all(&root).unwrap();

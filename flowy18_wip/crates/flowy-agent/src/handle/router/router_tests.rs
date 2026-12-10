@@ -336,6 +336,25 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
     let auto_db = auto_dir.join("automations.sqlite3");
     let market_db = skills_dir.join("market.sqlite3");
     let other_plan = other_managed.join("secret-plan.md");
+    let backup_snap = data_root
+        .join("backups")
+        .join("sessions-001")
+        .join("s1.jsonl");
+    let acceptance_log = data_root.join("acceptance").join("journal.jsonl");
+    let corrupt_hist =
+        data_root.join("sessions").join("history.corrupt-123.json");
+    let other_ws_secret = data_root
+        .join("sessions")
+        .join("workspaces")
+        .join("other-sid")
+        .join("secret.md");
+    for parent in [
+        backup_snap.parent().unwrap(),
+        acceptance_log.parent().unwrap(),
+        other_ws_secret.parent().unwrap(),
+    ] {
+        std::fs::create_dir_all(parent).unwrap();
+    }
     for (p, body) in [
         (&auth_session, r#"{"access_token":"secret"}"#),
         (&auth_extra, "extra-token"),
@@ -345,6 +364,10 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
         (&auto_db, "sqlite-bytes"),
         (&market_db, "sqlite-bytes"),
         (&other_plan, "# Other Router Plan"),
+        (&backup_snap, r#"{"op":"snapshot"}"#),
+        (&acceptance_log, r#"{"event":"accepted"}"#),
+        (&corrupt_hist, "{corrupt"),
+        (&other_ws_secret, "# Foreign Session Secret"),
     ] {
         std::fs::write(p, body).unwrap();
     }
@@ -391,6 +414,10 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
         auto_db.to_string_lossy().into_owned(),
         market_db.to_string_lossy().into_owned(),
         other_plan.to_string_lossy().into_owned(),
+        backup_snap.to_string_lossy().into_owned(),
+        acceptance_log.to_string_lossy().into_owned(),
+        corrupt_hist.to_string_lossy().into_owned(),
+        other_ws_secret.to_string_lossy().into_owned(),
         "sessions/s1.jsonl".to_owned(),
         "automations.sqlite3".to_owned(),
         "~/.config/gh/hosts.yml".to_owned(),

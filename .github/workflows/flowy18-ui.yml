@@ -226,12 +226,12 @@ jobs:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
           cache-on-failure: true
-      - name: Core, storage, OTA, auth, skills, studio-ports, and agent-core tests
-        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core --locked
+      - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests
+        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp --locked
       - name: Agent orchestration tests (serial for Windows fsync determinism)
         run: cargo test -p flowy-agent --locked -- --test-threads=1
-      - name: Core, studio-ports, and agent clippy
-        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-agent --all-targets --locked -- -D warnings
+      - name: Core, MCP, studio-ports, and agent clippy
+        run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-agent --all-targets --locked -- -D warnings
       - name: Agent production library clippy (without test-support)
         run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 

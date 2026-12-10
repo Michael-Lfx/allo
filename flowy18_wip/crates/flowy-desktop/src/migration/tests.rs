@@ -1461,18 +1461,52 @@ fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
     );
     assert!(!fixture.new.exists());
 
-    // Replace with a valid WAL-mode runtime.sqlite -> prepare MUST succeed!
+    // Replace with a genuine uncheckpointed WAL-mode runtime.sqlite + `-wal`
+    // (copied without `-shm` while a reader holds a snapshot) -> prepare MUST
+    // recover the WAL sidecar cleanly and preserve the WAL-only row!
     fs::remove_file(fixture.old.join("runtime.sqlite")).unwrap();
+    let wal_src_dir = fixture.temp.0.join("wal-seed");
+    fs::create_dir_all(&wal_src_dir).unwrap();
+    let wal_src_db = wal_src_dir.join("runtime.sqlite");
     {
-        let db = rusqlite::Connection::open(fixture.old.join("runtime.sqlite"))
+        let writer = rusqlite::Connection::open(&wal_src_db).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE meta(id INTEGER PRIMARY KEY, val TEXT);
+                 INSERT INTO meta VALUES (1, 'base');
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
             .unwrap();
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL; CREATE TABLE meta(id INTEGER PRIMARY KEY); INSERT INTO meta VALUES (1);",
-        )
-        .unwrap();
+        let reader = rusqlite::Connection::open(&wal_src_db).unwrap();
+        reader
+            .execute_batch("BEGIN TRANSACTION; SELECT COUNT(*) FROM meta;")
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO meta VALUES (2, 'wal-only-uncheckpointed')",
+                [],
+            )
+            .unwrap();
+        let wal_sidecar = wal_src_dir.join("runtime.sqlite-wal");
+        assert!(
+            fs::metadata(&wal_sidecar).unwrap().len() > 0,
+            "seed fixture must contain genuine uncheckpointed WAL frames"
+        );
+        fs::copy(&wal_src_db, fixture.old.join("runtime.sqlite")).unwrap();
+        fs::copy(&wal_sidecar, fixture.old.join("runtime.sqlite-wal")).unwrap();
+        drop(reader);
+        drop(writer);
     }
 
     drop(prepare(&fixture.new, &fixture.old).unwrap());
+    let migrated_db =
+        rusqlite::Connection::open(fixture.new.join("runtime.sqlite")).unwrap();
+    let recovered_val: String = migrated_db
+        .query_row("SELECT val FROM meta WHERE id = 2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(recovered_val, "wal-only-uncheckpointed");
+    drop(migrated_db);
     let migrated = SessionIndex::load(&fixture.new).unwrap();
     let active = migrated.get("s-active").expect("active session migrated");
     assert_eq!(active.workspace.as_ref().unwrap().root, new_ws_active);

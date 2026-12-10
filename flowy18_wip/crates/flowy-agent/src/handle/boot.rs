@@ -286,7 +286,15 @@ impl AgentHandle {
                             false
                         }
                     });
-                if engine.session(&record.id).is_none() && source_deleted {
+                if engine.session(&record.id).is_none()
+                    && (source_deleted
+                        || (record.archived
+                            && !*lock(&state.history_unavailable)
+                            && flowy_agent_core::SessionIndex::path(
+                                &state.root,
+                            )
+                            .exists()))
+                {
                     continue;
                 }
                 let mut status = record.status;
