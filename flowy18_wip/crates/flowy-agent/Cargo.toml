@@ -13,7 +13,9 @@ test-support = []
 
 [dependencies]
 flowy-agent-core = { workspace = true }
+flowy-agent-store = { workspace = true }
 flowy-automation = { workspace = true }
+flowy-core = { workspace = true }
 flowy-mcp = { workspace = true }
 flowy-net = { workspace = true }
 flowy-skills = { workspace = true }
