@@ -1,0 +1,329 @@
+//! Router `dispatch_work` tool schema, argument parsing, and ambiguous-target error projection.
+
+use std::sync::{Arc, Weak};
+
+use flowy_agent_core::{
+    DependencyMode, WorkDependencySpec,
+    tools::ToolDefinition,
+    types::{ToolCallArgs, ToolExecutionResult, ToolRunContext},
+};
+use serde_json::{Value, json};
+
+use super::DispatchWorkRequest;
+use super::dispatch_planner::{arg_opt_str, arg_str, parse_work_access_mode};
+use crate::handle::{AgentRuntime, WorkspaceTargetCandidate, lock};
+
+pub(in crate::handle) fn dispatch_work_tool(
+    harness: Weak<AgentRuntime>,
+    router_id: String,
+) -> Arc<ToolDefinition> {
+    Arc::new(ToolDefinition::new(
+        "dispatch_work",
+        "Delegate a file, shell, verification, or multi-step task to an asynchronous Worker session. Returns immediately with work_id and receipt_id.",
+        json!({
+            "type": "object",
+            "properties": {
+                "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
+                "mode": { "type": "string", "enum": ["read_only", "read_write"], "description": "Workspace access mode. Both modes include built-in `web_search` and `web_fetch`. `read_only` otherwise ONLY exposes `read_file`/`glob`/`grep` (no shell/curl/extensions) and can run concurrently. Reading an existing .docx, .xlsx, or .pptx file is `read_only` because `read_file` returns Markdown. Tasks needing shell commands, curl, extension/automation providers, file edits, or artifact creation MUST use `read_write` (even for read-only extension queries)." },
+                "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
+                "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional object IDs owned by child Workers to locate and target the exact owning Worker." },
+                "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional file deliverables explicitly requested by the user, including a follow-up export, to bind to this task's contract. Omit for questions, news searches, and research answered in chat; do not invent a file requirement. List only files this worker must create. Do not list files it should only read." },
+                "completes_request": { "type": "boolean", "description": "True only when this worker's success finishes the user's request. Set false when this step is a prerequisite. The host then wakes a later turn that can dispatch the next step. Defaults to true when omitted." },
+                "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
+                "depends_on_work_id": { "type": "string", "description": "Optional predecessor child Worker ID that this task depends on." },
+                "dependency_mode": { "type": "string", "enum": ["current_valid", "pinned_version"], "description": "Dependency binding mode: `current_valid` (default, re-runs if predecessor revises before commit) or `pinned_version`." },
+                "dependency_version": { "type": "integer", "minimum": 1, "description": "Required historical predecessor task version when `dependency_mode` is `pinned_version`." }
+            },
+            "required": ["brief"]
+        }),
+        move |args: ToolCallArgs, ctx: ToolRunContext| {
+            let harness = Weak::clone(&harness);
+            let router_id = router_id.clone();
+            Box::pin(async move {
+                let Some(harness) = harness.upgrade() else {
+                    return ToolExecutionResult::error(
+                        "HOST_UNAVAILABLE",
+                        "agent host is shutting down",
+                    );
+                };
+                let brief = arg_str(&args.arguments, "brief").to_owned();
+                if brief.is_empty() {
+                    return ToolExecutionResult::error(
+                        "INVALID_ARGS",
+                        "`brief` must be a non-empty string",
+                    );
+                }
+                let requested_mode = match parse_work_access_mode(
+                    args.arguments.get("mode").and_then(Value::as_str),
+                ) {
+                    Ok(mode) => mode,
+                    Err(code) => {
+                        return ToolExecutionResult::error(
+                            code,
+                            "`mode` must be `read_only` or `read_write`",
+                        );
+                    }
+                };
+                let target_work_id =
+                    arg_opt_str(&args.arguments, "target_work_id");
+                let target_object_ids: Vec<String> = args
+                    .arguments
+                    .get("target_object_ids")
+                    .and_then(Value::as_array)
+                    .map_or_default(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let expected_files: Vec<String> = args
+                    .arguments
+                    .get("expected_files")
+                    .or_else(|| args.arguments.get("required_deliverables"))
+                    .and_then(Value::as_array)
+                    .map_or_default(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    });
+                let completes_request =
+                    match args.arguments.get("completes_request") {
+                        None | Some(Value::Null) => true,
+                        Some(Value::Bool(value)) => *value,
+                        Some(_) => {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`completes_request` must be a boolean",
+                            );
+                        }
+                    };
+                let request_id = arg_opt_str(&args.arguments, "request_id");
+                let depends_on_work_id =
+                    arg_opt_str(&args.arguments, "depends_on_work_id");
+                let dep_mode_raw =
+                    arg_opt_str(&args.arguments, "dependency_mode");
+                let dep_ver_val = args.arguments.get("dependency_version");
+                let dependency = match depends_on_work_id {
+                    None => {
+                        if dep_mode_raw.is_some()
+                            || dep_ver_val.is_some_and(|v| !v.is_null())
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_mode` and `dependency_version` require `depends_on_work_id`",
+                            );
+                        }
+                        None
+                    }
+                    Some(predecessor_id) => {
+                        let mode = match dep_mode_raw.as_deref() {
+                            None | Some("current_valid") => {
+                                DependencyMode::CurrentValid
+                            }
+                            Some("pinned_version") => {
+                                DependencyMode::PinnedVersion
+                            }
+                            Some(_) => {
+                                return ToolExecutionResult::error(
+                                    "INVALID_ARGS",
+                                    "`dependency_mode` must be `current_valid` or `pinned_version`",
+                                );
+                            }
+                        };
+                        let parsed_ver = match dep_ver_val {
+                            None | Some(Value::Null) => None,
+                            Some(val) => match val
+                                .as_u64()
+                                .and_then(|n| u32::try_from(n).ok())
+                                .filter(|n| *n >= 1)
+                            {
+                                Some(v) => Some(v),
+                                None => {
+                                    return ToolExecutionResult::error(
+                                        "INVALID_ARGS",
+                                        "`dependency_version` must be a positive integer >= 1",
+                                    );
+                                }
+                            },
+                        };
+                        if mode == DependencyMode::PinnedVersion
+                            && parsed_ver.is_none()
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_version` is required when `dependency_mode` is `pinned_version`",
+                            );
+                        }
+                        if mode == DependencyMode::CurrentValid
+                            && parsed_ver.is_some()
+                        {
+                            return ToolExecutionResult::error(
+                                "INVALID_ARGS",
+                                "`dependency_version` is only valid when `dependency_mode` is `pinned_version`",
+                            );
+                        }
+                        Some(WorkDependencySpec {
+                            depends_on_work_id: predecessor_id,
+                            mode,
+                            pinned_version: parsed_ver,
+                        })
+                    }
+                };
+                let call_id = (!args.call_id.trim().is_empty())
+                    .then(|| args.call_id.trim().to_owned());
+                let turn_submission =
+                    ctx.submission_id.as_deref().map_or_default(|sub| {
+                        harness.router_turn_submission_with_fallback(
+                            &router_id, sub,
+                        )
+                    });
+                let req = DispatchWorkRequest {
+                    brief,
+                    requested_mode,
+                    target_work_id,
+                    target_object_ids,
+                    expected_files,
+                    request_id,
+                    call_id,
+                    caller_submission_id: ctx.submission_id,
+                    dependency,
+                    completes_request,
+                    inherited_skills: turn_submission.inherited_skills,
+                    context_references: turn_submission.context_references,
+                    authorized_attachments: turn_submission
+                        .authorized_attachments,
+                };
+                let caller_sub_for_err = req.caller_submission_id.clone();
+                let brief_for_err = req.brief.clone();
+                let h = Arc::clone(&harness);
+                let rid = router_id.clone();
+                let h_err = Arc::clone(&harness);
+                let rid_err = router_id.clone();
+                match tokio::task::spawn_blocking(move || {
+                    h.dispatch_work_from_router(&rid, req)
+                })
+                .await
+                {
+                    Ok(Ok(result)) => ToolExecutionResult::success_value(
+                        serde_json::to_value(result)
+                            .unwrap_or_else(|_| json!({})),
+                    ),
+                    Ok(Err(code))
+                        if code == "AMBIGUOUS_TARGET_REQUIRES_CHOICE" =>
+                    {
+                        let cands: Vec<Value> = lock(&h_err.engine)
+                            .as_ref()
+                            .and_then(|eng| {
+                                let rec = eng.session(&rid_err)?;
+                                let origin_id = caller_sub_for_err
+                                    .as_deref()
+                                    .and_then(|sub| {
+                                        eng.origin_message_id_for_submission(
+                                            &rid_err, sub,
+                                        )
+                                    });
+                                let origin_prompt = origin_id
+                                    .as_deref()
+                                    .and_then(|oid| {
+                                        rec.messages.iter().find(|m| m.id == oid)
+                                    })
+                                    .map_or_default(
+                                        flowy_agent_core::Message::text,
+                                    );
+                                let ws_root = rec
+                                    .workspace
+                                    .as_ref()
+                                    .map(|w| w.root.clone())
+                                    .or_else(|| {
+                                        eng.child_sessions(&rid_err)
+                                            .into_iter()
+                                            .find_map(|child| {
+                                                child
+                                                    .workspace
+                                                    .as_ref()
+                                                    .map(|w| w.root.clone())
+                                            })
+                                    });
+                                let fresh: Vec<WorkspaceTargetCandidate> = rec
+                                    .target_candidates
+                                    .values()
+                                    .filter(|c| {
+                                        origin_id.is_none()
+                                            || c.origin_message_id.as_deref()
+                                                == origin_id.as_deref()
+                                    })
+                                    .filter(|c| {
+                                        ws_root.as_ref().is_none_or(|ws| {
+                                            crate::handle::target_scope::verify_workspace_regular_file(
+                                                ws,
+                                                &c.rel_path,
+                                                None,
+                                            )
+                                            .is_ok_and(|cur| {
+                                                cur.sha256.eq_ignore_ascii_case(
+                                                    &c.sha256,
+                                                )
+                                            })
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect();
+                                let check_text =
+                                    format!("{origin_prompt}\n{brief_for_err}");
+                                let group =
+                                    crate::handle::target_scope::find_ambiguous_candidate_group(
+                                        &fresh,
+                                        Some(&check_text),
+                                    )
+                                    .map_or(fresh, |(_, g)| g);
+                                Some(
+                                    group
+                                        .into_iter()
+                                        .map(|c| {
+                                            let ext = std::path::Path::new(
+                                                &c.rel_path,
+                                            )
+                                            .extension()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("")
+                                            .to_owned();
+                                            json!({
+                                                "object_id": c.candidate_id,
+                                                "label": c.rel_path,
+                                                "anchor_summary": c.rel_path,
+                                                "extension": ext,
+                                            })
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .unwrap_or_default();
+                        let payload = json!({
+                            "error": code,
+                            "candidates": cands,
+                        });
+                        ToolExecutionResult::error(
+                            code,
+                            format!(
+                                "dispatch_work blocked: multiple same-name files exist in workspace; call ask_user_choice with these verified relative-path options before writing: {payload}"
+                            ),
+                        )
+                    }
+                    Ok(Err(code)) => ToolExecutionResult::error(
+                        code,
+                        format!("dispatch_work rejected: {code}"),
+                    ),
+                    Err(err) => ToolExecutionResult::error(
+                        "INTERNAL_ERROR",
+                        err.to_string(),
+                    ),
+                }
+            })
+        },
+    ))
+}
