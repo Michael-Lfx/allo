@@ -91,6 +91,8 @@ pub fn config() -> EngineConfig {
         work_contract: None,
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     }
 }
 

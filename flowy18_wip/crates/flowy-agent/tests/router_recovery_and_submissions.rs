@@ -1746,7 +1746,15 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
             if is_router_req(req) {
                 if req.last_user.contains("inspect attached notes") {
                     if req.last_tool_result.is_none() {
-                        *r1_sys_c.lock().unwrap() = req.system_prompt.clone();
+                        *r1_sys_c.lock().unwrap() = req
+                            .dynamic_context_tail
+                            .clone()
+                            .unwrap_or_default();
+                        assert!(
+                            !req.system_prompt
+                                .contains("[ActiveTurnSubmissionContext]"),
+                            "L0 system_prompt must stay stable without volatile submission context"
+                        );
                         *r1_usr_c.lock().unwrap() = req.last_user.clone();
                         return MockReply::ToolCalls(vec![(
                             "call-disp-sub-1".into(),

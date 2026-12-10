@@ -305,6 +305,7 @@ impl ChatFeed {
             self.highlighted_quote_row = None;
             self.quote_highlight_task = None;
             self.verify_summary = None;
+            self.verify_undo_in_flight = false;
             // Saved sessions may have been measured with another theme/locale.
             self.list.remeasure_items(0..self.lines.len());
         }

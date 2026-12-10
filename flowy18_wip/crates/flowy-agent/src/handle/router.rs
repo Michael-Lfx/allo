@@ -34,7 +34,7 @@ pub(super) use self::dispatch_planner::dispatch_fingerprint;
 #[cfg(test)]
 pub(super) use self::dispatch_tool::dispatch_work_tool;
 pub(super) use self::fast_lane::{
-    append_router_turn_submission_guidance, build_router_system_prompt,
+    build_router_dynamic_context_tail, build_router_system_prompt,
     normalize_router_provider_hint, router_tool_registry,
 };
 pub use self::managed_plan::{

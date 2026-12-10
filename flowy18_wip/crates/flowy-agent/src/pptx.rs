@@ -103,12 +103,11 @@ fn missing_result() -> ToolExecutionResult {
     )
 }
 
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn write_deck(
+fn validate_deck_inputs(
     path: &Path,
     title: &str,
     slides: &[String],
-) -> Result<usize, String> {
+) -> Result<(), String> {
     if slides.is_empty() {
         return Err("a deck needs at least one slide".to_owned());
     }
@@ -129,6 +128,8 @@ pub(crate) fn write_deck(
     if crate::handle::has_reserved_device_component(path) {
         return Err("reserved device path refused".to_owned());
     }
+    flowy_core::persistence::ensure_no_symlink_components(path)
+        .map_err(|error| error.to_string())?;
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && (!meta.is_file()
             || meta.file_type().is_symlink()
@@ -138,6 +139,16 @@ pub(crate) fn write_deck(
             "refusing to overwrite non-regular or linked file".to_owned()
         );
     }
+    Ok(())
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn write_deck(
+    path: &Path,
+    title: &str,
+    slides: &[String],
+) -> Result<usize, String> {
+    validate_deck_inputs(path, title, slides)?;
     let mut presentation =
         Presentation::new().map_err(|error| error.to_string())?;
     for (index, body) in slides.iter().enumerate() {
@@ -192,12 +203,24 @@ pub(crate) fn write_deck(
     Ok(slides.len())
 }
 
-/// Shared execution path for tests and the tool definition.
+/// Shared execution path for tests.
+#[cfg(test)]
 fn execute(
     available: bool,
     arguments: Value,
     cwd: Option<&str>,
     output_root: Option<&Path>,
+) -> ToolExecutionResult {
+    execute_with_hooks(available, arguments, cwd, output_root, None, None)
+}
+
+fn execute_with_hooks(
+    available: bool,
+    arguments: Value,
+    cwd: Option<&str>,
+    output_root: Option<&Path>,
+    pre_write_backup: Option<&flowy_agent_core::tools::PreWriteBackupHook>,
+    post_write_commit: Option<&flowy_agent_core::tools::PostWriteCommitHook>,
 ) -> ToolExecutionResult {
     if !available {
         return missing_result();
@@ -214,8 +237,42 @@ fn execute(
             return ToolExecutionResult::error("INVALID_PATH", error);
         }
     };
+    if let Err(error) = validate_deck_inputs(&path, &args.title, &args.slides) {
+        return ToolExecutionResult::error(
+            "PPTX_FAILED",
+            format!("could not write {}: {error}", path.display()),
+        );
+    }
+    if let Some(backup) = pre_write_backup
+        && let Err(reason) = backup(&path)
+    {
+        return ToolExecutionResult::error("BACKUP_FAILED", reason);
+    }
     match write_deck(&path, &args.title, &args.slides) {
         Ok(count) => {
+            if let Some(commit) = post_write_commit {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        if let Err(reason) = commit(&path, Ok(&bytes)) {
+                            return ToolExecutionResult::error(
+                                "WAL_COMMIT_FAILED",
+                                reason,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        let msg = format!(
+                            "could not read {} after write for WAL commit: {error}",
+                            path.display()
+                        );
+                        let _ = commit(&path, Err(&msg));
+                        return ToolExecutionResult::error(
+                            "WAL_COMMIT_FAILED",
+                            msg,
+                        );
+                    }
+                }
+            }
             let mut anchors = Vec::with_capacity(count * 2);
             for (index, body) in args.slides.iter().enumerate() {
                 anchors.push(format!("S{index}-title"));
@@ -237,14 +294,27 @@ fn execute(
                 }),
             )
         }
-        Err(error) => ToolExecutionResult::error(
-            "PPTX_FAILED",
-            format!("could not write {}: {error}", path.display()),
-        ),
+        Err(error) => {
+            if let Some(commit) = post_write_commit {
+                let _ = commit(&path, Err(&error));
+            }
+            ToolExecutionResult::error(
+                "PPTX_FAILED",
+                format!("could not write {}: {error}", path.display()),
+            )
+        }
     }
 }
 
+#[cfg(test)]
 pub fn definition() -> Arc<ToolDefinition> {
+    definition_with_hooks(None, None)
+}
+
+pub fn definition_with_hooks(
+    pre_write_backup: Option<flowy_agent_core::tools::PreWriteBackupHook>,
+    post_write_commit: Option<flowy_agent_core::tools::PostWriteCommitHook>,
+) -> Arc<ToolDefinition> {
     Arc::new(ToolDefinition::new(
         "create_deck",
         "Create a PowerPoint (.pptx) deck in one call. Use this when the user asks for slides or a deck. Each 0-based slide index i creates named shape anchors S{i}-title (slide 0 has title, slide i>0 has '{title} · {i+1}') and S{i}-body (for non-empty body text). The generator is provided by the environment; a missing generator is reported as status=missing, not as a failure.",
@@ -264,18 +334,22 @@ pub fn definition() -> Arc<ToolDefinition> {
             "required": ["path", "title", "slides"],
             "additionalProperties": false
         }),
-        |args: ToolCallArgs, context: flowy_agent_core::ToolRunContext| {
+        move |args: ToolCallArgs, context: flowy_agent_core::ToolRunContext| {
+            let pre_hook = pre_write_backup.clone();
+            let post_hook = post_write_commit.clone();
             Box::pin(async move {
                 let available = generator_available();
                 let arguments = args.arguments;
                 let cwd = context.cwd;
                 let output_root = context.output_root;
                 tokio::task::spawn_blocking(move || {
-                    execute(
+                    execute_with_hooks(
                         available,
                         arguments,
                         cwd.as_deref(),
                         output_root.as_deref(),
+                        pre_hook.as_ref(),
+                        post_hook.as_ref(),
                     )
                 })
                 .await

@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Prüfergebnis ist veraltet",
   "verify.summary.stale_body": "Datei oder Schreibprotokoll wurde nach der Prüfung geändert. Vor der Auslieferung erneut prüfen.",
   "verify.summary.undo": "Änderungen rückgängig machen",
-  "verify.summary.undo_requested": "Rückgängigmachen angefordert"
+  "verify.summary.undo_requested": "Rückgängigmachen angefordert",
+  "verify.summary.undo_succeeded": "Änderungen rückgängig gemacht und Dateien wiederhergestellt",
+  "verify.summary.undo_failed": "Änderungen konnten nicht rückgängig gemacht werden"
 }

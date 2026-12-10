@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "نتيجة التحقق لم تعد صالحة",
   "verify.summary.stale_body": "تغيّر الملف أو سجل الكتابة بعد التحقق. أعد التحقق قبل التسليم.",
   "verify.summary.undo": "التراجع عن التعديلات",
-  "verify.summary.undo_requested": "تم إرسال طلب التراجع عن التعديلات"
+  "verify.summary.undo_requested": "تم إرسال طلب التراجع عن التعديلات",
+  "verify.summary.undo_succeeded": "تم التراجع عن التعديلات واستعادة الملفات",
+  "verify.summary.undo_failed": "تعذر التراجع عن التعديلات"
 }

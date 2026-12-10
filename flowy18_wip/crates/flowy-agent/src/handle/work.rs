@@ -9,6 +9,7 @@ mod card_actions;
 mod card_resolution;
 mod dependency_gate;
 mod lifecycle_runner;
+mod mutation_guard;
 mod pool_scheduler;
 mod resume_planner;
 mod revision_reconcile;
@@ -26,6 +27,13 @@ pub(super) use self::dependency_gate::{
     effective_receipt_dependency, evaluate_predecessor,
     recover_session_deliveries,
 };
+pub(super) use self::mutation_guard::{
+    LatestVerifyRef, OfficeGateContext, build_live_write_hooks,
+    collect_undo_targets_for_task, evaluate_live_freshness,
+    execute_verified_rollback, now_ms_i64, reserved_flowy_write_denial,
+    resolve_report_artifact_path, verify_all_office_mutations,
+};
+pub use self::mutation_guard::{VerifiedSummaryContext, VerifiedUndoTarget};
 pub(super) use self::revision_reconcile::{
     latest_session_submission_id, reconcile_partial_work_after_override,
     reconcile_partial_work_for_revision, submission_committed_in_session,
@@ -33,8 +41,8 @@ pub(super) use self::revision_reconcile::{
 #[cfg(test)]
 pub(super) use self::work_pool::MemoryPressureProbe;
 pub(super) use self::work_pool::{
-    HostTerminalDecision, WorkPoolCoordinator, WorkSlotLease,
-    evaluate_host_terminal_done, issue_task_business_write,
+    WorkPoolCoordinator, WorkSlotLease, evaluate_host_terminal_done,
+    is_deterministic_office_extension, issue_task_business_write,
 };
 
 type ReapTarget = (Arc<Engine>, String);

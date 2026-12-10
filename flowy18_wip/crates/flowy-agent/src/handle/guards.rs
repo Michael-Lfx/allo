@@ -2,7 +2,10 @@
 
 use std::sync::Mutex;
 
-use flowy_agent_core::tools::evaluate_shell_command;
+use flowy_agent_core::tools::{
+    PostWriteCommitHook, PreWriteBackupHook, evaluate_shell_command,
+    register_builtin_tools_with_hooks,
+};
 use flowy_skills::{InstalledSkill, SkillId};
 
 use super::{
@@ -66,13 +69,15 @@ pub(super) fn scoped_write_tool_registry(
     skills: &[InstalledSkill],
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
+    write_hooks: Option<(PreWriteBackupHook, PostWriteCommitHook)>,
 ) -> ToolRegistry {
-    tool_registry_with_attachments(
+    tool_registry_with_attachments_and_hooks(
         business_write.workspace_root(),
         data_root,
         skills,
         active_skills,
         authorized_attachments,
+        write_hooks,
     )
 }
 
@@ -83,10 +88,36 @@ pub(super) fn tool_registry_with_attachments(
     active_skills: Vec<SkillId>,
     authorized_attachments: AuthorizedReadAttachments,
 ) -> ToolRegistry {
+    tool_registry_with_attachments_and_hooks(
+        cwd,
+        data_root,
+        skills,
+        active_skills,
+        authorized_attachments,
+        None,
+    )
+}
+
+fn tool_registry_with_attachments_and_hooks(
+    cwd: &Path,
+    data_root: &Path,
+    skills: &[InstalledSkill],
+    active_skills: Vec<SkillId>,
+    authorized_attachments: AuthorizedReadAttachments,
+    write_hooks: Option<(PreWriteBackupHook, PostWriteCommitHook)>,
+) -> ToolRegistry {
     let registry = ToolRegistry::new();
-    register_builtin_tools(&registry);
+    let (pre_hook, post_hook) = match write_hooks {
+        Some((pre, post)) => (Some(pre), Some(post)),
+        None => (None, None),
+    };
+    register_builtin_tools_with_hooks(
+        &registry,
+        pre_hook.clone(),
+        post_hook.clone(),
+    );
     crate::office_read::install_office_read_file(&registry);
-    registry.register(crate::pptx::definition());
+    registry.register(crate::pptx::definition_with_hooks(pre_hook, post_hook));
     registry.register(pi_shell_definition_for_host(cwd, data_root));
     // The app has no todo surface yet; expose only tools whose results the
     // host can satisfy instead of advertising one that always fails.

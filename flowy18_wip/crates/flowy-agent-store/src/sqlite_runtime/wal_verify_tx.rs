@@ -147,16 +147,26 @@ impl ShortWriteTx<'_> {
                 got: report.wal_seq.as_u64(),
             });
         }
+        let max_active: i64 = self
+            .tx
+            .query_row(
+                "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal
+                 WHERE task_id = ?1 AND intent_state != 'failed'",
+                params![report.task_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let current_active_max = max_active.max(0) as u64;
 
         let mut persisted = report.clone();
         if persisted.stale_reason.is_none()
-            && persisted.wal_seq.as_u64() < current_max
+            && persisted.wal_seq.as_u64() < current_active_max
             && self.config.verification().invalidate_on_post_verify_write()
         {
             persisted.stale_reason =
                 Some(ReportStaleReason::SubsequentWalWrite {
                     verified_wal_seq: persisted.wal_seq,
-                    current_wal_seq: WalSeq::new(current_max),
+                    current_wal_seq: WalSeq::new(current_active_max),
                 });
         }
 

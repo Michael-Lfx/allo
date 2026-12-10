@@ -1167,6 +1167,8 @@ fn legacy_history_migrates_once_and_single_session_append_touches_only_its_jsonl
         work_contract: None,
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg.clone(), Arc::new(NoopObserver))
@@ -1834,6 +1836,8 @@ fn engine_incremental_delta_prevents_quadratic_growth_and_wires_archive_gc_and_q
         delivery_committer: None,
         work_contract: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();
@@ -2044,6 +2048,8 @@ async fn openai_provider_stream_eof_parse_retry_after_and_engine_truncation_tele
         delivery_committer: None,
         work_contract: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     };
     let engine =
         Engine::open(scratch.0.clone(), cfg, Arc::new(NoopObserver)).unwrap();

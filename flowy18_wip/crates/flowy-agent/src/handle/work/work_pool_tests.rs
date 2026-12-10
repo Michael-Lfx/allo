@@ -11,8 +11,8 @@ use flowy_agent_store::{
 };
 
 use super::work_pool::{
-    HostTerminalDecision, MEMORY_PRESSURE_THRESHOLD_PERCENT,
-    MemoryPressureProbe, WORK_POOL_MAX_SLOTS, WorkPoolCoordinator,
+    MEMORY_PRESSURE_THRESHOLD_PERCENT, MemoryPressureProbe,
+    WORK_POOL_MAX_SLOTS, WorkPoolCoordinator,
     effective_concurrency_for_pressure, evaluate_host_terminal_done,
     parse_linux_meminfo_available_percent,
 };
@@ -200,27 +200,40 @@ fn work_pool_bounds_queue_at_16_reclaims_slots_isolates_business_write_and_gates
     drop(leases);
     assert_eq!(pool.active_slot_count(), 0);
 
-    // Host-only terminal `done` gate: model self-report NEVER marks mutated files done.
+    // Host-only terminal `done` gate (unified `HostDoneVerdict`): model self-report
+    // NEVER marks mutated files done; Office mutations require fresh verification.
     let policy = *HostImmutableConfig::default().verification();
     assert_eq!(
-        evaluate_host_terminal_done(&[], false, policy),
-        HostTerminalDecision::DoneExemptNoMutations
+        evaluate_host_terminal_done(&[], None, false, false, policy),
+        crate::delivery::HostDoneVerdict::DoneExempt {
+            reason:
+                crate::verify::four_state_engine::EXEMPT_NO_BUSINESS_MUTATIONS,
+        }
     );
     assert_eq!(
         evaluate_host_terminal_done(
-            &[ws_a.join("deliverable.md")],
+            &[ws_a.join("deliverable.xlsx")],
+            None,
             false,
-            policy
+            true,
+            policy,
         ),
-        HostTerminalDecision::BlockedNeedsVerification
+        crate::delivery::HostDoneVerdict::Blocked {
+            reason: crate::delivery::BlockReason::MissingReport,
+            report: None,
+        }
     );
     assert_eq!(
         evaluate_host_terminal_done(
             &[ws_a.join("deliverable.md")],
+            None,
             true,
-            policy
+            false,
+            policy,
         ),
-        HostTerminalDecision::DoneVerified
+        crate::delivery::HostDoneVerdict::DoneExempt {
+            reason: crate::delivery::EXEMPT_NO_VERIFIER_V0,
+        }
     );
 
     let _ = std::fs::remove_dir_all(&root);

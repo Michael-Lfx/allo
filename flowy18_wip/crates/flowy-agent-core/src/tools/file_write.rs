@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::tools::builtin::{
-    PreWriteBackupHook, has_reserved_device_component,
+    PostWriteCommitHook, PreWriteBackupHook, has_reserved_device_component,
     is_windows_reparse_point, resolve_tool_path,
 };
 use crate::tools::file_read::sensitive_credential_path_reason;
@@ -39,6 +39,7 @@ struct EditArgs {
 
 pub(super) fn write_file_tool(
     pre_write_backup: Option<PreWriteBackupHook>,
+    post_write_commit: Option<PostWriteCommitHook>,
 ) -> Arc<ToolDefinition> {
     let parameters = json!({
         "type": "object",
@@ -54,15 +55,17 @@ pub(super) fn write_file_tool(
         parameters,
         move |args: ToolCallArgs, run_ctx: ToolRunContext| {
             let hook = pre_write_backup.clone();
-            Box::pin(
-                async move { execute_write_file(args, run_ctx, hook).await },
-            )
+            let post_hook = post_write_commit.clone();
+            Box::pin(async move {
+                execute_write_file(args, run_ctx, hook, post_hook).await
+            })
         },
     ))
 }
 
 pub(super) fn edit_file_tool(
     pre_write_backup: Option<PreWriteBackupHook>,
+    post_write_commit: Option<PostWriteCommitHook>,
 ) -> Arc<ToolDefinition> {
     let parameters = json!({
         "type": "object",
@@ -80,9 +83,10 @@ pub(super) fn edit_file_tool(
         parameters,
         move |args: ToolCallArgs, run_ctx: ToolRunContext| {
             let hook = pre_write_backup.clone();
-            Box::pin(
-                async move { execute_edit_file(args, run_ctx, hook).await },
-            )
+            let post_hook = post_write_commit.clone();
+            Box::pin(async move {
+                execute_edit_file(args, run_ctx, hook, post_hook).await
+            })
         },
     ))
 }
@@ -91,6 +95,7 @@ async fn execute_write_file(
     args: ToolCallArgs,
     run_ctx: ToolRunContext,
     hook: Option<PreWriteBackupHook>,
+    post_hook: Option<PostWriteCommitHook>,
 ) -> ToolExecutionResult {
     let parsed: WriteArgs = match serde_json::from_value(args.arguments) {
         Ok(parsed) => parsed,
@@ -107,6 +112,7 @@ async fn execute_write_file(
         path.clone(),
         parsed.content.into_bytes(),
         hook,
+        post_hook,
     )
     .await
     {
@@ -125,6 +131,7 @@ async fn execute_edit_file(
     args: ToolCallArgs,
     run_ctx: ToolRunContext,
     hook: Option<PreWriteBackupHook>,
+    post_hook: Option<PostWriteCommitHook>,
 ) -> ToolExecutionResult {
     let parsed: EditArgs = match serde_json::from_value(args.arguments) {
         Ok(parsed) => parsed,
@@ -216,6 +223,7 @@ async fn execute_edit_file(
         path.clone(),
         updated.into_bytes(),
         hook,
+        post_hook,
     )
     .await
     {
@@ -351,6 +359,7 @@ async fn persist_atomically_with_backup(
     path: PathBuf,
     bytes: Vec<u8>,
     hook: Option<PreWriteBackupHook>,
+    post_hook: Option<PostWriteCommitHook>,
 ) -> Result<(), (&'static str, String)> {
     tokio::task::spawn_blocking(move || {
         if let Some(backup) = hook
@@ -358,12 +367,19 @@ async fn persist_atomically_with_backup(
         {
             return Err(("BACKUP_FAILED", reason));
         }
-        atomic_write_durable(&path, &bytes).map_err(|err| {
-            (
-                "WRITE_FAILED",
-                format!("cannot write {}: {err}", path.display()),
-            )
-        })
+        if let Err(err) = atomic_write_durable(&path, &bytes) {
+            let msg = format!("cannot write {}: {err}", path.display());
+            if let Some(commit) = post_hook {
+                let _ = commit(&path, Err(&msg));
+            }
+            return Err(("WRITE_FAILED", msg));
+        }
+        if let Some(commit) = post_hook
+            && let Err(reason) = commit(&path, Ok(&bytes))
+        {
+            return Err(("WAL_COMMIT_FAILED", reason));
+        }
+        Ok(())
     })
     .await
     .map_err(|err| ("WRITE_FAILED", format!("write task failed: {err}")))?

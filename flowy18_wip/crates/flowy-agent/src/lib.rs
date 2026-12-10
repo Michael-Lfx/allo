@@ -69,7 +69,7 @@ pub use flowy_agent_core::{
 };
 pub use flowy_agent_store::{
     ActionReversibility, CheckOutcome, NamedCheckOutcome, ReportStaleReason,
-    VerifyReportRecord,
+    RollbackReport, VerifyReportRecord,
 };
 pub use flowy_skills::{InstallOrigin, InstalledSkill};
 pub use handle::{
@@ -80,7 +80,8 @@ pub use handle::{
     ChildWorkState, ChildWorkSummary, DispatchWorkResult,
     ManagedPlanWriteReceipt, ReportedContextUsage, RoutedPendingCard,
     SessionInvocationRecord, SessionSearchHit, SessionSummary,
-    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget, WorkStatus,
+    SettledSessionResult, StopTarget, StopWorkResult, TaskTarget,
+    VerifiedSummaryContext, VerifiedUndoTarget, WorkStatus,
     guard_dispatch_directory_hijack, issue_router_managed_plan_write,
     pending_card_summary_title, sanitize_user_facing_text, write_managed_plan,
 };

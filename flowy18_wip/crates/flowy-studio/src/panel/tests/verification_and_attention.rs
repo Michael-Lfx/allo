@@ -1105,3 +1105,56 @@ fn dismissed_needs_verification_receipt_filters_queue_and_board_across_restart_p
     drop(panel2);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn studio_panel_refresh_and_sign_out_manage_verify_summary_projection(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = super::open_cold_panel(cx, "verify-summary-signout");
+    panel.update(cx, |panel, cx| {
+        let seeded = flowy_studio_ports::VerifySummaryProjection {
+            run_id: "run-ui-1".into(),
+            task_id: "task-ui-1".into(),
+            artifact_name: "budget.xlsx".into(),
+            artifact_path: "budget.xlsx".into(),
+            artifact_sha256_short: "abcdef12".into(),
+            freshness: flowy_studio_ports::VerifyReportFreshness::Fresh,
+            stale_reason: None,
+            checks: vec![flowy_studio_ports::VerifyCheckSummary {
+                check_name: "ooxml_zip_valid".into(),
+                phase: "L2".into(),
+                state: flowy_studio_ports::VerifyCheckState::Passed,
+                code: None,
+                detail: None,
+            }],
+            undo_targets: vec![flowy_studio_ports::UndoTargetSummary::new(
+                "task-ui-1",
+                "budget.xlsx",
+                0,
+            )],
+        };
+        panel.feed.update(cx, |feed, cx| {
+            feed.set_verify_summary(Some(seeded), cx);
+        });
+        panel.set_verify_undo_in_flight(true, cx);
+        assert!(panel.feed.read(cx).verify_summary().is_some());
+
+        panel.prepare_for_sign_out(flowy_agent::LlmConfig::default(), cx);
+        assert!(
+            panel.feed.read(cx).verify_summary().is_none(),
+            "sign-out must clear any visible verification summary banner"
+        );
+
+        panel.refresh_verify_summary(cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        assert!(
+            panel.feed.read(cx).verify_summary().is_none(),
+            "cold session without runtime reports must project None after async refresh"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

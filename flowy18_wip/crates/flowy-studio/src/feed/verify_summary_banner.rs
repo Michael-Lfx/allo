@@ -6,15 +6,128 @@
 //! mutations occur, and a strictly user-side "Undo" button backed by CAS/WAL.
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flowy_i18n::I18n;
-use flowy_studio_ports::VerifySummaryProjection;
+use flowy_studio_ports::{UndoTargetSummary, VerifySummaryProjection};
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{
-    App, FontWeight, IntoElement, RenderOnce, SharedString, Window, div,
-    prelude::*, px,
+    App, Context, Entity, FontWeight, IntoElement, RenderOnce, SharedString,
+    Task, Window, div, prelude::*, px,
 };
+
+use crate::feed::ChatFeed;
+use crate::pending_card::stable_card_hash;
+
+/// Single-slot generation-fenced asynchronous refresher that offloads
+/// [`project_session_verify_summary`] (disk SHA-256 + SQLite freshness sync)
+/// onto GPUI's background executor so the main UI thread never blocks on I/O.
+pub struct VerifySummaryRefreshSlot {
+    task: Option<Task<()>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl VerifySummaryRefreshSlot {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            task: None,
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Cancels any in-flight refresh and synchronously clears the banner + undo state.
+    pub fn clear<E: 'static>(
+        &mut self,
+        feed: &Entity<ChatFeed>,
+        cx: &mut Context<'_, E>,
+    ) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.task = None;
+        feed.update(cx, |feed, cx| {
+            feed.set_verify_summary(None, cx);
+            feed.set_verify_undo_in_flight(false, cx);
+        });
+    }
+
+    /// Schedules an off-UI-thread projection refresh for `session` (clearing
+    /// synchronously when `session` is `None`) and applies the result only if
+    /// both generation and active session still match upon completion.
+    pub fn schedule<E: 'static>(
+        &mut self,
+        agent: &flowy_agent::AgentHandle,
+        session: Option<&str>,
+        feed: &Entity<ChatFeed>,
+        cx: &mut Context<'_, E>,
+    ) {
+        let gen_id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.task = None;
+        let Some(sid) = session.filter(|s| !s.trim().is_empty()) else {
+            feed.update(cx, |feed, cx| feed.set_verify_summary(None, cx));
+            return;
+        };
+        let agent_bg = agent.clone();
+        let sid_bg = sid.to_owned();
+        let bg = cx.background_executor().spawn(async move {
+            project_session_verify_summary(&agent_bg, Some(&sid_bg))
+        });
+        let gen_shared = Arc::clone(&self.generation);
+        let agent_check = agent.clone();
+        let expected_sid = sid.to_owned();
+        let feed_target = feed.clone();
+        self.task = Some(cx.spawn(async move |weak, cx| {
+            let projected = bg.await;
+            let _ = weak.update(cx, |_, cx| {
+                if gen_shared.load(Ordering::Acquire) != gen_id {
+                    return;
+                }
+                if agent_check.active_session_id().as_deref()
+                    != Some(expected_sid.as_str())
+                {
+                    return;
+                }
+                feed_target.update(cx, |feed, cx| {
+                    feed.set_verify_summary(projected, cx);
+                });
+            });
+        }));
+    }
+}
+
+impl Default for VerifySummaryRefreshSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Projects the active session's latest live freshness-checked verification
+/// report (and active rollback anchors) from [`flowy_agent::AgentHandle`].
+#[must_use]
+pub fn project_session_verify_summary(
+    agent: &flowy_agent::AgentHandle,
+    session_id: Option<&str>,
+) -> Option<VerifySummaryProjection> {
+    let sid = session_id?;
+    let ctx = agent.latest_verify_summary_context(sid)?;
+    let undo_targets = ctx
+        .undo_targets
+        .into_iter()
+        .map(|target| {
+            UndoTargetSummary::new(
+                target.task_id,
+                &target.path.to_string_lossy(),
+                target.target_wal_seq,
+            )
+        })
+        .collect();
+    Some(VerifySummaryProjection::from_report_record(
+        &ctx.report,
+        &ctx.artifact_path.to_string_lossy(),
+        undo_targets,
+    ))
+}
 
 /// User-side callback invoked when clicking "Undo" on [`VerifySummaryBanner`].
 ///
@@ -71,23 +184,10 @@ impl std::fmt::Debug for VerifySummaryBanner {
     }
 }
 
-fn stable_banner_hash(parts: &[&str]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in parts {
-        for byte in part.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
 impl RenderOnce for VerifySummaryBanner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme_override.unwrap_or_else(|| cx.theme());
-        let hash = stable_banner_hash(&[
+        let hash = stable_card_hash(&[
             &self.projection.run_id,
             &self.projection.task_id,
             &self.projection.artifact_sha256_short,

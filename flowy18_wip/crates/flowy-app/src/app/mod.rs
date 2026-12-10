@@ -97,6 +97,7 @@ pub struct FlowyApp {
     locale_watch: Option<Task<()>>,
     automations: Entity<runtime::automation_runtime::AutomationRuntime>,
     shell_watch: Option<Task<()>>,
+    undo_verify_task: Option<(String, Task<()>)>,
     subscriptions: Vec<Subscription>,
     custom_caption_bar: bool,
     appearance_dirty: bool,
@@ -170,6 +171,7 @@ impl FlowyApp {
         self.dismiss_transient_popovers(cx);
         self.clear_notifications_for_sign_out();
         self.notice = None;
+        self.undo_verify_task = None;
         self.studio.update(cx, StudioPanel::reset_session);
         self.sync_studio_shell_nav(cx);
         self.skills

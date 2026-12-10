@@ -2017,6 +2017,8 @@ async fn engine_persists_image_metadata_without_base64_and_enforces_k3_window()
         work_contract: None,
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     };
     let eng = Arc::new(
         flowy_agent_core::engine::Engine::open(

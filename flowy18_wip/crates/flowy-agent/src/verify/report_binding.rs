@@ -374,6 +374,85 @@ pub fn bind_and_persist_report(
     Ok((persisted, slot_path))
 }
 
+/// Persists a live four-state [`VerifyReportRecord`] into both `RuntimeStore`
+/// and `.flowy/reports/<task_id>/<run_id>.json`.
+///
+/// When `mutation_wal` holds a matching committed write for `artifact_path`,
+/// delegates strictly to [`bind_and_persist_report`]. When verifying a
+/// pre-existing or non-WAL file (zero matching committed WAL entries), binds to
+/// the live host-verified SHA-256 digest and current WAL sequence so any
+/// subsequent 1-byte disk edit or WAL write still flips the report `Stale`.
+pub fn persist_live_verify_report(
+    store: &RuntimeStore,
+    report_root: &Path,
+    artifact_path: &Path,
+    run_id: &RunId,
+    task_id: &TaskId,
+    outcomes: Vec<flowy_agent_store::NamedCheckOutcome>,
+    now_ms: i64,
+) -> Result<(VerifyReportRecord, PathBuf), ReportBindingError> {
+    let live_digest = compute_host_verified_digest(artifact_path)?;
+    let wal_entries = store.list_mutation_wal(task_id)?;
+    let last_committed = wal_entries
+        .iter()
+        .rev()
+        .find(|entry| entry.intent_state == WalIntentState::Committed);
+    if let Some(committed) = last_committed
+        && committed.after_sha256 == Some(live_digest)
+        && paths_match_normalized(
+            Path::new(&committed.target_path),
+            artifact_path,
+        )
+    {
+        let record = VerifyReportRecord {
+            run_id: run_id.clone(),
+            task_id: task_id.clone(),
+            artifact_sha256: live_digest,
+            wal_seq: committed.wal_seq,
+            outcomes,
+            stale_reason: None,
+        };
+        return bind_and_persist_report(
+            store,
+            report_root,
+            artifact_path,
+            &record,
+            now_ms,
+        );
+    }
+
+    let current_wal_seq = wal_entries
+        .iter()
+        .rev()
+        .find(|entry| entry.intent_state != WalIntentState::Failed)
+        .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
+    let record = VerifyReportRecord {
+        run_id: run_id.clone(),
+        task_id: task_id.clone(),
+        artifact_sha256: live_digest,
+        wal_seq: current_wal_seq,
+        outcomes,
+        stale_reason: None,
+    };
+    let persisted = store
+        .with_short_write_tx(|tx| tx.save_verify_report(&record, now_ms))?;
+    let slot_path = reserved_report_slot_path(
+        report_root,
+        &persisted.task_id,
+        &persisted.run_id,
+    )?;
+    let envelope = PersistedBoundReport {
+        schema_version: BOUND_REPORT_SCHEMA_VERSION,
+        min_reader_version: BOUND_REPORT_MIN_READER_VERSION,
+        artifact_path: artifact_path.display().to_string(),
+        report: persisted.clone(),
+        recorded_at_ms: now_ms,
+    };
+    let encoded = serde_json::to_vec_pretty(&envelope)?;
+    atomic_write_durable(&slot_path, &encoded)?;
+    Ok((persisted, slot_path))
+}
+
 /// Re-verifies a persisted report against the live artifact file (independent
 /// host read-only handle) and the latest WAL sequence.
 ///
@@ -400,7 +479,9 @@ pub fn verify_report_freshness(
 
     let wal_entries = store.list_mutation_wal(&record.task_id)?;
     let current_wal_seq = wal_entries
-        .last()
+        .iter()
+        .rev()
+        .find(|entry| entry.intent_state != WalIntentState::Failed)
         .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
     let observed_digest = compute_host_verified_digest(artifact_path)?;
     let became_stale =

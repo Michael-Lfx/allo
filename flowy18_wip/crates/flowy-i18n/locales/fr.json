@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Le résultat de vérification est obsolète",
   "verify.summary.stale_body": "Le fichier ou le journal d'écriture a changé après la vérification. Veuillez revérifier avant livraison.",
   "verify.summary.undo": "Annuler les modifications",
-  "verify.summary.undo_requested": "Demande d'annulation envoyée"
+  "verify.summary.undo_requested": "Demande d'annulation envoyée",
+  "verify.summary.undo_succeeded": "Modifications annulées et fichiers restaurés",
+  "verify.summary.undo_failed": "Impossible d'annuler les modifications"
 }

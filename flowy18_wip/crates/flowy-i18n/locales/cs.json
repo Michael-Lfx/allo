@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Výsledek ověření je zastaralý",
   "verify.summary.stale_body": "Soubor nebo protokol zápisu se po ověření změnil. Před doručením proveďte nové ověření.",
   "verify.summary.undo": "Vrátit změny",
-  "verify.summary.undo_requested": "Požadavek na vrácení změn odeslán"
+  "verify.summary.undo_requested": "Požadavek na vrácení změn odeslán",
+  "verify.summary.undo_succeeded": "Změny byly vráceny a soubory obnoveny",
+  "verify.summary.undo_failed": "Změny se nepodařilo vrátit"
 }

@@ -490,6 +490,19 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
                         }),
                     )]);
                 }
+                // Advance committed_wal_seq periodically so the live zero-WAL-commit
+                // stall watchdog does not trip before exercising the 24-turn
+                // MAX_TOOL_TURNS_REACHED cap.
+                if idx == 9 || idx == 18 {
+                    return MockReply::ToolCalls(vec![(
+                        format!("w1-progress-{idx}"),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out(&format!("_scratch_progress_{idx}.txt")),
+                            "content": format!("step-{idx}")
+                        }),
+                    )]);
+                }
                 // Distinct patterns exercise the 24-turn MAX_TOOL_TURNS_REACHED cap rather than the identical-args CycleGuard.
                 return MockReply::ToolCalls(vec![(
                     format!("w1-glob-{idx}"),
@@ -759,6 +772,19 @@ fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and
                             "path": "_scratch_note.txt",
                             "delivery_key": "k-t2a-scratch-uncommitted",
                             "display_name": "_scratch_note.txt"
+                        }),
+                    )]);
+                }
+                // Advance committed_wal_seq periodically so the live zero-WAL-commit
+                // stall watchdog does not trip before exercising the 24-turn
+                // MAX_TOOL_TURNS_REACHED cap.
+                if idx == 9 || idx == 18 {
+                    return MockReply::ToolCalls(vec![(
+                        format!("t2a-v2-progress-{idx}"),
+                        "write_file".into(),
+                        json!({
+                            "path": worker_out(&format!("_scratch_progress_{idx}.txt")),
+                            "content": format!("step-{idx}")
                         }),
                     )]);
                 }

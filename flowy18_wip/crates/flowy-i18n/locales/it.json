@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Risultato di verifica non aggiornato",
   "verify.summary.stale_body": "Il file o il registro di scrittura è cambiato dopo la verifica. Ripeti la verifica prima della consegna.",
   "verify.summary.undo": "Annulla modifiche",
-  "verify.summary.undo_requested": "Richiesta di annullamento inviata"
+  "verify.summary.undo_requested": "Richiesta di annullamento inviata",
+  "verify.summary.undo_succeeded": "Modifiche annullate e file ripristinati",
+  "verify.summary.undo_failed": "Impossibile annullare le modifiche"
 }

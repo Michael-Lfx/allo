@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Kết quả kiểm tra đã cũ",
   "verify.summary.stale_body": "Tệp hoặc nhật ký ghi đã thay đổi sau khi kiểm tra. Hãy kiểm tra lại trước khi bàn giao.",
   "verify.summary.undo": "Hoàn tác thay đổi",
-  "verify.summary.undo_requested": "Đã gửi yêu cầu hoàn tác thay đổi"
+  "verify.summary.undo_requested": "Đã gửi yêu cầu hoàn tác thay đổi",
+  "verify.summary.undo_succeeded": "Đã hoàn tác thay đổi và khôi phục tệp",
+  "verify.summary.undo_failed": "Không thể hoàn tác thay đổi"
 }

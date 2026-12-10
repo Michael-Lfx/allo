@@ -117,6 +117,7 @@ pub enum StudioEvent {
     ShellNav(flowy_ui::ShellNavCommand),
     /// User-triggered CAS/WAL undo request forwarded from [`crate::VerifySummaryBanner`].
     UndoVerifiedMutation {
+        session_id: String,
         run_id: String,
         task_id: String,
         target_wal_seq: u64,

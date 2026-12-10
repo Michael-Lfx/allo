@@ -89,6 +89,7 @@ mod workspace_lock;
 use self::approval_gate::{
     ApprovalGate, ApprovedToolGrant, ProviderApprovalBinding,
 };
+pub use self::work::{VerifiedSummaryContext, VerifiedUndoTarget};
 
 pub use self::attention::{
     AttentionCapabilities, AttentionItem, AttentionKind, AttentionSeverity,
@@ -329,6 +330,9 @@ struct HostState {
     workspace_locks: WorkspaceLockTable,
     /// Persistent 4-slot homogeneous Work pool & Wave 0 SQLite bounded queue.
     work_pool: Arc<work::WorkPoolCoordinator>,
+    /// In-memory hint mapping `session_id` -> latest persisted `VerifyReportRecord`
+    /// coordinates (strict leaf lock; falls back to `RuntimeStore` across restarts).
+    latest_verify_refs: Mutex<HashMap<String, work::LatestVerifyRef>>,
     /// Terminal `TurnStatus` staged by `UiObserver` until `submit_message` finishes
     /// post-turn commits (`commit_worker_question_result`, `finish_accepted_if_owned`,
     /// `settle_announcement`) so callers never observe idle before summary/claim settlement.
@@ -498,6 +502,7 @@ impl HostState {
             active_claims: Mutex::new(HashMap::new()),
             workspace_locks: WorkspaceLockTable::new(),
             work_pool: Arc::new(work::WorkPoolCoordinator::new(root)),
+            latest_verify_refs: Mutex::new(HashMap::new()),
             deferred_terminal_statuses: Mutex::new(HashMap::new()),
             router_inboxes: Mutex::new(HashMap::new()),
             router_turn_submissions: Mutex::new(VecDeque::new()),
@@ -1398,6 +1403,334 @@ impl AgentHandle {
         self.inner.state.web_tools_enabled.load(Ordering::Acquire)
     }
 
+    /// Returns the latest four-state deterministic [`flowy_agent_store::VerifyReportRecord`]
+    /// for `session_id` (or its child Workers when `session_id` is a Router),
+    /// running live 1-byte disk & WAL freshness verification via `verify_report_freshness`.
+    #[must_use]
+    pub fn latest_verify_summary(
+        &self,
+        session_id: &str,
+    ) -> Option<flowy_agent_store::VerifyReportRecord> {
+        self.latest_verify_summary_context(session_id)
+            .map(|ctx| ctx.report)
+    }
+
+    /// Returns the live freshness-checked verification report along with its
+    /// resolved artifact path and active user-side rollback anchors for Studio UI.
+    #[must_use]
+    pub fn latest_verify_summary_context(
+        &self,
+        session_id: &str,
+    ) -> Option<VerifiedSummaryContext> {
+        let rt_store = self.inner.state.work_pool.existing_runtime_store()?;
+        let candidate_sessions = self.owned_session_scope(session_id)?;
+        let hints = self.owned_verify_hints(&candidate_sessions);
+        let task_ids = self.owned_task_ids_for_sessions(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+        );
+        let record =
+            rt_store.latest_verify_report_for_tasks(&task_ids).ok()??;
+        let matching_hint = hints
+            .iter()
+            .find(|h| h.run_id == record.run_id || h.task_id == record.task_id);
+        let workspace_root =
+            matching_hint.map(|h| h.workspace_root.clone()).or_else(|| {
+                self.resolve_owned_workspace_root_for_task(
+                    &rt_store,
+                    &candidate_sessions,
+                    record.task_id.as_str(),
+                )
+            });
+        let artifact_path = work::resolve_report_artifact_path(
+            &rt_store,
+            &record,
+            workspace_root.as_deref(),
+            matching_hint.map(|h| h.artifact_path.as_path()),
+        )?;
+        let fresh_verdict = work::evaluate_live_freshness(
+            &rt_store,
+            workspace_root.as_deref(),
+            &record,
+            &artifact_path,
+        );
+        let fresh_report = match fresh_verdict {
+            crate::verify::report_binding::FreshnessVerdict::FreshPassed(r)
+            | crate::verify::report_binding::FreshnessVerdict::FreshNotPassed(
+                r,
+            )
+            | crate::verify::report_binding::FreshnessVerdict::Stale {
+                report: r,
+                ..
+            } => r,
+        };
+        let undo_targets = work::collect_undo_targets_for_task(
+            &rt_store,
+            &fresh_report.task_id,
+        );
+        Some(VerifiedSummaryContext {
+            report: fresh_report,
+            artifact_path,
+            undo_targets,
+        })
+    }
+
+    /// Host/user-only rollback of verified file mutations back to `target_wal_seq`.
+    ///
+    /// Strictly invoked by explicit human UI commands — NEVER registered as a
+    /// model-callable tool. Verifies `session_id` ownership of `task_id`, rejects
+    /// concurrent busy turns, acquires an exclusive RAII workspace Write lease
+    /// across rollback and freshness sync, and reuses the single shared
+    /// `Arc<RuntimeStore>`.
+    pub fn undo_verified_mutation(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        target_wal_seq: u64,
+    ) -> Result<flowy_agent_store::RollbackReport, String> {
+        let session_id = session_id.trim();
+        let candidate_sessions =
+            self.owned_session_scope(session_id).ok_or_else(|| {
+                format!(
+                    "UNDO_SESSION_UNKNOWN: session '{session_id}' does not exist"
+                )
+            })?;
+        let tid = flowy_agent_store::TaskId::new(task_id)
+            .map_err(|e| format!("UNDO_INVALID_TASK_ID: {e}"))?;
+        let rt_store = self
+            .inner
+            .state
+            .work_pool
+            .runtime_store()
+            .map_err(str::to_owned)?;
+        let hints = self.owned_verify_hints(&candidate_sessions);
+        let owned_tasks = self.owned_task_ids_for_sessions(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+        );
+        if !owned_tasks.contains(&tid) {
+            return Err(format!(
+                "UNDO_TASK_NOT_OWNED: task '{task_id}' does not belong to session '{session_id}'"
+            ));
+        }
+        let busy_ids = self.busy_session_ids();
+        if candidate_sessions.iter().any(|sid| {
+            self.session_status(sid).is_busy()
+                || busy_ids.iter().any(|b| b == sid)
+        }) {
+            return Err(format!(
+                "UNDO_SESSION_BUSY: cannot undo while session '{session_id}' or its child work is active"
+            ));
+        }
+        let workspace_root = self
+            .resolve_owned_workspace_root_for_task(
+                &rt_store,
+                &candidate_sessions,
+                task_id,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "cannot resolve workspace root for rollback task '{task_id}'"
+                )
+            })?;
+        let write_lease = self
+            .inner
+            .state
+            .workspace_locks
+            .try_acquire(
+                &workspace_root,
+                WorkspaceAccessMode::Write,
+                session_id,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "UNDO_WORKSPACE_BUSY: workspace '{}' has an active lock",
+                    workspace_root.display()
+                )
+            })?;
+        let report = work::execute_verified_rollback(
+            Arc::clone(&rt_store),
+            &workspace_root,
+            task_id,
+            target_wal_seq,
+        )?;
+        if let Ok(Some(verify_rec)) =
+            rt_store.latest_verify_report_for_task(&tid)
+        {
+            let hinted_path = hints
+                .iter()
+                .find(|h| {
+                    h.run_id == verify_rec.run_id
+                        || h.task_id == verify_rec.task_id
+                })
+                .map(|h| h.artifact_path.clone());
+            if let Some(artifact_path) = work::resolve_report_artifact_path(
+                &rt_store,
+                &verify_rec,
+                Some(&workspace_root),
+                hinted_path.as_deref(),
+            ) {
+                let _ = work::evaluate_live_freshness(
+                    &rt_store,
+                    Some(&workspace_root),
+                    &verify_rec,
+                    &artifact_path,
+                );
+            }
+        }
+        drop(write_lease);
+        self.inner.state.stream_changed(session_id);
+        let root_id = self.root_session_id(session_id);
+        if root_id != session_id {
+            self.inner.state.stream_changed(&root_id);
+        }
+        Ok(report)
+    }
+
+    fn owned_session_scope(&self, session_id: &str) -> Option<Vec<String>> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let exists_in_live = lock(&self.inner.state.live).contains_key(trimmed);
+        let exists_in_engine = lock(&self.inner.engine)
+            .as_ref()
+            .is_some_and(|eng| eng.session(trimmed).is_some());
+        if !exists_in_live && !exists_in_engine {
+            return None;
+        }
+        let mut candidate_sessions = vec![trimmed.to_owned()];
+        if self.session_role(trimmed) == SessionRole::Router {
+            for child in self.child_works(trimmed) {
+                if !candidate_sessions.contains(&child.work_id) {
+                    candidate_sessions.push(child.work_id);
+                }
+            }
+        }
+        Some(candidate_sessions)
+    }
+
+    fn owned_verify_hints(
+        &self,
+        candidate_sessions: &[String],
+    ) -> Vec<work::LatestVerifyRef> {
+        let guard = lock(&self.inner.state.latest_verify_refs);
+        candidate_sessions
+            .iter()
+            .filter_map(|sid| guard.get(sid).cloned())
+            .collect()
+    }
+
+    fn owned_task_ids_for_sessions(
+        &self,
+        rt_store: &flowy_agent_store::RuntimeStore,
+        candidate_sessions: &[String],
+        hints: &[work::LatestVerifyRef],
+    ) -> Vec<flowy_agent_store::TaskId> {
+        let mut task_ids: Vec<flowy_agent_store::TaskId> = Vec::new();
+        let mut push_tid = |tid: flowy_agent_store::TaskId| {
+            if !task_ids.contains(&tid) {
+                task_ids.push(tid);
+            }
+        };
+        for hint in hints {
+            push_tid(hint.task_id.clone());
+        }
+        let engine = lock(&self.inner.engine).clone();
+        for sid in candidate_sessions {
+            if let Ok(ids) = rt_store.list_task_ids_for_session(sid) {
+                for tid in ids {
+                    push_tid(tid);
+                }
+            }
+            if let Some(ref eng) = engine
+                && let Some(rec) = eng.session(sid)
+            {
+                for msg in rec.messages.iter().rev() {
+                    if msg.role == Role::User {
+                        if !msg.id.is_empty()
+                            && let Ok(tid) =
+                                flowy_agent_store::TaskId::new(&msg.id)
+                        {
+                            push_tid(tid);
+                        }
+                        if let Some(turn_id) = msg.turn_id.as_deref()
+                            && !turn_id.is_empty()
+                            && let Ok(tid) = flowy_agent_store::TaskId::new(
+                                format!("turn-{turn_id}"),
+                            )
+                        {
+                            push_tid(tid);
+                        }
+                    }
+                }
+            }
+        }
+        task_ids
+    }
+
+    fn resolve_owned_workspace_root_for_task(
+        &self,
+        rt_store: &flowy_agent_store::RuntimeStore,
+        candidate_sessions: &[String],
+        task_id: &str,
+    ) -> Option<PathBuf> {
+        if let Some(hint) = self
+            .owned_verify_hints(candidate_sessions)
+            .into_iter()
+            .find(|h| h.task_id.as_str() == task_id)
+        {
+            return Some(hint.workspace_root);
+        }
+        if let Ok(tid) = flowy_agent_store::TaskId::new(task_id)
+            && let Ok(Some(item)) = rt_store.get_work_item(&tid)
+            && candidate_sessions
+                .iter()
+                .any(|s| s == item.session_id.as_str())
+            && let Some(scope_id) = item.task_scope_id.as_ref()
+            && let Ok(Some(scope)) = rt_store.get_task_scope(scope_id)
+            && !scope.root_locator.trim().is_empty()
+        {
+            return Some(PathBuf::from(scope.root_locator));
+        }
+        let lookup_session_ws = |sid: &str| -> Option<PathBuf> {
+            lock(&self.inner.state.live)
+                .get(sid)
+                .and_then(|live| {
+                    live.session_workspace
+                        .as_ref()
+                        .map(|ws| ws.root.clone())
+                        .or_else(|| {
+                            live.workspace.as_ref().map(|ws| ws.root.clone())
+                        })
+                })
+                .or_else(|| {
+                    lock(&self.inner.engine)
+                        .clone()?
+                        .session(sid)?
+                        .workspace
+                        .map(|ws| ws.root)
+                })
+        };
+        if let Ok(tid) = flowy_agent_store::TaskId::new(task_id)
+            && let Ok(Some(item)) = rt_store.get_work_item(&tid)
+            && candidate_sessions
+                .iter()
+                .any(|s| s == item.session_id.as_str())
+            && let Some(ws) = lookup_session_ws(item.session_id.as_str())
+        {
+            return Some(ws);
+        }
+        for sid in candidate_sessions {
+            if let Some(ws) = lookup_session_ws(sid) {
+                return Some(ws);
+            }
+        }
+        None
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn submit_message(
         &self,
@@ -1982,6 +2315,8 @@ fn engine_config(
         work_contract: None,
         pre_tool_hook: None,
         pre_activated_tools: Vec::new(),
+        committed_wal_seq: None,
+        dynamic_context_tail: None,
     }
 }
 

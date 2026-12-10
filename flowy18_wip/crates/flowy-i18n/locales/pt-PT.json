@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Resultado de verificação desatualizado",
   "verify.summary.stale_body": "O ficheiro ou registo de escrita mudou após a verificação. Verifique novamente antes de entregar.",
   "verify.summary.undo": "Anular alterações",
-  "verify.summary.undo_requested": "Pedido para anular alterações enviado"
+  "verify.summary.undo_requested": "Pedido para anular alterações enviado",
+  "verify.summary.undo_succeeded": "Alterações anuladas e ficheiros restaurados",
+  "verify.summary.undo_failed": "Não foi possível anular as alterações"
 }

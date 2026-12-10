@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "Wynik weryfikacji jest nieaktualny",
   "verify.summary.stale_body": "Plik lub dziennik zapisu zmienił się po weryfikacji. Zweryfikuj ponownie przed dostarczeniem.",
   "verify.summary.undo": "Cofnij zmiany",
-  "verify.summary.undo_requested": "Wysłano żądanie cofnięcia zmian"
+  "verify.summary.undo_requested": "Wysłano żądanie cofnięcia zmian",
+  "verify.summary.undo_succeeded": "Cofnięto zmiany i przywrócono pliki",
+  "verify.summary.undo_failed": "Nie udało się cofnąć zmian"
 }

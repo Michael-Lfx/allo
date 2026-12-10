@@ -567,9 +567,12 @@ fn qinghe_e2e_approval_isolation_record_preservation_disambiguation_revision_gat
     assert!(
         server.recorded().iter().any(|r| {
             is_router_req(r)
-                && r.system_prompt.contains("[ChildWorksReadOnlySnapshot]")
+                && !r.system_prompt.contains("[ChildWorksReadOnlySnapshot]")
+                && r.dynamic_context_tail
+                    .as_deref()
+                    .is_some_and(|t| t.contains("[ChildWorksReadOnlySnapshot]"))
         }),
-        "Router turns must inject bounded [ChildWorksReadOnlySnapshot] read-only status header"
+        "Router turns must inject bounded [ChildWorksReadOnlySnapshot] in dynamic_context_tail while keeping L0 system_prompt stable"
     );
 }
 

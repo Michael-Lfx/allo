@@ -156,9 +156,16 @@ impl PromptGate {
 pub struct RecordedRequest {
     pub tool_names: Vec<String>,
     pub system_prompt: String,
+    pub dynamic_context_tail: Option<String>,
     pub last_user: String,
     pub last_user_image_urls: Vec<String>,
     pub last_tool_result: Option<String>,
+}
+
+fn is_dynamic_context_tail_message(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("[ChildWorksReadOnlySnapshot]")
+        || trimmed.starts_with("[ActiveTurnSubmissionContext]")
 }
 
 pub enum MockReply {
@@ -264,6 +271,18 @@ impl RouterMockServer {
                                         .map(str::to_owned)
                                 })
                                 .unwrap_or_default();
+                            let dynamic_context_tail =
+                                messages.iter().rev().find_map(|m| {
+                                    (m["role"].as_str() == Some("user"))
+                                        .then(|| m["content"].as_str())
+                                        .flatten()
+                                        .filter(|text| {
+                                            is_dynamic_context_tail_message(
+                                                text,
+                                            )
+                                        })
+                                        .map(str::to_owned)
+                                });
                             let (last_user, last_user_image_urls) = messages
                                 .iter()
                                 .rev()
@@ -304,11 +323,15 @@ impl RouterMockServer {
                                             }
                                             (texts.join("\n"), urls)
                                         };
-                                    // Core steering is provider-facing control input; keep
-                                    // router-test routing keyed to the original user turn.
+                                    // Core steering and trailing dynamic context
+                                    // blocks are provider-facing control inputs;
+                                    // keep router-test routing keyed to the user turn.
                                     if text.starts_with(
                                         "Turn 20 reached. Stop broad discovery.",
                                     ) || text.starts_with("Final turn: ")
+                                        || is_dynamic_context_tail_message(
+                                            &text,
+                                        )
                                     {
                                         return None;
                                     }
@@ -316,13 +339,21 @@ impl RouterMockServer {
                                 })
                                 .unwrap_or_default();
                             let last_tool_result = messages
-                                .last()
+                                .iter()
+                                .rev()
+                                .find(|m| {
+                                    !(m["role"].as_str() == Some("user")
+                                        && m["content"].as_str().is_some_and(
+                                            is_dynamic_context_tail_message,
+                                        ))
+                                })
                                 .filter(|m| m["role"].as_str() == Some("tool"))
                                 .and_then(|m| m["content"].as_str())
                                 .map(str::to_owned);
                             let info = RecordedRequest {
                                 tool_names,
                                 system_prompt,
+                                dynamic_context_tail,
                                 last_user,
                                 last_user_image_urls,
                                 last_tool_result,

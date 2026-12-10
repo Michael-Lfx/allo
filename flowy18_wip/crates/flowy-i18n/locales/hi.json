@@ -1361,5 +1361,7 @@
   "verify.summary.stale_title": "सत्यापन परिणाम पुराना हो गया है",
   "verify.summary.stale_body": "सत्यापन के बाद फ़ाइल या लेखन लॉग बदल गया है। डिलीवरी से पहले पुनः सत्यापित करें।",
   "verify.summary.undo": "बदलाव पूर्ववत करें",
-  "verify.summary.undo_requested": "बदलाव पूर्ववत करने का अनुरोध भेजा गया"
+  "verify.summary.undo_requested": "बदलाव पूर्ववत करने का अनुरोध भेजा गया",
+  "verify.summary.undo_succeeded": "बदलाव पूर्ववत किए गए और फ़ाइलें पुनर्स्थापित की गईं",
+  "verify.summary.undo_failed": "बदलाव पूर्ववत नहीं किए जा सके"
 }

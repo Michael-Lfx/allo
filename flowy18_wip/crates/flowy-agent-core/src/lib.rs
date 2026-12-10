@@ -269,6 +269,8 @@ mod router_core_tests {
             work_contract: None,
             pre_tool_hook: None,
             pre_activated_tools: Vec::new(),
+            committed_wal_seq: None,
+            dynamic_context_tail: None,
         };
         let engine = Arc::new(
             Engine::open(
@@ -503,6 +505,8 @@ mod router_core_tests {
             work_contract: None,
             pre_tool_hook: None,
             pre_activated_tools: Vec::new(),
+            committed_wal_seq: None,
+            dynamic_context_tail: None,
         };
         let engine = Arc::new(
             Engine::open(
@@ -642,6 +646,8 @@ mod router_core_tests {
             work_contract: None,
             pre_tool_hook: Some(hook),
             pre_activated_tools: Vec::new(),
+            committed_wal_seq: None,
+            dynamic_context_tail: None,
         };
         let engine = Arc::new(
             Engine::open(

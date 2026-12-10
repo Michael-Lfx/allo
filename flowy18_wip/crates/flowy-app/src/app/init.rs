@@ -441,6 +441,7 @@ impl FlowyApp {
             locale_watch: None,
             automations,
             shell_watch: None,
+            undo_verify_task: None,
             subscriptions,
             custom_caption_bar,
             appearance_dirty: false,
