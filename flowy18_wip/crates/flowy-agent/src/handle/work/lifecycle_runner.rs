@@ -1,0 +1,347 @@
+//! Runtime task/worker cancellation, session reaping, and receipt cancellation.
+
+use super::ReapTarget;
+use super::revision_reconcile::latest_session_submission_id;
+use crate::handle::router::{StopWorkResult, verify_child_ownership};
+use crate::handle::{
+    AcceptanceQueue, AgentRuntime, AgentUpdate, CancelOutcome, ChatLine,
+    ReceiptState, SubmissionOutcome, TaskTarget, TurnState, TurnStatus,
+    clear_live_heartbeat, lock, log_storage_io_error, now_ms, persist_index,
+};
+
+impl AgentRuntime {
+    pub(in crate::handle) fn cancel_task(
+        &self,
+        target: TaskTarget,
+    ) -> Result<CancelOutcome, &'static str> {
+        let (target_kind, target_id) = match &target {
+            TaskTarget::Session(id) => ("session", id.clone()),
+            TaskTarget::Receipt(id) => ("receipt", id.clone()),
+        };
+        let (outcome, reap_wait) = {
+            let _dispatch = lock(&self.state.dispatch);
+            match target {
+                TaskTarget::Session(session_id) => {
+                    self.cancel_session_locked(&session_id)?
+                }
+                TaskTarget::Receipt(receipt_id) => {
+                    self.cancel_receipt_locked(&receipt_id)?
+                }
+            }
+        };
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "cancelled",
+            target_kind,
+            target_id = %target_id,
+            outcome = ?outcome,
+            "task cancellation processed"
+        );
+        self.await_fast_cancel_settle(reap_wait);
+        Ok(outcome)
+    }
+
+    pub(in crate::handle) fn cancel_work(
+        &self,
+        root_session_id: &str,
+        worker_id: &str,
+    ) -> Result<StopWorkResult, &'static str> {
+        let (result, reap_wait) = {
+            let _dispatch = lock(&self.state.dispatch);
+            let engine =
+                lock(&self.engine).clone().ok_or("notice.agent_failed")?;
+            let worker =
+                verify_child_ownership(&engine, root_session_id, worker_id)?;
+            let mut cancelled_receipt_ids =
+                crate::handle::observer::cancel_receipts_for_sessions(
+                    &self.state,
+                    std::iter::once(worker_id),
+                );
+            let (session_outcome, reap_wait) =
+                self.cancel_session_locked(worker_id)?;
+            if session_outcome == CancelOutcome::FinalizingNotCancellable {
+                let committed_artifact_ids: Vec<String> = engine
+                    .session(worker_id)
+                    .unwrap_or(worker)
+                    .delivery_commits
+                    .into_iter()
+                    .filter(|c| c.completed_successfully)
+                    .flat_map(|c| c.artifact_ids)
+                    .collect();
+                return Ok(StopWorkResult {
+                    work_id: worker_id.to_owned(),
+                    outcome: "finalizing_not_cancellable".to_owned(),
+                    status: TurnStatus::SavingFiles.key().to_owned(),
+                    cancelled_receipt_ids,
+                    committed_artifact_ids,
+                });
+            }
+            let cleared_waiting_or_backoff = if session_outcome
+                == CancelOutcome::AlreadySettled
+                && (!cancelled_receipt_ids.is_empty()
+                    || !worker.pending_cards.is_empty()
+                    || worker.status == TurnState::WaitingForUser
+                    || lock(&self.state.live).get(worker_id).is_some_and(|s| {
+                        s.status == TurnStatus::WaitingForUser
+                    })) {
+                let _ =
+                    engine.clear_pending_cards(worker_id, TurnState::Stopped);
+                if let Some(sub) = latest_session_submission_id(&worker)
+                    && matches!(
+                        worker.submission_outcomes.get(&sub),
+                        None | Some(SubmissionOutcome::Failed { .. })
+                    )
+                {
+                    let _ = engine.set_submission_outcome(
+                        worker_id,
+                        &sub,
+                        SubmissionOutcome::Aborted,
+                    );
+                }
+                if let Some(live) = lock(&self.state.live).get_mut(worker_id) {
+                    live.status = TurnStatus::Stopped;
+                    live.turn_started_at = None;
+                    clear_live_heartbeat(live);
+                    live.updated_at = now_ms();
+                }
+                let _ = persist_index(&self.state);
+                true
+            } else {
+                false
+            };
+            cancelled_receipt_ids.sort();
+            cancelled_receipt_ids.dedup();
+            let live_status = lock(&self.state.live)
+                .get(worker_id)
+                .map_or(TurnStatus::Stopped, |s| s.status.clone());
+            let outcome = if session_outcome == CancelOutcome::Cancelled {
+                if matches!(live_status, TurnStatus::Stopping) {
+                    "stopping"
+                } else {
+                    "cancelled"
+                }
+            } else if !cancelled_receipt_ids.is_empty()
+                || cleared_waiting_or_backoff
+            {
+                "cancelled"
+            } else {
+                "already_settled"
+            };
+            self.state.push_update(AgentUpdate::Session {
+                id: worker_id.to_owned(),
+            });
+            self.state.push_update(AgentUpdate::Session {
+                id: root_session_id.to_owned(),
+            });
+            (
+                StopWorkResult {
+                    work_id: worker_id.to_owned(),
+                    outcome: outcome.to_owned(),
+                    status: live_status.key().to_owned(),
+                    cancelled_receipt_ids,
+                    committed_artifact_ids: Vec::new(),
+                },
+                reap_wait,
+            )
+        };
+        self.await_fast_cancel_settle(reap_wait);
+        let mut final_result = result;
+        let latest_status = lock(&self.state.live)
+            .get(worker_id)
+            .map(|s| s.status.clone());
+        if let Some(status) = latest_status {
+            status.key().clone_into(&mut final_result.status);
+            if final_result.outcome == "stopping"
+                && !matches!(status, TurnStatus::Stopping)
+            {
+                "cancelled".clone_into(&mut final_result.outcome);
+            }
+        }
+        tracing::info!(
+            target: "flowy.timeline",
+            event = "cancelled",
+            work_id = %final_result.work_id,
+            root_session_id = %root_session_id,
+            outcome = %final_result.outcome,
+            status = %final_result.status,
+            cancelled_receipt_count = final_result.cancelled_receipt_ids.len(),
+            "worker cancellation settled"
+        );
+        Ok(final_result)
+    }
+
+    /// Fast stream aborts unwind within a few milliseconds; wait briefly
+    /// OUTSIDE `_dispatch` so other sessions are never blocked while genuinely
+    /// slow-reaping child tools remain honestly observable in `Stopping`.
+    pub(in crate::handle) fn await_fast_cancel_settle(
+        &self,
+        target: Option<ReapTarget>,
+    ) {
+        let Some((eng, id)) = target else {
+            return;
+        };
+        if eng.wait_until_idle(&id, std::time::Duration::from_millis(50)) {
+            let transitioned = {
+                let mut live = lock(&self.state.live);
+                if let Some(session) = live.get_mut(&id)
+                    && matches!(session.status, TurnStatus::Stopping)
+                {
+                    session.status = TurnStatus::Stopped;
+                    session.turn_started_at = None;
+                    clear_live_heartbeat(session);
+                    session.updated_at = now_ms();
+                    let already_stopped = matches!(
+                        session.projection.lines.last(),
+                        Some(ChatLine::Status { text })
+                            if text == TurnStatus::Stopped.key()
+                    );
+                    if !already_stopped {
+                        session.projection.lines.push(ChatLine::Status {
+                            text: TurnStatus::Stopped.key().into(),
+                        });
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if transitioned {
+                if persist_index(&self.state).is_err() {
+                    self.state.report_storage_error();
+                }
+                self.state.push_update(AgentUpdate::Session { id });
+                self.state.push_update(AgentUpdate::Sessions);
+            }
+        }
+    }
+
+    pub(in crate::handle) fn cancel_session_locked(
+        &self,
+        id: &str,
+    ) -> Result<(CancelOutcome, Option<ReapTarget>), &'static str> {
+        let engine = lock(&self.engine).clone();
+        let (live_busy, live_stopping) =
+            lock(&self.state.live)
+                .get(id)
+                .map_or((false, false), |session| {
+                    (
+                        session.status.is_busy(),
+                        matches!(session.status, TurnStatus::Stopping),
+                    )
+                });
+        let engine_cancelling =
+            engine.as_ref().is_some_and(|eng| eng.is_cancelling(id));
+        if live_stopping || engine_cancelling {
+            return Ok((CancelOutcome::AlreadySettled, None));
+        }
+        let engine_busy = engine.as_ref().is_some_and(|eng| {
+            eng.session(id).is_some_and(|rec| rec.status.is_busy())
+                || eng.is_active(id)
+        });
+        if !live_busy && !engine_busy {
+            return Ok((CancelOutcome::AlreadySettled, None));
+        }
+        let mut storage_err: Option<&'static str> = None;
+        if let Some(eng) = &engine {
+            match eng.request_cancel(id) {
+                Ok(false) => {
+                    return Ok((CancelOutcome::FinalizingNotCancellable, None));
+                }
+                Ok(true) => {}
+                Err(error) => {
+                    log_storage_io_error(
+                        "cancel agent turn",
+                        &flowy_agent_core::SessionIndex::path(&self.state.root),
+                        &error,
+                    );
+                    self.state.report_storage_error();
+                    storage_err = Some("notice.session_storage_failed");
+                }
+            }
+        }
+        let still_reaping =
+            engine.as_ref().is_some_and(|eng| eng.is_active(id));
+        {
+            let mut live = lock(&self.state.live);
+            if let Some(session) = live.get_mut(id) {
+                session.title_signal.cancel();
+                session.projection.flush();
+                if session.status.is_busy() {
+                    if still_reaping {
+                        session.status = TurnStatus::Stopping;
+                        let hb = session
+                            .heartbeat
+                            .get_or_insert_with(Default::default);
+                        "stopping".clone_into(&mut hb.current_action);
+                        hb.next_check_hint = Some(
+                            "reaping active tools and writing stop handoff"
+                                .to_owned(),
+                        );
+                        hb.awaiting_evidence = true;
+                    } else {
+                        session.status = TurnStatus::Stopped;
+                        session.projection.lines.push(ChatLine::Status {
+                            text: session.status.key().into(),
+                        });
+                        session.turn_started_at = None;
+                    }
+                }
+                session.updated_at = now_ms();
+            }
+        }
+        let matching_claims =
+            crate::handle::take_session_claims(&self.state.active_claims, id);
+        for claim in matching_claims {
+            claim.heartbeat_cancel.cancel();
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            if queue.cancel(&claim.receipt_id, now_ms()).unwrap_or(false) {
+                self.state.push_update(AgentUpdate::Receipt {
+                    id: claim.receipt_id,
+                    state: ReceiptState::Cancelled,
+                });
+            }
+        }
+        if persist_index(&self.state).is_err() {
+            self.state.report_storage_error();
+        }
+        self.state
+            .push_update(AgentUpdate::Session { id: id.to_owned() });
+        self.state.push_update(AgentUpdate::Sessions);
+        if let Some(err) = storage_err {
+            return Err(err);
+        }
+        let reap_wait = if still_reaping {
+            engine.map(|eng| (eng, id.to_owned()))
+        } else {
+            None
+        };
+        Ok((CancelOutcome::Cancelled, reap_wait))
+    }
+
+    fn cancel_receipt_locked(
+        &self,
+        receipt_id: &str,
+    ) -> Result<(CancelOutcome, Option<ReapTarget>), &'static str> {
+        let active_session = lock(&self.state.active_claims)
+            .get(receipt_id)
+            .map(|claim| claim.session_id.clone());
+        if let Some(session_id) = active_session {
+            return self.cancel_session_locked(&session_id);
+        }
+        let queue = AcceptanceQueue::new(self.state.root.clone());
+        match queue.cancel(receipt_id, now_ms()) {
+            Ok(true) => {
+                self.state.push_update(AgentUpdate::Receipt {
+                    id: receipt_id.to_owned(),
+                    state: ReceiptState::Cancelled,
+                });
+                Ok((CancelOutcome::Cancelled, None))
+            }
+            Ok(false) => Ok((CancelOutcome::AlreadySettled, None)),
+            Err(_) => {
+                self.state.report_storage_error();
+                Err("notice.session_storage_failed")
+            }
+        }
+    }
+}

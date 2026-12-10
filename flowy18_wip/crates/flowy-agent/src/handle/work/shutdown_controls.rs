@@ -1,0 +1,357 @@
+//! Public stop, cancel, revise, stop-target snapshot, and graceful shutdown entrypoints.
+
+use flowy_agent_core::SessionRole;
+
+use super::ReapTarget;
+use crate::handle::router::{DispatchWorkResult, StopWorkResult};
+use crate::handle::{
+    AcceptanceQueue, AgentHandle, BTreeSet, CancelOutcome, Ordering,
+    ReceiptState, TaskTarget, TurnStatus, lock, persist_index,
+};
+
+impl AgentHandle {
+    /// Stop ONLY the Router's active reply without cancelling any child Workers.
+    pub fn stop_router_reply(
+        &self,
+        router_id: &str,
+    ) -> Result<StopWorkResult, &'static str> {
+        if self.inner.session_role(router_id) != SessionRole::Router {
+            return Err("notice.agent_failed");
+        }
+        let outcome = self
+            .inner
+            .cancel_task(TaskTarget::Session(router_id.to_owned()))?;
+        let status = self.session_status(router_id).key().to_owned();
+        let outcome_str = match outcome {
+            CancelOutcome::Cancelled => {
+                if self.session_status(router_id) == TurnStatus::Stopping {
+                    "stopping"
+                } else {
+                    "cancelled"
+                }
+            }
+            CancelOutcome::AlreadySettled => "already_settled",
+            CancelOutcome::FinalizingNotCancellable => {
+                "finalizing_not_cancellable"
+            }
+        }
+        .to_owned();
+        Ok(StopWorkResult {
+            work_id: router_id.to_owned(),
+            outcome: outcome_str,
+            status,
+            cancelled_receipt_ids: Vec::new(),
+            committed_artifact_ids: Vec::new(),
+        })
+    }
+
+    /// Cancel one owned child Worker across all states (Queued, Running,
+    /// `WaitingForUser`, Finalizing, or terminal).
+    pub fn cancel_work(
+        &self,
+        root_session_id: &str,
+        worker_id: &str,
+    ) -> Result<StopWorkResult, &'static str> {
+        self.inner.cancel_work(root_session_id, worker_id)
+    }
+
+    /// Idempotently revise an owned child Worker: cancels queued/running work,
+    /// waits for old turn settlement, preserves immutable environment/access
+    /// mode, and enqueues strictly one new strict receipt.
+    pub fn revise_work(
+        &self,
+        root_session_id: &str,
+        worker_id: &str,
+        revision_brief: &str,
+        request_id: &str,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        let req_id = request_id.trim();
+        if req_id.is_empty() {
+            return Err("INVALID_ARGS");
+        }
+        self.inner.revise_work(
+            root_session_id,
+            worker_id,
+            revision_brief,
+            Some(req_id),
+        )
+    }
+
+    /// Strongly-typed task cancellation decoupled from whichever session the
+    /// UI is currently viewing. Never reads `active`.
+    pub fn cancel_task(
+        &self,
+        target: TaskTarget,
+    ) -> Result<CancelOutcome, &'static str> {
+        self.inner.cancel_task(target)
+    }
+
+    /// Snapshot of every active, queued, retrying, or approval-waiting stop
+    /// target belonging to `root_session_id` (Router reply + child Workers + queued receipts).
+    #[must_use]
+    pub fn session_stop_targets(
+        &self,
+        root_session_id: &str,
+    ) -> Vec<crate::handle::StopTarget> {
+        let mut targets = Vec::new();
+        let role = self.inner.session_role(root_session_id);
+        let root_status = self.session_status(root_session_id);
+        let title_map: std::collections::HashMap<String, String> = self
+            .list_sessions()
+            .into_iter()
+            .map(|s| (s.id, s.title))
+            .collect();
+        if root_status.is_busy() {
+            let label = title_map
+                .get(root_session_id)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            targets.push(crate::handle::StopTarget {
+                target: TaskTarget::Session(root_session_id.to_owned()),
+                label,
+                status_key: root_status.key(),
+                stopping: matches!(root_status, TurnStatus::Stopping),
+                is_root: true,
+            });
+        }
+        let mut covered_sessions = std::collections::BTreeSet::new();
+        covered_sessions.insert(root_session_id.to_owned());
+        if role == SessionRole::Router {
+            for work in self.child_works(root_session_id) {
+                covered_sessions.insert(work.work_id.clone());
+                if matches!(
+                    work.state,
+                    crate::handle::router::ChildWorkState::Queued
+                        | crate::handle::router::ChildWorkState::Retrying
+                        | crate::handle::router::ChildWorkState::Running
+                        | crate::handle::router::ChildWorkState::Verifying
+                        | crate::handle::router::ChildWorkState::AwaitingApproval
+                        | crate::handle::router::ChildWorkState::Stopping
+                ) {
+                    let status_key = match work.state {
+                        crate::handle::router::ChildWorkState::Queued => {
+                            "chat.bg_work_queued"
+                        }
+                        crate::handle::router::ChildWorkState::Retrying => {
+                            "board.receipt_retrying"
+                        }
+                        crate::handle::router::ChildWorkState::AwaitingApproval => {
+                            "board.state_needs_approval"
+                        }
+                        crate::handle::router::ChildWorkState::Stopping => {
+                            "chat.status_stopping"
+                        }
+                        _ => "chat.bg_task_running",
+                    };
+                    let label = if work.title.trim().is_empty() {
+                        work.work_id.clone()
+                    } else {
+                        work.title
+                    };
+                    targets.push(crate::handle::StopTarget {
+                        target: TaskTarget::Session(work.work_id),
+                        label,
+                        status_key,
+                        stopping: work.state
+                            == crate::handle::router::ChildWorkState::Stopping,
+                        is_root: false,
+                    });
+                }
+            }
+        }
+        let active_receipts: std::collections::BTreeSet<String> =
+            lock(&self.inner.state.active_claims)
+                .keys()
+                .cloned()
+                .collect();
+        let queue = AcceptanceQueue::new(self.inner.state.root.clone());
+        if let Ok(visible) = queue.visible() {
+            for (receipt, rstate) in visible {
+                if !matches!(
+                    rstate,
+                    ReceiptState::Queued
+                        | ReceiptState::Running
+                        | ReceiptState::Retrying
+                ) {
+                    continue;
+                }
+                if active_receipts.contains(&receipt.id) {
+                    continue;
+                }
+                let belongs_to_root = receipt.router_session_id.as_deref()
+                    == Some(root_session_id)
+                    || receipt
+                        .target_session_id
+                        .as_deref()
+                        .or(receipt.session_hint.as_deref())
+                        == Some(root_session_id);
+                let bound_to_covered_worker = receipt
+                    .target_session_id
+                    .as_deref()
+                    .or(receipt.session_hint.as_deref())
+                    .is_some_and(|sid| {
+                        sid != root_session_id && covered_sessions.contains(sid)
+                    });
+                if belongs_to_root && !bound_to_covered_worker {
+                    let status_key = match rstate {
+                        ReceiptState::Retrying => "board.receipt_retrying",
+                        ReceiptState::Running => "chat.bg_task_running",
+                        _ => "chat.bg_work_queued",
+                    };
+                    targets.push(crate::handle::StopTarget {
+                        target: TaskTarget::Receipt(receipt.id),
+                        label: receipt.text,
+                        status_key,
+                        stopping: false,
+                        is_root: false,
+                    });
+                }
+            }
+        }
+        targets
+    }
+
+    /// Explicitly stop every cancellable task in conversation `root_session_id`.
+    pub fn stop_all_in_conversation(
+        &self,
+        root_session_id: &str,
+    ) -> Result<usize, &'static str> {
+        let targets = self.session_stop_targets(root_session_id);
+        let mut count = 0_usize;
+        for entry in targets {
+            if entry.is_root
+                && self.inner.session_role(root_session_id)
+                    == SessionRole::Router
+            {
+                if self.stop_router_reply(root_session_id).is_ok() {
+                    count += 1;
+                }
+            } else {
+                match entry.target {
+                    TaskTarget::Session(sid)
+                        if self.inner.session_role(&sid)
+                            == SessionRole::Worker =>
+                    {
+                        if self.cancel_work(root_session_id, &sid).is_ok() {
+                            count += 1;
+                        }
+                    }
+                    other => {
+                        if self.cancel_task(other).is_ok() {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    /// Optional graceful-close hint: pauses autonomous draining, cancels
+    /// cancellable busy turns (preserving and waiting briefly for finalizing
+    /// deliveries), flushes the UI index before and after reaping, and returns
+    /// within the bounded timeout. Crash correctness never depends on calling
+    /// this.
+    pub fn prepare_shutdown(&self) {
+        self.prepare_shutdown_with_timeout(std::time::Duration::from_secs(2));
+    }
+
+    /// Bounded variant of [`Self::prepare_shutdown`] so UI frameworks with
+    /// strict quit deadlines can align the grace wait without losing the
+    /// initial `persist_index` flush.
+    pub fn prepare_shutdown_with_timeout(&self, timeout: std::time::Duration) {
+        self.inner
+            .state
+            .shutdown_requested
+            .store(true, Ordering::Release);
+        self.inner
+            .state
+            .autonomous_drain
+            .store(false, Ordering::Release);
+        self.inner.state.drain_cancel.cancel();
+        // Persist immediately so index updates survive even if the host exits
+        // before child-process reaping completes.
+        let _ = persist_index(&self.inner.state);
+        let mut to_wait: BTreeSet<String> =
+            self.busy_session_ids().into_iter().collect();
+        let engine = lock(&self.inner.engine).clone();
+        if let Some(engine) = &engine {
+            for active_id in engine.active_session_ids() {
+                to_wait.insert(active_id);
+            }
+        }
+        let mut wait_list = Vec::new();
+        for session_id in to_wait {
+            if !self.inner.is_session_busy_or_active(&session_id)
+                && self.inner.is_session_waiting_for_user(&session_id)
+            {
+                continue;
+            }
+            match self.cancel_task(TaskTarget::Session(session_id.clone())) {
+                Ok(
+                    CancelOutcome::Cancelled
+                    | CancelOutcome::FinalizingNotCancellable,
+                ) => {
+                    // Wait for both cancelled turns reaping child processes AND
+                    // finalizing deliveries finishing their atomic commit.
+                    wait_list.push(session_id);
+                }
+                Ok(CancelOutcome::AlreadySettled) => {
+                    // May still be reaping after an earlier cancel.
+                    if engine
+                        .as_ref()
+                        .is_some_and(|eng| eng.is_active(&session_id))
+                    {
+                        wait_list.push(session_id);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        if !wait_list.is_empty()
+            && !timeout.is_zero()
+            && let Some(engine) = engine
+        {
+            let deadline = std::time::Instant::now() + timeout;
+            for session_id in wait_list {
+                let remaining = deadline
+                    .saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let _ = engine.wait_until_idle(&session_id, remaining);
+            }
+        }
+        let _ = persist_index(&self.inner.state);
+    }
+
+    pub fn stop(&self) {
+        let reap_wait = {
+            let _dispatch = lock(&self.inner.state.dispatch);
+            self.stop_locked()
+        };
+        self.inner.await_fast_cancel_settle(reap_wait);
+    }
+
+    pub fn stop_if_active(&self, expected: Option<&str>) {
+        let reap_wait = {
+            let _dispatch = lock(&self.inner.state.dispatch);
+            if lock(&self.inner.state.active).as_deref() == expected {
+                self.stop_locked()
+            } else {
+                None
+            }
+        };
+        self.inner.await_fast_cancel_settle(reap_wait);
+    }
+
+    fn stop_locked(&self) -> Option<ReapTarget> {
+        let id = lock(&self.inner.state.active).clone()?;
+        self.inner
+            .cancel_session_locked(&id)
+            .ok()
+            .and_then(|(_, wait)| wait)
+    }
+}

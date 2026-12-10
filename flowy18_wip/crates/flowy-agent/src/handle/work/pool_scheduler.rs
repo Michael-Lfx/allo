@@ -1,0 +1,405 @@
+//! Worker revision scheduling, workspace re-validation, and strict receipt enqueue.
+
+use std::sync::Arc;
+
+use flowy_agent_core::{
+    CorrectionStatus, DispatchOrigin, DispatchRecord, PromptSubmission,
+    SubmissionAttribution,
+};
+
+use super::revision_reconcile::latest_session_submission_id;
+use crate::handle::router::{
+    DispatchWorkResult, dispatch_fingerprint, verify_child_ownership,
+};
+use crate::handle::{
+    AcceptanceQueue, AgentRuntime, AgentUpdate, Ordering, ReceiptState,
+    TurnState, TurnStatus, lock, now_ms, persist_index,
+};
+
+impl AgentRuntime {
+    fn latest_worker_receipt(
+        &self,
+        worker_id: &str,
+    ) -> Option<flowy_agent_core::AcceptedMessage> {
+        AcceptanceQueue::new(self.state.root.clone())
+            .all()
+            .ok()?
+            .into_iter()
+            .rev()
+            .find(|receipt| {
+                !receipt.cancelled
+                    && receipt
+                        .target_session_id
+                        .as_deref()
+                        .or(receipt.session_hint.as_deref())
+                        == Some(worker_id)
+            })
+    }
+
+    pub(in crate::handle) fn latest_worker_submission(
+        &self,
+        worker_id: &str,
+    ) -> Option<PromptSubmission> {
+        self.latest_worker_receipt(worker_id)
+            .and_then(|receipt| receipt.submission)
+    }
+
+    pub(in crate::handle) fn revise_work(
+        self: &Arc<Self>,
+        root_session_id: &str,
+        worker_id: &str,
+        revision_brief: &str,
+        request_id: Option<&str>,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        if self.state.shutdown_requested.load(Ordering::Acquire) {
+            return Err("HOST_SHUTTING_DOWN");
+        }
+        let brief = revision_brief.trim();
+        let req_id = request_id.map(str::trim).filter(|s| !s.is_empty());
+        let dispatch_identity = req_id.map(|r| format!("req:{r}"));
+        if brief.is_empty() {
+            return Err("INVALID_ARGS");
+        }
+        let fingerprint =
+            dispatch_fingerprint("revise", Some(worker_id), None, brief, &[]);
+        let now = now_ms();
+        let corr_id = req_id.map_or_else(
+            || format!("corr-{now}-{}", crate::handle::next_stamp()),
+            str::to_owned,
+        );
+        let (
+            engine,
+            worker_mode,
+            reap_wait,
+            target_version,
+            origin_message_id,
+            already_enqueued,
+            latest_receipt_is_plain,
+            prior_worker_submission,
+        ) = {
+            let _dispatch = lock(&self.state.dispatch);
+            let engine =
+                lock(&self.engine).clone().ok_or("notice.agent_failed")?;
+            let worker =
+                verify_child_ownership(&engine, root_session_id, worker_id)?;
+            // Fail closed on missing/unsafe bound workspace directories BEFORE
+            // registering a correction or destructively cancelling the active worker.
+            self.validate_session_workspace_by_record(worker_id, &worker)?;
+            if let Some(parent) = engine.session(root_session_id) {
+                self.validate_session_workspace_by_record(
+                    root_session_id,
+                    &parent,
+                )?;
+            }
+            if let Some(dedup) = self.lookup_idempotent_dispatch(
+                &engine,
+                root_session_id,
+                req_id,
+                dispatch_identity.as_deref(),
+                &fingerprint,
+                Some(worker.access_mode),
+            )? {
+                return Ok(dedup);
+            }
+            if let Some(req_id) = req_id
+                && let Some(existing) = worker
+                    .revision_ledger
+                    .iter()
+                    .find(|c| c.correction_id == req_id)
+            {
+                if existing.fingerprint != fingerprint {
+                    return Err("IDEMPOTENCY_CONFLICT");
+                }
+                if let Some(ref rid) = existing.receipt_id {
+                    let status = self
+                        .child_works(root_session_id)
+                        .into_iter()
+                        .find(|w| w.work_id == worker_id)
+                        .map_or_else(
+                            || {
+                                crate::handle::router::ChildWorkState::Queued
+                                    .as_str()
+                                    .to_owned()
+                            },
+                            |w| w.state.as_str().to_owned(),
+                        );
+                    return Ok(DispatchWorkResult {
+                        work_id: worker_id.to_owned(),
+                        receipt_id: rid.clone(),
+                        status,
+                        access_mode: worker.access_mode,
+                        deduplicated: true,
+                    });
+                }
+            }
+            crate::handle::queue::ensure_work_effects_settled(
+                &self.state.root,
+                worker_id,
+            )?;
+            let origin_message_id = latest_session_submission_id(&worker)
+                .and_then(|sub| {
+                    worker
+                        .submission_attributions
+                        .get(&sub)
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .receipt_attributions
+                        .values()
+                        .rfind(|a| a.origin_message_id.is_some())
+                        .and_then(|a| a.origin_message_id.clone())
+                })
+                .or_else(|| {
+                    worker
+                        .revision_ledger
+                        .iter()
+                        .rev()
+                        .find_map(|c| c.origin_message_id.clone())
+                });
+            // Persist `CorrectionRecord` BEFORE cancelling prior receipts or active
+            // turns, closing the cancel-to-enqueue crash window deterministically.
+            let target_version = engine
+                .register_work_correction(
+                    worker_id,
+                    &corr_id,
+                    brief,
+                    origin_message_id.clone(),
+                    &fingerprint,
+                    now,
+                )
+                .map_err(|_| {
+                    self.state.report_storage_error();
+                    "notice.session_storage_failed"
+                })?;
+            lock(&self.state.worker_task_versions)
+                .insert(worker_id.to_owned(), target_version);
+            // Capture the worker's latest active receipt submission BEFORE
+            // `cancel_receipts_for_sessions` marks it cancelled so cold-restart
+            // revisions preserve active turn scope while plain continuations
+            // never resurrect an earlier turn's attachments or skills.
+            let latest_receipt = self.latest_worker_receipt(worker_id);
+            let latest_receipt_is_plain = latest_receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.submission.is_none());
+            let prior_worker_submission = latest_receipt.and_then(|receipt| {
+                let origin_matches = match (
+                    origin_message_id.as_deref(),
+                    receipt.origin_message_id.as_deref(),
+                ) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    _ => true,
+                };
+                origin_matches.then_some(receipt.submission).flatten()
+            });
+            let _ = crate::handle::observer::cancel_receipts_for_sessions(
+                &self.state,
+                std::iter::once(worker_id),
+            );
+            let (_cancel_outcome, reap_wait) =
+                self.cancel_session_locked(worker_id)?;
+            self.state.push_update(AgentUpdate::Session {
+                id: root_session_id.to_owned(),
+            });
+            self.state.push_update(AgentUpdate::Sessions);
+            (
+                engine,
+                worker.access_mode,
+                reap_wait,
+                target_version,
+                origin_message_id,
+                false,
+                latest_receipt_is_plain,
+                prior_worker_submission,
+            )
+        };
+        let _ = already_enqueued;
+
+        // Allow fast async aborts to unwind briefly outside `_dispatch` without
+        // blocking or aborting when an active step takes longer to reap (strict
+        // `expected_task_version` receipts cleanly await idle claim in queue).
+        self.await_fast_cancel_settle(reap_wait);
+
+        let dispatched = {
+            let _dispatch = lock(&self.state.dispatch);
+            if self.state.shutdown_requested.load(Ordering::Acquire) {
+                return Err("HOST_SHUTTING_DOWN");
+            }
+            let worker =
+                verify_child_ownership(&engine, root_session_id, worker_id)?;
+            // Re-validate bound workspace directories after cancel-settle
+            // before enqueuing the revised receipt (closes TOCTOU window).
+            self.validate_session_workspace_by_record(worker_id, &worker)?;
+            if let Some(parent) = engine.session(root_session_id) {
+                self.validate_session_workspace_by_record(
+                    root_session_id,
+                    &parent,
+                )?;
+            }
+            if let Some(dedup) = self.lookup_idempotent_dispatch(
+                &engine,
+                root_session_id,
+                req_id,
+                dispatch_identity.as_deref(),
+                &fingerprint,
+                Some(worker.access_mode),
+            )? {
+                return Ok(dedup);
+            }
+            if worker.current_task_version() > target_version {
+                return Ok(DispatchWorkResult {
+                    work_id: worker_id.to_owned(),
+                    receipt_id: worker
+                        .revision_ledger
+                        .iter()
+                        .rfind(|c| {
+                            c.status == CorrectionStatus::ReceiptEnqueued
+                        })
+                        .and_then(|c| c.receipt_id.clone())
+                        .unwrap_or_default(),
+                    status: "queued".to_owned(),
+                    access_mode: worker_mode,
+                    deduplicated: false,
+                });
+            }
+            crate::handle::queue::ensure_work_effects_settled(
+                &self.state.root,
+                worker_id,
+            )?;
+            if !worker.pending_cards.is_empty()
+                || worker.status == TurnState::WaitingForUser
+            {
+                let _ = engine.clear_pending_cards(worker_id, TurnState::Idle);
+                if let Some(live) = lock(&self.state.live).get_mut(worker_id) {
+                    live.status = TurnStatus::Idle;
+                    live.updated_at = now_ms();
+                }
+                let _ = persist_index(&self.state);
+            }
+            #[cfg(test)]
+            {
+                let hook = lock(&self.state.before_revise_enqueue_hook).clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(worker_id, &corr_id)
+                {
+                    return Err(injected);
+                }
+            }
+            let now = now_ms();
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            let dispatch_origin = DispatchOrigin {
+                router_session_id: Some(root_session_id.to_owned()),
+                origin_message_id: origin_message_id.clone(),
+                dispatch_identity: dispatch_identity.clone(),
+                dispatch_fingerprint: Some(fingerprint.clone()),
+                expected_task_version: Some(target_version),
+                expected_deliverables:
+                    crate::verify::BriefContract::from_brief(brief)
+                        .required_items,
+                dependency: None,
+            };
+            let inherited_submission = if latest_receipt_is_plain {
+                None
+            } else {
+                origin_message_id
+                    .as_deref()
+                    .map(|oid| {
+                        self.router_turn_submission_with_fallback(
+                            root_session_id,
+                            oid,
+                        )
+                    })
+                    .filter(|ctx| !ctx.is_empty())
+                    .map(|ctx| PromptSubmission {
+                        text: brief.to_owned(),
+                        display_text: None,
+                        skills: ctx.inherited_skills,
+                        references: ctx.context_references,
+                        attachments: ctx.authorized_attachments,
+                        quote: None,
+                    })
+                    .or_else(|| {
+                        prior_worker_submission.map(|mut sub| {
+                            brief.clone_into(&mut sub.text);
+                            sub.display_text = None;
+                            sub
+                        })
+                    })
+            };
+            let receipt = match inherited_submission {
+                Some(structured) => queue.accept_strict_with_submission(
+                    worker_id,
+                    structured,
+                    req_id,
+                    dispatch_origin,
+                    now,
+                ),
+                None => queue.accept_strict_with_origin(
+                    worker_id,
+                    brief,
+                    req_id,
+                    dispatch_origin,
+                    now,
+                ),
+            }
+            .map_err(|_| {
+                self.state.report_storage_error();
+                "notice.session_storage_failed"
+            })?;
+            let _ = engine.mark_work_correction_enqueued(
+                worker_id,
+                &corr_id,
+                &receipt.id,
+            );
+            if let Some(explicit_id) = req_id
+                && engine
+                    .record_dispatch_request(
+                        root_session_id,
+                        DispatchRecord {
+                            request_id: explicit_id.to_owned(),
+                            fingerprint,
+                            worker_id: worker_id.to_owned(),
+                            receipt_id: receipt.id.clone(),
+                            origin_message_id: origin_message_id.clone(),
+                            dispatch_identity: dispatch_identity.clone(),
+                            created_at_ms: now,
+                        },
+                    )
+                    .is_err()
+            {
+                let _ = queue.cancel(&receipt.id, now_ms());
+                self.state.report_storage_error();
+                return Err("notice.session_storage_failed");
+            }
+            let _ = engine.record_worker_receipt_attribution(
+                worker_id,
+                &receipt.id,
+                SubmissionAttribution {
+                    router_session_id: Some(root_session_id.to_owned()),
+                    origin_message_id,
+                    dispatch_identity,
+                    receipt_id: Some(receipt.id.clone()),
+                    attempt_id: None,
+                },
+            );
+            self.state.push_update(AgentUpdate::Receipt {
+                id: receipt.id.clone(),
+                state: ReceiptState::Queued,
+            });
+            self.state.push_update(AgentUpdate::Session {
+                id: root_session_id.to_owned(),
+            });
+            DispatchWorkResult {
+                work_id: worker_id.to_owned(),
+                receipt_id: receipt.id,
+                status: "queued".to_owned(),
+                access_mode: worker_mode,
+                deduplicated: false,
+            }
+        };
+        if self.state.autonomous_drain.load(Ordering::Acquire) {
+            self.kick_autonomous_drain();
+        }
+        Ok(dispatched)
+    }
+}

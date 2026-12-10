@@ -1,0 +1,518 @@
+//! Router work dispatch orchestration: Worker spawning, rollback, and strict receipt enqueue.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use flowy_agent_core::{
+    AcceptanceQueue, DispatchOrigin, DispatchRecord, PromptSubmission,
+    ReceiptState, SessionOrigin, SessionRole, SessionWorkspace,
+    SubmissionAttribution, WorkAccessMode, types::CancelToken,
+};
+
+use super::dispatch_planner::{
+    dispatch_fingerprint_for_request, gate_open_goal_dispatch,
+    record_goal_step, resolve_dispatch_expected_deliverables,
+};
+use super::ownership_guard::{
+    resolve_dispatch_target_scope, validate_dependency_spec,
+    verify_child_ownership,
+};
+use super::{DispatchWorkRequest, DispatchWorkResult};
+use crate::handle::{
+    AgentRuntime, AgentUpdate, ChatProjection, LiveSessionState, Ordering,
+    RouterTurnSubmissionContext, TurnStatus, lock, log_storage_io_error,
+    next_stamp, normalize_skill_invocations, now_ms, persist_index,
+};
+
+impl AgentRuntime {
+    pub(in crate::handle) fn dispatch_work_from_router(
+        self: &Arc<Self>,
+        router_id: &str,
+        req: DispatchWorkRequest,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        if self.state.shutdown_requested.load(Ordering::Acquire) {
+            return Err("HOST_SHUTTING_DOWN");
+        }
+        let brief = req.brief.trim();
+        if brief.is_empty() {
+            return Err("INVALID_ARGS");
+        }
+        let explicit_request_id = req
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let dispatch_identity =
+            explicit_request_id.map(|r| format!("req:{r}")).or_else(|| {
+                let sub = req
+                    .caller_submission_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let cid = req
+                    .call_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                Some(format!("call:{sub}:{cid}"))
+            });
+        let result = {
+            let _dispatch = lock(&self.state.dispatch);
+            if self.state.shutdown_requested.load(Ordering::Acquire) {
+                return Err("HOST_SHUTTING_DOWN");
+            }
+            let engine =
+                lock(&self.engine).clone().ok_or("HOST_UNAVAILABLE")?;
+            let parent = engine.session(router_id).ok_or("ROUTER_NOT_FOUND")?;
+            let live_assistant_texts: Vec<String> = lock(&self.state.live)
+                .get(router_id)
+                .ok_or("ROUTER_NOT_FOUND")?
+                .projection
+                .active_turn_assistant_texts()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            if parent.role != SessionRole::Router {
+                return Err("ROUTER_NOT_FOUND");
+            }
+            if self
+                .state
+                .artifact_store
+                .get()
+                .is_some_and(|store| store.has_active_deletion_plan(router_id))
+            {
+                return Err("ROUTER_DELETING");
+            }
+            self.validate_session_workspace_by_record(router_id, &parent)?;
+            let origin_message_id =
+                req.caller_submission_id.as_deref().and_then(|sub| {
+                    engine.origin_message_id_for_submission(router_id, sub)
+                });
+            let fallback_submission_ctx = if req.inherited_skills.is_empty()
+                && req.context_references.is_empty()
+                && req.authorized_attachments.is_empty()
+            {
+                origin_message_id
+                    .as_deref()
+                    .map(|oid| {
+                        self.router_turn_submission_with_fallback(
+                            router_id, oid,
+                        )
+                    })
+                    .filter(|ctx| !ctx.is_empty())
+                    .or_else(|| {
+                        req.caller_submission_id.as_deref().map(|sub| {
+                            self.router_turn_submission_with_fallback(
+                                router_id, sub,
+                            )
+                        })
+                    })
+                    .unwrap_or_default()
+            } else {
+                RouterTurnSubmissionContext::default()
+            };
+            let propagated_context = RouterTurnSubmissionContext {
+                inherited_skills: normalize_skill_invocations(
+                    if req.inherited_skills.is_empty() {
+                        &fallback_submission_ctx.inherited_skills
+                    } else {
+                        &req.inherited_skills
+                    },
+                ),
+                context_references: if req.context_references.is_empty() {
+                    fallback_submission_ctx.context_references
+                } else {
+                    req.context_references.clone()
+                },
+                authorized_attachments: if req.authorized_attachments.is_empty()
+                {
+                    fallback_submission_ctx.authorized_attachments
+                } else {
+                    req.authorized_attachments.clone()
+                },
+            };
+            let expected_deliverables = resolve_dispatch_expected_deliverables(
+                &parent,
+                &live_assistant_texts,
+                &req,
+            );
+            let fingerprint = dispatch_fingerprint_for_request(
+                &req,
+                brief,
+                &expected_deliverables,
+                &propagated_context,
+            );
+            if let Some(dedup) = self.lookup_idempotent_dispatch(
+                &engine,
+                router_id,
+                explicit_request_id,
+                dispatch_identity.as_deref(),
+                &fingerprint,
+                None,
+            )? {
+                return Ok(dedup);
+            }
+            let origin_message_id =
+                req.caller_submission_id.as_deref().and_then(|sub| {
+                    engine.origin_message_id_for_submission(router_id, sub)
+                });
+            if let Some(origin) = origin_message_id.as_deref() {
+                gate_open_goal_dispatch(
+                    &engine, router_id, &parent, origin, brief,
+                )?;
+            }
+
+            let (effective_target, resolved_target_lock) =
+                resolve_dispatch_target_scope(
+                    &engine,
+                    router_id,
+                    &parent,
+                    &req,
+                    brief,
+                    origin_message_id.as_deref(),
+                )?;
+
+            if let Some(dep) = req.dependency.as_ref() {
+                validate_dependency_spec(
+                    &engine,
+                    router_id,
+                    effective_target.as_deref(),
+                    dep,
+                )?;
+            }
+
+            let now = now_ms();
+            let (worker_id, access_mode, created_new, created_home_workspace) =
+                if let Some(target_id) = effective_target {
+                    let worker =
+                        verify_child_ownership(&engine, router_id, &target_id)?;
+                    self.validate_session_workspace_by_record(
+                        &target_id, &worker,
+                    )?;
+                    crate::handle::queue::ensure_work_effects_settled(
+                        &self.state.root,
+                        &target_id,
+                    )?;
+                    if !lock(&self.state.live).contains_key(&target_id) {
+                        return Err("WORK_NOT_FOUND");
+                    }
+                    if worker.access_mode == WorkAccessMode::ReadOnly
+                        && req.requested_mode == Some(WorkAccessMode::ReadWrite)
+                    {
+                        return Err("ACCESS_MODE_ESCALATION_DENIED");
+                    }
+                    if worker.access_mode == WorkAccessMode::ReadOnly
+                        && !expected_deliverables.is_empty()
+                    {
+                        return Err(
+                            "READ_ONLY_WORKER_CANNOT_DELIVER_FILES: create a new read_write task instead of escalating this read_only worker",
+                        );
+                    }
+                    (target_id, worker.access_mode, false, None)
+                } else {
+                    let mode =
+                        req.requested_mode.unwrap_or(WorkAccessMode::ReadWrite);
+                    if mode == WorkAccessMode::ReadOnly
+                        && !expected_deliverables.is_empty()
+                    {
+                        return Err(
+                            "READ_ONLY_WORKER_CANNOT_DELIVER_FILES: use read_write when the task requires file deliverables",
+                        );
+                    }
+                    let worker_id = format!("w-{}", next_stamp());
+                    let parent_workspace = lock(&self.state.live)
+                        .get(router_id)
+                        .and_then(|s| s.workspace.clone());
+                    let origin = parent.origin.clone();
+                    let (session_workspace, home_dir) = match &origin {
+                        SessionOrigin::Home => {
+                            let root = self
+                                .state
+                                .root
+                                .join("sessions")
+                                .join("workspaces")
+                                .join(&worker_id);
+                            std::fs::create_dir_all(&root).map_err(
+                                |error| {
+                                    log_storage_io_error(
+                                        "create worker workspace",
+                                        &root,
+                                        &error,
+                                    );
+                                    "STORAGE_ERROR"
+                                },
+                            )?;
+                            (
+                                Some(SessionWorkspace { root: root.clone() }),
+                                Some(root),
+                            )
+                        }
+                        SessionOrigin::Project { .. } => (
+                            parent.workspace.or_else(|| {
+                                parent_workspace.as_ref().map(|ws| {
+                                    SessionWorkspace {
+                                        root: ws.root.clone(),
+                                    }
+                                })
+                            }),
+                            None,
+                        ),
+                        SessionOrigin::Unknown => (None, None),
+                    };
+                    if engine
+                        .create_session_with_role(
+                            worker_id.clone(),
+                            now,
+                            origin.clone(),
+                            session_workspace.clone(),
+                            SessionRole::Worker,
+                            Some(router_id.to_owned()),
+                            mode,
+                        )
+                        .is_err()
+                    {
+                        if let Some(dir) = home_dir.as_deref() {
+                            let _ = std::fs::remove_dir_all(dir);
+                        }
+                        return Err("STORAGE_ERROR");
+                    }
+                    let worker_title = crate::title::clamp_title(
+                        &crate::title::fallback_title(
+                            brief,
+                            crate::title::TITLE_MAX_CHARS,
+                        ),
+                        crate::title::TITLE_MAX_CHARS,
+                    );
+                    lock(&self.state.live).insert(
+                        worker_id.clone(),
+                        LiveSessionState {
+                            projection: ChatProjection::new(),
+                            title: worker_title.clone(),
+                            titled: true,
+                            pinned: false,
+                            archived: false,
+                            auto_title_pending: false,
+                            auto_title_in_flight: false,
+                            auto_title_attempts: 0,
+                            title_signal: CancelToken::new(),
+                            status: TurnStatus::Idle,
+                            updated_at: now,
+                            turn_started_at: None,
+                            workspace: parent_workspace,
+                            origin,
+                            session_workspace,
+                            heartbeat: None,
+                            role: SessionRole::Worker,
+                            root_session_id: Some(router_id.to_owned()),
+                            access_mode: mode,
+                            active_turn_is_internal: false,
+                            active_turn_prev_status: None,
+                            card_receipts: BTreeMap::new(),
+                            active_dispatch_receipt_id: None,
+                        },
+                    );
+                    let _ = engine.set_session_title(
+                        &worker_id,
+                        worker_title,
+                        true,
+                    );
+                    if persist_index(&self.state).is_err() {
+                        self.state.report_storage_error();
+                    }
+                    (worker_id, mode, true, home_dir)
+                };
+
+            if let Some(ref target_lock) = resolved_target_lock
+                && engine
+                    .set_scoped_target_lock(
+                        &worker_id,
+                        Some(target_lock.clone()),
+                    )
+                    .is_err()
+            {
+                return Err("STORAGE_ERROR");
+            }
+
+            let rollback_new_worker = || {
+                if created_new {
+                    let _ = engine.remove_session(&worker_id);
+                    lock(&self.state.live).remove(&worker_id);
+                    if let Some(dir) = created_home_workspace.as_deref() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    let _ = persist_index(&self.state);
+                }
+            };
+
+            #[cfg(test)]
+            {
+                let hook =
+                    lock(&self.state.before_worker_strict_enqueue_hook).clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(router_id, &worker_id)
+                {
+                    rollback_new_worker();
+                    return Err(injected);
+                }
+            }
+
+            let initial_task_version = created_new.then_some(1);
+            if created_new {
+                let _ = engine.initialize_worker_task_version(&worker_id, 1);
+                lock(&self.state.worker_task_versions)
+                    .insert(worker_id.clone(), 1);
+            }
+            if let Some(dep) = req.dependency.as_ref() {
+                validate_dependency_spec(
+                    &engine,
+                    router_id,
+                    Some(&worker_id),
+                    dep,
+                )?;
+                if engine
+                    .set_work_dependency(&worker_id, Some(dep.clone()))
+                    .is_err()
+                {
+                    rollback_new_worker();
+                    self.state.report_storage_error();
+                    return Err("STORAGE_ERROR");
+                }
+            }
+            let queue = AcceptanceQueue::new(self.state.root.clone());
+            let dispatch_origin = DispatchOrigin {
+                router_session_id: Some(router_id.to_owned()),
+                origin_message_id: origin_message_id.clone(),
+                dispatch_identity: dispatch_identity.clone(),
+                dispatch_fingerprint: Some(fingerprint.clone()),
+                expected_task_version: initial_task_version,
+                expected_deliverables,
+                dependency: req.dependency.clone(),
+            };
+            let worker_submission =
+                (!propagated_context.is_empty()).then(|| PromptSubmission {
+                    text: brief.to_owned(),
+                    display_text: None,
+                    skills: propagated_context.inherited_skills,
+                    references: propagated_context.context_references,
+                    attachments: propagated_context.authorized_attachments,
+                    quote: None,
+                });
+            let receipt_result = match worker_submission {
+                Some(structured) => queue.accept_strict_with_submission(
+                    &worker_id,
+                    structured,
+                    explicit_request_id,
+                    dispatch_origin,
+                    now,
+                ),
+                None => queue.accept_strict_with_origin(
+                    &worker_id,
+                    brief,
+                    explicit_request_id,
+                    dispatch_origin,
+                    now,
+                ),
+            };
+            let Ok(receipt) = receipt_result else {
+                rollback_new_worker();
+                self.state.report_storage_error();
+                return Err("STORAGE_ERROR");
+            };
+            #[cfg(test)]
+            {
+                let hook = lock(
+                    &self.state.after_worker_strict_enqueue_before_ledger_hook,
+                )
+                .clone();
+                if let Some(hook) = hook
+                    && let Err(injected) = hook(router_id, &worker_id)
+                {
+                    return Err(injected);
+                }
+            }
+            if let Some(req_id) = explicit_request_id
+                && engine
+                    .record_dispatch_request(
+                        router_id,
+                        DispatchRecord {
+                            request_id: req_id.to_owned(),
+                            fingerprint,
+                            worker_id: worker_id.clone(),
+                            receipt_id: receipt.id.clone(),
+                            origin_message_id: origin_message_id.clone(),
+                            dispatch_identity: dispatch_identity.clone(),
+                            created_at_ms: now,
+                        },
+                    )
+                    .is_err()
+            {
+                let _ = queue.cancel(&receipt.id, now_ms());
+                rollback_new_worker();
+                self.state.report_storage_error();
+                return Err("STORAGE_ERROR");
+            }
+            tracing::info!(
+                target: "flowy.timeline",
+                event = "dispatch_accepted",
+                receipt_id = %receipt.id,
+                work_id = %worker_id,
+                origin_message_id = origin_message_id.as_deref().unwrap_or(""),
+                root_session_id = %router_id,
+                mode = ?access_mode,
+                "work accepted into durable queue"
+            );
+            if let Some(origin) = origin_message_id.as_deref() {
+                let objective = parent
+                    .messages
+                    .iter()
+                    .find(|message| message.id == origin)
+                    .map_or_default(flowy_agent_core::Message::text);
+                if record_goal_step(
+                    &engine,
+                    router_id,
+                    origin,
+                    &objective,
+                    &worker_id,
+                    brief,
+                    req.completes_request,
+                )
+                .is_err()
+                {
+                    let _ = queue.cancel(&receipt.id, now_ms());
+                    rollback_new_worker();
+                    self.state.report_storage_error();
+                    return Err("STORAGE_ERROR");
+                }
+            }
+            let _ = engine.record_worker_receipt_attribution(
+                &worker_id,
+                &receipt.id,
+                SubmissionAttribution {
+                    router_session_id: Some(router_id.to_owned()),
+                    origin_message_id,
+                    dispatch_identity,
+                    receipt_id: Some(receipt.id.clone()),
+                    attempt_id: None,
+                },
+            );
+            self.state.push_update(AgentUpdate::Receipt {
+                id: receipt.id.clone(),
+                state: ReceiptState::Queued,
+            });
+            self.state.push_update(AgentUpdate::Session {
+                id: router_id.to_owned(),
+            });
+            DispatchWorkResult {
+                work_id: worker_id,
+                receipt_id: receipt.id,
+                status: "queued".to_owned(),
+                access_mode,
+                deduplicated: false,
+            }
+        };
+        if self.state.autonomous_drain.load(Ordering::Acquire) {
+            self.kick_autonomous_drain();
+        }
+        Ok(result)
+    }
+}
