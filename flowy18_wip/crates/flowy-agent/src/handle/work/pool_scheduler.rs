@@ -321,6 +321,7 @@ impl AgentRuntime {
             }
             let now = now_ms();
             if let Err(err) = self.state.work_pool.ensure_queue_capacity() {
+                let _ = engine.cancel_work_correction(worker_id, &corr_id);
                 return Err(
                     if let flowy_agent_store::StoreError::QueueFull { .. } = err
                     {
@@ -388,6 +389,7 @@ impl AgentRuntime {
                 ),
             }
             .map_err(|_| {
+                let _ = engine.cancel_work_correction(worker_id, &corr_id);
                 self.state.report_storage_error();
                 "notice.session_storage_failed"
             })?;
@@ -404,6 +406,7 @@ impl AgentRuntime {
                 payload_json,
             ) {
                 let _ = queue.cancel(&receipt.id, now_ms());
+                let _ = engine.cancel_work_correction(worker_id, &corr_id);
                 return Err(
                     if let flowy_agent_store::StoreError::QueueFull { .. } = err
                     {

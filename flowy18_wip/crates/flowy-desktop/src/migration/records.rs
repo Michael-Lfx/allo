@@ -4,6 +4,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path};
 
 use flowy_agent::delivery::{DeliveryStore, Report};
+use flowy_agent_core::session::SessionLogEntry;
 use flowy_agent_core::{AcceptanceQueue, SessionIndex};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -24,6 +25,16 @@ pub(super) fn relocate_and_validate(
     rewrite_json(&SessionIndex::path(stage), |index| {
         paths(index, old_roots, new);
     })?;
+    rewrite_session_logs_in_dir(
+        &SessionIndex::sessions_dir(stage),
+        old_roots,
+        new,
+    )?;
+    rewrite_session_logs_in_dir(
+        &SessionIndex::archive_dir(stage),
+        old_roots,
+        new,
+    )?;
     match flowy_agent::validate_session_index(stage) {
         Ok(()) => rewrite_json(&stage.join("sessions/index.json"), |index| {
             paths(index, old_roots, new);
@@ -73,26 +84,69 @@ pub(super) fn relocate_and_validate(
         }
     }
 
-    for file in ["automation/automations.sqlite3", "skills/market.sqlite3"] {
-        let path = stage.join(file);
-        if path.try_exists()? {
-            let connection = rusqlite::Connection::open_with_flags(
-                path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .map_err(invalid)?;
-            let check: String = connection
-                .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-                .map_err(invalid)?;
-            if check != "ok" {
-                return Err(invalid(format!(
-                    "database integrity check failed: {file}"
-                )));
-            }
-        }
+    for file in [
+        "runtime.sqlite",
+        "automation/automations.sqlite3",
+        "skills/market.sqlite3",
+    ] {
+        validate_sqlite(&stage.join(file), file)?;
     }
 
     verify_artifacts(&stage.join("artifacts"))
+}
+
+fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let connection = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(invalid)?;
+    let check: String = connection
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(invalid)?;
+    if check != "ok" {
+        return Err(invalid(format!(
+            "database integrity check failed: {label}"
+        )));
+    }
+    Ok(())
+}
+
+fn rewrite_session_logs_in_dir(
+    dir: &Path,
+    old_roots: &[&Path],
+    new: &Path,
+) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut log_paths = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+            && path.is_file()
+        {
+            log_paths.push(path);
+        }
+    }
+    log_paths.sort();
+    for path in log_paths {
+        rewrite_journal(
+            &path,
+            |bytes| serde_json::from_slice::<SessionLogEntry>(bytes).is_ok(),
+            |entry| {
+                if let Some(record) = entry.get_mut("record") {
+                    paths(record, old_roots, new);
+                }
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn paths(value: &mut Value, old_roots: &[&Path], new: &Path) {

@@ -951,6 +951,8 @@ async fn verify_artifact_propagates_four_state_unknown_and_exposes_cross_file_sc
     else {
         panic!("expected structured verify_artifact report");
     };
+    assert_eq!(value["ok"], false, "got {value}");
+    assert_ne!(value["next_action"], "publish", "got {value}");
     assert_eq!(value["four_state_verdict"], "unknown", "got {value}");
     assert_eq!(value["four_state_allows_delivery"], false, "got {value}");
     assert!(
@@ -958,5 +960,78 @@ async fn verify_artifact_propagates_four_state_unknown_and_exposes_cross_file_sc
             .as_array()
             .is_some_and(|arr| !arr.is_empty())
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn verify_xlsx_unknown_formula_blocks_ok_publish_and_delivery_store_check()
+ {
+    let root = scratch_dir("xlsx-unknown-fail-closed");
+    let store = DeliveryStore::new(root.join("delivery"));
+    let tool = artifact_definition(Some(store.clone()), None);
+
+    let cases = [
+        (
+            "missing-cache.xlsx",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>20</v></c></row><row r="3"><c r="A3"><f>SUM(A1:A2)</f></c></row></sheetData></worksheet>"#,
+            vec![json!({"anchor": "A1", "value": "10"})],
+        ),
+        (
+            "shared-formula.xlsx",
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>20</v></c></row><row r="3"><c r="A3"><f t="shared" si="0"/><v>30</v></c></row></sheetData></worksheet>"#,
+            vec![json!({"anchor": "A3", "value": "30"})],
+        ),
+    ];
+
+    for (filename, sheet_xml, anchors) in cases {
+        let bytes = build_zip_bytes(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", sheet_xml),
+        ]);
+        let xlsx_path = root.join(filename);
+        std::fs::write(&xlsx_path, &bytes).expect("write test xlsx");
+
+        let ToolExecutionResult::Success { value, .. } = (tool.execute)(
+            ToolCallArgs {
+                call_id: format!("c-{filename}"),
+                name: "verify_artifact".to_owned(),
+                arguments: json!({
+                    "path": filename,
+                    "anchors": anchors,
+                }),
+            },
+            tool_ctx(&root),
+        )
+        .await
+        else {
+            panic!("expected structured verify_artifact report for {filename}");
+        };
+
+        assert_eq!(
+            value["ok"], false,
+            "{filename} Unknown outcome must not degrade to ok=true: {value}"
+        );
+        assert_ne!(
+            value["next_action"], "publish",
+            "{filename} Unknown outcome must not return publish: {value}"
+        );
+        assert_eq!(
+            value["four_state_verdict"], "unknown",
+            "{filename} verdict should remain unknown: {value}"
+        );
+        assert_eq!(
+            value["four_state_allows_delivery"], false,
+            "{filename} must disallow delivery: {value}"
+        );
+        assert_eq!(
+            store.check(&xlsx_path).expect("delivery check"),
+            Some(crate::delivery::BlockReason::VerificationFailed),
+            "DeliveryStore::check must block delivery for {filename}"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&root);
 }

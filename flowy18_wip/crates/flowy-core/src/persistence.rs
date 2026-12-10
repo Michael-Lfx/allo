@@ -45,14 +45,46 @@ pub fn ensure_no_symlink_components(path: &Path) -> io::Result<()> {
 
 fn check_not_symlink(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("refusing to follow symlink path '{}'", path.display()),
-        )),
+        Ok(meta) if is_symlink_or_link_reparse(path, &meta)? => {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing to follow symlink path '{}'", path.display()),
+            ))
+        }
         Ok(_) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
+}
+
+#[cfg(windows)]
+fn is_symlink_or_link_reparse(
+    path: &Path,
+    meta: &fs::Metadata,
+) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    if meta.file_type().is_symlink() {
+        return Ok(true);
+    }
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return Ok(false);
+    }
+    match fs::read_link(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Err(err),
+        // Allow non-link reparse points such as Windows OneDrive cloud placeholders.
+        Err(_) => Ok(false),
+    }
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_link_reparse(
+    _path: &Path,
+    meta: &fs::Metadata,
+) -> io::Result<bool> {
+    Ok(meta.file_type().is_symlink())
 }
 
 fn is_root_or_empty_ancestor(path: &Path) -> bool {
@@ -229,6 +261,64 @@ mod tests {
             Err(err) => panic!("unexpected symlink_dir error: {err}"),
         }
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ensure_no_symlink_components_rejects_windows_ntfs_junctions_and_allows_regular_dirs()
+     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-core-ntfs-junction-{}-{stamp}",
+            std::process::id()
+        ));
+        let real_sub = root.join("real-target").join("nested");
+        fs::create_dir_all(&real_sub).unwrap();
+        let real_file = real_sub.join("secret.txt");
+        fs::write(&real_file, b"original").unwrap();
+
+        // Positive: ordinary nested directory and file pass cleanly.
+        assert!(ensure_no_symlink_components(&real_file).is_ok());
+
+        // Hostile: NTFS directory junction at leaf and as ancestor fails closed.
+        let junc = root.join("junc-link");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(root.join("real-target"))
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("invoke cmd mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J must succeed on Windows: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let leaf_err = ensure_no_symlink_components(&junc).unwrap_err();
+        assert_eq!(leaf_err.kind(), io::ErrorKind::InvalidInput);
+
+        let ancestor_err = ensure_no_symlink_components(
+            &junc.join("nested").join("secret.txt"),
+        )
+        .unwrap_err();
+        assert_eq!(ancestor_err.kind(), io::ErrorKind::InvalidInput);
+
+        let write_err = atomic_write_durable(
+            &junc.join("nested").join("secret.txt"),
+            b"pwn",
+        )
+        .unwrap_err();
+        assert_eq!(write_err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&real_file).unwrap(), "original");
+
+        let _ = fs::remove_dir(&junc);
         let _ = fs::remove_dir_all(&root);
     }
 }

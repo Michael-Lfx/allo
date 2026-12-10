@@ -283,6 +283,127 @@ pub(in crate::handle) fn is_sensitive_read_path(path: &Path) -> bool {
         })
 }
 
+fn lexical_slash_segments(raw: &str) -> Vec<String> {
+    let slash = raw.replace('\\', "/");
+    let trimmed = slash.strip_prefix("~/").unwrap_or(&slash);
+    let mut stack: Vec<String> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let keep_drive = stack.len() == 1
+                    && stack[0].len() == 2
+                    && stack[0].ends_with(':');
+                if !keep_drive {
+                    let _ = stack.pop();
+                }
+            }
+            other => {
+                let cleaned = other
+                    .to_ascii_lowercase()
+                    .trim_end_matches(['.', ' '])
+                    .to_owned();
+                if !cleaned.is_empty() {
+                    stack.push(cleaned);
+                }
+            }
+        }
+    }
+    stack
+}
+
+fn is_flowy_internal_store_path(
+    raw: &str,
+    path: &Path,
+    managed_root: &Path,
+) -> bool {
+    let path_str = path.to_string_lossy();
+    if path.is_absolute()
+        && let Some(plans_parent) = managed_root.parent()
+        && plans_parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("managed_plans"))
+        && let Some(data_root) = plans_parent.parent()
+        && confined_to(&data_root.join("auth"), &path_str)
+    {
+        return true;
+    }
+
+    let mut candidates = vec![raw.to_owned(), path_str.into_owned()];
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        candidates.push(canon.to_string_lossy().into_owned());
+    }
+    for candidate in &candidates {
+        let segs = lexical_slash_segments(candidate);
+        if segs
+            .windows(2)
+            .any(|w| w[0] == "auth" && w[1] == "session.json")
+        {
+            return true;
+        }
+        if segs.iter().any(|s| {
+            s.starts_with("runtime.sqlite")
+                || s.starts_with("automations.sqlite3")
+                || s.starts_with("market.sqlite3")
+        }) {
+            return true;
+        }
+        for (idx, seg) in segs.iter().enumerate() {
+            if seg != "sessions" {
+                continue;
+            }
+            let Some(next) = segs.get(idx + 1) else {
+                continue;
+            };
+            if matches!(
+                next.as_str(),
+                "manifest.json"
+                    | "index.json"
+                    | "history.json"
+                    | "history.json.migrated.bak"
+            ) {
+                return true;
+            }
+            if idx + 2 == segs.len()
+                && Path::new(next)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+            {
+                return true;
+            }
+            if next == "archive"
+                && idx + 3 == segs.len()
+                && segs.get(idx + 2).is_some_and(|f| {
+                    Path::new(f)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                })
+            {
+                return true;
+            }
+        }
+        if segs.iter().any(|s| s == "managed_plans")
+            && !(path.is_absolute()
+                && confined_to(managed_root, &path.to_string_lossy()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_sensitive_read_path_for_router(
+    raw: &str,
+    path: &Path,
+    managed_root: &Path,
+) -> bool {
+    is_sensitive_read_path(path)
+        || flowy_agent_core::tools::sensitive_credential_path_reason(raw, path)
+            .is_some()
+        || is_flowy_internal_store_path(raw, path, managed_root)
+}
+
 /// Restricted single-file read-only inspection for the 4F-1 Router fast lane.
 ///
 /// Enforces line/byte caps, blocks sensitive/credential directories and
@@ -304,7 +425,7 @@ pub(in crate::handle) fn read_file_fast_lane(
         ));
     }
     let raw = Path::new(trimmed);
-    if is_sensitive_read_path(raw) {
+    if is_sensitive_read_path_for_router(trimmed, raw, managed_root) {
         return Err((
             "SENSITIVE_PATH_BLOCKED",
             format!("refused to inspect sensitive path `{trimmed}`"),
@@ -333,6 +454,22 @@ pub(in crate::handle) fn read_file_fast_lane(
             ));
         }
     };
+    if is_sensitive_read_path_for_router(
+        trimmed,
+        &resolved_candidate,
+        managed_root,
+    ) {
+        return Err((
+            "SENSITIVE_PATH_BLOCKED",
+            format!("refused to inspect sensitive path `{trimmed}`"),
+        ));
+    }
+    if ensure_no_symlink_components(&resolved_candidate).is_err() {
+        return Err((
+            "FAST_READ_DENIED",
+            format!("path `{trimmed}` is blocked by symlink/junction guard"),
+        ));
+    }
     let candidate_str = resolved_candidate.to_string_lossy();
     let Some(safe_file) =
         crate::local_path::resolve_safe_local_file(&candidate_str)
@@ -344,7 +481,13 @@ pub(in crate::handle) fn read_file_fast_lane(
             ),
         ));
     };
-    if is_sensitive_read_path(&safe_file) {
+    if ensure_no_symlink_components(&safe_file).is_err() {
+        return Err((
+            "FAST_READ_DENIED",
+            format!("path `{trimmed}` is blocked by symlink/junction guard"),
+        ));
+    }
+    if is_sensitive_read_path_for_router(trimmed, &safe_file, managed_root) {
         return Err((
             "SENSITIVE_PATH_BLOCKED",
             format!("refused to inspect sensitive path `{trimmed}`"),

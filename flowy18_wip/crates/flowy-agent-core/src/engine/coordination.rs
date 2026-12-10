@@ -1306,6 +1306,42 @@ impl Engine {
         Ok(())
     }
 
+    /// Marks an un-enqueued `Registered` correction record as `Superseded` when
+    /// `revise_work` fails closed (e.g. `WORK_QUEUE_FULL`) so startup recovery
+    /// never resurrects a rejected revision.
+    pub fn cancel_work_correction(
+        &self,
+        worker_id: &str,
+        correction_id: &str,
+    ) -> std::io::Result<()> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(worker_id) else {
+            return Ok(());
+        };
+        let prev_ledger = record.revision_ledger.clone();
+        let mut changed = false;
+        for entry in &mut record.revision_ledger {
+            if entry.correction_id == correction_id
+                && entry.status == crate::CorrectionStatus::Registered
+                && entry.receipt_id.is_none()
+            {
+                entry.status = crate::CorrectionStatus::Superseded;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        if let Err(error) = self.persist_session_locked(&inner, worker_id) {
+            if let Some(record) = inner.index.get_mut(worker_id) {
+                record.revision_ledger = prev_ledger;
+            }
+            return Err(error);
+        }
+        drop(inner);
+        Ok(())
+    }
+
     /// Record a resolved target lock on a Router session (`card_id` / `origin_message_id`).
     pub fn record_resolved_target_lock(
         &self,

@@ -73,6 +73,7 @@ pub fn map_assistant_error_to_provider_error(
         || lower.contains("gateway timeout")
         || lower.contains("timed_out=true")
         || lower.contains("timeout")
+        || lower.contains("ended without terminal event")
         || is_transient_tool_error(&message)
     {
         return ProviderError::TransientUpstream {
@@ -141,4 +142,52 @@ pub fn parse_retry_after_ms(raw: &str) -> Option<u64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use rpi_ai::types::{Api, AssistantMessage, ErrorReason, StopReason};
+
+    use super::map_assistant_error_to_provider_error;
+    use crate::provider_contract::ProviderError;
+
+    fn error_assistant(message: &str) -> AssistantMessage {
+        let mut msg = AssistantMessage::empty(
+            Api::Other("test".into()),
+            "flowy",
+            "gpt-test",
+            0,
+        );
+        msg.stop_reason = StopReason::Error;
+        msg.error_message = Some(message.to_owned());
+        msg
+    }
+
+    #[test]
+    fn maps_statusless_sse_eof_to_transient_upstream() {
+        let err = map_assistant_error_to_provider_error(
+            &error_assistant(
+                "upstream SSE stream ended without terminal event",
+            ),
+            ErrorReason::Error,
+            false,
+        );
+        assert!(
+            matches!(
+                err,
+                ProviderError::TransientUpstream {
+                    status_code: None,
+                    ..
+                }
+            ),
+            "expected TransientUpstream for statusless SSE EOF, got {err:?}"
+        );
+
+        let det = map_assistant_error_to_provider_error(
+            &error_assistant("invalid_request_error: bad schema"),
+            ErrorReason::Error,
+            false,
+        );
+        assert!(matches!(det, ProviderError::InvalidRequest { .. }));
+    }
 }

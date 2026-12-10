@@ -1712,19 +1712,21 @@ impl AgentRuntime {
                     }
                 }
             }
-            // Release the directory lease, in-memory WorkSlotLease slot +
-            // ScopedBusinessWrite token, and P0 ephemeral worker context
-            // strictly AFTER `turn.await` and artifact capture, and strictly
-            // BEFORE `commit_worker_question_result` / `finish_accepted_if_owned`.
-            // SQLite `work_queue` settlement is deferred to the single
-            // `spawn_blocking` settlement step below (zero sync SQLite on async
-            // executor, zero double writes).
+            // Release the directory lease, ScopedBusinessWrite token, and P0
+            // ephemeral worker context strictly AFTER `turn.await` and artifact
+            // capture. Keep the in-memory WorkSlotLease slot occupied until the
+            // single `spawn_blocking` SQLite `work_queue` settlement below
+            // finishes so no concurrent task can claim the same slot while
+            // SQLite still marks `assigned_slot` as `running`.
             if let Some(lease) = workspace_lease.as_mut() {
                 lease.release();
             }
+            if let Some(lease) = work_slot_lease.as_mut() {
+                lease.revoke_business_write();
+            }
             let lease_sqlite_target = work_slot_lease
-                .as_mut()
-                .and_then(super::work::WorkSlotLease::release_memory_only);
+                .as_ref()
+                .and_then(super::work::WorkSlotLease::sqlite_target);
             drop(direct_business_write.take());
             if session_role == SessionRole::Worker {
                 state.work_pool.teardown_worker_context(
@@ -1977,17 +1979,17 @@ impl AgentRuntime {
                     let h = Arc::clone(&harness);
                     let claim_sid = id.clone();
                     let claim_sub = expected_sub.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _ = h.finish_accepted_if_owned(
+                    let finish_res = tokio::task::spawn_blocking(move || {
+                        h.finish_accepted_if_owned(
                             &claim_sid,
                             claim_sub.as_deref(),
                             completed,
                             error_hint.as_deref(),
                             pool_status_override,
-                        );
+                        )
                     })
                     .await;
-                    sqlite_settled_via_claim = true;
+                    sqlite_settled_via_claim = matches!(finish_res, Ok(Ok(_)));
                 }
                 should_kick_drain = true;
                 drop(harness);
@@ -2001,6 +2003,9 @@ impl AgentRuntime {
                         .settle_task_status(&task_id, fallback_pool_status);
                 })
                 .await;
+            }
+            if let Some(lease) = work_slot_lease.as_mut() {
+                lease.release_slot_after_sqlite_settled();
             }
             if !dep_superseded
                 && session_role == SessionRole::Worker

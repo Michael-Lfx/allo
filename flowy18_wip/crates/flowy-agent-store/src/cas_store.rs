@@ -36,13 +36,9 @@ const SQL_GET_QUOTA: &str = "SELECT total_limit_bytes, rollback_reserve_bytes, u
 const SQL_UNREF: &str = "SELECT sha256, byte_len, pinned_for_rollback FROM cas_objects WHERE ref_count = 0 ORDER BY created_at_ms ASC, sha256 ASC";
 const SQL_SET_REF: &str =
     "UPDATE cas_objects SET ref_count = ?1 WHERE sha256 = ?2";
-const SQL_DEC_REF: &str = "UPDATE cas_objects SET ref_count = MAX(0, ref_count - 1) WHERE sha256 = ?1";
-const SQL_UNPROMOTE: &str = "UPDATE cas_objects SET ref_count = MAX(0, ref_count - 1), pinned_for_rollback = 0 WHERE sha256 = ?1";
 const SQL_DEL_CAS: &str = "DELETE FROM cas_objects WHERE sha256 = ?1";
 const SQL_DEL_UNREF: &str =
     "DELETE FROM cas_objects WHERE sha256 = ?1 AND ref_count = 0";
-const SQL_DEL_ONE: &str =
-    "DELETE FROM cas_objects WHERE sha256 = ?1 AND ref_count <= 1";
 const SQL_PROT_CNT: &str =
     "SELECT COUNT(*) FROM cas_objects WHERE ref_count > 0";
 const SQL_REG_USED: &str =
@@ -50,7 +46,6 @@ const SQL_REG_USED: &str =
 const SQL_UP_PIN: &str = "UPDATE cas_objects SET ref_count = ?1, pinned_for_rollback = ?2 WHERE sha256 = ?3";
 const SQL_INS_CAS: &str = "INSERT INTO cas_objects (sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms) VALUES (?1, ?2, 1, ?3, ?4)";
 const SQL_DEC_REG: &str = "UPDATE quota_ledger SET used_regular_bytes = MAX(0, used_regular_bytes - ?1), updated_at_ms = ?2 WHERE ledger_id = 1";
-const SQL_INC_REG: &str = "UPDATE quota_ledger SET used_regular_bytes = used_regular_bytes + ?1, updated_at_ms = ?2 WHERE ledger_id = 1";
 const SQL_DEC_RB: &str = "UPDATE quota_ledger SET used_rollback_bytes = MAX(0, used_rollback_bytes - ?1), updated_at_ms = ?2 WHERE ledger_id = 1";
 
 /// Metadata row stored in `cas_objects` for one immutable snapshot.
@@ -205,34 +200,36 @@ impl CasStore {
         })
     }
 
-    /// Releases a rollback pin; atomically vacates CAS slot inside tx and unlinks outside locks.
+    /// Releases a rollback pin; commits SQLite deletion before vacating and unlinking on disk.
     pub fn release_rollback_pin(&self, digest: &ContentDigest) -> Res<bool> {
+        let _io_guard = self.store.lock_cas_io();
         let (hex, now) = (digest.to_hex(), current_epoch_ms());
-        let (reclaimed, vacated) = self.store.with_short_write_tx(|tx| {
+        let reclaimed = self.store.with_short_write_tx(|tx| {
             let Some((len, refs, pin, _)) = query_quad(&tx.tx, &hex)? else {
-                return Ok((false, None));
+                return Ok(false);
             };
             let next = refs.saturating_sub(1).max(0);
             if pin != 0 && next == 0 {
                 sql_exec(&tx.tx, SQL_DEL_CAS, params![&hex])?;
                 sql_exec(&tx.tx, SQL_DEC_RB, params![len.max(0), now])?;
-                let tmp = vacate_cas_object(&self.cas_root, &hex);
-                return Ok((true, tmp));
+                return Ok(true);
             }
             sql_exec(&tx.tx, SQL_SET_REF, params![next, &hex])?;
-            Ok((false, None))
+            Ok(false)
         })?;
-        if let Some(tmp) = vacated {
+        if reclaimed && let Some(tmp) = vacate_cas_object(&self.cas_root, &hex)
+        {
             let _ = remove_readonly_file(&tmp);
         }
         Ok(reclaimed)
     }
 
-    /// Two-phase GC: ref-count valve first (vacated inside tx, unlinked outside), then capacity.
+    /// Two-phase GC: commits SQLite deletion first, then vacates and unlinks on disk under `cas_io_lock`.
     pub fn collect_garbage(&self, watermark: u64) -> Res<CasGcReport> {
+        let _io_guard = self.store.lock_cas_io();
         let now = current_epoch_ms();
-        let (vacated_paths, report) = self.store.with_short_write_tx(|tx| {
-            let mut vacated = Vec::new();
+        let (deleted_hexes, report) = self.store.with_short_write_tx(|tx| {
+            let mut deleted = Vec::new();
             let (mut count, mut freed_reg, mut freed_rb) =
                 (0_usize, 0_u64, 0_u64);
             for (hex, len, pinned) in select_unref(&tx.tx)? {
@@ -243,9 +240,7 @@ impl CasStore {
                     } else {
                         freed_reg = freed_reg.saturating_add(len);
                     }
-                    if let Some(tmp) = vacate_cas_object(&self.cas_root, &hex) {
-                        vacated.push(tmp);
-                    }
+                    deleted.push(hex);
                 }
             }
             if freed_reg > 0 {
@@ -271,10 +266,12 @@ impl CasStore {
                 retained_protected_objects: prot,
                 remaining_over_capacity_bytes: reg.saturating_sub(watermark),
             };
-            Ok((vacated, rep))
+            Ok((deleted, rep))
         })?;
-        for tmp in &vacated_paths {
-            let _ = remove_readonly_file(tmp);
+        for hex in &deleted_hexes {
+            if let Some(tmp) = vacate_cas_object(&self.cas_root, hex) {
+                let _ = remove_readonly_file(&tmp);
+            }
         }
         Ok(report)
     }
@@ -284,6 +281,16 @@ impl CasStore {
         staged: StagedBlob,
         kind: QuotaReservationKind,
     ) -> Res<CasObjectRecord> {
+        let _io_guard = self.store.lock_cas_io();
+        let dst = self.object_path(&staged.digest);
+        let published_new =
+            match publish_staged(&staged.temp_path, &dst, &self.cas_root) {
+                Ok(published) => published,
+                Err(io_err) => {
+                    let _ = remove_readonly_file(&staged.temp_path);
+                    return Err(StoreError::Io(io_err));
+                }
+            };
         let (hex, now) = (staged.digest.to_hex(), current_epoch_ms());
         let want_pin = matches!(kind, QuotaReservationKind::RollbackPinned);
         let tx_res = self.store.with_short_write_tx(|tx| {
@@ -299,64 +306,34 @@ impl CasStore {
                 }
                 let p = params![nref, i64::from(npin), &hex];
                 sql_exec(&tx.tx, SQL_UP_PIN, p)?;
-                return Ok((
-                    false,
-                    promoted,
-                    CasObjectRecord {
-                        digest: staged.digest,
-                        byte_len: blen,
-                        ref_count: from_db_u64(nref),
-                        pinned_for_rollback: npin,
-                        created_at_ms: created,
-                    },
-                ));
+                return Ok(CasObjectRecord {
+                    digest: staged.digest,
+                    byte_len: blen,
+                    ref_count: from_db_u64(nref),
+                    pinned_for_rollback: npin,
+                    created_at_ms: created,
+                });
             }
             tx.reserve_quota_bytes(kind, staged.byte_len, now)?;
             let (b, p) = (to_db_u64(staged.byte_len), i64::from(want_pin));
             sql_exec(&tx.tx, SQL_INS_CAS, params![&hex, b, p, now])?;
-            Ok((
-                true,
-                false,
-                CasObjectRecord {
-                    digest: staged.digest,
-                    byte_len: staged.byte_len,
-                    ref_count: 1,
-                    pinned_for_rollback: want_pin,
-                    created_at_ms: now,
-                },
-            ))
+            Ok(CasObjectRecord {
+                digest: staged.digest,
+                byte_len: staged.byte_len,
+                ref_count: 1,
+                pinned_for_rollback: want_pin,
+                created_at_ms: now,
+            })
         });
-        let (inserted, promoted, rec) = match tx_res {
-            Ok(triple) => triple,
+        match tx_res {
+            Ok(rec) => Ok(rec),
             Err(err) => {
-                let _ = remove_readonly_file(&staged.temp_path);
-                return Err(err);
-            }
-        };
-        let dst = self.object_path(&staged.digest);
-        if let Err(io_err) =
-            publish_staged(&staged.temp_path, &dst, &self.cas_root)
-        {
-            let _ = remove_readonly_file(&staged.temp_path);
-            let db_len = to_db_u64(rec.byte_len);
-            let _ = self.store.with_short_write_tx(|tx| {
-                if inserted {
-                    let sql = if want_pin { SQL_DEC_RB } else { SQL_DEC_REG };
-                    if sql_exec(&tx.tx, SQL_DEL_ONE, params![&hex])? > 0 {
-                        sql_exec(&tx.tx, sql, params![db_len, now])?;
-                    }
-                } else if promoted {
-                    sql_exec(&tx.tx, SQL_UNPROMOTE, params![&hex])?;
-                    sql_exec(&tx.tx, SQL_DEC_RB, params![db_len, now])?;
-                    sql_exec(&tx.tx, SQL_INC_REG, params![db_len, now])?;
-                } else {
-                    sql_exec(&tx.tx, SQL_DEC_REF, params![&hex])?;
+                if published_new {
+                    let _ = remove_readonly_file(&dst);
                 }
-                Ok(())
-            });
-            return Err(StoreError::Io(io_err));
+                Err(err)
+            }
         }
-        Ok(rec)
     }
 }
 
@@ -439,10 +416,10 @@ fn stage_stream(cas_root: &Path, mut r: impl Read) -> Res<StagedBlob> {
     res.map_err(StoreError::Io)
 }
 
-fn publish_staged(staged: &Path, dst: &Path, root: &Path) -> io::Result<()> {
+fn publish_staged(staged: &Path, dst: &Path, root: &Path) -> io::Result<bool> {
     if probe_symlink_metadata(dst)?.is_some() {
         let _ = remove_readonly_file(staged);
-        return Ok(());
+        return Ok(false);
     }
     match fs::rename(staged, dst) {
         Ok(()) => {
@@ -450,11 +427,11 @@ fn publish_staged(staged: &Path, dst: &Path, root: &Path) -> io::Result<()> {
             sync_dir_if_unix(root)?;
             #[cfg(not(unix))]
             let _ = root;
-            Ok(())
+            Ok(true)
         }
         Err(_) if probe_symlink_metadata(dst)?.is_some() => {
             let _ = remove_readonly_file(staged);
-            Ok(())
+            Ok(false)
         }
         Err(e) => Err(e),
     }

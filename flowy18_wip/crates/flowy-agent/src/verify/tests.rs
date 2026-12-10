@@ -453,10 +453,14 @@ async fn empty_anchors_blocked_and_multisheet_xlsx_isolates_headers_and_formulas
             .any(|i| { i["code"] == STRUCTURE && i["field"] == "anchors" })
     );
 
-    // Sheet-qualified cells, isolated Sheet 2 headers, and formula cell without <v> all pass.
-    let ToolExecutionResult::Success { value: ok_res, .. } = (tool.execute)(
+    // Sheet-qualified cells and isolated Sheet 2 headers match cleanly, while a
+    // formula cell without cached `<v>` fails closed (`ok=false`, `unknown`).
+    let ToolExecutionResult::Success {
+        value: uncached_res,
+        ..
+    } = (tool.execute)(
         ToolCallArgs {
-            call_id: "c-multi".to_owned(),
+            call_id: "c-multi-uncached".to_owned(),
             name: "verify_artifact".to_owned(),
             arguments: json!({
                 "path": "quote.xlsx",
@@ -474,7 +478,59 @@ async fn empty_anchors_blocked_and_multisheet_xlsx_isolates_headers_and_formulas
     else {
         panic!("expected structured report");
     };
+    assert_eq!(uncached_res["ok"], false, "got {uncached_res}");
+    assert_ne!(uncached_res["next_action"], "publish", "got {uncached_res}");
+    assert_eq!(
+        uncached_res["four_state_verdict"], "unknown",
+        "got {uncached_res}"
+    );
+    assert_eq!(
+        uncached_res["four_state_allows_delivery"], false,
+        "got {uncached_res}"
+    );
+
+    // When the cross-sheet formula carries its matching cached `<v>`, full
+    // multi-sheet verification passes and unlocks `publish`.
+    let cached = root.join("quote-cached.xlsx");
+    write_zip(
+        &cached,
+        &[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Summary" sheetId="1"/><sheet name="Detail" sheetId="2"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Price</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Total</t></is></c><c r="B2"><f>SUM(Detail!B2:B3)</f><v>350000</v></c></row></sheetData></worksheet>"#,
+            ),
+            (
+                "xl/worksheets/sheet2.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>SKU</t></is></c><c r="B1" t="inlineStr"><is><t>Cost</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>A-1</t></is></c><c r="B2"><v>350000</v></c></row></sheetData></worksheet>"#,
+            ),
+        ],
+    );
+    let ToolExecutionResult::Success { value: ok_res, .. } = (tool.execute)(
+        ToolCallArgs {
+            call_id: "c-multi-cached".to_owned(),
+            name: "verify_artifact".to_owned(),
+            arguments: json!({
+                "path": "quote-cached.xlsx",
+                "anchors": [
+                    {"anchor": "Summary!A1", "value": "Item"},
+                    {"anchor": "Detail!A1", "value": "SKU"},
+                    {"anchor": "Detail!A-1:Cost", "value": "350000"},
+                    {"anchor": "Summary!B2", "value": "350000"},
+                ],
+            }),
+        },
+        tool_context(&root),
+    )
+    .await
+    else {
+        panic!("expected structured report");
+    };
     assert_eq!(ok_res["ok"], true, "got {ok_res}");
+    assert_eq!(ok_res["next_action"], "publish", "got {ok_res}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

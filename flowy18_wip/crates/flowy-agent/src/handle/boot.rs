@@ -256,13 +256,20 @@ impl AgentHandle {
         } else {
             BTreeSet::new()
         };
+        let pruned_archived: BTreeSet<&str> = engine
+            .pruned_archived_ids()
+            .iter()
+            .map(String::as_str)
+            .collect();
         let SessionIndex {
             active, sessions, ..
         } = index;
         {
             let mut live = lock(&state.live);
             for record in sessions {
-                if deleted_sessions.contains(&record.id) {
+                if deleted_sessions.contains(&record.id)
+                    || pruned_archived.contains(record.id.as_str())
+                {
                     continue;
                 }
                 let source_deleted =
@@ -319,6 +326,8 @@ impl AgentHandle {
                 );
             }
             drop(live);
+            let active =
+                active.filter(|id| !pruned_archived.contains(id.as_str()));
             let active_workspace = active.as_ref().and_then(|id| {
                 lock(&state.live)
                     .get(id)
@@ -754,6 +763,20 @@ impl AgentHandle {
                                     now_ms(),
                                 )
                             {
+                                let payload_json = serde_json::json!({
+                                    "kind": "revise_work_recovery",
+                                    "router_id": rec.root_session_id,
+                                    "worker_id": rec.id,
+                                })
+                                .to_string();
+                                let _ = state.work_pool.enqueue_task(
+                                    &receipt.id,
+                                    &rec.id,
+                                    rec.workspace
+                                        .as_ref()
+                                        .map(|ws| ws.root.as_path()),
+                                    payload_json,
+                                );
                                 let _ = engine.mark_work_correction_enqueued(
                                     &rec.id,
                                     &pending_corr.correction_id,
@@ -770,6 +793,21 @@ impl AgentHandle {
                 }
             }
             let all_receipts = recovered_receipts;
+            // Clear any orphaned SQLite `work_queue` `running` rows left behind
+            // by a crashed predecessor process so slots can never stay poisoned.
+            let queued_acceptance_ids: BTreeSet<String> = all_receipts
+                .iter()
+                .filter(|r| {
+                    r.completed_at_ms.is_none()
+                        && !r.cancelled
+                        && !r.dead
+                        && !r.needs_verification
+                })
+                .map(|r| r.id.clone())
+                .collect();
+            let _ = state
+                .work_pool
+                .reconcile_orphaned_running_rows(&queued_acceptance_ids);
             // Reconcile receipt-level origin/dispatch lineage into Router
             // `dispatch_requests` and Worker `receipt_attributions` so crash
             // interruption between receipt acceptance and ledger persistence is

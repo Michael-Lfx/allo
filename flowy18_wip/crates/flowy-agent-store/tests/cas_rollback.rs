@@ -551,3 +551,43 @@ fn rollback_and_cas_reject_traversal_unc_device_and_ancestor_junction() {
         .expect_err("RollbackExecutor must reject ancestor junction/symlink");
     assert!(matches!(rb_err, RollbackError::UnsafeTargetPath(..)));
 }
+
+#[test]
+fn cas_concurrent_store_and_gc_preserve_disk_before_db_invariant() {
+    let ws = ScratchWorkspace::new("concurrent-gc-store");
+    let (_, cas, _) = ws.open_stack("boot-conc");
+    let payload = b"shared-concurrent-cas-payload-v1";
+    let digest = ContentDigest::from_bytes(payload);
+
+    let cas_writer = cas.clone();
+    let cas_gc = cas.clone();
+    let writer = std::thread::spawn(move || {
+        for _ in 0..40 {
+            let rec = cas_writer
+                .store_bytes(payload, QuotaReservationKind::Regular)
+                .expect("concurrent store_bytes");
+            assert!(
+                cas_writer.object_path(&rec.digest).is_file(),
+                "CAS file must exist on disk whenever DB row is committed"
+            );
+            let _ = cas_writer.release_ref(&rec.digest).expect("release ref");
+        }
+    });
+    let reaper = std::thread::spawn(move || {
+        for _ in 0..40 {
+            let _ = cas_gc.collect_garbage(0).expect("concurrent gc");
+        }
+    });
+    writer.join().expect("writer thread");
+    reaper.join().expect("reaper thread");
+
+    // Re-storing after concurrent GC leaves both DB row and verified disk file intact.
+    let final_rec = cas
+        .store_bytes(payload, QuotaReservationKind::RollbackPinned)
+        .expect("final store_bytes");
+    assert_eq!(final_rec.digest, digest);
+    assert_eq!(
+        cas.verify_object(&digest).expect("verify final cas object"),
+        payload.len() as u64
+    );
+}

@@ -226,6 +226,7 @@ pub struct Engine {
     inner: Mutex<EngineState>,
     log_cursors: Mutex<HashMap<String, SessionLogCursor>>,
     observer: Arc<dyn TurnObserver>,
+    pruned_archived_ids: Vec<String>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -252,6 +253,7 @@ impl Engine {
             crate::session::DEFAULT_ARCHIVE_RETENTION_DAYS
                 .saturating_mul(86_400),
         );
+        let mut pruned_archived_ids = Vec::new();
         if let Ok(pruned) = SessionIndex::prune_archived_older_than(
             &root,
             retention,
@@ -259,7 +261,7 @@ impl Engine {
         ) && pruned > 0
         {
             index.sessions.retain(|record| {
-                !record.archived
+                let keep = !record.archived
                     || std::fs::symlink_metadata(
                         SessionIndex::archived_session_log_path(
                             &root, &record.id,
@@ -269,8 +271,23 @@ impl Engine {
                     || std::fs::symlink_metadata(
                         SessionIndex::session_log_path(&root, &record.id),
                     )
-                    .is_ok()
+                    .is_ok();
+                if !keep {
+                    pruned_archived_ids.push(record.id.clone());
+                }
+                keep
             });
+            if let Some(active) = index.active.as_deref()
+                && pruned_archived_ids.iter().any(|id| id == active)
+            {
+                index.active = None;
+                let _ = SessionIndex::save_manifest(
+                    &root,
+                    index.schema_version,
+                    index.min_reader_version,
+                    None,
+                );
+            }
         }
         let mut cursors = HashMap::with_capacity(index.sessions.len());
         for record in &index.sessions {
@@ -289,12 +306,19 @@ impl Engine {
             }),
             log_cursors: Mutex::new(cursors),
             observer,
+            pruned_archived_ids,
         })
     }
 
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Session IDs removed during [`Self::open`] by archived-log retention GC.
+    #[must_use]
+    pub fn pruned_archived_ids(&self) -> &[String] {
+        &self.pruned_archived_ids
     }
 
     fn lock_inner(&self) -> std::sync::MutexGuard<'_, EngineState> {

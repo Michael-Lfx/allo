@@ -231,6 +231,9 @@ fn resolve_search_base(raw: Option<&str>, run_ctx: &ToolRunContext) -> PathBuf {
 }
 
 async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
+    if flowy_core::persistence::ensure_no_symlink_components(base).is_err() {
+        return Vec::new();
+    }
     if let Ok(meta) = tokio::fs::symlink_metadata(base).await {
         if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
             return Vec::new();
@@ -277,4 +280,128 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    mod windows_junction_tests {
+        use std::os::windows::process::CommandExt;
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use serde_json::json;
+
+        use crate::tools::{ToolRegistry, register_builtin_tools};
+        use crate::types::{CancelToken, ToolExecutionResult, ToolRunContext};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        fn scratch_dir(tag: &str) -> PathBuf {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir()
+                .join(format!("flowy-search-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        #[tokio::test]
+        async fn glob_and_grep_reject_windows_ancestor_ntfs_junction() {
+            let ws = scratch_dir("ws");
+            let outside = scratch_dir("outside");
+            let outside_sub = outside.join("sub");
+            std::fs::create_dir_all(&outside_sub).unwrap();
+            std::fs::write(outside_sub.join("secret.txt"), "NEEDLE_SECRET")
+                .unwrap();
+
+            let real_sub = ws.join("real").join("sub");
+            std::fs::create_dir_all(&real_sub).unwrap();
+            std::fs::write(real_sub.join("ok.txt"), "NEEDLE_SAFE").unwrap();
+
+            let junc = ws.join("junc");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junc)
+                .arg(&outside)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .expect("invoke mklink /J");
+            assert!(status.success(), "mklink /J must succeed");
+
+            let reg = ToolRegistry::new();
+            register_builtin_tools(&reg);
+            let ctx = || ToolRunContext {
+                signal: CancelToken::new(),
+                agent_id: Some("agent-1".into()),
+                cwd: Some(ws.display().to_string()),
+                todos: None,
+                submission_id: None,
+                session_origin: crate::session::SessionOrigin::Unknown,
+                output_root: None,
+                artifact_delivery_available: false,
+            };
+
+            // Positive: real/sub matches normally.
+            let glob_ok = reg
+                .execute(
+                    "c1".into(),
+                    "glob".into(),
+                    json!({ "pattern": "*.txt", "path": "real/sub" }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: gv, .. } = glob_ok else {
+                panic!("expected glob success");
+            };
+            assert_eq!(gv["count"], 1);
+
+            let grep_ok = reg
+                .execute(
+                    "c2".into(),
+                    "grep".into(),
+                    json!({ "pattern": "NEEDLE_SAFE", "path": "real/sub" }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: rv, .. } = grep_ok else {
+                panic!("expected grep success");
+            };
+            assert_eq!(rv.as_array().map(Vec::len), Some(1));
+
+            // Hostile: junc/sub fails closed (zero files/matches leaked).
+            let glob_blocked = reg
+                .execute(
+                    "c3".into(),
+                    "glob".into(),
+                    json!({ "pattern": "**/*.txt", "path": "junc/sub" }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: gbv, .. } = glob_blocked
+            else {
+                panic!("expected empty glob result");
+            };
+            assert_eq!(gbv["count"], 0);
+
+            let grep_blocked = reg
+                .execute(
+                    "c4".into(),
+                    "grep".into(),
+                    json!({ "pattern": "NEEDLE_SECRET", "path": "junc/sub" }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: rbv, .. } = grep_blocked
+            else {
+                panic!("expected empty grep result");
+            };
+            assert_eq!(rbv.as_array().map(Vec::len), Some(0));
+
+            let _ = std::fs::remove_dir(&junc);
+            let _ = std::fs::remove_dir_all(&ws);
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+    }
 }

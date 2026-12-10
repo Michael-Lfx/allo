@@ -68,42 +68,48 @@ pub(super) fn claim_target_work_in_tx(
         return false;
     };
     if item.status != WorkQueueStatus::Queued {
-        return true;
+        return item.status == WorkQueueStatus::Running;
     }
-    let _ = store.with_short_write_tx(|tx| {
-        let mut parked = Vec::new();
-        let mut matched = false;
-        let max_scan = DEFAULT_MAX_QUEUED_WORK.saturating_add(1);
-        for _ in 0..max_scan {
-            let Some(claimed) = tx.claim_next_queued_work(slot, now)? else {
-                break;
-            };
-            if claimed.task_id == *target {
-                matched = true;
-                break;
+    store
+        .with_short_write_tx(|tx| {
+            let mut parked = Vec::new();
+            let mut matched = false;
+            let max_scan = DEFAULT_MAX_QUEUED_WORK.saturating_add(1);
+            for _ in 0..max_scan {
+                let Some(claimed) = tx.claim_next_queued_work(slot, now)?
+                else {
+                    break;
+                };
+                if claimed.task_id == *target {
+                    matched = true;
+                    break;
+                }
+                // Temporarily move non-matching head off `slot` so the next FIFO
+                // candidate can be claimed; restored before this tx commits.
+                let _ = tx.update_work_status(
+                    &claimed.task_id,
+                    WorkQueueStatus::Failed,
+                    now,
+                )?;
+                parked.push(claimed.task_id);
             }
-            // Temporarily move non-matching head off `slot` so the next FIFO
-            // candidate can be claimed; restored before this tx commits.
-            let _ = tx.update_work_status(
-                &claimed.task_id,
-                WorkQueueStatus::Failed,
-                now,
-            )?;
-            parked.push(claimed.task_id);
-        }
-        if !matched {
-            return Err(StoreError::InvalidIdentifier {
-                kind: "WorkQueueHead",
-                reason: "target task not reachable in queued set".to_owned(),
-            });
-        }
-        for skipped in &parked {
-            let _ =
-                tx.update_work_status(skipped, WorkQueueStatus::Queued, now)?;
-        }
-        Ok(())
-    });
-    true
+            if !matched {
+                return Err(StoreError::InvalidIdentifier {
+                    kind: "WorkQueueHead",
+                    reason: "target task not reachable in queued set"
+                        .to_owned(),
+                });
+            }
+            for skipped in &parked {
+                let _ = tx.update_work_status(
+                    skipped,
+                    WorkQueueStatus::Queued,
+                    now,
+                )?;
+            }
+            Ok(())
+        })
+        .is_ok()
 }
 
 /// Updates a tracked task's status in SQLite `work_queue`.
@@ -183,4 +189,33 @@ pub(super) fn is_task_queued_in_store(
         .ok()
         .flatten()
         .is_some_and(|item| item.status == WorkQueueStatus::Queued)
+}
+
+/// Clears orphaned `status = 'running'` rows left behind by a crashed process
+/// (or any row not backed by an active in-process slot claim), transitioning
+/// them to `Queued` if still live in `AcceptanceQueue` (falling back to
+/// `Failed` if queue is saturated) or `Failed` otherwise, freeing `assigned_slot`.
+pub(super) fn reconcile_orphaned_running_in_store(
+    store: &RuntimeStore,
+    active_task_ids: &std::collections::HashSet<String>,
+    queued_in_acceptance: &std::collections::BTreeSet<String>,
+    now: i64,
+) -> usize {
+    let Ok(running) = store.list_running_work_items() else {
+        return 0;
+    };
+    let mut reconciled = 0_usize;
+    for item in running {
+        if active_task_ids.contains(item.task_id.as_str()) {
+            continue;
+        }
+        let next = if queued_in_acceptance.contains(item.task_id.as_str()) {
+            WorkQueueStatus::Queued
+        } else {
+            WorkQueueStatus::Failed
+        };
+        settle_work_status_in_store(store, &item.task_id, next, now);
+        reconciled = reconciled.saturating_add(1);
+    }
+    reconciled
 }

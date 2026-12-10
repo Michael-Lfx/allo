@@ -50,6 +50,31 @@ impl RuntimeStore {
         row.transpose()
     }
 
+    /// Lists all `work_queue` rows currently in `status = 'running'` ordered by `created_at_ms ASC`.
+    pub fn list_running_work_items(&self) -> StoreResult<Vec<WorkQueueItem>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT task_id, session_id, task_scope_id, status, priority,
+                        assigned_slot, payload_json, created_at_ms, updated_at_ms
+                 FROM work_queue
+                 WHERE status = 'running'
+                 ORDER BY created_at_ms ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            let parsed =
+                read_work_queue_row(row).map_err(StoreError::from_sqlite)??;
+            items.push(parsed);
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(items)
+    }
+
     /// Fetches a persisted task scope record by [`TaskScopeId`].
     pub fn get_task_scope(
         &self,

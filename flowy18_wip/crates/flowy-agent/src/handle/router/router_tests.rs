@@ -295,3 +295,152 @@ fn router_fast_lane_read_caps_size_blocks_sensitive_paths_and_directory_hijack()
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
+{
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let root = std::env::temp_dir().join(format!(
+        "flowy-router-hardening-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let data_root = root.join("Flowy").join("data");
+    let ws = data_root.join("sessions").join("workspaces").join("s-1");
+    let managed = data_root.join("managed_plans").join("router-a");
+    let other_managed = data_root.join("managed_plans").join("router-b");
+    let auth_dir = data_root.join("auth");
+    let archive_dir = data_root.join("sessions").join("archive");
+    let auto_dir = data_root.join("automation");
+    let skills_dir = data_root.join("skills");
+    for d in [
+        &ws,
+        &managed,
+        &other_managed,
+        &auth_dir,
+        &archive_dir,
+        &auto_dir,
+        &skills_dir,
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    // Seed real files on disk to prove blocking does not rely on ENOENT.
+    let auth_session = auth_dir.join("session.json");
+    let auth_extra = auth_dir.join("token.txt");
+    let sess_log = data_root.join("sessions").join("s1.jsonl");
+    let sess_archived = archive_dir.join("s2.jsonl");
+    let sess_manifest = data_root.join("sessions").join("manifest.json");
+    let auto_db = auto_dir.join("automations.sqlite3");
+    let market_db = skills_dir.join("market.sqlite3");
+    let other_plan = other_managed.join("secret-plan.md");
+    for (p, body) in [
+        (&auth_session, r#"{"access_token":"secret"}"#),
+        (&auth_extra, "extra-token"),
+        (&sess_log, r#"{"op":"snapshot"}"#),
+        (&sess_archived, r#"{"op":"snapshot"}"#),
+        (&sess_manifest, r#"{"active":"s1"}"#),
+        (&auto_db, "sqlite-bytes"),
+        (&market_db, "sqlite-bytes"),
+        (&other_plan, "# Other Router Plan"),
+    ] {
+        std::fs::write(p, body).unwrap();
+    }
+
+    // Positive controls: workspace file under sessions/workspaces/<sid>/ AND own managed_root succeed.
+    let ws_ok = ws.join("notes.md");
+    std::fs::write(&ws_ok, "# Allowed Workspace Note\n").unwrap();
+    let own_plan = managed.join("plan.md");
+    std::fs::write(&own_plan, "# Own Managed Plan\n").unwrap();
+
+    assert!(
+        super::managed_plan::read_file_fast_lane(
+            Some(&ws),
+            &managed,
+            "notes.md",
+            None,
+        )
+        .is_ok()
+    );
+    assert!(
+        super::managed_plan::read_file_fast_lane(
+            Some(&ws),
+            &managed,
+            &own_plan.to_string_lossy(),
+            None,
+        )
+        .is_ok()
+    );
+    assert!(
+        super::managed_plan::read_file_fast_lane(
+            None, &managed, "plan.md", None,
+        )
+        .is_ok()
+    );
+
+    // Hostile: auth/session.json, <data_root>/auth/*, session logs, SQLite stores,
+    // other routers' managed_plans, developer creds, and system credential files.
+    for blocked in [
+        auth_session.to_string_lossy().into_owned(),
+        auth_extra.to_string_lossy().into_owned(),
+        sess_log.to_string_lossy().into_owned(),
+        sess_archived.to_string_lossy().into_owned(),
+        sess_manifest.to_string_lossy().into_owned(),
+        auto_db.to_string_lossy().into_owned(),
+        market_db.to_string_lossy().into_owned(),
+        other_plan.to_string_lossy().into_owned(),
+        "sessions/s1.jsonl".to_owned(),
+        "automations.sqlite3".to_owned(),
+        "~/.config/gh/hosts.yml".to_owned(),
+        "~/.cargo/credentials.toml".to_owned(),
+        "~/.gitconfig".to_owned(),
+        "/etc/shadow".to_owned(),
+    ] {
+        let err = super::managed_plan::read_file_fast_lane(
+            Some(&ws),
+            &managed,
+            &blocked,
+            None,
+        )
+        .expect_err("hostile sensitive path must fail closed");
+        assert_eq!(
+            err.0, "SENSITIVE_PATH_BLOCKED",
+            "expected SENSITIVE_PATH_BLOCKED for `{blocked}`, got {err:?}"
+        );
+    }
+
+    // Hostile: ancestor NTFS junction (Windows) or symlink (Unix) cannot bypass guard.
+    let outside = root.join("outside_secret");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("leak.txt"), "leaked").unwrap();
+    let junc = ws.join("junc");
+    #[cfg(windows)]
+    let linked = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, &junc).is_ok();
+    if linked {
+        let err = super::managed_plan::read_file_fast_lane(
+            Some(&ws),
+            &managed,
+            "junc/leak.txt",
+            None,
+        )
+        .expect_err("ancestor junction/symlink read must fail closed");
+        assert_eq!(err.0, "FAST_READ_DENIED");
+        let _ = std::fs::remove_dir(&junc);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}

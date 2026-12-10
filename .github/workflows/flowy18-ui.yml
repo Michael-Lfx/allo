@@ -254,6 +254,7 @@ jobs:
       # the dependency blocker and skip this job. Neither is a passing build.
       - name: Validate clean-checkout patch source
         run: |
+          $ErrorActionPreference = 'Stop'
           $manifest = Get-Content -LiteralPath Cargo.toml -Raw
           # Ignore commented-out patch lines: only an active dependency can be missing.
           $activeManifest = ($manifest -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
@@ -303,10 +304,10 @@ jobs:
         run: cargo test -p flowy-studio --locked
       - name: Application regression tests
         run: cargo test -p flowy-app --locked
-      - name: Desktop tests and compile
-        run: |
-          cargo test -p flowy-desktop --locked
-          cargo check -p flowy-desktop --locked
-      # Complement windows-core-agent's 9-crate clippy set to cover all 19 workspace crates without double-checking.
+      - name: Desktop regression tests
+        run: cargo test -p flowy-desktop --locked
+      - name: Desktop compile check
+        run: cargo check -p flowy-desktop --locked
+      # Complement windows-core-agent's clippy set across all 21 workspace crates without double-checking.
       - name: UI and desktop clippy
         run: cargo clippy -p flowy-ui -p flowy-i18n -p flowy-automation -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings
