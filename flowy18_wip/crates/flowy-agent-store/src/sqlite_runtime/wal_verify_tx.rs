@@ -4,26 +4,30 @@ use rusqlite::params;
 
 use super::persistence_records::MutationWalEntry;
 use super::short_write_tx::ShortWriteTx;
-use crate::ids::{RunId, WalSeq};
+use crate::ids::{RunId, TaskId, WalSeq};
 use crate::store_error::{StoreError, StoreResult};
 use crate::verdict::{ReportStaleReason, VerifyReportRecord};
 
 impl ShortWriteTx<'_> {
+    /// Returns the highest persisted `wal_seq` for `task_id` (or `WalSeq::ZERO`) inside the active write transaction.
+    pub fn latest_wal_seq(&self, task_id: &TaskId) -> StoreResult<WalSeq> {
+        let max_existing: i64 = self
+            .tx
+            .query_row(
+                "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal WHERE task_id = ?1",
+                params![task_id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from_sqlite)?;
+        Ok(WalSeq::new(max_existing.max(0) as u64))
+    }
+
     /// Appends one strictly monotonic mutation WAL entry and invalidates older fresh verify reports.
     pub fn append_mutation_wal(
         &mut self,
         entry: &MutationWalEntry,
     ) -> StoreResult<WalSeq> {
-        let max_existing: i64 = self
-            .tx
-            .query_row(
-                "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal WHERE task_id = ?1",
-                params![entry.task_id.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::from_sqlite)?;
-
-        let current_seq = WalSeq::new(max_existing.max(0) as u64);
+        let current_seq = self.latest_wal_seq(&entry.task_id)?;
         let expected_next = current_seq.next_for_task(&entry.task_id)?;
         let hard_cap = self.config.security().max_wal_entries_per_task();
         if expected_next.as_u64() > hard_cap {

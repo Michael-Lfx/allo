@@ -63,13 +63,18 @@ pub(super) fn sensitive_credential_path_reason(
     raw: &str,
     resolved: &Path,
 ) -> Option<&'static str> {
-    for candidate in [raw, &resolved.to_string_lossy()] {
-        let mut normalized = candidate.replace('\\', "/").to_ascii_lowercase();
-        if let Some(rest) = normalized.strip_prefix("~/") {
-            normalized = format!("/{rest}");
-        } else if !normalized.starts_with('/') {
-            normalized.insert(0, '/');
-        }
+    let mut candidates =
+        vec![raw.to_owned(), resolved.to_string_lossy().into_owned()];
+    if let Ok(canon) = std::fs::canonicalize(resolved) {
+        candidates.push(canon.to_string_lossy().into_owned());
+    } else if let (Some(parent), Some(name)) =
+        (resolved.parent(), resolved.file_name())
+        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+    {
+        candidates.push(canon_parent.join(name).to_string_lossy().into_owned());
+    }
+    for candidate in &candidates {
+        let normalized = lexical_clean_slash_path(candidate);
         for &(marker, reason) in SENSITIVE_CREDENTIAL_MARKERS {
             let mut offset = 0_usize;
             while let Some(pos) = normalized[offset..].find(marker) {
@@ -83,6 +88,35 @@ pub(super) fn sensitive_credential_path_reason(
         }
     }
     None
+}
+
+fn lexical_clean_slash_path(raw: &str) -> String {
+    let slash = raw.replace('\\', "/");
+    let trimmed = slash.strip_prefix("~/").unwrap_or(&slash);
+    let mut stack: Vec<String> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let keep_drive = stack.len() == 1
+                    && stack[0].len() == 2
+                    && stack[0].ends_with(':');
+                if !keep_drive {
+                    let _ = stack.pop();
+                }
+            }
+            other => {
+                let cleaned = other
+                    .to_ascii_lowercase()
+                    .trim_end_matches(['.', ' '])
+                    .to_owned();
+                if !cleaned.is_empty() {
+                    stack.push(cleaned);
+                }
+            }
+        }
+    }
+    format!("/{}", stack.join("/"))
 }
 
 #[derive(Deserialize)]
@@ -485,6 +519,23 @@ mod tests {
         assert!(
             matches!(blocked, ToolExecutionResult::Error { ref code, .. } if code == "SENSITIVE_PATH_BLOCKED")
         );
+
+        for bypass in [
+            "/.kube/./config",
+            "/etc//shadow",
+            "/etc/ssl/../shadow",
+            r"C:\Users\alice\.ssh.\id_rsa",
+            r"C:\Users\alice\.aws /credentials",
+        ] {
+            assert!(
+                super::sensitive_credential_path_reason(
+                    bypass,
+                    std::path::Path::new(bypass)
+                )
+                .is_some(),
+                "expected sensitive path block for {bypass}"
+            );
+        }
     }
 
     #[tokio::test]

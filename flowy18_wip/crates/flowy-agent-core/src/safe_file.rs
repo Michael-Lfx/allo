@@ -129,6 +129,17 @@ pub fn validate_windows_root(root: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+fn is_verified_cloud_reparse(path: &Path, meta: &std::fs::Metadata) -> bool {
+    !meta.file_type().is_symlink()
+        && std::fs::read_link(path).is_err_and(|e| {
+            !matches!(
+                e.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::NotFound
+            )
+        })
+}
+
+#[cfg(windows)]
 fn walk_win(
     mut cur: PathBuf,
     parts: &[OsString],
@@ -155,34 +166,47 @@ fn walk_win(
         cur.push(d);
         let (h, m) = open_dir(&cur)?;
         let sym = m.file_type().is_symlink();
-        if i >= strict_from && (sym || m.file_attributes() & REPARSE != 0) {
-            let ok = cloud
-                && !sym
-                && std::fs::read_link(&cur).is_err_and(|e| {
-                    !matches!(
-                        e.kind(),
-                        ErrorKind::PermissionDenied | ErrorKind::NotFound
-                    )
-                });
-            if !ok {
-                return Err(inv("reparse dir rejected"));
-            }
+        if i >= strict_from
+            && (sym || m.file_attributes() & REPARSE != 0)
+            && !(cloud && is_verified_cloud_reparse(&cur, &m))
+        {
+            return Err(inv("reparse dir rejected"));
         }
         ancs.push(h);
     }
     cur.push(leaf);
-    let file = OpenOptions::new()
+    let probe = OpenOptions::new()
         .read(true)
         .share_mode(1)
         .custom_flags(0x0020_0000)
         .open(&cur)?;
-    let m = file.metadata()?;
-    if !m.is_file()
-        || m.file_type().is_symlink()
-        || m.file_attributes() & REPARSE != 0
-    {
+    let m = probe.metadata()?;
+    if m.file_type().is_symlink() {
         return Err(inv("not regular file"));
     }
+    let file = if m.file_attributes() & REPARSE != 0 {
+        if !(cloud && is_verified_cloud_reparse(&cur, &m)) {
+            return Err(inv("not regular file"));
+        }
+        drop(probe);
+        // Reopen verified non-symlink cloud placeholder without
+        // FILE_FLAG_OPEN_REPARSE_POINT so dehydrated OneDrive files hydrate.
+        let hydrated =
+            OpenOptions::new().read(true).share_mode(1).open(&cur)?;
+        let hm = hydrated.metadata()?;
+        let lmeta = std::fs::symlink_metadata(&cur)?;
+        let still_safe = !lmeta.file_type().is_symlink()
+            && (lmeta.file_attributes() & REPARSE == 0
+                || is_verified_cloud_reparse(&cur, &lmeta));
+        if !hm.is_file() || hm.file_type().is_symlink() || !still_safe {
+            return Err(inv("not regular file"));
+        }
+        hydrated
+    } else if !m.is_file() {
+        return Err(inv("not regular file"));
+    } else {
+        probe
+    };
     Ok(PinnedFile {
         file,
         _ancestors: ancs,
@@ -190,7 +214,11 @@ fn walk_win(
 }
 
 #[cfg(windows)]
-pub fn open_pinned_relative(root: &Path, rel: &Path) -> io::Result<PinnedFile> {
+fn open_pinned_relative_win(
+    root: &Path,
+    rel: &Path,
+    allow_cloud: bool,
+) -> io::Result<PinnedFile> {
     let (base, mut parts) = parse_win_root(root)?;
     let rparts = rel_parts(rel)?;
     for p in &rparts {
@@ -198,7 +226,23 @@ pub fn open_pinned_relative(root: &Path, rel: &Path) -> io::Result<PinnedFile> {
     }
     let strict_from = parts.len().saturating_sub(1);
     parts.extend(rparts.into_iter().map(OsStr::to_os_string));
-    walk_win(base, &parts, strict_from, false)
+    walk_win(base, &parts, strict_from, allow_cloud)
+}
+
+#[cfg(windows)]
+pub fn open_pinned_relative(root: &Path, rel: &Path) -> io::Result<PinnedFile> {
+    open_pinned_relative_win(root, rel, false)
+}
+
+/// Like [`open_pinned_relative`], but allows verified non-symlink Windows
+/// cloud-sync placeholders (e.g. `OneDrive` `Documents`/`Desktop`) to hydrate
+/// cleanly while still rejecting all symlinks and NTFS junctions.
+#[cfg(windows)]
+pub fn open_pinned_relative_allowing_cloud(
+    root: &Path,
+    rel: &Path,
+) -> io::Result<PinnedFile> {
+    open_pinned_relative_win(root, rel, true)
 }
 
 #[cfg(windows)]
@@ -266,6 +310,14 @@ pub fn open_pinned_relative(root: &Path, rel: &Path) -> io::Result<PinnedFile> {
 }
 
 #[cfg(unix)]
+pub fn open_pinned_relative_allowing_cloud(
+    root: &Path,
+    rel: &Path,
+) -> io::Result<PinnedFile> {
+    open_pinned_relative(root, rel)
+}
+
+#[cfg(unix)]
 pub fn open_pinned_absolute(path: &Path) -> io::Result<PinnedFile> {
     let (_, parts) = parse_local_abs(path)?;
     #[cfg(target_os = "macos")]
@@ -281,6 +333,13 @@ pub fn open_pinned_absolute(path: &Path) -> io::Result<PinnedFile> {
 
 #[cfg(not(any(windows, unix)))]
 pub fn open_pinned_relative(_: &Path, _: &Path) -> io::Result<PinnedFile> {
+    Err(io::Error::new(ErrorKind::Unsupported, "unsupported"))
+}
+#[cfg(not(any(windows, unix)))]
+pub fn open_pinned_relative_allowing_cloud(
+    _: &Path,
+    _: &Path,
+) -> io::Result<PinnedFile> {
     Err(io::Error::new(ErrorKind::Unsupported, "unsupported"))
 }
 #[cfg(not(any(windows, unix)))]

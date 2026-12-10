@@ -16,7 +16,7 @@ use flowy_core::monotonic_clock::MonotonicClock;
 use crate::scope::ScopeError;
 use crate::scope::handle_guard::{TaskScopeGuard, normalize_strict_rel_path};
 
-type LockKey = (u64, u128, String);
+type LockKey = (u64, u128);
 
 /// Captured pre-approval member identity and content digest (zero locks held).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +78,7 @@ impl Drop for LockPermit {
     }
 }
 
-/// Process-local deterministic lock table ordering members strictly by `(volume_id, file_id, rel_path)`.
+/// Process-local deterministic lock table ordering members strictly by `(volume_id, file_id)`.
 #[derive(Clone, Debug, Default)]
 pub struct MemberLockTable {
     entries: Arc<Mutex<BTreeMap<LockKey, Arc<FairLock>>>>,
@@ -89,20 +89,14 @@ impl MemberLockTable {
         Self::default()
     }
 
-    /// Acquires member locks in strict ascending `(volume_id, file_id, rel_path)` total order.
+    /// Acquires member locks in strict ascending `(volume_id, file_id)` total order.
     pub fn acquire_ordered(
         &self,
         members: &[MemberFingerprint],
     ) -> OrderedMemberLocks {
         let ordered_keys: BTreeSet<LockKey> = members
             .iter()
-            .map(|fp| {
-                (
-                    fp.volume_file_id.volume_id,
-                    fp.volume_file_id.file_id,
-                    normalized_key_str(&fp.rel_path),
-                )
-            })
+            .map(|fp| (fp.volume_file_id.volume_id, fp.volume_file_id.file_id))
             .collect();
 
         let lock_arcs: Vec<(LockKey, Arc<FairLock>)> = {
@@ -113,8 +107,7 @@ impl MemberLockTable {
             ordered_keys
                 .into_iter()
                 .map(|key| {
-                    let lock =
-                        Arc::clone(table.entry(key.clone()).or_default());
+                    let lock = Arc::clone(table.entry(key).or_default());
                     (key, lock)
                 })
                 .collect()
@@ -141,7 +134,7 @@ pub struct OrderedMemberLocks {
 }
 
 impl OrderedMemberLocks {
-    /// Returns the exact ascending `(volume_id, file_id, rel_path)` order acquired.
+    /// Returns the exact ascending `(volume_id, file_id)` order acquired.
     pub fn locked_keys(&self) -> &[LockKey] {
         &self.locked_keys
     }
@@ -242,6 +235,13 @@ pub fn confirm_and_prepare(
     store: &RuntimeStore,
     clock: &dyn MonotonicClock,
 ) -> Result<PreparedExecutionLease, ScopeError> {
+    if guard.task_id() != &bundle.task_id {
+        return Err(ScopeError::TicketInvalidated {
+            ticket_id: bundle.ticket_id.as_str().to_owned(),
+            reason: "guard task_id does not match approval ticket task_id"
+                .to_owned(),
+        });
+    }
     let ordered_locks = locks.acquire_ordered(&bundle.fingerprints);
 
     // Lock-held `prepare()` re-verification.
@@ -255,15 +255,19 @@ pub fn confirm_and_prepare(
                 return Err(err);
             }
         };
-        if live.sha256 != expected.sha256 || live.byte_len != expected.byte_len
+        if live.volume_file_id != expected.volume_file_id
+            || live.sha256 != expected.sha256
+            || live.byte_len != expected.byte_len
         {
             burn_stale_ticket(store, &bundle.ticket_id, clock);
             return Err(ScopeError::MemberChanged {
                 path: expected.rel_path.clone(),
                 reason: format!(
-                    "expected digest {} ({} bytes), observed {} ({} bytes)",
+                    "expected id {:?} digest {} ({} bytes), observed id {:?} digest {} ({} bytes)",
+                    expected.volume_file_id,
                     expected.sha256,
                     expected.byte_len,
+                    live.volume_file_id,
                     live.sha256,
                     live.byte_len
                 ),
@@ -271,11 +275,7 @@ pub fn confirm_and_prepare(
         }
     }
 
-    // Single atomic transaction: consume ticket + append WAL `Prepared` intents.
-    let existing_wal = store.list_mutation_wal(&bundle.task_id)?;
-    let base_seq = existing_wal
-        .last()
-        .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
+    // Single atomic transaction: consume ticket + compute latest wal_seq + append WAL `Prepared` intents.
     let now_ms = current_epoch_ms();
 
     let tx_outcome = store.with_short_write_tx(|tx| {
@@ -309,7 +309,7 @@ pub fn confirm_and_prepare(
             }
         };
 
-        let mut next_seq = base_seq;
+        let mut next_seq = tx.latest_wal_seq(&bundle.task_id)?;
         let mut wal_seqs = Vec::with_capacity(bundle.fingerprints.len());
         for fp in &bundle.fingerprints {
             next_seq = next_seq.next_for_task(&bundle.task_id)?;

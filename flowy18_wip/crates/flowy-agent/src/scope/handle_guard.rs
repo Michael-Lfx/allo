@@ -9,7 +9,9 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use flowy_agent_core::safe_file::{PinnedFile, open_pinned_relative};
+use flowy_agent_core::safe_file::{
+    PinnedFile, open_pinned_relative_allowing_cloud,
+};
 use flowy_agent_core::tools::has_reserved_device_component;
 use flowy_agent_store::{ContentDigest, TaskId, TaskScopeId, VolumeFileId};
 use flowy_core::persistence::{
@@ -129,6 +131,14 @@ impl TaskScopeGuard {
             && parts[1].eq_ignore_ascii_case("reports")
     }
 
+    /// Returns `true` if `rel_path` targets any `.flowy/` host metadata path
+    /// (such as `.flowy/cas/`, `.flowy/reports/`, or runtime DB files).
+    pub fn is_reserved_host_metadata_path(rel_path: &Path) -> bool {
+        lexical_normalized_segments(rel_path)
+            .first()
+            .is_some_and(|seg| seg.eq_ignore_ascii_case(".flowy"))
+    }
+
     /// Returns `true` only when `rel_path` targets a file inside this task's
     /// pre-registered `.flowy/reports/<task_id>/...` slot without traversal.
     pub fn is_task_report_slot(&self, rel_path: &Path) -> bool {
@@ -156,7 +166,7 @@ impl TaskScopeGuard {
     ) -> Result<PinnedFile, ScopeError> {
         let norm = normalize_strict_rel_path(rel_path)?;
         self.verify_no_reparse_chain(&norm, true)?;
-        open_pinned_relative(&self.root, &norm)
+        open_pinned_relative_allowing_cloud(&self.root, &norm)
             .map_err(|err| map_pinned_open_error(&self.root.join(&norm), err))
     }
 
@@ -186,27 +196,15 @@ impl TaskScopeGuard {
         if !lmeta.is_file() || is_link_or_unsafe_reparse(&full, &lmeta) {
             return Err(ScopeError::SymlinkOrReparseRejected { path: full });
         }
-        if lmeta.len() > max_bytes {
-            return Err(ScopeError::SizeCeilingExceeded {
-                path: norm,
-                observed_bytes: lmeta.len(),
-                ceiling_bytes: max_bytes,
-            });
-        }
+        check_size_cap(&norm, lmeta.len(), max_bytes)?;
 
-        let mut pinned = open_pinned_relative(&self.root, &norm)
+        let mut pinned = open_pinned_relative_allowing_cloud(&self.root, &norm)
             .map_err(|err| map_pinned_open_error(&full, err))?;
         let handle_meta = pinned.file.metadata()?;
         if !handle_meta.is_file() {
             return Err(ScopeError::SymlinkOrReparseRejected { path: full });
         }
-        if handle_meta.len() > max_bytes {
-            return Err(ScopeError::SizeCeilingExceeded {
-                path: norm,
-                observed_bytes: handle_meta.len(),
-                ceiling_bytes: max_bytes,
-            });
-        }
+        check_size_cap(&norm, handle_meta.len(), max_bytes)?;
 
         let (sha256, byte_len) =
             stream_hash_bounded(&mut pinned.file, &norm, max_bytes)?;
@@ -231,20 +229,23 @@ impl TaskScopeGuard {
         actor: WriteActor,
     ) -> Result<ContentDigest, ScopeError> {
         if Self::is_reserved_report_path(rel_path) {
-            match actor {
-                WriteActor::ModelTool => {
-                    return Err(ScopeError::ReservedReportSlotDenied {
-                        path: rel_path.to_path_buf(),
-                    });
-                }
-                WriteActor::HostVerifier => {
-                    if !self.is_task_report_slot(rel_path) {
-                        return Err(ScopeError::ReservedReportSlotDenied {
-                            path: rel_path.to_path_buf(),
-                        });
-                    }
-                }
+            if actor == WriteActor::ModelTool
+                || !self.is_task_report_slot(rel_path)
+            {
+                return Err(ScopeError::ReservedReportSlotDenied {
+                    path: rel_path.to_path_buf(),
+                });
             }
+        } else if actor == WriteActor::ModelTool
+            && Self::is_reserved_host_metadata_path(rel_path)
+        {
+            return Err(ScopeError::PolicyDenied {
+                code: "RESERVED_HOST_METADATA_PATH",
+                reason: format!(
+                    "model tools cannot write inside .flowy/ host metadata: {}",
+                    rel_path.display()
+                ),
+            });
         }
 
         let norm = normalize_strict_rel_path(rel_path)?;
@@ -275,45 +276,53 @@ impl TaskScopeGuard {
         require_leaf_exists: bool,
     ) -> Result<(), ScopeError> {
         let root_meta = fs::symlink_metadata(&self.root)?;
-        if !root_meta.is_dir()
-            || is_link_or_unsafe_reparse(&self.root, &root_meta)
-        {
+        let bad_root = !root_meta.is_dir()
+            || is_link_or_unsafe_reparse(&self.root, &root_meta);
+        if bad_root {
             return Err(ScopeError::SymlinkOrReparseRejected {
                 path: self.root.clone(),
             });
         }
+        #[cfg(unix)]
+        if let Some(ref pinned) = self.parent_dir_handle {
+            use std::os::unix::fs::MetadataExt;
+            let pm = pinned.metadata()?;
+            if (pm.dev(), pm.ino()) != (root_meta.dev(), root_meta.ino()) {
+                return Err(ScopeError::SymlinkOrReparseRejected {
+                    path: self.root.clone(),
+                });
+            }
+        }
         let mut cursor = self.root.clone();
-        let components: Vec<_> = norm_rel.components().collect();
-        for (idx, comp) in components.iter().enumerate() {
+        let comps: Vec<_> = norm_rel.components().collect();
+        for (idx, comp) in comps.iter().enumerate() {
             let Component::Normal(part) = comp else {
                 return Err(ScopeError::OutOfScope {
-                    path: norm_rel.to_path_buf(),
+                    path: norm_rel.into(),
                 });
             };
             cursor.push(part);
-            let is_leaf = idx + 1 == components.len();
+            let is_leaf = idx + 1 == comps.len();
             match fs::symlink_metadata(&cursor) {
-                Ok(meta) => {
-                    if is_link_or_unsafe_reparse(&cursor, &meta) {
-                        return Err(ScopeError::SymlinkOrReparseRejected {
-                            path: cursor,
-                        });
-                    }
-                    if !is_leaf && !meta.is_dir() {
-                        return Err(ScopeError::UnsafePath {
-                            path: cursor,
-                            reason: "intermediate component is not a directory"
-                                .to_owned(),
-                        });
-                    }
+                Ok(meta) if is_link_or_unsafe_reparse(&cursor, &meta) => {
+                    return Err(ScopeError::SymlinkOrReparseRejected {
+                        path: cursor,
+                    });
                 }
-                Err(err)
-                    if err.kind() == io::ErrorKind::NotFound
+                Ok(meta) if !is_leaf && !meta.is_dir() => {
+                    return Err(ScopeError::UnsafePath {
+                        path: cursor,
+                        reason: "intermediate component is not a dir".into(),
+                    });
+                }
+                Ok(_) => {}
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
                         && !require_leaf_exists =>
                 {
                     break;
                 }
-                Err(err) => return Err(ScopeError::Io(err)),
+                Err(e) => return Err(ScopeError::Io(e)),
             }
         }
         Ok(())
@@ -323,42 +332,43 @@ impl TaskScopeGuard {
 pub(super) fn normalize_strict_rel_path(
     rel: &Path,
 ) -> Result<PathBuf, ScopeError> {
+    let oos = || ScopeError::OutOfScope {
+        path: rel.to_path_buf(),
+    };
+    let bad = |reason: String| ScopeError::UnsafePath {
+        path: rel.to_path_buf(),
+        reason,
+    };
     let raw = rel.to_string_lossy();
-    if raw.trim().is_empty()
-        || raw.contains('\0')
-        || rel.is_absolute()
-        || has_reserved_device_component(rel)
-    {
-        return Err(ScopeError::OutOfScope {
-            path: rel.to_path_buf(),
-        });
+    if raw.trim().is_empty() || raw.contains('\0') || rel.is_absolute() {
+        return Err(oos());
     }
+    let bad_char = |c: char| c.is_control() || ":/\\<>\"|?*".contains(c);
     let mut out = PathBuf::new();
     for comp in rel.components() {
         match comp {
             Component::Normal(part) => {
-                if has_reserved_device_component(Path::new(part)) {
-                    return Err(ScopeError::UnsafePath {
-                        path: rel.to_path_buf(),
-                        reason: "reserved device name forbidden".to_owned(),
-                    });
+                let s = part
+                    .to_str()
+                    .ok_or_else(|| bad("non-utf8 component".into()))?;
+                if s.is_empty()
+                    || matches!(s, "." | "..")
+                    || s.ends_with(['.', ' '])
+                    || s.chars().any(bad_char)
+                    || has_reserved_device_component(Path::new(part))
+                {
+                    return Err(bad(format!("unsafe path component '{s}'")));
                 }
                 out.push(part);
             }
             Component::CurDir => {}
             Component::ParentDir
             | Component::RootDir
-            | Component::Prefix(_) => {
-                return Err(ScopeError::OutOfScope {
-                    path: rel.to_path_buf(),
-                });
-            }
+            | Component::Prefix(_) => return Err(oos()),
         }
     }
     if out.as_os_str().is_empty() {
-        return Err(ScopeError::OutOfScope {
-            path: rel.to_path_buf(),
-        });
+        return Err(oos());
     }
     Ok(out)
 }
@@ -372,7 +382,12 @@ fn lexical_normalized_segments(path: &Path) -> Vec<String> {
             ".." => {
                 let _ = stack.pop();
             }
-            other => stack.push(other.to_owned()),
+            other => {
+                let clean = other.trim_end_matches(['.', ' ']);
+                if !clean.is_empty() {
+                    stack.push(clean.to_owned());
+                }
+            }
         }
     }
     stack
@@ -383,14 +398,11 @@ fn open_pinned_dir_handle(dir: &Path) -> Result<File, ScopeError> {
     {
         use std::fs::OpenOptions;
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FLAGS: u32 = 0x0200_0000 | 0x0020_0000;
         let handle = OpenOptions::new()
             .access_mode(0)
-            .share_mode(7)
-            .custom_flags(
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            )
+            .share_mode(3)
+            .custom_flags(FLAGS)
             .open(dir)?;
         let meta = handle.metadata()?;
         if (meta.file_attributes() & 0x0010 == 0)
@@ -405,30 +417,27 @@ fn open_pinned_dir_handle(dir: &Path) -> Result<File, ScopeError> {
     #[cfg(unix)]
     {
         use rustix::fs::{CWD, Mode, OFlags, openat};
-        let flags = OFlags::RDONLY
+        let fl = OFlags::RDONLY
             | OFlags::DIRECTORY
             | OFlags::NOFOLLOW
             | OFlags::CLOEXEC;
-        let fd = openat(CWD, dir, flags, Mode::empty()).map_err(|err| {
-            if err == rustix::io::Errno::LOOP
-                || err == rustix::io::Errno::NOTDIR
+        let fd = openat(CWD, dir, fl, Mode::empty()).map_err(|e| {
+            if matches!(e, rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
             {
                 ScopeError::SymlinkOrReparseRejected {
                     path: dir.to_path_buf(),
                 }
             } else {
-                ScopeError::Io(io::Error::from(err))
+                ScopeError::Io(io::Error::from(e))
             }
         })?;
         Ok(File::from(fd))
     }
     #[cfg(not(any(windows, unix)))]
-    {
-        Err(ScopeError::Io(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported platform for directory handle pinning",
-        )))
-    }
+    Err(ScopeError::Io(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "unsupported platform for directory handle pinning",
+    )))
 }
 
 fn snapshot_subtree_dirs(root: &Path) -> BTreeSet<PathBuf> {
@@ -464,28 +473,32 @@ fn snapshot_subtree_dirs(root: &Path) -> BTreeSet<PathBuf> {
     dirs
 }
 
+fn check_size_cap(path: &Path, obs: u64, cap: u64) -> Result<(), ScopeError> {
+    if obs > cap {
+        return Err(ScopeError::SizeCeilingExceeded {
+            path: path.to_path_buf(),
+            observed_bytes: obs,
+            ceiling_bytes: cap,
+        });
+    }
+    Ok(())
+}
+
 fn stream_hash_bounded(
     file: &mut File,
     rel_path: &Path,
     max_bytes: u64,
 ) -> Result<(ContentDigest, u64), ScopeError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0_u8; HASH_CHUNK_BYTES];
-    let mut total = 0_u64;
+    let (mut hasher, mut buf, mut total) =
+        (Sha256::new(), vec![0_u8; HASH_CHUNK_BYTES], 0_u64);
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         total = total.saturating_add(n as u64);
-        if total > max_bytes {
-            return Err(ScopeError::SizeCeilingExceeded {
-                path: rel_path.to_path_buf(),
-                observed_bytes: total,
-                ceiling_bytes: max_bytes,
-            });
-        }
+        check_size_cap(rel_path, total, max_bytes)?;
         hasher.update(&buf[..n]);
     }
     let mut hex = String::with_capacity(64);
@@ -493,8 +506,7 @@ fn stream_hash_bounded(
         hex.push(HEX[usize::from(b >> 4)] as char);
         hex.push(HEX[usize::from(b & 0x0f)] as char);
     }
-    let digest = ContentDigest::from_hex(&hex)?;
-    Ok((digest, total))
+    Ok((ContentDigest::from_hex(&hex)?, total))
 }
 
 fn derive_volume_file_id(
@@ -514,17 +526,12 @@ fn derive_volume_file_id(
             .to_string_lossy()
             .replace('\\', "/")
             .to_ascii_lowercase();
-        let vol_tag = clean.get(..2).unwrap_or("local");
-        let vol_hash = Sha256::digest(vol_tag.as_bytes());
-        let file_hash = Sha256::digest(clean.as_bytes());
-        let mut vol_bytes = [0_u8; 8];
-        vol_bytes.copy_from_slice(&vol_hash[..8]);
-        let mut id_bytes = [0_u8; 16];
-        id_bytes.copy_from_slice(&file_hash[..16]);
-        VolumeFileId::new(
-            u64::from_be_bytes(vol_bytes),
-            u128::from_be_bytes(id_bytes),
-        )
+        let vh = Sha256::digest(clean.get(..2).unwrap_or("local").as_bytes());
+        let fh = Sha256::digest(clean.as_bytes());
+        let (mut vb, mut ib) = ([0_u8; 8], [0_u8; 16]);
+        vb.copy_from_slice(&vh[..8]);
+        ib.copy_from_slice(&fh[..16]);
+        VolumeFileId::new(u64::from_be_bytes(vb), u128::from_be_bytes(ib))
     }
 }
 

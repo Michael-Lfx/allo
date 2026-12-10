@@ -168,6 +168,7 @@ pub(super) fn classify_fs_name(raw_fs: &str, is_network: bool) -> VolumeKind {
 }
 
 /// Parses `<DriveType>|<DriveFormat>` emitted by Windows `System.IO.DriveInfo`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn parse_windows_drive_info(raw: &str) -> (VolumeKind, String) {
     let trimmed = raw.trim();
     let Some((drive_type, fs_name)) = trimmed.split_once('|') else {

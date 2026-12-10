@@ -443,3 +443,109 @@ fn three_file_mid_rollback_crash_resumes_cleanly_after_restart_and_detects_exter
         );
     }
 }
+
+#[test]
+fn cas_mixed_regular_and_rollback_pin_release_in_both_orders_leaves_zero_quota_leak()
+ {
+    let ws = ScratchWorkspace::new("mixed-pin-orders");
+    let (_, cas, _) = ws.open_stack("boot-mixed");
+
+    // Order A: Regular store -> RollbackPinned promotion -> release_rollback_pin -> release_ref -> GC.
+    let payload_a = b"shared-payload-order-a";
+    let reg_a = cas
+        .store_bytes(payload_a, QuotaReservationKind::Regular)
+        .expect("store regular a");
+    let pin_a = cas
+        .store_bytes(payload_a, QuotaReservationKind::RollbackPinned)
+        .expect("promote pin a");
+    assert_eq!(reg_a.digest, pin_a.digest);
+    assert_eq!(pin_a.ref_count, 2);
+    assert!(pin_a.pinned_for_rollback);
+    let snap = cas.quota_snapshot().expect("snap after promotion");
+    assert_eq!(snap.used_regular_bytes, 0);
+    assert_eq!(snap.used_rollback_bytes, payload_a.len() as u64);
+
+    // Release rollback pin FIRST (ref_count 2 -> 1, stays on disk), then release regular ref (1 -> 0).
+    assert!(!cas.release_rollback_pin(&pin_a.digest).expect("rel pin a"));
+    assert_eq!(cas.release_ref(&reg_a.digest).expect("rel reg a"), 0);
+    let gc_a = cas.collect_garbage(0).expect("gc order a");
+    assert_eq!(gc_a.unreferenced_reclaimed, 1);
+    assert_eq!(gc_a.reclaimed_bytes, payload_a.len() as u64);
+    assert!(!cas.object_path(&pin_a.digest).exists());
+    let snap_after_a = cas.quota_snapshot().expect("snap after gc a");
+    assert_eq!(snap_after_a.used_regular_bytes, 0);
+    assert_eq!(snap_after_a.used_rollback_bytes, 0);
+
+    // Order B: Regular store -> RollbackPinned promotion -> release_ref -> release_rollback_pin.
+    let payload_b = b"shared-payload-order-b";
+    let reg_b = cas
+        .store_bytes(payload_b, QuotaReservationKind::Regular)
+        .expect("store regular b");
+    let pin_b = cas
+        .store_bytes(payload_b, QuotaReservationKind::RollbackPinned)
+        .expect("promote pin b");
+    assert_eq!(cas.release_ref(&reg_b.digest).expect("rel reg b"), 1);
+    assert!(cas.release_rollback_pin(&pin_b.digest).expect("rel pin b"));
+    assert!(!cas.object_path(&pin_b.digest).exists());
+    let snap_after_b = cas.quota_snapshot().expect("snap after order b");
+    assert_eq!(snap_after_b.used_regular_bytes, 0);
+    assert_eq!(snap_after_b.used_rollback_bytes, 0);
+}
+
+#[test]
+fn rollback_and_cas_reject_traversal_unc_device_and_ancestor_junction() {
+    let ws = ScratchWorkspace::new("lexical-and-junction");
+    let (_, cas, exec) = ws.open_stack("boot-hostile");
+    let task = TaskId::new("task-hostile-paths").expect("task");
+
+    for bad in [
+        ws.path("sub/../escape.txt"),
+        ws.path("./dot.txt"),
+        PathBuf::from(r"\\attacker-smb\share\doc.xlsx"),
+        PathBuf::from("//attacker-smb/share/doc.xlsx"),
+        PathBuf::from(r"\??\C:\Windows\win.ini"),
+        PathBuf::from(r"\\.\C:\Windows\win.ini"),
+        ws.path("CON.txt"),
+    ] {
+        let err = exec
+            .record_prepared_mutation(&task, &bad, None)
+            .expect_err("hostile lexical path must fail closed before I/O");
+        assert!(
+            matches!(err, RollbackError::UnsafeTargetPath(..)),
+            "expected UnsafeTargetPath for '{}', got {err:?}",
+            bad.display()
+        );
+    }
+
+    // Ancestor symlink (Unix) or NTFS junction (Windows, no Developer Mode needed).
+    let outside = ScratchWorkspace::new("outside-junc");
+    let outside_doc = outside.path("target.xlsx");
+    fs::write(&outside_doc, b"outside-secret").expect("seed outside");
+    let link_dir = ws.path("junc-parent");
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(&outside.0, &link_dir).is_ok();
+    #[cfg(windows)]
+    let created = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&outside.0)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(created, "must create ancestor symlink or NTFS junction");
+
+    let via_junc = link_dir.join("target.xlsx");
+    assert!(
+        cas.backup_file(&via_junc, QuotaReservationKind::RollbackPinned)
+            .is_err(),
+        "CasStore::backup_file must reject ancestor junction/symlink"
+    );
+    let rb_err = exec
+        .record_prepared_mutation(&task, &via_junc, None)
+        .expect_err("RollbackExecutor must reject ancestor junction/symlink");
+    assert!(matches!(rb_err, RollbackError::UnsafeTargetPath(..)));
+}

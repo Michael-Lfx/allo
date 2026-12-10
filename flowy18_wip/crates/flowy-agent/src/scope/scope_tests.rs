@@ -20,8 +20,8 @@ use super::action_policy::{
 };
 use super::handle_guard::{PinMode, TaskScopeGuard, WriteActor};
 use super::ticket_gate::{
-    ApprovalTicketSpec, MemberLockTable, confirm_and_prepare,
-    issue_approval_wait_ticket,
+    ApprovalTicketSpec, MemberFingerprint, MemberLockTable,
+    confirm_and_prepare, issue_approval_wait_ticket,
 };
 use super::volume_probe::{
     COPY_TO_LOCAL_DISK_HINT, VolumeFilesystemInspector, VolumeKind,
@@ -233,12 +233,15 @@ fn handle_guard_pins_parent_enforces_frozen_mode_and_isolates_report_slot() {
         assert!(opts.open(dir.0.join("existing/note.txt")).is_ok());
     }
 
-    // Model tool MUST be hard-denied on `.flowy/reports/` (including traversal/case variants).
+    // Model tool MUST be hard-denied on `.flowy/reports/` (including traversal/case/trailing-dot/space variants).
     for hostile in [
         ".flowy/reports/task-guard-1/verify.json",
         ".FLOWY/Reports/task-guard-1/verify.json",
         "./.flowy/reports/other/verify.json",
         "existing/../.flowy/reports/task-guard-1/verify.json",
+        ".flowy./reports/task-guard-1/verify.json",
+        ".flowy/reports./task-guard-1/verify.json",
+        ".flowy/reports /task-guard-1/verify.json",
     ] {
         let err = guard
             .write_member_atomic(
@@ -250,6 +253,46 @@ fn handle_guard_pins_parent_enforces_frozen_mode_and_isolates_report_slot() {
         assert!(
             matches!(err, ScopeError::ReservedReportSlotDenied { .. }),
             "expected ReservedReportSlotDenied for {hostile}, got {err:?}"
+        );
+    }
+
+    // Model tool MUST also be hard-denied on `.flowy/cas/` and any `.flowy/` host metadata.
+    for cas_path in [
+        ".flowy/cas/deadbeef",
+        ".flowy./cas/deadbeef",
+        ".flowy/runtime.sqlite3",
+    ] {
+        let err = guard
+            .write_member_atomic(
+                Path::new(cas_path),
+                b"tamper",
+                WriteActor::ModelTool,
+            )
+            .expect_err("model write to .flowy host metadata must be denied");
+        assert!(
+            matches!(
+                err,
+                ScopeError::PolicyDenied {
+                    code: "RESERVED_HOST_METADATA_PATH",
+                    ..
+                }
+            ),
+            "expected RESERVED_HOST_METADATA_PATH for {cas_path}, got {err:?}"
+        );
+    }
+
+    // Windows trailing-dot/space & illegal component characters fail closed.
+    for bad_rel in ["trailing.", "dir /note.txt", "bad:name.txt"] {
+        let err = guard
+            .write_member_atomic(
+                Path::new(bad_rel),
+                b"x",
+                WriteActor::ModelTool,
+            )
+            .expect_err("unsafe component must fail closed");
+        assert!(
+            matches!(err, ScopeError::UnsafePath { .. }),
+            "expected UnsafePath for {bad_rel}, got {err:?}"
         );
     }
 
@@ -351,7 +394,7 @@ fn ticket_gate_zero_lock_wait_ordered_lock_and_atomic_wal_commit() {
         assert!(opts.open(dir.0.join("z.xlsx")).is_ok());
     }
 
-    // Confirm: locks acquired in strict ascending (volume_id, file_id, rel) order.
+    // Confirm: locks acquired in strict ascending (volume_id, file_id) order.
     let lease = confirm_and_prepare(&guard, &locks, &bundle, &store, &clock)
         .expect("confirm and prepare");
     assert_eq!(lease.locked_keys().len(), 2);
@@ -359,13 +402,86 @@ fn ticket_gate_zero_lock_wait_ordered_lock_and_atomic_wal_commit() {
     assert_eq!(lease.ticket.status, ApprovalTicketStatus::Consumed);
     assert_eq!(lease.wal_seqs.len(), 2);
 
+    // Distinct rel_paths aliasing the same (volume_id, file_id) collapse to 1 lock key.
+    let alias_fps = vec![
+        bundle.fingerprints[0].clone(),
+        MemberFingerprint {
+            rel_path: PathBuf::from("alias/hardlink-copy.xlsx"),
+            ..bundle.fingerprints[0].clone()
+        },
+    ];
+    drop(lease);
+    let alias_locks = locks.acquire_ordered(&alias_fps);
+    assert_eq!(alias_locks.locked_keys().len(), 1);
+    drop(alias_locks);
+
     let wal = store.list_mutation_wal(guard.task_id()).expect("list wal");
     assert_eq!(wal.len(), 2);
     assert!(
         wal.iter()
             .all(|e| e.intent_state == WalIntentState::Prepared)
     );
-    drop(lease);
+
+    // Wrong-task guard fails closed without consuming another task's ticket.
+    let other_guard = TaskScopeGuard::open(
+        TaskId::new("task-tkt-other").expect("task"),
+        TaskScopeId::new("scope-tkt-other").expect("scope"),
+        &dir.0,
+        PinMode::ParentDirHandle,
+        &ntfs,
+    )
+    .expect("open other guard");
+    let valid_bundle = issue_approval_wait_ticket(
+        &guard,
+        &[PathBuf::from("a.xlsx")],
+        ApprovalTicketSpec {
+            action_kind: "overwrite_sheet",
+            reversibility: ActionReversibility::IrreversibleLocal,
+            ttl: Duration::from_secs(60),
+            max_member_bytes: 10 * 1024 * 1024,
+        },
+        &store,
+        &clock,
+    )
+    .expect("issue valid bundle");
+    let mismatch_err = confirm_and_prepare(
+        &other_guard,
+        &locks,
+        &valid_bundle,
+        &store,
+        &clock,
+    )
+    .expect_err("wrong-task guard must fail closed");
+    assert!(matches!(mismatch_err, ScopeError::TicketInvalidated { .. }));
+    assert_eq!(
+        store
+            .get_approval_ticket(&valid_bundle.ticket_id)
+            .expect("query")
+            .expect("exists")
+            .status,
+        ApprovalTicketStatus::Pending
+    );
+
+    // VolumeFileId drift (same sha256/byte_len, different file_id) fails closed and burns ticket.
+    let mut drifted_bundle = valid_bundle.clone();
+    let orig_vid = drifted_bundle.fingerprints[0].volume_file_id;
+    drifted_bundle.fingerprints[0].volume_file_id =
+        flowy_agent_store::VolumeFileId::new(
+            orig_vid.volume_id,
+            orig_vid.file_id.wrapping_add(1),
+        );
+    let vid_err =
+        confirm_and_prepare(&guard, &locks, &drifted_bundle, &store, &clock)
+            .expect_err("volume_file_id drift must fail closed");
+    assert!(matches!(vid_err, ScopeError::MemberChanged { .. }));
+    assert_eq!(
+        store
+            .get_approval_ticket(&valid_bundle.ticket_id)
+            .expect("query")
+            .expect("exists")
+            .status,
+        ApprovalTicketStatus::Consumed
+    );
 
     // Replay of consumed ticket fails closed without appending WAL entries.
     let replay_err =
@@ -377,7 +493,7 @@ fn ticket_gate_zero_lock_wait_ordered_lock_and_atomic_wal_commit() {
         2
     );
 
-    // Expired monotonic TTL ticket fails closed.
+    // Expired monotonic TTL ticket fails closed and persists Expired status.
     let exp_bundle = issue_approval_wait_ticket(
         &guard,
         &[PathBuf::from("a.xlsx")],
@@ -396,6 +512,14 @@ fn ticket_gate_zero_lock_wait_ordered_lock_and_atomic_wal_commit() {
         confirm_and_prepare(&guard, &locks, &exp_bundle, &store, &clock)
             .expect_err("expired ticket must fail");
     assert!(matches!(exp_err, ScopeError::TicketInvalidated { .. }));
+    assert_eq!(
+        store
+            .get_approval_ticket(&exp_bundle.ticket_id)
+            .expect("query")
+            .expect("exists")
+            .status,
+        ApprovalTicketStatus::Expired
+    );
 }
 
 #[test]
@@ -671,22 +795,50 @@ fn action_policy_enforces_5_tier_reversibility_windows_shell_and_immutable_confi
         );
     }
 
-    // Model attempting to write `.flowy/reports/` is hard-denied.
-    let report_decision = evaluate_action_policy(
+    // Model attempting to write `.flowy/reports/` (incl. trailing dot/space) or `.flowy/cas/` is hard-denied.
+    for report_path in [
+        ".flowy/reports/task-1/out.json",
+        ".flowy./reports/task-1/out.json",
+        ".flowy/reports./task-1/out.json",
+        ".flowy/reports /task-1/out.json",
+    ] {
+        let report_decision = evaluate_action_policy(
+            &ActionRequest {
+                tool_name: "write_file",
+                reversibility: ActionReversibility::ReversibleLocalWrite,
+                target_rel_path: Some(Path::new(report_path)),
+                is_raw_shell: false,
+                modifies_host_config: None,
+                actor: WriteActor::ModelTool,
+            },
+            TargetPlatform::Linux,
+        );
+        assert!(
+            matches!(
+                report_decision,
+                ActionDecision::HardDeny {
+                    code: "RESERVED_REPORT_SLOT",
+                    ..
+                }
+            ),
+            "expected RESERVED_REPORT_SLOT for {report_path}, got {report_decision:?}"
+        );
+    }
+    let cas_decision = evaluate_action_policy(
         &ActionRequest {
             tool_name: "write_file",
             reversibility: ActionReversibility::ReversibleLocalWrite,
-            target_rel_path: Some(Path::new(".flowy/reports/task-1/out.json")),
+            target_rel_path: Some(Path::new(".flowy/cas/abc123")),
             is_raw_shell: false,
             modifies_host_config: None,
             actor: WriteActor::ModelTool,
         },
-        TargetPlatform::Linux,
+        TargetPlatform::Windows,
     );
     assert!(matches!(
-        report_decision,
+        cas_decision,
         ActionDecision::HardDeny {
-            code: "RESERVED_REPORT_SLOT",
+            code: "RESERVED_HOST_METADATA_PATH",
             ..
         }
     ));
@@ -724,6 +876,10 @@ fn action_policy_enforces_5_tier_reversibility_windows_shell_and_immutable_confi
         "max_read_file_lines",
         "allow_self_report_pass",
         "require_artifact_digest_binding",
+        "security.max_work_slots",
+        "budget/max_read_file_lines",
+        "verification:allow_self_report_pass",
+        "custom.yolo_mode",
     ] {
         assert!(
             cfg_guard.validate_model_config_key(locked_key).is_err(),

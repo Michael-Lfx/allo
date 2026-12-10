@@ -15,15 +15,17 @@ use rusqlite::{Connection, OptionalExtension, Params, params};
 use thiserror::Error;
 use uuid::Uuid;
 
-#[cfg(unix)]
-use crate::cas_store::sync_dir_if_unix;
-use crate::cas_store::{
-    CasStore, copy_stream_with_sha256, create_private_tmp_file,
-    current_epoch_ms, from_db_u64, is_unsafe_link_metadata,
-    open_regular_reader, remove_readonly_file, sql_exec, sql_i64,
-    stream_hash_regular_file, to_db_u64,
-};
+use crate::cas_store::CasStore;
 use crate::ids::{ContentDigest, TaskId, VolumeFileId, WalSeq};
+#[cfg(unix)]
+use crate::local_file_io::sync_dir_if_unix;
+use crate::local_file_io::{
+    copy_stream_with_sha256, create_private_tmp_file, current_epoch_ms,
+    ensure_no_reparse_ancestors, from_db_u64, is_unsafe_link_metadata,
+    open_regular_reader, probe_symlink_metadata, remove_readonly_file,
+    sql_exec, stream_hash_regular_file, to_db_u64,
+    validate_absolute_lexical_path,
+};
 use crate::sqlite_runtime::{
     MutationWalEntry, QuotaReservationKind, RuntimeStore, WalIntentState as W,
 };
@@ -33,14 +35,14 @@ use RollbackError as E;
 use RollbackPlanState as S;
 use RollbackStepOutcome as O;
 
-fn db_err(e: rusqlite::Error) -> StoreError {
-    StoreError::from_sqlite(e)
-}
-
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 type RbRes<T> = Result<T, RollbackError>;
 type Digest = ContentDigest;
 type Plan = RollbackPlanRecord;
+
+fn db_err(e: rusqlite::Error) -> StoreError {
+    StoreError::from_sqlite(e)
+}
 
 const SQL_GET: &str = "SELECT plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms FROM rollback_plans WHERE plan_id = ?1";
 const SQL_OPEN: &str = "SELECT plan_id, task_id, target_wal_seq, current_wal_seq, state, last_error, updated_at_ms FROM rollback_plans WHERE state IN ('planned', 'in_progress') ORDER BY updated_at_ms ASC, plan_id ASC";
@@ -49,8 +51,6 @@ const SQL_INS: &str = "INSERT INTO rollback_plans (plan_id, task_id, target_wal_
 const SQL_WAL: &str = "UPDATE mutation_wal SET intent_state = ?1, after_sha256 = ?2 WHERE task_id = ?3 AND wal_seq = ?4 AND intent_state = ?5";
 const SQL_RB: &str = "UPDATE mutation_wal SET intent_state = ?1 WHERE task_id = ?2 AND wal_seq = ?3";
 const SQL_ST: &str = "UPDATE rollback_plans SET current_wal_seq = ?1, state = ?2, last_error = ?3, updated_at_ms = ?4 WHERE plan_id = ?5";
-const SQL_MAX: &str =
-    "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal WHERE task_id = ?1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RollbackPlanState {
@@ -173,7 +173,7 @@ impl RollbackExecutor {
         volume_file_id: Option<VolumeFileId>,
     ) -> RbRes<MutationWalEntry> {
         validate_target_path(target)?;
-        let before = if target.exists() {
+        let before = if probe_symlink_metadata(target)?.is_some() {
             let k = QuotaReservationKind::RollbackPinned;
             Some(self.cas.backup_file(target, k)?.digest)
         } else {
@@ -182,11 +182,10 @@ impl RollbackExecutor {
         let now = current_epoch_ms();
         let target_path = target.to_string_lossy().into_owned();
         Ok(self.store().with_short_write_tx(|tx| {
-            let max_s =
-                from_db_u64(sql_i64(&tx.tx, SQL_MAX, params![tid.as_str()])?);
+            let latest = tx.latest_wal_seq(tid)?;
             let entry = MutationWalEntry {
                 task_id: tid.clone(),
-                wal_seq: WalSeq::new(max_s).next_for_task(tid)?,
+                wal_seq: latest.next_for_task(tid)?,
                 target_path,
                 before_sha256: before,
                 after_sha256: None,
@@ -231,15 +230,17 @@ impl RollbackExecutor {
             if let Some(ex) = active {
                 return Ok(Err(E::ActivePlanExists(ts.into(), ex)));
             }
-            let max_s = from_db_u64(sql_i64(&tx.tx, SQL_MAX, params![ts])?);
-            let latest = WalSeq::new(max_s);
+            let latest = tx.latest_wal_seq(tid)?;
+            let (req, lat) = (target.as_u64(), latest.as_u64());
             if target > latest {
-                let req = target.as_u64();
-                return Ok(Err(E::InvalidTargetSeq(ts.into(), req, max_s)));
+                return Ok(Err(E::InvalidTargetSeq(ts.into(), req, lat)));
             }
-            let done = latest == target;
-            let state = if done { S::Completed } else { S::Planned };
-            let (t_db, l_db) = (to_db_u64(target.as_u64()), to_db_u64(max_s));
+            let state = if latest == target {
+                S::Completed
+            } else {
+                S::Planned
+            };
+            let (t_db, l_db) = (to_db_u64(req), to_db_u64(lat));
             let a = params![&id, ts, t_db, l_db, state.as_db_str(), now];
             sql_exec(&tx.tx, SQL_INS, a)?;
             Ok(Ok(Plan {
@@ -338,8 +339,7 @@ impl RollbackExecutor {
     }
 
     pub fn resume_incomplete_plans(&self) -> RbRes<Vec<RollbackReport>> {
-        let plans = self.list_incomplete_plans()?;
-        plans
+        self.list_incomplete_plans()?
             .into_iter()
             .map(|p| self.execute_plan(&p.plan_id))
             .collect()
@@ -383,13 +383,14 @@ impl RollbackExecutor {
     ) -> RbRes<bool> {
         validate_target_path(target)?;
         let exp = entry.after_sha256;
+        let exists = probe_symlink_metadata(target)?.is_some();
         let strict = match entry.intent_state {
             W::RolledBack => return Ok(false),
             W::Failed => {
                 if let Some(before) = entry.before_sha256 {
                     let (obs, _) = stream_hash_regular_file(target)?;
                     check_digest(target, true, Some(before), obs)?;
-                } else if target.exists() {
+                } else if exists {
                     return Err(external_err(target, None, "<present>"));
                 }
                 return Ok(false);
@@ -397,7 +398,7 @@ impl RollbackExecutor {
             W::Committed => true,
             W::Prepared => false,
         };
-        if target.exists() {
+        if exists {
             let (obs, _) = stream_hash_regular_file(target)?;
             if entry.before_sha256 == Some(obs) {
                 return Ok(false);
@@ -428,7 +429,11 @@ impl RollbackExecutor {
         target: &Path,
     ) -> RbRes<()> {
         let cas_path = self.cas.object_path(&digest);
-        if !cas_path.exists() {
+        let cas_ok = matches!(
+            probe_symlink_metadata(&cas_path)?,
+            Some(m) if !is_unsafe_link_metadata(&cas_path, &m) && m.is_file()
+        );
+        if !cas_ok {
             return Err(E::MissingCasObject(digest));
         }
         ensure_no_symlink_components(&cas_path)?;
@@ -441,10 +446,7 @@ impl RollbackExecutor {
 
         let (seq, pid) =
             (TMP_SEQ.fetch_add(1, Ordering::Relaxed), std::process::id());
-        let name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("flowy");
+        let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("rb");
         let tmp = target.with_file_name(format!(".{name}.rb.{pid}.{seq}.tmp"));
         let res = (|| -> RbRes<()> {
             let mut r = open_regular_reader(&cas_path)?;
@@ -510,16 +512,12 @@ fn check_digest(
 
 fn validate_target_path(path: &Path) -> RbRes<()> {
     let bad = |msg: String| E::UnsafeTargetPath(path.to_path_buf(), msg);
-    if !path.is_absolute() {
-        return Err(bad("path must be absolute".into()));
-    }
+    validate_absolute_lexical_path(path).map_err(bad)?;
     ensure_no_symlink_components(path).map_err(|e| bad(e.to_string()))?;
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && is_unsafe_link_metadata(path, &meta)
-    {
-        return Err(bad("symlink or unsafe reparse point".into()));
-    }
-    Ok(())
+    ensure_no_reparse_ancestors(path).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidInput => bad(e.to_string()),
+        _ => E::Io(e),
+    })
 }
 
 fn load_plans(

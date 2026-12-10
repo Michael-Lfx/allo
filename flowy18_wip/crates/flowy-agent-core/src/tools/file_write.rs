@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flowy_core::persistence::atomic_write_durable;
+use flowy_core::persistence::{
+    atomic_write_durable, ensure_no_symlink_components,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -153,6 +155,12 @@ async fn execute_edit_file(
             ),
         );
     }
+    if let Err(reason) = reject_symlink_or_junction_chain(&path) {
+        return ToolExecutionResult::error(
+            "READ_FAILED",
+            format!("refusing symlink path {}: {reason}", path.display()),
+        );
+    }
     match tokio::fs::symlink_metadata(&path).await {
         Ok(meta)
             if !meta.is_file()
@@ -241,6 +249,15 @@ async fn validate_write_target(
             ),
         ));
     }
+    if let Err(reason) = reject_symlink_or_junction_chain(path) {
+        return Some(ToolExecutionResult::error(
+            "WRITE_FAILED",
+            format!(
+                "refusing to write symlink path {}: {reason}",
+                path.display()
+            ),
+        ));
+    }
     if let Ok(meta) = tokio::fs::symlink_metadata(path).await
         && (!meta.is_file()
             || meta.file_type().is_symlink()
@@ -252,6 +269,40 @@ async fn validate_write_target(
         ));
     }
     None
+}
+
+fn reject_symlink_or_junction_chain(
+    path: &std::path::Path,
+) -> Result<(), String> {
+    ensure_no_symlink_components(path).map_err(|err| err.to_string())?;
+    #[cfg(windows)]
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
+            continue;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if is_windows_reparse_point(&meta) => {
+                let unsafe_link = match std::fs::read_link(ancestor) {
+                    Ok(_) => true,
+                    Err(e) => matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::NotFound
+                    ),
+                };
+                if unsafe_link {
+                    return Err(format!(
+                        "reparse/junction component '{}'",
+                        ancestor.display()
+                    ));
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
 }
 
 fn apply_edit_replacement(
@@ -477,5 +528,77 @@ mod tests {
             matches!(denied, ToolExecutionResult::Error { ref code, .. } if code == "BACKUP_FAILED")
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "updated");
+    }
+
+    #[tokio::test]
+    async fn write_and_edit_reject_parent_symlink_or_junction_before_io() {
+        let dir = TempDir::new("parent-link");
+        let outside = TempDir::new("outside");
+        let real_file = outside.0.join("secret.txt");
+        std::fs::write(&real_file, "untouched").unwrap();
+
+        let link_dir = dir.0.join("escape");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside.0, &link_dir).is_ok();
+        #[cfg(windows)]
+        let linked = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_dir)
+                .arg(&outside.0)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(linked, "must create parent symlink or NTFS junction");
+
+        let hook_calls = Arc::new(Mutex::new(0_usize));
+        let hook_calls_c = Arc::clone(&hook_calls);
+        let reg = ToolRegistry::new();
+        register_builtin_tools_with_backup(
+            &reg,
+            Some(Arc::new(move |_| {
+                *hook_calls_c.lock().unwrap() += 1;
+                Ok(())
+            })),
+        );
+
+        let via_link = link_dir.join("secret.txt");
+        let w_err = reg
+            .execute(
+                "w-link".into(),
+                "write_file".into(),
+                json!({ "path": via_link.display().to_string(), "content": "pwned" }),
+                ctx(dir.0.clone()),
+            )
+            .await;
+        assert!(
+            matches!(w_err, ToolExecutionResult::Error { ref code, .. } if code == "WRITE_FAILED")
+        );
+        assert_eq!(
+            *hook_calls.lock().unwrap(),
+            0,
+            "backup hook must not run on symlink parent"
+        );
+
+        let e_err = reg
+            .execute(
+                "e-link".into(),
+                "edit_file".into(),
+                json!({
+                    "path": via_link.display().to_string(),
+                    "old_string": "untouched",
+                    "new_string": "pwned"
+                }),
+                ctx(dir.0.clone()),
+            )
+            .await;
+        assert!(
+            matches!(e_err, ToolExecutionResult::Error { ref code, .. } if code == "READ_FAILED")
+        );
+        assert_eq!(*hook_calls.lock().unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&real_file).unwrap(), "untouched");
     }
 }

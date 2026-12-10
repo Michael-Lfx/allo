@@ -91,32 +91,37 @@ impl HostConfigGuard {
         &self,
         key: &str,
     ) -> Result<(), ScopeError> {
-        let locked = match key.trim().to_ascii_lowercase().as_str() {
-            "security"
-            | "max_work_slots"
-            | "max_queued_work"
-            | "max_wal_entries_per_task"
-            | "rollback_reserve_bytes"
-            | "approval_ttl_secs"
-            | "yolo"
-            | "yolo_mode" => Some(HostImmutableField::SecurityPolicy),
-            "budget"
-            | "max_read_file_lines"
-            | "compaction_token_threshold"
-            | "max_tool_steps_per_turn"
-            | "max_verify_repair_rounds" => {
-                Some(HostImmutableField::BudgetPolicy)
+        let lower = key.trim().to_ascii_lowercase();
+        for seg in
+            std::iter::once(lower.as_str()).chain(lower.split(['.', '/', ':']))
+        {
+            let locked = match seg.trim() {
+                "security"
+                | "max_work_slots"
+                | "max_queued_work"
+                | "max_wal_entries_per_task"
+                | "rollback_reserve_bytes"
+                | "approval_ttl_secs"
+                | "yolo"
+                | "yolo_mode" => Some(HostImmutableField::SecurityPolicy),
+                "budget"
+                | "max_read_file_lines"
+                | "compaction_token_threshold"
+                | "max_tool_steps_per_turn"
+                | "max_verify_repair_rounds" => {
+                    Some(HostImmutableField::BudgetPolicy)
+                }
+                "verification"
+                | "allow_self_report_pass"
+                | "require_artifact_digest_binding"
+                | "invalidate_on_post_verify_write" => {
+                    Some(HostImmutableField::VerificationPolicy)
+                }
+                _ => None,
+            };
+            if let Some(field) = locked {
+                return Err(self.reject_model_mutation(field));
             }
-            "verification"
-            | "allow_self_report_pass"
-            | "require_artifact_digest_binding"
-            | "invalidate_on_post_verify_write" => {
-                Some(HostImmutableField::VerificationPolicy)
-            }
-            _ => None,
-        };
-        if let Some(field) = locked {
-            return Err(self.reject_model_mutation(field));
         }
         Ok(())
     }
@@ -140,17 +145,27 @@ pub fn evaluate_action_policy(
         };
     }
 
-    if req.actor == WriteActor::ModelTool
-        && req
+    if req.actor == WriteActor::ModelTool {
+        if req
             .target_rel_path
             .is_some_and(TaskScopeGuard::is_reserved_report_path)
-    {
-        return ActionDecision::HardDeny {
-            code: "RESERVED_REPORT_SLOT",
-            reason:
-                "model tools are forbidden from writing inside .flowy/reports/"
+        {
+            return ActionDecision::HardDeny {
+                code: "RESERVED_REPORT_SLOT",
+                reason: "model tools are forbidden from writing inside .flowy/reports/"
                     .to_owned(),
-        };
+            };
+        }
+        if req
+            .target_rel_path
+            .is_some_and(TaskScopeGuard::is_reserved_host_metadata_path)
+        {
+            return ActionDecision::HardDeny {
+                code: "RESERVED_HOST_METADATA_PATH",
+                reason: "model tools are forbidden from writing inside .flowy/ host metadata"
+                    .to_owned(),
+            };
+        }
     }
 
     if platform == TargetPlatform::Windows
