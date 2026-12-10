@@ -59,13 +59,22 @@ fn normalize_trailing_separators(path: &Path) -> PathBuf {
 
 fn check_not_symlink(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if is_symlink_or_link_reparse(path, &meta)? => {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("refusing to follow symlink path '{}'", path.display()),
-            ))
+        Ok(meta) => {
+            #[cfg(windows)]
+            let is_link = is_symlink_or_link_reparse(path, &meta)?;
+            #[cfg(not(windows))]
+            let is_link = meta.file_type().is_symlink();
+            if is_link {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing to follow symlink path '{}'",
+                        path.display()
+                    ),
+                ));
+            }
+            Ok(())
         }
-        Ok(_) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
@@ -98,14 +107,6 @@ fn is_symlink_or_link_reparse(
         // Allow non-link reparse points such as Windows OneDrive cloud placeholders.
         Err(_) => Ok(false),
     }
-}
-
-#[cfg(not(windows))]
-fn is_symlink_or_link_reparse(
-    _path: &Path,
-    meta: &fs::Metadata,
-) -> io::Result<bool> {
-    Ok(meta.file_type().is_symlink())
 }
 
 fn is_root_or_empty_ancestor(path: &Path) -> bool {
