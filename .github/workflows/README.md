@@ -5,7 +5,7 @@ Three workflows live here:
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `ci.yml` | every pull request, every push to `main` | compile every crate + test target, run the repo gates that are green; documentation-only changes skip the two Rust jobs, and `flowy18_wip/**` + `flowy18-ui.yml`-only changes skip root Rust and `repo-gates` |
-| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | run fail-closed `cargo metadata` DAG planning (`ci-dag-plan.mjs`), source/docs/scroll contracts, and `rustfmt` (`source-contracts`), followed by Linux-first cross-platform core (`linux-core-agent`, 12 crates) and headless GPUI UI (`linux-ui-headless`, 8 crates) tests + clippy, gated Linux/macOS sandbox integration (`flowy-agent-core`), and three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`) running 100% full 21-crate tests + `--all-targets` clippy on `main`/`workflow_dispatch`/fail-closed PRs and DAG-scoped Windows clippy + Windows-platform tests on PRs |
+| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | run fast fail-closed `cargo metadata` DAG planning (`dag-plan`) in parallel with source/docs/scroll contracts and `rustfmt` (`source-contracts`), followed by Linux-first cross-platform core (`linux-core-agent`, 12 crates) and headless GPUI UI (`linux-ui-headless`, 8 crates via `cargo nextest`) tests + clippy, gated Linux/macOS sandbox integration (`flowy-agent-core`), three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`, 100% full 21-crate coverage on `main`/`workflow_dispatch`/fail-closed PRs and DAG-scoped Windows clippy + Windows-platform tests on PRs), and post-merge `main` cache pruning (`cache-gc`) |
 | `release-modelscope.yml` | tag `vX.Y.Z` / `unibuddy-vX.Y.Z` (or `workflow_dispatch`) | publish the selected product's per-OS OTA channels |
 
 ## Workflow change policy
@@ -163,14 +163,19 @@ would only make every pull request red without fixing anything. Add each one to
 
 ## Flowy 1.8 GPUI CI (`flowy18-ui.yml`)
 
-Eight jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
+Ten jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
 
-- **source-contracts (`ubuntu-24.04`)** — checks out with `fetch-depth: 0` and
-  runs `bun flowy18_wip/scripts/ci-dag-plan.mjs` (`--self-test` then plan) first
-  so DAG outputs are populated even if a later formatter/contract check fails,
-  then runs `check-ui-contracts.mjs`, `check-docs-and-scroll.mjs` (enforcing
-  4-way consistency across `Cargo.toml`, `AGENTS.md`, full-matrix Windows CI
-  steps, and `ci-dag-plan.mjs` `JOB_PARTITIONS`), and `cargo fmt --check`.
+- **dag-plan (`ubuntu-24.04`)** — lightweight `fetch-depth: 0` planner using
+  preinstalled `node` and preinstalled `stable` `cargo` (no `setup-bun` or
+  toolchain download) to run `flowy18_wip/scripts/ci-dag-plan.mjs` (`--self-test`
+  then plan) in ~8–10s, releasing downstream Rust jobs immediately without
+  blocking on `source-contracts`.
+- **source-contracts (`ubuntu-24.04`)** — runs in parallel with `dag-plan` and
+  downstream Rust jobs; installs Bun and `rustfmt`, verifies
+  `check-ui-contracts.mjs`, `check-docs-and-scroll.mjs` (enforcing 4-way
+  consistency across `Cargo.toml`, `AGENTS.md`, full-matrix Windows CI steps,
+  and `ci-dag-plan.mjs` `JOB_PARTITIONS`), `ci-dag-plan.mjs --self-test`,
+  `ci-cache-gc.mjs --self-test`, and `cargo fmt --check`.
 - **Fail-closed DAG planner (`flowy18_wip/scripts/ci-dag-plan.mjs`)** — builds
   the reverse-dependency closure (`normal` + `build` + `dev` edges) dynamically
   from `cargo metadata --no-deps`, plus three audited non-Cargo cross-crate file
@@ -186,7 +191,7 @@ Eight jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
   - Pure `flowy18_wip/docs/**`, `flowy18_wip/*.md`, and non-DAG contract scripts
     under `flowy18_wip/scripts/*.mjs` skip Rust jobs while still gated by
     `source-contracts`.
-  - Downstream jobs gate on `!cancelled() && needs.source-contracts.outputs.<flag> != 'false'`
+  - Downstream jobs gate on `!cancelled() && needs.dag-plan.outputs.<flag> != 'false'`
     so skipped jobs report clean `skipped` checks while missing outputs fail
     closed to run.
 - **Tier 1 runner & cache hygiene** (all Rust jobs):
@@ -196,6 +201,13 @@ Eight jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
   - Every `Swatinem/rust-cache@v2` step sets `save-if: ${{ github.ref == 'refs/heads/main' }}`
     (no `cache-on-failure`), keeping PR runs read-only so the repository stays
     well under the 10 GiB cache eviction limit.
+  - **cache-gc (`ubuntu-24.04`, `push` to `main` only)** — runs after the 7 Rust
+    jobs finish on `main` using scoped least-privilege `permissions: { contents: read, actions: write }`
+    (workflow default remains `contents: read`) and runs
+    `node flowy18_wip/scripts/ci-cache-gc.mjs --apply` to keep strictly the
+    newest 1 entry per Flowy 1.8 cache prefix (never touching root
+    `v0-rust-ci-linux-check-*` or `bun-*` caches), preventing `Cargo.toml` /
+    `Cargo.lock` hash rotations from accumulating toward GitHub's 10 GiB cap.
   - All Rust jobs drop `oven-sh/setup-bun@v2` and strip the `.cargo/config.toml`
     rsproxy mirror via a fail-closed inline `python3` / `python` step (`count != 1`
     exits non-zero).
@@ -210,10 +222,11 @@ Eight jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
     `flowy-studio-ports`.
   - **linux-ui-headless (`ubuntu-24.04`)** installs minimal GPUI build libraries
     via `scripts/ci-apt-install.mjs` (invoked under preinstalled `node`) and
-    runs headless `#[gpui::test]` suites + `--all-targets` clippy across
-    affected crates in the 8 cross-platform UI crates (`flowy-ui`, `flowy-i18n`,
-    `flowy-shell`, `flowy-library`, `flowy-composer`, `flowy-board`,
-    `flowy-studio`, `flowy-app`).
+    runs headless `#[gpui::test]` suites in parallel via `cargo nextest run`
+    (skipping empty doc-tests while reusing the warm `test` cache) +
+    `--all-targets` clippy across affected crates in the 8 cross-platform UI
+    crates (`flowy-ui`, `flowy-i18n`, `flowy-shell`, `flowy-library`,
+    `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`).
   - **linux-sandbox (`ubuntu-26.04`)** and **macos-sandbox (`macos-latest`)**
     run only when `flowy-agent-core` is in the affected closure (or on full
     matrix).

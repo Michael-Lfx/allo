@@ -20,9 +20,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  source-contracts:
-    name: GPUI source contracts
+  dag-plan:
+    name: Flowy 1.8 DAG plan
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       full_matrix: ${{ steps.plan.outputs.full_matrix }}
       affected_count: ${{ steps.plan.outputs.affected_count }}
@@ -47,6 +48,24 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - name: Plan affected Flowy 1.8 crates (fail-closed DAG)
+        id: plan
+        run: |
+          set -euo pipefail
+          # Reuse the runner's preinstalled stable cargo for metadata-only DAG parsing
+          # so rustup does not download toolchain 1.100 before downstream Rust jobs start.
+          if command -v rustup >/dev/null 2>&1 && rustup toolchain list | grep -E '^stable' >/dev/null; then
+            export RUSTUP_TOOLCHAIN=stable
+          fi
+          cargo --version
+          node flowy18_wip/scripts/ci-dag-plan.mjs --self-test
+          node flowy18_wip/scripts/ci-dag-plan.mjs
+
+  source-contracts:
+    name: GPUI source contracts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.13"
@@ -54,15 +73,13 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt
-      - name: Plan affected Flowy 1.8 crates (fail-closed DAG)
-        id: plan
-        run: |
-          bun flowy18_wip/scripts/ci-dag-plan.mjs --self-test
-          bun flowy18_wip/scripts/ci-dag-plan.mjs
-      - name: Verify scanner fixtures
+      - name: Verify scanner and CI planner fixtures
         run: |
           bun flowy18_wip/scripts/check-ui-contracts.mjs --self-test
           bun flowy18_wip/scripts/check-docs-and-scroll.mjs --self-test
+          bun flowy18_wip/scripts/ci-dag-plan.mjs --self-test
+          bun flowy18_wip/scripts/ci-cache-gc.mjs --self-test
+          node flowy18_wip/scripts/ci-cache-gc.mjs --self-test
       - name: Verify production UI, docs, and ScrollArea contracts
         run: |
           bun flowy18_wip/scripts/check-ui-contracts.mjs
@@ -72,8 +89,8 @@ jobs:
 
   linux-core-agent:
     name: Flowy Linux core and agent tests
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_linux_core != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_linux_core != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -116,10 +133,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cross-platform core, agent, and automation tests
         env:
-          FULL_MATRIX: ${{ needs.source-contracts.outputs.full_matrix }}
-          NON_AUTO_CRATES: ${{ needs.source-contracts.outputs.linux_core_non_auto_crates }}
-          HAS_AUTOMATION: ${{ needs.source-contracts.outputs.linux_core_has_automation }}
-          LIB_CLIPPY_CRATES: ${{ needs.source-contracts.outputs.linux_core_lib_clippy_crates }}
+          FULL_MATRIX: ${{ needs.dag-plan.outputs.full_matrix }}
+          NON_AUTO_CRATES: ${{ needs.dag-plan.outputs.linux_core_non_auto_crates }}
+          HAS_AUTOMATION: ${{ needs.dag-plan.outputs.linux_core_has_automation }}
+          LIB_CLIPPY_CRATES: ${{ needs.dag-plan.outputs.linux_core_lib_clippy_crates }}
         run: |
           set -euo pipefail
           if [[ "${FULL_MATRIX}" != "false" ]]; then
@@ -159,8 +176,8 @@ jobs:
 
   linux-ui-headless:
     name: Flowy Linux headless UI tests and clippy
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_linux_ui != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_linux_ui != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -177,6 +194,7 @@ jobs:
         with:
           toolchain: "1.100"
           components: clippy
+      - uses: taiki-e/install-action@nextest
       - name: Use crates.io from GitHub
         working-directory: .
         shell: python3 {0}
@@ -222,8 +240,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Headless GPUI tests and all-targets clippy
         env:
-          FULL_MATRIX: ${{ needs.source-contracts.outputs.full_matrix }}
-          PLAN_CRATES: ${{ needs.source-contracts.outputs.linux_ui_crates }}
+          FULL_MATRIX: ${{ needs.dag-plan.outputs.full_matrix }}
+          PLAN_CRATES: ${{ needs.dag-plan.outputs.linux_ui_crates }}
         run: |
           set -euo pipefail
           if [[ "${FULL_MATRIX}" != "false" ]]; then
@@ -243,14 +261,14 @@ jobs:
             [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
             pkg_args+=(-p "$c")
           done
-          cargo test "${pkg_args[@]}" --locked
+          cargo nextest run "${pkg_args[@]}" --locked
           cargo clippy "${pkg_args[@]}" --all-targets --locked -- -D warnings
 
   linux-sandbox:
     name: Flowy Linux Bubblewrap integration
     # Ubuntu 26.04 ships the AppArmor profile for Bubblewrap's namespace setup.
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_sandbox != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_sandbox != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     defaults:
@@ -307,8 +325,8 @@ jobs:
 
   macos-sandbox:
     name: Flowy macOS Seatbelt integration
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_sandbox != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_sandbox != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -362,8 +380,8 @@ jobs:
 
   windows-core-agent:
     name: GPUI Windows core and agent tests
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_core != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_windows_core != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -401,7 +419,7 @@ jobs:
           components: clippy
       - uses: ilammy/msvc-dev-cmd@v1
       - uses: taiki-e/install-action@nextest
-        if: ${{ needs.source-contracts.outputs.windows_core_has_agent != 'false' }}
+        if: ${{ needs.dag-plan.outputs.windows_core_has_agent != 'false' }}
       - name: Use crates.io from GitHub
         working-directory: .
         shell: python
@@ -427,20 +445,20 @@ jobs:
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp --locked
       - name: Agent orchestration tests (targeted serialization via .config/nextest.toml, full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo nextest run -p flowy-agent --locked
       - name: Core, MCP, studio-ports, and agent clippy (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-agent --all-targets --locked -- -D warnings
       - name: PR DAG-scoped Windows core/platform tests and all-targets clippy
-        if: ${{ needs.source-contracts.outputs.full_matrix == 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix == 'false' }}
         env:
-          NON_AGENT_CRATES: ${{ needs.source-contracts.outputs.windows_core_non_agent_crates }}
-          HAS_AGENT: ${{ needs.source-contracts.outputs.windows_core_has_agent }}
-          CLIPPY_CRATES: ${{ needs.source-contracts.outputs.windows_core_clippy_crates }}
+          NON_AGENT_CRATES: ${{ needs.dag-plan.outputs.windows_core_non_agent_crates }}
+          HAS_AGENT: ${{ needs.dag-plan.outputs.windows_core_has_agent }}
+          CLIPPY_CRATES: ${{ needs.dag-plan.outputs.windows_core_clippy_crates }}
         run: |
           $ErrorActionPreference = 'Stop'
           function ConvertTo-PkgArgs([string]$raw) {
@@ -503,8 +521,8 @@ jobs:
 
   windows-ui-foundation:
     name: GPUI Windows UI foundation tests and clippy
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_ui_foundation != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_windows_ui_foundation != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -584,21 +602,21 @@ jobs:
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: UI primitives, locale, shell, library, composer, and board tests (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-ui -p flowy-i18n -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --locked
       - name: Automation storage and scheduler tests (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-automation --locked -- --test-threads=1
       # Complement windows-core-agent and windows-ui-app across all 21 workspace crates.
       - name: UI foundation clippy (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo clippy -p flowy-ui -p flowy-i18n -p flowy-automation -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --all-targets --locked -- -D warnings
       - name: PR DAG-scoped Windows UI foundation tests and all-targets clippy
-        if: ${{ needs.source-contracts.outputs.full_matrix == 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix == 'false' }}
         env:
-          NON_AUTO_CRATES: ${{ needs.source-contracts.outputs.windows_ui_foundation_non_auto_crates }}
-          HAS_AUTOMATION: ${{ needs.source-contracts.outputs.windows_ui_foundation_has_automation }}
-          CLIPPY_CRATES: ${{ needs.source-contracts.outputs.windows_ui_foundation_clippy_crates }}
+          NON_AUTO_CRATES: ${{ needs.dag-plan.outputs.windows_ui_foundation_non_auto_crates }}
+          HAS_AUTOMATION: ${{ needs.dag-plan.outputs.windows_ui_foundation_has_automation }}
+          CLIPPY_CRATES: ${{ needs.dag-plan.outputs.windows_ui_foundation_clippy_crates }}
         run: |
           $ErrorActionPreference = 'Stop'
           function ConvertTo-PkgArgs([string]$raw) {
@@ -626,8 +644,8 @@ jobs:
 
   windows-ui-app:
     name: GPUI Windows UI app tests and clippy
-    needs: source-contracts
-    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_ui_app != 'false' }}
+    needs: dag-plan
+    if: ${{ !cancelled() && needs.dag-plan.outputs.run_windows_ui_app != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -707,16 +725,16 @@ jobs:
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Studio, application, and desktop regression tests (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-studio -p flowy-app -p flowy-desktop --locked
       # Complement windows-core-agent and windows-ui-foundation across all 21 workspace crates.
       - name: UI app and desktop clippy (full matrix)
-        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
         run: cargo clippy -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings
       - name: PR DAG-scoped Windows UI app platform tests and all-targets clippy
-        if: ${{ needs.source-contracts.outputs.full_matrix == 'false' }}
+        if: ${{ needs.dag-plan.outputs.full_matrix == 'false' }}
         env:
-          APP_CRATES: ${{ needs.source-contracts.outputs.windows_ui_app_crates }}
+          APP_CRATES: ${{ needs.dag-plan.outputs.windows_ui_app_crates }}
         run: |
           $ErrorActionPreference = 'Stop'
           $crates = @($env:APP_CRATES -split '\s+' | Where-Object { $_ })
@@ -771,3 +789,29 @@ jobs:
             & cargo clippy @clippyArgs --all-targets --locked -- -D warnings
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+
+  cache-gc:
+    name: Prune superseded Flowy 1.8 main caches
+    needs:
+      - linux-core-agent
+      - linux-ui-headless
+      - linux-sandbox
+      - macos-sandbox
+      - windows-core-agent
+      - windows-ui-foundation
+      - windows-ui-app
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: flowy18_wip/scripts/ci-cache-gc.mjs
+          sparse-checkout-cone-mode: false
+      - name: Prune superseded Flowy 1.8 caches (keep newest 1 per prefix)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node flowy18_wip/scripts/ci-cache-gc.mjs --apply
