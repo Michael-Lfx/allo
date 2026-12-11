@@ -1,10 +1,9 @@
+use flowy_core::fs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::projection::{ChatLine, TurnStatus};
 use flowy_agent_core::{
@@ -163,59 +162,19 @@ fn log_storage_error(operation: &'static str, path: &Path, error: &io::Error) {
 }
 
 pub fn save_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     static REPLACE: Mutex<()> = Mutex::new(());
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    fs::create_dir_all(dir).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("create {}: {error}", dir.display()),
-        )
-    })?;
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    let (tmp, mut file) = loop {
-        let number = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let tmp =
-            dir.join(format!(".flowy.{}.{}.tmp", std::process::id(), number));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(file) => break (tmp, file),
-            Err(error) => {
-                if error.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(error);
-                }
-            }
-        }
-    };
-    let result = (|| {
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        // Windows can deny two simultaneous replacements of the same file.
-        let _replace = REPLACE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        fs::rename(&tmp, path).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("replace {}: {error}", path.display()),
-            )
-        })
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    // Windows can deny two simultaneous replacements of the same file.
+    let _replace = REPLACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    flowy_core::persistence::atomic_write_durable(path, &bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Barrier};
 
     #[test]

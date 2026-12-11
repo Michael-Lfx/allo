@@ -1214,9 +1214,7 @@ impl AgentHandle {
                     *lock(&state.active) = None;
                 }
                 if let Some(dir) = created_home_dir.as_deref() {
-                    let _ = std::fs::remove_dir_all(
-                        flowy_core::persistence::windows_extended_path(dir),
-                    );
+                    let _ = flowy_core::fs::remove_dir_all(dir);
                 }
                 let _ = persist_index(state);
                 state.push_update(AgentUpdate::Sessions);
@@ -2190,10 +2188,7 @@ impl AgentRuntime {
                     .join("sessions")
                     .join("workspaces")
                     .join(&id);
-                std::fs::create_dir_all(
-                    flowy_core::persistence::windows_extended_path(&root),
-                )
-                .map_err(|error| {
+                flowy_core::fs::create_dir_all(&root).map_err(|error| {
                     log_storage_io_error(
                         "create session workspace",
                         &root,

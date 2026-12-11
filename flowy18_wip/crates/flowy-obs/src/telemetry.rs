@@ -5,10 +5,11 @@
 //! `tracing`. Optional `PostHog` capture uses `FLOWY_POSTHOG_KEY` /
 //! `FLOWY_POSTHOG_HOST` when configured and not opted out.
 
+use flowy_core::fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -100,8 +101,16 @@ impl Telemetry {
         } else {
             opt_out_marker.is_file()
         };
-        if config.opt_out {
-            let _ = fs::write(opt_out_marker, b"1");
+        if config.opt_out
+            && let Err(error) =
+                flowy_core::persistence::atomic_write(&opt_out_marker, b"1")
+        {
+            tracing::warn!(
+                target: "flowy.telemetry",
+                path = %opt_out_marker.display(),
+                error = %error,
+                "failed to persist telemetry opt-out marker"
+            );
         }
         Self {
             data_dir: root,
@@ -136,7 +145,16 @@ impl Telemetry {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = opt_out;
         let marker = self.data_dir.join(OPT_OUT_FILE);
         if opt_out {
-            let _ = fs::write(marker, b"1");
+            if let Err(error) =
+                flowy_core::persistence::atomic_write(&marker, b"1")
+            {
+                tracing::warn!(
+                    target: "flowy.telemetry",
+                    path = %marker.display(),
+                    error = %error,
+                    "failed to persist telemetry opt-out marker"
+                );
+            }
         } else {
             let _ = fs::remove_file(marker);
         }
@@ -203,7 +221,16 @@ fn load_or_create_install_id(root: &Path) -> String {
         }
     }
     let id = new_id();
-    let _ = fs::write(path, &id);
+    if let Err(error) =
+        flowy_core::persistence::atomic_write(&path, id.as_bytes())
+    {
+        tracing::warn!(
+            target: "flowy.telemetry",
+            path = %path.display(),
+            error = %error,
+            "failed to persist telemetry install id"
+        );
+    }
     id
 }
 
@@ -212,7 +239,8 @@ fn append_outbox(root: &Path, event: &OutboxEvent) {
     let Ok(line) = serde_json::to_string(event) else {
         return;
     };
-    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path)
+    let Ok(mut file) =
+        fs::open_with(&path, OpenOptions::new().create(true).append(true))
     else {
         return;
     };

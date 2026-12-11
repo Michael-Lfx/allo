@@ -1,5 +1,5 @@
+use flowy_core::fs;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::Path;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

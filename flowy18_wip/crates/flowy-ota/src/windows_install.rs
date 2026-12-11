@@ -128,7 +128,7 @@ fn validate_no_symlink_or_junction_ancestors(
         if ancestor.parent().is_none() {
             break;
         }
-        let meta = std::fs::symlink_metadata(ancestor)
+        let meta = flowy_core::fs::symlink_metadata(ancestor)
             .map_err(|error| UpdateError::Install(error.to_string()))?;
         if meta.file_type().is_symlink() {
             return Err(UpdateError::Install(
@@ -142,7 +142,7 @@ fn validate_no_symlink_or_junction_ancestors(
 
 fn validate_windows_installer_path(path: &Path) -> Result<(), UpdateError> {
     validate_local_disk_path_and_chars(path)?;
-    let metadata = match std::fs::symlink_metadata(path) {
+    let metadata = match flowy_core::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(UpdateError::NotReady);
@@ -168,7 +168,7 @@ fn verify_system_executable(
     label: &str,
 ) -> Result<(), UpdateError> {
     validate_local_disk_path_and_chars(path)?;
-    let meta = std::fs::symlink_metadata(path).map_err(|error| {
+    let meta = flowy_core::fs::symlink_metadata(path).map_err(|error| {
         UpdateError::Install(format!("{label} is unavailable: {error}"))
     })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -189,9 +189,10 @@ fn resolve_system_binaries_from(
         ));
     };
     validate_local_disk_path_and_chars(root)?;
-    let root_meta = std::fs::symlink_metadata(root).map_err(|error| {
-        UpdateError::Install(format!("SystemRoot is unavailable: {error}"))
-    })?;
+    let root_meta =
+        flowy_core::fs::symlink_metadata(root).map_err(|error| {
+            UpdateError::Install(format!("SystemRoot is unavailable: {error}"))
+        })?;
     if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
         return Err(UpdateError::Install(
             "SystemRoot must be a local system directory".into(),

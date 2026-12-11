@@ -2,12 +2,12 @@
 //! validation, and `SQLite` parameter helpers shared by [`crate::cas_store`]
 //! and [`crate::rollback_executor`].
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, Prefix};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flowy_core::persistence::windows_extended_path;
+use flowy_core::fs;
 use rusqlite::{Connection, Params};
 use sha2::{Digest, Sha256};
 
@@ -165,16 +165,15 @@ pub fn ensure_no_reparse_ancestors(path: &Path) -> io::Result<()> {
 
 /// Non-following metadata probe that returns `Ok(None)` ONLY for `NotFound`,
 /// propagating `PermissionDenied` and other I/O errors fail-closed.
-pub fn probe_symlink_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
-    let os_path = windows_extended_path(path);
-    match fs::symlink_metadata(&os_path) {
+pub fn probe_symlink_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-pub fn is_unsafe_link_metadata(p: &Path, meta: &fs::Metadata) -> bool {
+pub fn is_unsafe_link_metadata(p: &Path, meta: &Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -182,8 +181,7 @@ pub fn is_unsafe_link_metadata(p: &Path, meta: &fs::Metadata) -> bool {
     {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes() & 0x0400 != 0 {
-            let os_path = windows_extended_path(p);
-            return fs::read_link(&os_path).map_or_else(
+            return fs::read_link(p).map_or_else(
                 |e| {
                     matches!(
                         e.kind(),
@@ -201,15 +199,14 @@ pub fn is_unsafe_link_metadata(p: &Path, meta: &fs::Metadata) -> bool {
 }
 
 pub fn open_regular_reader(path: &Path) -> io::Result<File> {
-    let os_path = windows_extended_path(path);
-    let lmeta = fs::symlink_metadata(&os_path)?;
-    if is_unsafe_link_metadata(&os_path, &lmeta) || !lmeta.is_file() {
+    let lmeta = fs::symlink_metadata(path)?;
+    if is_unsafe_link_metadata(path, &lmeta) || !lmeta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "non-regular or symlink",
         ));
     }
-    let file = File::open(&os_path)?;
+    let file = fs::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(io::Error::new(
@@ -273,27 +270,26 @@ pub fn create_private_tmp_file(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(windows_extended_path(path))
+    fs::open_with(path, &opts)
 }
 
 #[cfg(unix)]
 pub fn sync_dir_if_unix(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    fs::open(dir)?.sync_all()
 }
 
 pub fn remove_readonly_file(path: &Path) -> io::Result<()> {
-    let os_path = windows_extended_path(path);
     #[cfg(windows)]
-    if let Ok(meta) = fs::symlink_metadata(&os_path)
-        && !is_unsafe_link_metadata(&os_path, &meta)
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !is_unsafe_link_metadata(path, &meta)
         && meta.is_file()
     {
         let mut perms = meta.permissions();
         if perms.readonly() {
             #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
-            let _ = fs::set_permissions(&os_path, perms);
+            let _ = fs::set_permissions(path, perms);
         }
     }
-    fs::remove_file(&os_path)
+    fs::remove_file(path)
 }

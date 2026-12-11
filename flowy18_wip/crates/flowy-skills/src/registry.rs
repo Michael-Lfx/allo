@@ -1,7 +1,7 @@
 use crate::{
     InstallOrigin, InstallRecord, SkillId, Store, StoreError, install_dir,
 };
-use std::fs;
+use flowy_core::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 

@@ -60,7 +60,7 @@ fn local_preview_item(
         .extension()
         .and_then(|ext| ext.to_str())
         .map_or_default(str::to_ascii_lowercase);
-    let size_bytes = std::fs::symlink_metadata(safe_path)
+    let size_bytes = flowy_core::fs::symlink_metadata(safe_path)
         .ok()
         .filter(|meta| {
             meta.is_file()

@@ -7,7 +7,7 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | `flowy-net` | 代理与 HTTP Client 工厂 |
 | `flowy-ota` | 更新镜像、清单、rollout、验签、缓存槽与各平台安装 |
 | `flowy-obs` | 日志、Sentry 崩溃上报、遥测 allowlist/outbox |
-| `flowy-core` | 原子/持久化落盘（`atomic_write*`、`windows_extended_path`）与单调时钟 |
+| `flowy-core` | 长路径安全文件网关（`flowy_core::fs`）、原子/持久化落盘（`atomic_write*`、`windows_extended_path`）与单调时钟 |
 | `flowy-agent-store` | 零 GPUI/HTTP/LLM 持久化契约、SQLite WAL 短事务、CAS 配额、可续回滚与会话 JSONL |
 | `flowy-auth` | 云登录 Email OTP + JWT 落盘（env：`FLOWY_API_BASE_URL` / `FLOWY_AUTH_CHANNEL` / `FLOWY_AUTH_APP` / `FLOWY_INVITE_CODE`） |
 | `flowy-skills` | 本地/远程技能注册表、安全边界、预算裁剪与提示注入 |
@@ -35,6 +35,7 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | 禁 `unsafe` / 生产禁 `.unwrap()` / 严格 `pedantic` + `rust_2018_idioms` | [`Cargo.toml`](Cargo.toml) `[workspace.lints]` + [`clippy.toml`](clippy.toml)（`allow-unwrap-in-tests`） |
 | 禁 `Animation::repeat` / `Animation::repeat_synced` / `.aria_expanded` / `Input::new` / `Textarea::new` / `scrollbar_width` / `overflow_*_scroll` / `gpui::font` / `.border_l_2` / 占位变量名 | [`clippy.toml`](clippy.toml) `disallowed-methods` & `disallowed-names` |
 | UI 契约（主题令牌、禁裸色/裸可点 `div`/裸弹窗/裸 `text_input`、`Role::MenuItemRadio`、非 owner `.aria_toggled`/`.aria_selected`/`Role::RadioButton`、`set_reduce_motion(true)`、`KeyBinding::new("secondary-...")`、`gpui_kit::component::chart`、`Theme::global`、`fn paint` `window.refresh()`、`flowy-app` 裸 `std::thread::spawn` 与 `window.update().is_ok()`、内联 `Duration`、`Font::default()`、`.font_family` 字面量、`.viewport_size`、23 locale 键/占位符/BOM/CRLF、SVG 图标对称、i18n 调用、通配符、ports 纯度、双向过期白名单） | [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs) |
+| 生产禁裸 `std::fs` / `File::{open,create,create_new}` / `OpenOptions::open`（强制走 `flowy_core::fs` 或 `flowy_core::persistence::atomic_write_durable`，仅豁免 `crates/flowy-core/src/fs.rs` 与 `crates/flowy-core/src/persistence.rs`） | [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)（`inspectRawStdFs`） |
 | 架构防膨胀（God Struct 扩散、层级 DAG、`flowy-desktop` 6 个热补丁直连 UI 依赖、顶层 `src/<mod>/mod.rs` `pub(super)`、`types.rs` `<=300` 行、`flowy-ui` 遗留 `pub fn render`、800 行非阻断 `[WARN]`） | [`scripts/lib/architecture-gates.mjs`](scripts/lib/architecture-gates.mjs) |
 | 模块/文件泛名拦截（`utils`/`helpers`/`misc`/`common`/`manager`/`data`/`part<N>`） | [`scripts/lib/module-naming.mjs`](scripts/lib/module-naming.mjs) |
 | 活文档路径 / `#L` 行号锚点 / BOM & CRLF / `a11y.*` 键命名 / 21-crate 三方账本 / DAG 分片 / `nextest.toml` 与 CI 过滤名防漂移 | [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs) |

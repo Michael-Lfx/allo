@@ -350,7 +350,7 @@ pub(super) fn run_install_worker(
     {
         let old = flowy_skills::install_dir(root, &p.id);
         if old.exists()
-            && let Err(error) = std::fs::remove_dir_all(&old)
+            && let Err(error) = flowy_core::fs::remove_dir_all(&old)
         {
             tracing::warn!(
                 target: "flowy.skills", path = %old.display(), %error,

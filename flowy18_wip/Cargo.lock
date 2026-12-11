@@ -2559,6 +2559,7 @@ dependencies = [
 name = "flowy-i18n"
 version = "1.8.0"
 dependencies = [
+ "flowy-core",
  "serde_json",
 ]
 
@@ -2634,6 +2635,7 @@ dependencies = [
 name = "flowy-ota"
 version = "1.8.0"
 dependencies = [
+ "flowy-core",
  "flowy-net",
  "minisign-verify",
  "reqwest",
@@ -2682,6 +2684,7 @@ dependencies = [
  "flowy-automation",
  "flowy-board",
  "flowy-composer",
+ "flowy-core",
  "flowy-i18n",
  "flowy-library",
  "flowy-studio-ports",

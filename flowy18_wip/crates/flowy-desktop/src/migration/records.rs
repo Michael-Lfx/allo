@@ -1,5 +1,5 @@
+use flowy_core::fs;
 use std::borrow::Cow;
-use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Component, Path};
 
@@ -70,7 +70,7 @@ pub(super) fn relocate_and_validate(
         "auth/session.json",
         "invite.json",
     ] {
-        match File::open(stage.join(file)) {
+        match fs::open(stage.join(file)) {
             Ok(file) => {
                 let value: Value =
                     serde_json::from_reader(BufReader::new(file))
@@ -96,7 +96,7 @@ pub(super) fn relocate_and_validate(
 }
 
 fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
-    if !path.try_exists()? {
+    if !fs::exists(path)? {
         return Ok(());
     }
     // `stage` is an exclusively owned staging copy, so open read-write
@@ -132,9 +132,10 @@ fn rewrite_session_logs_in_dir(
     };
     let mut log_paths = Vec::new();
     for entry in entries {
-        let path = entry?.path();
+        let entry = entry?;
+        let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-            && path.is_file()
+            && entry.file_type().is_ok_and(|ft| ft.is_file())
         {
             log_paths.push(path);
         }
@@ -279,7 +280,7 @@ pub(super) fn normalize_windows_prefix(value: &str) -> Cow<'_, str> {
 }
 
 fn rewrite_json(path: &Path, apply: impl FnOnce(&mut Value)) -> io::Result<()> {
-    let mut value = match File::open(path) {
+    let mut value = match fs::open(path) {
         Ok(file) => {
             serde_json::from_reader(BufReader::new(file)).map_err(invalid)?
         }
@@ -287,7 +288,7 @@ fn rewrite_json(path: &Path, apply: impl FnOnce(&mut Value)) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     apply(&mut value);
-    let mut writer = BufWriter::new(File::create(path)?);
+    let mut writer = BufWriter::new(fs::create(path)?);
     serde_json::to_writer(&mut writer, &value).map_err(invalid)?;
     writer.flush()?;
     writer.get_ref().sync_all()
@@ -298,13 +299,13 @@ fn rewrite_journal(
     is_record: impl Fn(&[u8]) -> bool,
     apply: impl Fn(&mut Value),
 ) -> io::Result<()> {
-    let mut input = match File::open(path) {
+    let mut input = match fs::open(path) {
         Ok(file) => BufReader::new(file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
     let temp = path.with_extension("migration");
-    let mut output = BufWriter::new(File::create_new(&temp)?);
+    let mut output = BufWriter::new(fs::create_new(&temp)?);
     let mut line = Vec::new();
     while input.read_until(b'\n', &mut line)? != 0 {
         if is_record(&line)
@@ -342,7 +343,7 @@ fn verify_artifacts(root: &Path) -> io::Result<()> {
     for entry in entries {
         let entry = entry?;
         let manifest_path = entry.path().join("manifest.json");
-        let reader = match File::open(manifest_path) {
+        let reader = match fs::open(manifest_path) {
             Ok(file) => BufReader::new(file),
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
@@ -366,7 +367,7 @@ fn verify_artifacts(root: &Path) -> io::Result<()> {
             .as_str()
             .ok_or_else(|| invalid("missing artifact payload hash"))?;
         let mut hasher = Sha256::new();
-        io::copy(&mut File::open(root.join(payload))?, &mut hasher)?;
+        io::copy(&mut fs::open(root.join(payload))?, &mut hasher)?;
         if format!("{:x}", hasher.finalize()) != expected_hash {
             return Err(invalid("artifact payload hash mismatch"));
         }

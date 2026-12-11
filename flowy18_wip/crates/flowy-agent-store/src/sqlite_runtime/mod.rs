@@ -7,13 +7,13 @@ mod wal_verify_tx;
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use flowy_core::fs;
 use flowy_core::monotonic_clock::MonotonicClock;
 use flowy_core::persistence::{
     ensure_no_symlink_components, windows_extended_path,
@@ -97,7 +97,7 @@ impl RuntimeStore {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(windows_extended_path(parent))?;
+            fs::create_dir_all(parent)?;
         }
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -281,21 +281,20 @@ impl RuntimeStore {
         };
 
         let wal_path = wal_sidecar_path(db_path);
-        let wal_bytes =
-            match fs::symlink_metadata(windows_extended_path(&wal_path)) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    return Err(StoreError::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "refusing to checkpoint symlink WAL '{}'",
-                            wal_path.display()
-                        ),
-                    )));
-                }
-                Ok(meta) => meta.len(),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
-                Err(err) => return Err(StoreError::Io(err)),
-            };
+        let wal_bytes = match fs::symlink_metadata(&wal_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(StoreError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing to checkpoint symlink WAL '{}'",
+                        wal_path.display()
+                    ),
+                )));
+            }
+            Ok(meta) => meta.len(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+            Err(err) => return Err(StoreError::Io(err)),
+        };
 
         let conn = self.lock_conn()?;
         if threshold_frames > 0 {

@@ -1,5 +1,6 @@
 use crate::error::UpdateError;
-use std::fs::{self, OpenOptions};
+use flowy_core::fs;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ pub fn replace_appimage(package: &Path) -> Result<PathBuf, UpdateError> {
     })?;
     let (staging, mut staging_file) = create_exclusive_staging(parent)?;
 
-    let mut source = fs::File::open(package).map_err(|error| {
+    let mut source = fs::open(package).map_err(|error| {
         let _ = fs::remove_file(&staging);
         UpdateError::Install(error.to_string())
     })?;
@@ -63,7 +64,7 @@ pub fn replace_appimage(package: &Path) -> Result<PathBuf, UpdateError> {
 
 fn create_exclusive_staging(
     parent: &Path,
-) -> Result<(PathBuf, fs::File), UpdateError> {
+) -> Result<(PathBuf, File), UpdateError> {
     let pid = std::process::id();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -71,11 +72,10 @@ fn create_exclusive_staging(
     for attempt in 0u32..32 {
         let candidate =
             parent.join(format!(".flowy-ota-{pid}-{stamp}-{attempt}.AppImage"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        match fs::open_with(
+            &candidate,
+            OpenOptions::new().write(true).create_new(true),
+        ) {
             Ok(file) => return Ok((candidate, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(UpdateError::Install(error.to_string())),

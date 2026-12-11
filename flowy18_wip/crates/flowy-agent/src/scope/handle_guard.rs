@@ -5,7 +5,7 @@
 //! `flowy_agent_core::safe_file`, `crate::local_path`, and `flowy_core::persistence`.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::File;
 #[cfg(not(windows))]
 use std::io;
 use std::io::Read;
@@ -15,6 +15,7 @@ use flowy_agent_core::safe_file::{
     PinnedFile, open_pinned_relative_allowing_cloud,
 };
 use flowy_agent_store::{ContentDigest, TaskId, TaskScopeId, VolumeFileId};
+use flowy_core::fs;
 use flowy_core::persistence::{
     atomic_write_durable, ensure_no_symlink_components,
 };
@@ -288,11 +289,9 @@ fn open_pinned_dir_handle(dir: &Path) -> Result<File, ScopeError> {
         use std::fs::OpenOptions;
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         const FLAGS: u32 = 0x0200_0000 | 0x0020_0000;
-        let handle = OpenOptions::new()
-            .access_mode(0)
-            .share_mode(3)
-            .custom_flags(FLAGS)
-            .open(dir)?;
+        let mut options = OpenOptions::new();
+        options.access_mode(0).share_mode(3).custom_flags(FLAGS);
+        let handle = fs::open_with(dir, &options)?;
         let meta = handle.metadata()?;
         if (meta.file_attributes() & 0x0010 == 0)
             || is_link_or_unsafe_reparse(dir, &meta)

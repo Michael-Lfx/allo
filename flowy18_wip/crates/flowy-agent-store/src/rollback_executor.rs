@@ -5,14 +5,12 @@
 //! current `sha256` -> (3) stage immutable CAS to same-dir `.tmp` -> (4) `fsync`,
 //! close handle, atomic `rename` -> (5) mark `rolled_back` & advance plan.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flowy_core::persistence::{
-    ensure_no_symlink_components, windows_extended_path,
-};
+use flowy_core::fs;
+use flowy_core::persistence::ensure_no_symlink_components;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -465,7 +463,7 @@ impl RollbackExecutor {
             return Err(E::UnsafeTargetPath(target.into(), "no parent".into()));
         };
         ensure_no_symlink_components(parent)?;
-        fs::create_dir_all(windows_extended_path(parent))?;
+        fs::create_dir_all(parent)?;
 
         let (seq, pid) =
             (TMP_SEQ.fetch_add(1, Ordering::Relaxed), std::process::id());
@@ -482,10 +480,7 @@ impl RollbackExecutor {
             w.sync_all()?;
             drop(w);
             validate_target_path(target)?;
-            fs::rename(
-                windows_extended_path(&tmp),
-                windows_extended_path(target),
-            )?;
+            fs::rename(&tmp, target)?;
             #[cfg(unix)]
             sync_dir_if_unix(parent)?;
             Ok(())

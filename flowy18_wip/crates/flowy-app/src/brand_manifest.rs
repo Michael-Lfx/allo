@@ -28,10 +28,9 @@ pub fn load(dir: &Path) -> Result<BrandManifest, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a brand directory", dir.display()));
     }
-    let text =
-        std::fs::read_to_string(dir.join("brand.toml")).map_err(|error| {
-            format!("read {}: {error}", dir.join("brand.toml").display())
-        })?;
+    let text = flowy_core::fs::read_to_string(dir.join("brand.toml")).map_err(
+        |error| format!("read {}: {error}", dir.join("brand.toml").display()),
+    )?;
     let fields = parse_fields(&text)?;
     let brand = BrandManifest {
         id: required(&fields, "id")?,

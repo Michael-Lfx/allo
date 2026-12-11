@@ -3,8 +3,8 @@
 //! Only structured `write_file` / `edit_file` pairs are considered. The file
 //! must still exist inside the session workspace when the import runs.
 
+use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -890,7 +890,7 @@ mod tests {
         let scratch = Scratch::new("oversized");
         let workspace = scratch.0.join("project");
         fs::create_dir_all(&workspace).unwrap();
-        let file = fs::File::create(workspace.join("large.md")).unwrap();
+        let file = fs::create(workspace.join("large.md")).unwrap();
         file.set_len(MAX_ARTIFACT_BYTES + 1).unwrap();
         let store = ArtifactStore::open(scratch.0.join("artifacts")).unwrap();
         let record = session(

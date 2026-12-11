@@ -290,10 +290,9 @@ fn reject_symlink_or_junction_chain(
         if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
             continue;
         }
-        let os_ancestor = windows_extended_path(ancestor);
-        match std::fs::symlink_metadata(&os_ancestor) {
+        match flowy_core::fs::symlink_metadata(ancestor) {
             Ok(meta) if is_windows_reparse_point(&meta) => {
-                let unsafe_link = match std::fs::read_link(&os_ancestor) {
+                let unsafe_link = match flowy_core::fs::read_link(ancestor) {
                     Ok(_) => true,
                     Err(e) => matches!(
                         e.kind(),

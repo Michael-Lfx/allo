@@ -130,9 +130,8 @@ pub fn validate_windows_root(root: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn is_verified_cloud_reparse(path: &Path, meta: &std::fs::Metadata) -> bool {
-    let os_path = flowy_core::persistence::windows_extended_path(path);
     !meta.file_type().is_symlink()
-        && std::fs::read_link(&os_path).is_err_and(|e| {
+        && flowy_core::fs::read_link(path).is_err_and(|e| {
             !matches!(
                 e.kind(),
                 ErrorKind::PermissionDenied | ErrorKind::NotFound
@@ -151,12 +150,9 @@ fn walk_win(
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const REPARSE: u32 = 0x0400;
     let open_dir = |p: &Path| -> io::Result<(File, std::fs::Metadata)> {
-        let os_p = flowy_core::persistence::windows_extended_path(p);
-        let h = OpenOptions::new()
-            .access_mode(0)
-            .share_mode(3)
-            .custom_flags(0x0220_0000)
-            .open(&os_p)?;
+        let mut opts = OpenOptions::new();
+        opts.access_mode(0).share_mode(3).custom_flags(0x0220_0000);
+        let h = flowy_core::fs::open_with(p, &opts)?;
         let m = h.metadata()?;
         (m.file_attributes() & 0x0010 != 0)
             .then_some((h, m))
@@ -177,12 +173,12 @@ fn walk_win(
         ancs.push(h);
     }
     cur.push(leaf);
-    let leaf_os = flowy_core::persistence::windows_extended_path(&cur);
-    let probe = OpenOptions::new()
+    let mut probe_opts = OpenOptions::new();
+    probe_opts
         .read(true)
         .share_mode(1)
-        .custom_flags(0x0020_0000)
-        .open(&leaf_os)?;
+        .custom_flags(0x0020_0000);
+    let probe = flowy_core::fs::open_with(&cur, &probe_opts)?;
     let m = probe.metadata()?;
     if m.file_type().is_symlink() {
         return Err(inv("not regular file"));
@@ -194,10 +190,11 @@ fn walk_win(
         drop(probe);
         // Reopen verified non-symlink cloud placeholder without
         // FILE_FLAG_OPEN_REPARSE_POINT so dehydrated OneDrive files hydrate.
-        let hydrated =
-            OpenOptions::new().read(true).share_mode(1).open(&leaf_os)?;
+        let mut hydrate_opts = OpenOptions::new();
+        hydrate_opts.read(true).share_mode(1);
+        let hydrated = flowy_core::fs::open_with(&cur, &hydrate_opts)?;
         let hm = hydrated.metadata()?;
-        let lmeta = std::fs::symlink_metadata(&leaf_os)?;
+        let lmeta = flowy_core::fs::symlink_metadata(&cur)?;
         let still_safe = !lmeta.file_type().is_symlink()
             && (lmeta.file_attributes() & REPARSE == 0
                 || is_verified_cloud_reparse(&cur, &lmeta));
@@ -266,7 +263,7 @@ fn walk_unix(parts: &[OsString], strict_from: usize) -> io::Result<PinnedFile> {
         }
     };
     let base = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let mut ancs = vec![File::open("/")?];
+    let mut ancs = vec![flowy_core::fs::open("/")?];
     for (i, d) in dirs.iter().enumerate() {
         let fl = if i >= strict_from {
             base | OFlags::NOFOLLOW

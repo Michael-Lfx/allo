@@ -2,8 +2,8 @@
 //! deliverable artifacts, historical conversation threads, and personal
 //! knowledge entries.
 
+use flowy_core::fs;
 use std::collections::VecDeque;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 

@@ -1,4 +1,4 @@
-use std::fs;
+use flowy_core::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,7 +68,7 @@ fn is_regular_non_symlink(path: &Path) -> bool {
 fn read_bounded_wake_text(path: &Path) -> String {
     use std::io::Read as _;
 
-    let Ok(file) = fs::File::open(path) else {
+    let Ok(file) = fs::open(path) else {
         return String::new();
     };
     if !file.metadata().is_ok_and(|meta| meta.is_file()) {
@@ -125,14 +125,8 @@ fn write_atomic_request(
     payload: &str,
 ) -> io::Result<()> {
     let stamp = next_request_stamp();
-    let staging = dir.join(format!("{prefix}{stamp}{TMP_SUFFIX}"));
     let target = dir.join(format!("{prefix}{stamp}{REQ_SUFFIX}"));
-    fs::write(&staging, payload.as_bytes())?;
-    if let Err(error) = fs::rename(&staging, &target) {
-        let _ = fs::remove_file(&staging);
-        return Err(error);
-    }
-    Ok(())
+    flowy_core::persistence::atomic_write(&target, payload.as_bytes())
 }
 
 /// Request that the running desktop instance bring its main window forward

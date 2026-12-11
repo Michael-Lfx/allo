@@ -1007,19 +1007,16 @@ impl AgentRuntime {
                 // Per-submission `outputs/<submission_id>` in Home mode is always
                 // isolated turn staging, never shared user-workspace state.
                 dependency_staging_output = Some(output_root.clone());
-                std::fs::create_dir_all(
-                    flowy_core::persistence::windows_extended_path(
-                        &output_root,
-                    ),
-                )
-                .map_err(|error| {
-                    log_storage_io_error(
-                        "create turn output directory",
-                        &output_root,
-                        &error,
-                    );
-                    "notice.session_storage_failed"
-                })?;
+                flowy_core::fs::create_dir_all(&output_root).map_err(
+                    |error| {
+                        log_storage_io_error(
+                            "create turn output directory",
+                            &output_root,
+                            &error,
+                        );
+                        "notice.session_storage_failed"
+                    },
+                )?;
                 let delivery = crate::delivery::DeliveryStore::new(
                     state.root.join("delivery"),
                 );

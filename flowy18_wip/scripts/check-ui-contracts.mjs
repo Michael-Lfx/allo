@@ -458,6 +458,318 @@ function inspectUnwraps(path, source, prepared) {
   }, prepared);
 }
 
+const RAW_STD_FS_FNS = new Set([
+  "read",
+  "read_to_string",
+  "write",
+  "metadata",
+  "symlink_metadata",
+  "read_dir",
+  "read_link",
+  "canonicalize",
+  "exists",
+  "create_dir",
+  "create_dir_all",
+  "remove_file",
+  "remove_dir",
+  "remove_dir_all",
+  "rename",
+  "copy",
+  "hard_link",
+  "set_permissions",
+]);
+const RAW_STD_FS_FN_PATTERN = [...RAW_STD_FS_FNS].join("|");
+const RAW_STD_FS_EXEMPT_PATHS = new Set([
+  "flowy-core/src/fs.rs",
+  "flowy-core/src/persistence.rs",
+]);
+const RAW_STD_FS_REMEDIATION =
+  "use flowy_core::fs (or flowy_core::persistence::atomic_write_durable for persistent state) so Windows >260-char paths go through windows_extended_path";
+
+function expandStdFsUseTree(prefix, tree, out) {
+  const clean = tree.trim();
+  if (!clean) return;
+  const brace = clean.indexOf("{");
+  if (brace >= 0) {
+    const close = closing(clean, brace);
+    const head = clean.slice(0, brace).replace(/\s+/g, "").replace(/^::/, "").replace(/::$/, "");
+    const nextPrefix = head ? (prefix ? `${prefix}::${head}` : head) : prefix;
+    for (const part of splitTopLevel(clean.slice(brace + 1, close))) {
+      expandStdFsUseTree(nextPrefix, part, out);
+    }
+    return;
+  }
+  const asMatch = clean.match(/^(.+?)\s+as\s+(\w+)$/);
+  const pathPart = (asMatch ? asMatch[1] : clean).replace(/\s+/g, "").replace(/^::/, "");
+  const alias = asMatch ? asMatch[2] : null;
+  if (alias === "_") return;
+  const full = pathPart === "self"
+    ? prefix
+    : (prefix ? `${prefix}::${pathPart}` : pathPart);
+  if (full) out.push({ full, alias });
+}
+
+/** Scan a fluent `.method(...)` chain starting at `startCursor`, returning the offset of `targetMethod` or -1. */
+function findFluentMethodCall(code, startCursor, targetMethod) {
+  let cursor = startCursor;
+  while (cursor < code.length) {
+    const method = code.slice(cursor).match(/^\s*\.\s*(\w+)\s*\(/);
+    if (!method) return -1;
+    if (method[1] === targetMethod) {
+      return cursor + method[0].indexOf(targetMethod);
+    }
+    const openParen = cursor + method[0].lastIndexOf("(");
+    const closeParen = closing(code, openParen);
+    if (closeParen < openParen) return -1;
+    cursor = closeParen + 1;
+  }
+  return -1;
+}
+
+function scanOpenOptionsVarUsage(code, scopeStart, scopeEnd, varName, add, reportedOffsets) {
+  const scope = code.slice(scopeStart, scopeEnd);
+  const identRe = new RegExp(`\\b${varName}\\b`, "g");
+  for (const useMatch of scope.matchAll(identRe)) {
+    const absIdx = scopeStart + useMatch.index;
+    const before = code.slice(Math.max(0, absIdx - 4), absIdx).trimEnd();
+    if (before.endsWith(".") || before.endsWith("::")) continue;
+    const openOffset = findFluentMethodCall(code, absIdx + useMatch[0].length, "open");
+    if (openOffset >= 0 && !reportedOffsets.has(openOffset)) {
+      reportedOffsets.add(openOffset);
+      add(
+        openOffset,
+        `forbidden raw \`${varName}...open(...)\` on OpenOptions — use flowy_core::fs::open_with`,
+      );
+    }
+  }
+}
+
+function findFnParamOpenParen(code, start) {
+  let i = start;
+  while (i < code.length && /\s/.test(code[i])) i++;
+  if (code[i] === "<") {
+    let depth = 0;
+    for (; i < code.length; i++) {
+      if (code[i] === "<") depth++;
+      else if (code[i] === ">") {
+        depth--;
+        if (depth === 0) {
+          i++;
+          break;
+        }
+      }
+    }
+    while (i < code.length && /\s/.test(code[i])) i++;
+  }
+  return code[i] === "(" ? i : -1;
+}
+
+function findFnBodyBrace(code, afterParams) {
+  let depth = 0;
+  for (let i = afterParams; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "(" || ch === "[" || ch === "<") depth++;
+    else if (ch === ">" && code[i - 1] === "-") continue;
+    else if ((ch === ")" || ch === "]" || ch === ">") && depth > 0) depth--;
+    else if (depth === 0) {
+      if (ch === ";") return -1;
+      if (ch === "{") return i;
+    }
+  }
+  return -1;
+}
+
+/** Guard all active crates' production `src/` against raw `std::fs` path I/O outside `flowy-core/src/{fs,persistence}.rs`. */
+function inspectRawStdFs(path, source, prepared) {
+  const normalizedPath = path.replaceAll("\\", "/");
+  if (RAW_STD_FS_EXEMPT_PATHS.has(normalizedPath)) return [];
+  return scanProduction(normalizedPath, source, (_production, code, add) => {
+    const useSpans = [];
+    const parsedUses = [];
+    const stdAliases = new Set(["std"]);
+    const stdFsAliases = new Set();
+    const tokioFsAliases = new Set();
+    const fileAliases = new Set(["File"]);
+    const openOptionsAliases = new Set(["OpenOptions"]);
+    let hasStdFileImport = false;
+    let hasTokioFileImport = false;
+    let hasStdOpenOptionsImport = false;
+    let hasTokioOpenOptionsImport = false;
+
+    for (const match of code.matchAll(/\buse\s+([^;]+);/g)) {
+      useSpans.push([match.index, match.index + match[0].length]);
+      const entries = [];
+      expandStdFsUseTree("", match[1], entries);
+      parsedUses.push({ index: match.index, entries });
+      for (const { full, alias } of entries) {
+        if (full === "std" && alias) {
+          stdAliases.add(alias);
+        }
+      }
+    }
+
+    const stripStdPrefix = (fullPath) => {
+      for (const sa of stdAliases) {
+        if (fullPath.startsWith(`${sa}::`)) return fullPath.slice(sa.length + 2);
+      }
+      return null;
+    };
+
+    for (const { index, entries } of parsedUses) {
+      for (const { full, alias } of entries) {
+        const stdRel = stripStdPrefix(full);
+        if (stdRel === "fs" || stdRel === "fs::*") {
+          add(index, `forbidden raw \`${full}\` import — ${RAW_STD_FS_REMEDIATION}`);
+          stdFsAliases.add(alias ?? "fs");
+        } else if (stdRel?.startsWith("fs::")) {
+          const item = stdRel.slice("fs::".length);
+          if (RAW_STD_FS_FNS.has(item)) {
+            add(index, `forbidden raw \`${full}\` import — ${RAW_STD_FS_REMEDIATION}`);
+          } else if (item === "File") {
+            if (alias) fileAliases.add(alias);
+            else hasStdFileImport = true;
+          } else if (item === "OpenOptions") {
+            if (alias) openOptionsAliases.add(alias);
+            else hasStdOpenOptionsImport = true;
+          }
+        } else if (full === "tokio::fs") {
+          tokioFsAliases.add(alias ?? "fs");
+        } else if (full === "tokio::fs::*") {
+          hasTokioFileImport = true;
+          hasTokioOpenOptionsImport = true;
+        } else if (full === "tokio::fs::File" && !alias) {
+          hasTokioFileImport = true;
+        } else if (full === "tokio::fs::OpenOptions" && !alias) {
+          hasTokioOpenOptionsImport = true;
+        }
+      }
+    }
+
+    const inUseSpan = (offset) => useSpans.some(([start, end]) => offset >= start && offset < end);
+    const stdAliasPattern = [...stdAliases].join("|");
+    const pureTokioFsAliases = [...tokioFsAliases].filter(a => !stdFsAliases.has(a));
+    const unqualifiedFileIsTokio = hasTokioFileImport && !hasStdFileImport;
+    const unqualifiedOoIsTokio = hasTokioOpenOptionsImport && !hasStdOpenOptionsImport;
+
+    const stdFsQualRe = stdFsAliases.size > 0
+      ? new RegExp(`(?:^|[^\\w:])(?:(?:::)?(?:${stdAliasPattern})\\s*::\\s*fs|${[...stdFsAliases].join("|")})\\s*::\\s*$`)
+      : new RegExp(`(?:^|[^\\w:])(?:::)?(?:${stdAliasPattern})\\s*::\\s*fs\\s*::\\s*$`);
+    const tokioFsQualRe = pureTokioFsAliases.length > 0
+      ? new RegExp(`(?:^|[^\\w:])(?:(?:::)?tokio\\s*::\\s*fs|${pureTokioFsAliases.join("|")})\\s*::\\s*$`)
+      : /(?:^|[^\w:])(?:::)?tokio\s*::\s*fs\s*::\s*$/;
+
+    const isAllowedTokioType = (before, typeName, baseName, unqualifiedIsTokio) => {
+      if (tokioFsQualRe.test(before)) return true;
+      if (stdFsQualRe.test(before)) return false;
+      if (typeName === baseName && unqualifiedIsTokio && !/::\s*$/.test(before)) return true;
+      return false;
+    };
+
+    const directRe = new RegExp(`(?:::)?\\b(${stdAliasPattern})\\s*::\\s*fs\\s*::\\s*(${RAW_STD_FS_FN_PATTERN})\\b`, "g");
+    for (const match of code.matchAll(directRe)) {
+      if (inUseSpan(match.index)) continue;
+      add(match.index, `forbidden raw \`${match[1]}::fs::${match[2]}\` — ${RAW_STD_FS_REMEDIATION}`);
+    }
+
+    for (const alias of stdFsAliases) {
+      const aliasRe = new RegExp(`\\b${alias}\\s*::\\s*(${RAW_STD_FS_FN_PATTERN})\\s*\\(`, "g");
+      for (const match of code.matchAll(aliasRe)) {
+        const before = code.slice(Math.max(0, match.index - 4), match.index);
+        if (/::\s*$/.test(before)) continue;
+        add(match.index, `forbidden raw \`${alias}::${match[1]}\` (imported from std::fs) — ${RAW_STD_FS_REMEDIATION}`);
+      }
+    }
+
+    const fileAliasPattern = [...fileAliases].join("|");
+    const fileMethodRe = new RegExp(`\\b(${fileAliasPattern})\\s*::\\s*(open|create|create_new|options)\\s*\\(`, "g");
+    for (const match of code.matchAll(fileMethodRe)) {
+      const before = code.slice(Math.max(0, match.index - 40), match.index);
+      if (isAllowedTokioType(before, match[1], "File", unqualifiedFileIsTokio)) continue;
+      add(match.index, `forbidden raw \`${match[1]}::${match[2]}\` — ${RAW_STD_FS_REMEDIATION}`);
+    }
+
+    const ooAliasPattern = [...openOptionsAliases].join("|");
+    const ooUfcsRe = new RegExp(`\\b(${ooAliasPattern})\\s*::\\s*open\\s*\\(`, "g");
+    for (const match of code.matchAll(ooUfcsRe)) {
+      const before = code.slice(Math.max(0, match.index - 40), match.index);
+      if (isAllowedTokioType(before, match[1], "OpenOptions", unqualifiedOoIsTokio)) continue;
+      add(match.index, `forbidden raw \`${match[1]}::open\` — use flowy_core::fs::open_with (or flowy_core::persistence::atomic_write_durable)`);
+    }
+
+    const reportedOpenOffsets = new Set();
+    const ooNewRe = new RegExp(`\\b(${ooAliasPattern})\\s*::\\s*new\\s*\\(\\s*\\)`, "g");
+    for (const match of code.matchAll(ooNewRe)) {
+      const before = code.slice(Math.max(0, match.index - 40), match.index);
+      if (isAllowedTokioType(before, match[1], "OpenOptions", unqualifiedOoIsTokio)) continue;
+      const openOffset = findFluentMethodCall(code, match.index + match[0].length, "open");
+      if (openOffset >= 0 && !reportedOpenOffsets.has(openOffset)) {
+        reportedOpenOffsets.add(openOffset);
+        add(
+          openOffset,
+          `forbidden raw \`${match[1]}::new()...open(...)\` — use flowy_core::fs::open_with (or flowy_core::persistence::atomic_write_durable)`,
+        );
+      }
+    }
+
+    const ooVarRe = new RegExp(
+      `\\blet\\s+(?:mut\\s+)?(\\w+)\\s*(?::[^=;]+)?=\\s*(?:&\\s*(?:mut\\s+)?)?((?:::)?(?:\\w+\\s*::\\s*)*)(${ooAliasPattern})\\s*::\\s*new\\s*\\(`,
+      "g",
+    );
+    for (const match of code.matchAll(ooVarRe)) {
+      const [, varName, qual, typeName] = match;
+      if (qual) {
+        if (!stdFsQualRe.test(qual)) continue;
+      } else if (isAllowedTokioType("", typeName, "OpenOptions", unqualifiedOoIsTokio)) {
+        continue;
+      }
+      let depth = 0;
+      let end = code.length;
+      const scopeStart = match.index + match[0].length;
+      for (let i = scopeStart; i < code.length; i++) {
+        if (code[i] === "{") depth++;
+        else if (code[i] === "}") {
+          if (depth === 0) {
+            end = i;
+            break;
+          }
+          depth--;
+        }
+      }
+      scanOpenOptionsVarUsage(code, scopeStart, end, varName, add, reportedOpenOffsets);
+    }
+
+    const ooParamTypeRe = new RegExp(
+      `^(?:&\\s*(?:'\\w+\\s+)?(?:mut\\s+)?)?((?:::)?(?:\\w+\\s*::\\s*)*)(${ooAliasPattern})$`,
+    );
+    for (const fnMatch of code.matchAll(/\bfn\s+\w+/g)) {
+      const openParen = findFnParamOpenParen(code, fnMatch.index + fnMatch[0].length);
+      if (openParen < 0) continue;
+      const closeParen = closing(code, openParen);
+      if (closeParen < openParen) continue;
+      const bodyBrace = findFnBodyBrace(code, closeParen + 1);
+      if (bodyBrace < 0) continue;
+      const bodyEnd = closing(code, bodyBrace);
+      if (bodyEnd < bodyBrace) continue;
+      const paramsText = code.slice(openParen + 1, closeParen);
+      for (const rawParam of splitTopLevel(paramsText)) {
+        const colon = rawParam.indexOf(":");
+        if (colon < 0) continue;
+        const paramName = rawParam.slice(0, colon).trim().match(/^(?:mut\s+)?(\w+)$/)?.[1];
+        if (!paramName || paramName === "self") continue;
+        const typeMatch = rawParam.slice(colon + 1).trim().match(ooParamTypeRe);
+        if (!typeMatch) continue;
+        const [, qual, typeName] = typeMatch;
+        if (qual) {
+          if (!stdFsQualRe.test(qual)) continue;
+        } else if (isAllowedTokioType("", typeName, "OpenOptions", unqualifiedOoIsTokio)) {
+          continue;
+        }
+        scanOpenOptionsVarUsage(code, bodyBrace + 1, bodyEnd, paramName, add, reportedOpenOffsets);
+      }
+    }
+  }, prepared);
+}
+
 /** Guard `flowy-studio-ports/src/` (and legacy `flowy-studio/src/ports/`) read models against GPUI, UI, or i18n imports. */
 function inspectPortsPurity(path, source, prepared) {
   const normalizedPath = path.replaceAll("\\", "/");
@@ -1323,6 +1635,144 @@ function selfTest() {
     "legacy flowy-studio/src/ports/ path stays guarded against regression",
   ));
 
+  // Raw std::fs production gate (only flowy-core/src/{fs,persistence}.rs exempt)
+  check(() => assert.deepEqual(
+    inspectRawStdFs(
+      "flowy-core/src/fs.rs",
+      "use std::fs::{self, File, OpenOptions};\npub fn read(p: &Path) { let _ = std::fs::read(p); let _ = File::open(p); let _ = OpenOptions::new().open(p); }",
+    ),
+    [],
+    "flowy-core/src/fs.rs is exempt as the unified gateway",
+  ));
+  check(() => assert.deepEqual(
+    inspectRawStdFs(
+      "flowy-core\\src\\persistence.rs",
+      "use std::fs::{self, OpenOptions};\npub fn w(p: &Path) { let _ = fs::rename(p, p); let _ = OpenOptions::new().write(true).open(p); }",
+    ),
+    [],
+    "flowy-core/src/persistence.rs is exempt on Windows backslash paths too",
+  ));
+  check(() => assert.deepEqual(
+    inspectRawStdFs(
+      "flowy-agent/src/good.rs",
+      [
+        "use flowy_core::fs;",
+        "use std::fs::{DirEntry, File, Metadata, OpenOptions, Permissions, ReadDir, TryLockError};",
+        "// std::fs::read(p) File::open(p) OpenOptions::new().open(p)",
+        "pub fn ok(p: &Path, opts: &OpenOptions) {",
+        "  let _ = \"std::fs::write File::create\";",
+        "  let _ = fs::read(p);",
+        "  let _ = fs::write(p, b\"ok\");",
+        "  let mut local = OpenOptions::new();",
+        "  local.read(true);",
+        "  let _ = fs::open_with(p, &local);",
+        "  let _ = fs::open_with(p, opts);",
+        "  let _ = tokio::fs::File::open(p);",
+        "  let _ = tokio::fs::OpenOptions::new().read(true).open(p);",
+        "  let mut t_opts = tokio::fs::OpenOptions::new();",
+        "  let _ = t_opts.read(true).open(p);",
+        "}",
+        "pub async fn ok_tokio_param(opts: &tokio::fs::OpenOptions, p: &Path) {",
+        "  let _ = opts.open(p).await;",
+        "}",
+        "#[cfg(test)]",
+        "mod tests {",
+        "  use std::fs;",
+        "  fn t(p: &Path) { let _ = fs::read(p); let _ = File::open(p); let _ = OpenOptions::new().open(p); }",
+        "}",
+      ].join("\n"),
+    ),
+    [],
+    "flowy_core::fs, std::fs type imports, comments, strings, qualified tokio::fs::{File,OpenOptions}, and #[cfg(test)] pass",
+  ));
+  check(() => assert.deepEqual(
+    inspectRawStdFs(
+      "flowy-agent/src/good_tokio_imports.rs",
+      [
+        "use tokio::fs::{File, OpenOptions};",
+        "pub async fn ok(p: &Path, opts: &OpenOptions) {",
+        "  let _ = File::open(p).await;",
+        "  let _ = OpenOptions::new().read(true).open(p).await;",
+        "  let mut local = OpenOptions::new();",
+        "  let _ = local.read(true).open(p).await;",
+        "  let _ = OpenOptions::open(&local, p).await;",
+        "  let _ = opts.open(p).await;",
+        "}",
+      ].join("\n"),
+    ),
+    [],
+    "unqualified File/OpenOptions imported from tokio::fs do not false-positive",
+  ));
+  check(() => {
+    const issues = inspectRawStdFs(
+      "flowy-agent/src/mixed_tokio_and_std.rs",
+      [
+        "use tokio::fs::{File, OpenOptions};",
+        "pub async fn mixed(p: &Path) {",
+        "  let _ = File::open(p).await;",
+        "  let _ = std::fs::File::open(p);",
+        "  let _ = std::fs::OpenOptions::new().read(true).open(p);",
+        "}",
+      ].join("\n"),
+    );
+    assert.equal(issues.length, 2, `expected 2 qualified std::fs violations alongside tokio::fs imports, got ${issues.length}:\n${issues.join("\n")}`);
+  });
+  check(() => {
+    const issues = inspectRawStdFs(
+      "flowy-agent/src/std_alias_only.rs",
+      "use std as s;\nfn f(p: &Path) { let _ = s::fs::read(p); }",
+    );
+    assert.equal(issues.length, 1, `expected 1 violation for \`use std as s; s::fs::read\`, got ${issues.length}:\n${issues.join("\n")}`);
+    assert.ok(issues[0].includes("s::fs::read") && issues[0].includes("flowy_core::fs"));
+  });
+  check(() => {
+    const issues = inspectRawStdFs(
+      "flowy-agent/src/bad.rs",
+      [
+        "use std as s;",
+        "use std::fs;",
+        "use std::fs::read_to_string;",
+        "use std::{fs::write, io};",
+        "use std::fs as raw_fs;",
+        "use std::fs::File as StdFile;",
+        "use std::fs::OpenOptions as StdOpts;",
+        "fn via_param(opts: &OpenOptions, p: &Path) {",
+        "  let _ = opts.open(p);",
+        "}",
+        "fn via_std_param<'a>(opts: &'a mut std::fs::OpenOptions, p: &Path) {",
+        "  let _ = opts.write(true).open(p);",
+        "}",
+        "fn bad(p: &Path) {",
+        "  let _ = std::fs::read(p);",
+        "  let _ = ::std::fs::remove_file(p);",
+        "  let _ = s::fs::read(p);",
+        "  let _ = fs::metadata(p);",
+        "  let _ = raw_fs::rename(p, p);",
+        "  let _ = File::open(p);",
+        "  let _ = File::create(p);",
+        "  let _ = File::create_new(p);",
+        "  let _ = StdFile::open(p);",
+        "  let _ = OpenOptions::new().read(true).open(p);",
+        "  let mut o = StdOpts::new();",
+        "  o.write(true);",
+        "  let _ = o.open(p);",
+        "  let mut chained = OpenOptions::new();",
+        "  let _ = chained.read(true).open(p);",
+        "  let mut multi = OpenOptions::new();",
+        "  let _ = multi",
+        "    .write(true)",
+        "    .create(true)",
+        "    .open(p);",
+        "  let borrowed = &mut OpenOptions::new();",
+        "  let _ = borrowed.read(true).open(p);",
+        "  let _ = OpenOptions::open(&o, p);",
+        "}",
+      ].join("\n"),
+    );
+    assert.equal(issues.length, 21, `expected 21 raw std::fs violations, got ${issues.length}:\n${issues.join("\n")}`);
+    assert.ok(issues.every(line => line.includes("flowy_core::fs")), "every violation points to flowy_core::fs");
+  });
+
   selfTestModuleNaming(check);
   selfTestArchitectureGates(check);
 
@@ -1359,6 +1809,7 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),
     ...inspectUnwraps(relPath, source, prepared),
+    ...inspectRawStdFs(relPath, source, prepared),
     ...inspectPortsPurity(relPath, source, prepared),
   ];
 }

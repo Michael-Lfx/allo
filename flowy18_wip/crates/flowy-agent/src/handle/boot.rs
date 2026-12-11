@@ -915,13 +915,9 @@ fn recover_corrupt_history(root: &Path) -> std::io::Result<()> {
 
 fn quarantine_index(root: &Path, tag: &str) -> std::io::Result<()> {
     let path = SessionIndex::path(root);
-    let path_os = flowy_core::persistence::windows_extended_path(&path);
-    if !path_os.exists() {
+    if !flowy_core::fs::exists(&path).unwrap_or(false) {
         return Ok(());
     }
     let backup = path.with_file_name(format!("index.{tag}-{}.json", now_ms()));
-    std::fs::rename(
-        &path_os,
-        flowy_core::persistence::windows_extended_path(&backup),
-    )
+    flowy_core::fs::rename(&path, &backup)
 }

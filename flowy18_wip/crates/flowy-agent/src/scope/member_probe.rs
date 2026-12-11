@@ -1,7 +1,8 @@
 //! Non-following member probing, strict relative path normalization,
 //! top-down reparse chain checks, and bounded streaming SHA-256 hashing.
 
-use std::fs::{self, File};
+use flowy_core::fs;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -221,7 +222,7 @@ fn stream_hash_bounded(
 
 fn derive_volume_file_id(
     canonical_path: &Path,
-    meta: &fs::Metadata,
+    meta: &Metadata,
 ) -> VolumeFileId {
     #[cfg(unix)]
     {

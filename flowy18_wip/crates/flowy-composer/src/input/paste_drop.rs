@@ -68,7 +68,7 @@ impl ComposerView {
                 rejected_unsafe = true;
                 continue;
             };
-            let Ok(meta) = std::fs::symlink_metadata(&safe_path) else {
+            let Ok(meta) = flowy_core::fs::symlink_metadata(&safe_path) else {
                 rejected_unsafe = true;
                 continue;
             };

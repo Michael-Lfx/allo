@@ -9,7 +9,7 @@ use crate::{
     Store, StoreError, extract_skill_zip, install_dir, parse_skill_id,
     project_installed, scan_tree, sha256_hex,
 };
-use std::fs;
+use flowy_core::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,7 +105,7 @@ pub fn import_local_skill(
             if metadata.len() > MAX_BYTES {
                 return Err(LocalImportError::TooLarge);
             }
-            let input = fs::File::open(source)?;
+            let input = fs::open(source)?;
             let mut limited = input.take(MAX_BYTES.saturating_add(1));
             let mut bytes = Vec::new();
             limited.read_to_end(&mut bytes)?;
@@ -315,9 +315,9 @@ fn copy_regular_file(
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
-    let input = fs::File::open(source)?;
+    let input = fs::open(source)?;
     let mut limited = input.take(remaining.saturating_add(1));
-    let mut output = fs::File::create(destination)?;
+    let mut output = fs::create(destination)?;
     let copied = io::copy(&mut limited, &mut output)?;
     if copied > remaining {
         return Err(LocalImportError::TooLarge);

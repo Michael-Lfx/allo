@@ -1,10 +1,10 @@
 pub use flowy_agent::{FlexProvider, Model, Plan};
+use flowy_core::fs;
 use flowy_i18n::Locale;
 pub use flowy_ui::{
     Accent, DOCK_MAX_WIDTH, DOCK_MIN_WIDTH, DOCK_WIDTH, Density, ThemeMode,
 };
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::Path;
 
 const VERSION: u32 = 2;
@@ -167,10 +167,7 @@ impl Preferences {
     #[must_use]
     pub fn load(root: &Path) -> Self {
         let path = root.join("preferences.json");
-        let text = fs::read_to_string(
-            flowy_core::persistence::windows_extended_path(&path),
-        )
-        .ok();
+        let text = fs::read_to_string(&path).ok();
         let Some(text) = text else {
             return Self::default();
         };

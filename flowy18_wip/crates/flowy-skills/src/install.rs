@@ -6,9 +6,9 @@ use crate::{
     extract_skill_zip, parse_skill_id, percent_encode, project_installed,
     retry_delay, scan_tree, sha256_hex,
 };
+use flowy_core::fs;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -609,9 +609,8 @@ pub fn cleanup_staging(root: &Path) {
     let staging = root.join("skills").join("staging");
     if let Ok(entries) = fs::read_dir(staging) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let _ = fs::remove_dir_all(path);
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                let _ = fs::remove_dir_all(entry.path());
             }
         }
     }

@@ -1,8 +1,8 @@
 //! Workspace target candidate discovery, verification, and single-file write locks
 //! for ambiguous same-basename file disambiguation (Batch 2).
 
+use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -247,9 +247,7 @@ pub(super) fn scan_workspace_candidates_for_names(
         if depth > MAX_SCAN_DEPTH || visited >= MAX_SCAN_ENTRIES {
             continue;
         }
-        let Ok(entries) =
-            fs::read_dir(flowy_core::persistence::windows_extended_path(&dir))
-        else {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         let mut sorted: Vec<fs::DirEntry> =
@@ -263,11 +261,10 @@ pub(super) fn scan_workspace_candidates_for_names(
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
             let path = entry.path();
-            let os_path = flowy_core::persistence::windows_extended_path(&path);
-            let Ok(meta) = fs::symlink_metadata(&os_path) else {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_link_or_unsafe_reparse(&os_path, &meta) {
+            if is_link_or_unsafe_reparse(&path, &meta) {
                 continue;
             }
             if meta.is_dir() {

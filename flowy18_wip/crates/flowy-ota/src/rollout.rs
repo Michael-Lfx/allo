@@ -51,7 +51,7 @@ pub fn install_id_path(data_dir: &Path) -> PathBuf {
 
 pub fn load_or_create_install_id(data_dir: &Path) -> String {
     let path = install_id_path(data_dir);
-    if let Ok(existing) = std::fs::read_to_string(&path) {
+    if let Ok(existing) = flowy_core::fs::read_to_string(&path) {
         let trimmed = existing.trim();
         if !trimmed.is_empty() {
             return trimmed.to_owned();
@@ -67,8 +67,7 @@ pub fn load_or_create_install_id(data_dir: &Path) -> String {
             .map_or(0, |d| d.as_nanos() as u64),
         hasher.finish()
     );
-    let _ = std::fs::create_dir_all(data_dir);
-    let _ = std::fs::write(&path, &id);
+    let _ = flowy_core::persistence::atomic_write_durable(&path, id.as_bytes());
     id
 }
 

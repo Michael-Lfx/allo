@@ -1,8 +1,8 @@
 //! Pending-deletion recovery, session deletion plans, source tombstones,
 //! and superseded conversation-import retirement.
 
+use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 use std::path::Path;
 

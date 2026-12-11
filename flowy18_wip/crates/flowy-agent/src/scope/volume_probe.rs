@@ -370,7 +370,7 @@ fn inspect_os_volume(
 fn inspect_os_volume(
     canonical_path: &Path,
 ) -> Result<(VolumeKind, String), ScopeError> {
-    let content = std::fs::read_to_string("/proc/self/mountinfo")?;
+    let content = flowy_core::fs::read_to_string("/proc/self/mountinfo")?;
     Ok(parse_linux_mountinfo(&content, canonical_path))
 }
 

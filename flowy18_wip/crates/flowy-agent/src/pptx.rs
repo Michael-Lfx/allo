@@ -130,8 +130,7 @@ fn validate_deck_inputs(
     }
     flowy_core::persistence::ensure_no_symlink_components(path)
         .map_err(|error| error.to_string())?;
-    let os_path = flowy_core::persistence::windows_extended_path(path);
-    if let Ok(meta) = std::fs::symlink_metadata(&os_path)
+    if let Ok(meta) = flowy_core::fs::symlink_metadata(path)
         && (!meta.is_file()
             || meta.file_type().is_symlink()
             || flowy_agent_core::tools::is_windows_reparse_point(&meta))

@@ -2,9 +2,9 @@ use crate::{
     CATEGORY_TTL_SECS, Card, Category, InstallOrigin, InstallRecord,
     InstallStep, SEARCH_TTL_SECS, parse_skill_id,
 };
+use flowy_core::fs;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fmt;
-use std::fs;
 use std::path::Path;
 use thiserror::Error;
 
@@ -56,9 +56,7 @@ impl Store {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            fs::create_dir_all(
-                flowy_core::persistence::windows_extended_path(parent),
-            )?;
+            fs::create_dir_all(parent)?;
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE

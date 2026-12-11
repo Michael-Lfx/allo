@@ -2,8 +2,8 @@
 //! fail-closed safety, atomic writes, corrupt recovery, and separate Home vs
 //! Chat restore policies.
 
+use flowy_core::fs;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};

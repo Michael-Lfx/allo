@@ -75,13 +75,11 @@ pub fn sensitive_credential_path_reason(
 ) -> Option<&'static str> {
     let mut candidates =
         vec![raw.to_owned(), resolved.to_string_lossy().into_owned()];
-    let resolved_os = windows_extended_path(resolved);
-    if let Ok(canon) = std::fs::canonicalize(&resolved_os) {
+    if let Ok(canon) = flowy_core::fs::canonicalize(resolved) {
         candidates.push(canon.to_string_lossy().into_owned());
     } else if let (Some(parent), Some(name)) =
         (resolved.parent(), resolved.file_name())
-        && let Ok(canon_parent) =
-            std::fs::canonicalize(windows_extended_path(parent))
+        && let Ok(canon_parent) = flowy_core::fs::canonicalize(parent)
     {
         candidates.push(canon_parent.join(name).to_string_lossy().into_owned());
     }

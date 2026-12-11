@@ -248,19 +248,16 @@ impl AgentRuntime {
                                 .join("sessions")
                                 .join("workspaces")
                                 .join(&worker_id);
-                            std::fs::create_dir_all(
-                                flowy_core::persistence::windows_extended_path(
-                                    &root,
-                                ),
-                            )
-                            .map_err(|error| {
-                                log_storage_io_error(
-                                    "create worker workspace",
-                                    &root,
-                                    &error,
-                                );
-                                "STORAGE_ERROR"
-                            })?;
+                            flowy_core::fs::create_dir_all(&root).map_err(
+                                |error| {
+                                    log_storage_io_error(
+                                        "create worker workspace",
+                                        &root,
+                                        &error,
+                                    );
+                                    "STORAGE_ERROR"
+                                },
+                            )?;
                             (
                                 Some(SessionWorkspace { root: root.clone() }),
                                 Some(root),
@@ -291,11 +288,7 @@ impl AgentRuntime {
                         .is_err()
                     {
                         if let Some(dir) = home_dir.as_deref() {
-                            let _ = std::fs::remove_dir_all(
-                                flowy_core::persistence::windows_extended_path(
-                                    dir,
-                                ),
-                            );
+                            let _ = flowy_core::fs::remove_dir_all(dir);
                         }
                         return Err("STORAGE_ERROR");
                     }
@@ -361,9 +354,7 @@ impl AgentRuntime {
                     let _ = engine.remove_session(&worker_id);
                     lock(&self.state.live).remove(&worker_id);
                     if let Some(dir) = created_home_workspace.as_deref() {
-                        let _ = std::fs::remove_dir_all(
-                            flowy_core::persistence::windows_extended_path(dir),
-                        );
+                        let _ = flowy_core::fs::remove_dir_all(dir);
                     }
                     let _ = persist_index(&self.state);
                 }

@@ -14,6 +14,7 @@ flowy-agent = { workspace = true }
 flowy-automation = { workspace = true }
 flowy-board = { workspace = true }
 flowy-composer = { workspace = true }
+flowy-core = { workspace = true }
 flowy-i18n = { workspace = true }
 flowy-library = { workspace = true }
 flowy-studio-ports = { workspace = true }

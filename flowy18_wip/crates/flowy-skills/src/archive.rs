@@ -1,9 +1,9 @@
 use crate::MAX_PACKAGE_BYTES;
 use flate2::read::GzDecoder;
+use flowy_core::fs;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 use tar::Archive as TarArchive;
@@ -304,7 +304,7 @@ fn extract_github_zip(
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut output = File::create(&output)?;
+        let mut output = fs::create(&output)?;
         let remaining = MAX_PACKAGE_BYTES.saturating_sub(written_total);
         let mut limited = Read::take(entry, remaining.saturating_add(1));
         let written = io::copy(&mut limited, &mut output)?;
@@ -354,7 +354,7 @@ fn extract_github_tar(
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut output = File::create(&output)?;
+        let mut output = fs::create(&output)?;
         let remaining = MAX_PACKAGE_BYTES.saturating_sub(written_total);
         let mut limited = Read::take(&mut entry, remaining.saturating_add(1));
         let written = io::copy(&mut limited, &mut output)?;
@@ -402,7 +402,7 @@ fn extract_zip_inner(bytes: &[u8], dest: &Path) -> Result<(), ArchiveError> {
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut output = File::create(&output)?;
+        let mut output = fs::create(&output)?;
         let remaining = MAX_PACKAGE_BYTES.saturating_sub(written_total);
         let mut limited = io::Read::take(entry, remaining.saturating_add(1));
         let written = io::copy(&mut limited, &mut output)?;

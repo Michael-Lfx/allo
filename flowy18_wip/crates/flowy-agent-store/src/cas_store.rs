@@ -4,15 +4,13 @@
 //! mutable source files. All streaming I/O, hashing, and GC unlinks run outside
 //! `SQLite` short write transactions, keeping `rollback_reserve_bytes` isolated.
 
-use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flowy_core::persistence::{
-    ensure_no_symlink_components, windows_extended_path,
-};
+use flowy_core::fs;
+use flowy_core::persistence::ensure_no_symlink_components;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ids::ContentDigest;
@@ -103,7 +101,7 @@ pub struct CasStore {
 impl CasStore {
     pub fn open(cas_root: PathBuf, store: Arc<RuntimeStore>) -> Res<Self> {
         ensure_no_symlink_components(&cas_root)?;
-        fs::create_dir_all(windows_extended_path(&cas_root))?;
+        fs::create_dir_all(&cas_root)?;
         ensure_no_symlink_components(&cas_root)?;
         Ok(Self { cas_root, store })
     }
@@ -349,7 +347,7 @@ fn vacate_cas_object(cas_root: &Path, hex: &str) -> Option<PathBuf> {
     let src = cas_root.join(hex);
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = cas_root.join(format!(".gc.{}.{seq}.tmp", std::process::id()));
-    match fs::rename(windows_extended_path(&src), windows_extended_path(&tmp)) {
+    match fs::rename(&src, &tmp) {
         Ok(()) => Some(tmp),
         Err(_) => None,
     }
@@ -403,10 +401,9 @@ fn stage_stream(cas_root: &Path, mut r: impl Read) -> Res<StagedBlob> {
         drop(r);
         w.sync_all()?;
         drop(w);
-        let tmp_os = windows_extended_path(&tmp);
-        let mut perms = fs::metadata(&tmp_os)?.permissions();
+        let mut perms = fs::metadata(&tmp)?.permissions();
         perms.set_readonly(true);
-        fs::set_permissions(&tmp_os, perms)?;
+        fs::set_permissions(&tmp, perms)?;
         Ok(StagedBlob {
             temp_path: tmp.clone(),
             digest,
@@ -424,8 +421,7 @@ fn publish_staged(staged: &Path, dst: &Path, root: &Path) -> io::Result<bool> {
         let _ = remove_readonly_file(staged);
         return Ok(false);
     }
-    match fs::rename(windows_extended_path(staged), windows_extended_path(dst))
-    {
+    match fs::rename(staged, dst) {
         Ok(()) => {
             #[cfg(unix)]
             sync_dir_if_unix(root)?;

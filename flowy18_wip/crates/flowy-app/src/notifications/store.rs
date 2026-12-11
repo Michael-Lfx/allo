@@ -7,7 +7,7 @@
 //! against overwriting transiently unreadable files, and collision-safe
 //! quarantine on corrupt JSON.
 
-use std::fs;
+use flowy_core::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 

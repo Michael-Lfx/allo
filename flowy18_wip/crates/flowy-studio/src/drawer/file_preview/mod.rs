@@ -268,7 +268,7 @@ pub fn extension_supports_fullscreen(path: &str) -> bool {
 #[must_use]
 pub fn probe_file_fingerprint(path: &str) -> Option<FileFingerprint> {
     let safe = crate::ports::resolve_safe_local_file(path)?;
-    let meta = std::fs::symlink_metadata(&safe).ok()?;
+    let meta = flowy_core::fs::symlink_metadata(&safe).ok()?;
     if !meta.is_file() || crate::ports::is_link_or_unsafe_reparse(&safe, &meta)
     {
         return None;

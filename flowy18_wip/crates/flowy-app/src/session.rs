@@ -1,7 +1,7 @@
 //! App data root and runtime temp directory. Cloud session persistence lives
 //! in `flowy_auth`.
 
-use std::fs;
+use flowy_core::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -282,7 +282,7 @@ pub fn snapshot_sessions_before_boot(root: &Path) -> io::Result<bool> {
 
     let mut seq = 0u32;
     let mut final_dir = backups.join(format!("{BACKUP_PREFIX}{millis:016}"));
-    while final_dir.exists() {
+    while fs::symlink_metadata(&final_dir).is_ok() {
         seq += 1;
         final_dir = backups.join(format!("{BACKUP_PREFIX}{millis:016}-{seq}"));
     }
@@ -313,12 +313,10 @@ pub fn runtime_temp_dir(root: &Path) -> PathBuf {
 /// mid-turn.
 pub fn ensure_runtime_temp(root: &Path) -> std::io::Result<PathBuf> {
     let dir = runtime_temp_dir(root);
-    let dir_os = flowy_core::persistence::windows_extended_path(&dir);
-    std::fs::create_dir_all(&dir_os)?;
+    fs::create_dir_all(&dir)?;
     let probe = dir.join(format!(".probe-{}", std::process::id()));
-    let probe_os = flowy_core::persistence::windows_extended_path(&probe);
-    std::fs::write(&probe_os, b"ok")?;
-    std::fs::remove_file(&probe_os)?;
+    fs::write(&probe, b"ok")?;
+    fs::remove_file(&probe)?;
     Ok(dir)
 }
 

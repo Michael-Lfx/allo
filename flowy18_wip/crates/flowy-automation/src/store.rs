@@ -4,8 +4,8 @@
 //! at the previous version is migrated in place; one this version does not
 //! recognise is moved aside and replaced with an empty one.
 
+use flowy_core::fs;
 use std::error::Error;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -103,9 +103,7 @@ impl std::fmt::Debug for AutomationStore {
 impl AutomationStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(
-                flowy_core::persistence::windows_extended_path(parent),
-            )?;
+            fs::create_dir_all(parent)?;
         }
         let open_path = flowy_core::persistence::windows_extended_path(path);
         let mut conn = Connection::open(&open_path)?;
@@ -118,10 +116,7 @@ impl AutomationStore {
         if !is_current_or_empty(&conn).unwrap_or(false) {
             drop(conn);
             let backup = backup_path(path);
-            fs::rename(
-                &open_path,
-                flowy_core::persistence::windows_extended_path(&backup),
-            )?;
+            fs::rename(path, &backup)?;
             conn = Connection::open(&open_path)?;
         }
         Self::init(conn)
