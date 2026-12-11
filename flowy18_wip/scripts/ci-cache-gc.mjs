@@ -141,6 +141,194 @@ export function extractWorkflowFlowy18SharedKeys(workflowYmlText) {
   return [...keys].sort();
 }
 
+function stripYamlInlineComment(value) {
+  let quote = null;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === quote) {
+        if (quote === "'" && value[i + 1] === "'") {
+          i++;
+        } else if (quote === '"' && value[i - 1] === "\\") {
+          continue;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquoteYamlScalar(raw) {
+  const cleaned = stripYamlInlineComment(raw);
+  if (cleaned.length >= 2 && cleaned.startsWith('"') && cleaned.endsWith('"')) {
+    return cleaned.slice(1, -1);
+  }
+  if (cleaned.length >= 2 && cleaned.startsWith("'") && cleaned.endsWith("'")) {
+    return cleaned.slice(1, -1).replace(/''/g, "'");
+  }
+  return cleaned;
+}
+
+/**
+ * Parse one direct child mapping section (`env:` or `with:`) of a GitHub
+ * Actions step block, supporting single-line values, quoted scalars, and YAML
+ * multiline block scalars (`|` / `>` / `|-` / `>-`).
+ */
+function parseStepYamlSection(stepLines, stepIndent, sectionName) {
+  const map = new Map();
+  let propIndent = null;
+  for (let i = 0; i < stepLines.length; i++) {
+    const line = stepLines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (i === 0 && /^\s*-\s+/.test(line)) {
+      const mFirst = line.match(/^(\s*-\s+)/);
+      propIndent = mFirst[1].length;
+      continue;
+    }
+    if (propIndent === null && indent > stepIndent) {
+      propIndent = indent;
+    }
+    if (propIndent === null || indent !== propIndent) continue;
+    const secMatch = line.match(new RegExp(`^\\s*${sectionName}:\\s*(?:#.*)?$`));
+    if (!secMatch) continue;
+
+    let j = i + 1;
+    let entryIndent = null;
+    while (j < stepLines.length) {
+      const cur = stepLines[j];
+      const curTrim = cur.trim();
+      if (!curTrim || curTrim.startsWith("#")) {
+        j++;
+        continue;
+      }
+      const curIndent = cur.match(/^(\s*)/)[1].length;
+      if (curIndent <= propIndent) break;
+      if (entryIndent === null) entryIndent = curIndent;
+      if (curIndent !== entryIndent) {
+        j++;
+        continue;
+      }
+      const kv = cur.match(/^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
+      if (!kv) {
+        j++;
+        continue;
+      }
+      const key = kv[1];
+      const rawRest = stripYamlInlineComment(kv[2]);
+      if (/^[|>][+-]?\d*$/.test(rawRest)) {
+        const blockLines = [];
+        j++;
+        while (j < stepLines.length) {
+          const bLine = stepLines[j];
+          const bTrim = bLine.trim();
+          if (!bTrim) {
+            blockLines.push("");
+            j++;
+            continue;
+          }
+          const bIndent = bLine.match(/^(\s*)/)[1].length;
+          if (bIndent <= entryIndent) break;
+          blockLines.push(bTrim);
+          j++;
+        }
+        map.set(key, blockLines.join("\n").trim());
+        continue;
+      }
+      map.set(key, unquoteYamlScalar(rawRest));
+      j++;
+    }
+    break;
+  }
+  return map;
+}
+
+/**
+ * Audit every `Swatinem/rust-cache` step block in `flowy18-ui.yml` to enforce:
+ *   1. `env.FLOWY18_WORKSPACE_MANIFEST_HASH` hashes virtual root `flowy18_wip/Cargo.toml`
+ *      (Swatinem/rust-cache omits virtual workspace root Cargo.toml from its key).
+ *   2. `with.env-vars` includes `FLOWY18_WORKSPACE_MANIFEST_HASH` (single-line or block scalar).
+ *   3. `with.save-if` restricts cache writes strictly to `refs/heads/main`.
+ */
+export function auditWorkflowRustCacheBlocks(workflowYmlText) {
+  const lines = workflowYmlText.split(/\r?\n/);
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(
+      /^(\s*)(-\s+)?uses:\s*["']?Swatinem\/rust-cache@[^\s#"']+["']?(?:\s*#.*)?$/i,
+    );
+    if (!m) continue;
+    const isListStart = Boolean(m[2]);
+    let start = i;
+    let stepIndent = m[1].length;
+    if (!isListStart) {
+      for (let j = i - 1; j >= 0; j--) {
+        const trimmed = lines[j].trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const item = lines[j].match(/^(\s*)-\s+/);
+        if (item && item[1].length < m[1].length) {
+          start = j;
+          stepIndent = item[1].length;
+          break;
+        }
+        const curIndent = lines[j].match(/^(\s*)/)[1].length;
+        if (curIndent < m[1].length) break;
+      }
+    }
+    let end = i + 1;
+    while (end < lines.length) {
+      const trimmed = lines[end].trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        end++;
+        continue;
+      }
+      const curIndent = lines[end].match(/^(\s*)/)[1].length;
+      if (curIndent <= stepIndent) break;
+      end++;
+    }
+    blocks.push({ line: start + 1, stepIndent, stepLines: lines.slice(start, end) });
+  }
+
+  const sharedKeys = [];
+  const errors = [];
+  for (const block of blocks) {
+    const envMap = parseStepYamlSection(block.stepLines, block.stepIndent, "env");
+    const withMap = parseStepYamlSection(block.stepLines, block.stepIndent, "with");
+    const key = withMap.get("shared-key") ?? `<line ${block.line}>`;
+    if (withMap.has("shared-key")) sharedKeys.push(key);
+
+    const manifestHashExpr = envMap.get("FLOWY18_WORKSPACE_MANIFEST_HASH") ?? "";
+    const hasManifestHashEnv =
+      /^\$\{\{\s*hashFiles\([^)]*['"]flowy18_wip\/Cargo\.toml['"][^)]*\)\s*\}\}$/.test(manifestHashExpr);
+    if (!hasManifestHashEnv) {
+      errors.push(`${key}: missing env.FLOWY18_WORKSPACE_MANIFEST_HASH hashing flowy18_wip/Cargo.toml`);
+    }
+
+    const envVarsRaw = withMap.get("env-vars") ?? "";
+    const envVarsTokens = envVarsRaw.split(/[\s,]+/).filter(Boolean);
+    if (!envVarsTokens.includes("FLOWY18_WORKSPACE_MANIFEST_HASH")) {
+      errors.push(`${key}: missing FLOWY18_WORKSPACE_MANIFEST_HASH in with.env-vars`);
+    }
+
+    const saveIfExpr = withMap.get("save-if") ?? "";
+    const hasMainOnlySaveIf =
+      /^\$\{\{\s*github\.ref\s*==\s*['"]refs\/heads\/main['"]\s*\}\}$/.test(saveIfExpr);
+    if (!hasMainOnlySaveIf) {
+      errors.push(`${key}: missing main-only with.save-if guard`);
+    }
+  }
+  return { count: blocks.length, sharedKeys: sharedKeys.sort(), errors };
+}
+
 function resolveRepoSlug() {
   if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY;
   return execFileSync("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], {
@@ -301,6 +489,64 @@ function selfTest() {
   const expectedPrefixes = workflowKeys.map((k) => `v0-rust-${k}-`).sort();
   const declaredPrefixes = [...FLOWY18_CACHE_PREFIXES].sort();
   check(() => assert.deepEqual(declaredPrefixes, expectedPrefixes, "FLOWY18_CACHE_PREFIXES must match flowy18-ui.yml shared-keys 1-to-1"));
+
+  // 7. Anti-regression contract: every Swatinem/rust-cache block in flowy18-ui.yml
+  //    must bind env.FLOWY18_WORKSPACE_MANIFEST_HASH (virtual workspace root),
+  //    with.env-vars, and main-only with.save-if (covering SHA pins, quotes,
+  //    multiline block scalars, and env-vs-with section confusion).
+  const workflowAudit = auditWorkflowRustCacheBlocks(workflowText);
+  check(() => assert.equal(workflowAudit.count, FLOWY18_CACHE_PREFIXES.length));
+  check(() => assert.deepEqual(workflowAudit.errors, []));
+  const validFancyAudit = auditWorkflowRustCacheBlocks(`
+      - name: SHA-pinned multiline rust-cache
+        uses: "Swatinem/rust-cache@0123456789abcdef0123456789abcdef01234567" # pinned
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: "\${{ hashFiles('flowy18_wip/Cargo.toml') }}" # quoted
+        with:
+          shared-key: "flowy18-sha-valid"
+          env-vars: |
+            OTHER_VAR
+            FLOWY18_WORKSPACE_MANIFEST_HASH
+          save-if: "\${{ github.ref == 'refs/heads/main' }}"
+  `);
+  check(() => assert.equal(validFancyAudit.count, 1));
+  check(() => assert.deepEqual(validFancyAudit.errors, []));
+  const brokenAudit = auditWorkflowRustCacheBlocks(`
+      - uses: Swatinem/rust-cache@0123456789abcdef0123456789abcdef01234567
+        with:
+          shared-key: flowy18-sha-broken
+          FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          workspaces: "flowy18_wip -> build.noindex"
+      - name: Named rust-cache missing env-vars
+        uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml') }}
+        with:
+          shared-key: flowy18-missing-envvars
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+  `);
+  check(() => assert.equal(brokenAudit.count, 2));
+  check(() => assert.equal(brokenAudit.errors.length, 4));
+
+  // 8. Two-wave GC safety: mid-run Unix GC deletes only the 4 superseded Unix caches
+  //    while leaving 3 single-entry Windows caches and root ci-linux-check intact.
+  const midWave = planCachePrune([
+    { id: 900, ref: MAIN, key: "v0-rust-ci-linux-check-Linux-x64-root", created_at: "2026-12-10T00:00:00Z", size_in_bytes: 900_000_000 },
+    { id: 901, ref: MAIN, key: "v0-rust-flowy18-linux-core-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 650_000_000 },
+    { id: 902, ref: MAIN, key: "v0-rust-flowy18-linux-core-new", created_at: "2026-12-11T08:03:00Z", size_in_bytes: 650_000_000 },
+    { id: 903, ref: MAIN, key: "v0-rust-flowy18-linux-ui-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 1_070_000_000 },
+    { id: 904, ref: MAIN, key: "v0-rust-flowy18-linux-ui-new", created_at: "2026-12-11T08:07:00Z", size_in_bytes: 1_070_000_000 },
+    { id: 905, ref: MAIN, key: "v0-rust-flowy18-linux-sandbox-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 380_000_000 },
+    { id: 906, ref: MAIN, key: "v0-rust-flowy18-linux-sandbox-new", created_at: "2026-12-11T08:02:00Z", size_in_bytes: 380_000_000 },
+    { id: 907, ref: MAIN, key: "v0-rust-flowy18-macos-sandbox-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 405_000_000 },
+    { id: 908, ref: MAIN, key: "v0-rust-flowy18-macos-sandbox-new", created_at: "2026-12-11T08:02:00Z", size_in_bytes: 405_000_000 },
+    { id: 909, ref: MAIN, key: "v0-rust-flowy18-windows-core-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 750_000_000 },
+    { id: 910, ref: MAIN, key: "v0-rust-flowy18-windows-ui-foundation-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 1_090_000_000 },
+    { id: 911, ref: MAIN, key: "v0-rust-flowy18-windows-ui-app-old", created_at: "2026-12-11T07:00:00Z", size_in_bytes: 1_070_000_000 },
+  ]);
+  check(() => assert.deepEqual(midWave.toDelete.map((e) => e.id).sort((a, b) => a - b), [901, 903, 905, 907]));
+  check(() => assert.deepEqual(midWave.kept.map((e) => e.id).sort((a, b) => a - b), [902, 904, 906, 908, 909, 910, 911]));
+  check(() => assert.deepEqual(midWave.untouched.map((e) => e.id), [900]));
 
   console.log(`Flowy 1.8 CI cache GC: ${assertions} contract assertions passed`);
 }

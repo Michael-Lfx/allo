@@ -4,7 +4,7 @@
 //! Does not manage run fences, cancellation, or Router/Worker coordination
 //! queues.
 
-use super::{ChildDeleteSummary, Engine};
+use super::{ChildDeleteSummary, Engine, now_ms};
 use crate::session::{
     DeliveryCommit, SessionOrigin, SessionRecord, SessionRole,
     SessionWorkspace, SubmissionOutcome, TrackedObject, TurnState,
@@ -284,6 +284,70 @@ impl Engine {
         let saved = self.persist_session_locked(&inner, id);
         drop(inner);
         saved
+    }
+
+    /// Atomically settle a durably-failed session when a user cancel arrives
+    /// during the host's deferred-terminal window: preserves any parked
+    /// `pending_cards` (returning `TurnState::WaitingForUser` for a `Router`
+    /// with parked cards, otherwise `TurnState::Stopped`), marks `submission_id`
+    /// `Aborted` if unset or `Failed`, and rolls back both mutations on I/O error.
+    pub fn settle_deferred_error_cancel(
+        &self,
+        id: &str,
+        submission_id: Option<&str>,
+    ) -> std::io::Result<Option<TurnState>> {
+        let mut inner = self.lock_inner();
+        let Some(record) = inner.index.get_mut(id) else {
+            return Ok(None);
+        };
+        if !matches!(record.status, TurnState::Error { .. }) {
+            return Ok(None);
+        }
+        let next_status = if record.role == SessionRole::Router
+            && !record.pending_cards.is_empty()
+        {
+            TurnState::WaitingForUser
+        } else {
+            TurnState::Stopped
+        };
+        let prev_status = record.status.clone();
+        let prev_updated = record.updated_at;
+        let prev_outcome = submission_id.and_then(|sub| {
+            matches!(
+                record.submission_outcomes.get(sub),
+                None | Some(SubmissionOutcome::Failed { .. })
+            )
+            .then(|| {
+                (
+                    sub.to_owned(),
+                    record
+                        .submission_outcomes
+                        .insert(sub.to_owned(), SubmissionOutcome::Aborted),
+                )
+            })
+        });
+        record.status = next_status.clone();
+        record.updated_at = now_ms();
+        if let Err(error) = self.persist_session_locked(&inner, id) {
+            if let Some(record) = inner.index.get_mut(id) {
+                record.status = prev_status;
+                record.updated_at = prev_updated;
+                if let Some((sub, prior)) = prev_outcome {
+                    match prior {
+                        Some(old) => {
+                            record.submission_outcomes.insert(sub, old);
+                        }
+                        None => {
+                            record.submission_outcomes.remove(&sub);
+                        }
+                    }
+                }
+            }
+            drop(inner);
+            return Err(error);
+        }
+        drop(inner);
+        Ok(Some(next_status))
     }
 
     /// Insert or replace one durable session record.
