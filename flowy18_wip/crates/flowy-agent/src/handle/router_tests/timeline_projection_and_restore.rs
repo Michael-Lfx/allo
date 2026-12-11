@@ -832,10 +832,26 @@ fn work_event_batch_and_prompt_surface_active_sibling_discipline() {
                     ) && !rid.is_empty()
                         && sp_c.lock().unwrap().is_empty()
                     {
-                        *sp_c.lock().unwrap() =
+                        let normal_sys =
+                            super::router::build_router_system_prompt(
+                                &h.inner, &rid, false,
+                            );
+                        let announce_sys =
                             super::router::build_router_system_prompt(
                                 &h.inner, &rid, true,
                             );
+                        assert_eq!(
+                            normal_sys, announce_sys,
+                            "announcement system prompt must stay byte-identical to preserve L0 KV cache"
+                        );
+                        *sp_c.lock().unwrap() =
+                            super::router::build_router_dynamic_context_tail(
+                                &h.inner,
+                                &rid,
+                                true,
+                                &crate::handle::RouterTurnSubmissionContext::default(),
+                            )
+                            .unwrap_or_default();
                     }
                     if req.last_user.contains("active_running=1") {
                         g.record_arrival("fast-finished-while-slow-running");

@@ -1981,7 +1981,9 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
         artifact_delivery_available: false,
     };
 
-    // 1. Check announcement & user-turn schemas + execution refusal for `query_work_status`
+    // 1. Check announcement & user-turn schemas stay byte-identical (preserving
+    //    L0 KV cache prefix) while execution + PreToolHook physically enforce
+    //    announcement restrictions (`ARTIFACT_READ_DISALLOWED` & `ANNOUNCEMENT_TOOL_FORBIDDEN`).
     let rid_ann = handle.create_router_session().unwrap();
     let ann_reg = super::router::router_tool_registry(
         Arc::downgrade(&handle.inner),
@@ -1989,13 +1991,6 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
         true,
     );
     let q_tool_ann = ann_reg.get("query_work_status").unwrap();
-    let ann_props = q_tool_ann.parameters["properties"].as_object().unwrap();
-    assert!(
-        !ann_props.contains_key("include_full_text")
-            && !ann_props.contains_key("artifact_id")
-            && !ann_props.contains_key("read_request_id"),
-        "auto-announcement schema must not expose artifact read params: {ann_props:?}"
-    );
     let user_reg = super::router::router_tool_registry(
         Arc::downgrade(&handle.inner),
         rid_ann.clone(),
@@ -2010,6 +2005,28 @@ fn s2_t2c_oversize_binary_missing_running_and_announcement_restrictions() {
             && !user_props.contains_key("read_request_id"),
         "user-turn schema must omit deprecated read_request_id: {user_props:?}"
     );
+    assert_eq!(
+        q_tool_ann.parameters, q_tool_user.parameters,
+        "announcement and user-turn query_work_status schemas must stay byte-identical for KV cache reuse"
+    );
+    let ann_hook = super::router::build_announcement_pre_tool_hook();
+    assert_eq!(
+        ann_hook("c-q", "query_work_status", &json!({})),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+    for forbidden in [
+        "dispatch_work",
+        "control_work",
+        "ask_user_choice",
+        "inspect_file",
+        "write_plan",
+    ] {
+        assert!(matches!(
+            ann_hook("c-forbid", forbidden, &json!({})),
+            flowy_agent_core::PreToolDecision::Deny { ref reason }
+                if reason.contains("ANNOUNCEMENT_TOOL_FORBIDDEN")
+        ));
+    }
     let ann_res = rt.block_on((q_tool_ann.execute)(
         flowy_agent_core::ToolCallArgs {
             call_id: "ann-q".into(),

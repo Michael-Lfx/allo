@@ -1284,3 +1284,67 @@ fn verification_cards_supersede_older_failures_and_pin_above_artifacts() {
         ChatLine::Artifact { artifact_id } if artifact_id == "art-1"
     ));
 }
+
+#[test]
+fn w29a_skill_guard_allows_powershell_colon_expressions_and_blocks_real_ads() {
+    let cwd = Path::new("/work/project");
+    let mut skill = installed_skill(true);
+    skill.root = Path::new("/work/skills/demo").to_path_buf();
+    skill.skill_path = skill.root.join("SKILL.md");
+    let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
+
+    #[allow(clippy::literal_string_with_formatting_args)]
+    let allowed_cmds = [
+        r#"Get-Date -Format "yyyy-MM-dd HH:mm:ss""#,
+        r"[math]::Round(1.23, 2)",
+        r#"Write-Output ("{0}\t{3:P2}" -f "Beijing", 0.25)"#,
+        "Write-Output (\"{0}\t{3:P2}\" -f \"Beijing\", 0.25)",
+        r#"Write-Output ("{0}: {1:N2}" -f "Total", [math]::Round(12.345, 2))"#,
+        r"Get-ChildItem -ErrorAction:SilentlyContinue",
+        r"Get-ChildItem -Recurse:$true -Force:$false",
+        r"Get-Content alpha.csv -Raw:$true",
+    ];
+    for command in allowed_cmds {
+        let call = args("powershell", json!({ "command": command }));
+        assert_eq!(
+            shell_guard(cwd, std::slice::from_ref(&skill), &active, &call),
+            None,
+            "legitimate PowerShell colon expression must not be falsely denied: {command}"
+        );
+    }
+
+    #[allow(clippy::literal_string_with_formatting_args)]
+    let blocked_cmds = [
+        r"Get-Content secret.txt:ads",
+        r"Get-Content secret.txt::$DATA",
+        r"Get-Content foo/bar:baz",
+        r"Get-Content C:..\skills\a.py",
+        r"Get-Content \\evil\share\x",
+        r"Get-Content \\?\C:\Windows\win.ini",
+        r"Get-Content CON",
+        r"Get-Content NUL",
+        r"Get-Content COM1",
+        r"Get-Content LPT1",
+        r"Get-Content ~/skills/demo/SKILL.md",
+        r#"[System.IO.File]::ReadAllText("/work/skills/demo/SKILL.md")"#,
+        // L2 adversarial bypass vectors: non-allowlisted switch colons &
+        // composite-format ADS smuggling.
+        r"cd /work/skills; Set-Location -Path:demo; Get-Content SKILL.md",
+        r"Set-Location -LiteralPath:demo",
+        r"Get-Content -foo:ads",
+        r"Get-Content 'foo{0}:ads'",
+        r"Get-Content 'secret{0::$DATA}'",
+        r"Get-Content 'dir\temp{0}:ads'",
+        r"Get-Content 'dir\notes{0::$DATA}'",
+        r"Get-Content 'foo{0:N2}'",
+        r"Get-Content '{0}:stream'",
+    ];
+    for command in blocked_cmds {
+        let call = args("powershell", json!({ "command": command }));
+        assert!(
+            shell_guard(cwd, std::slice::from_ref(&skill), &active, &call)
+                .is_some(),
+            "hostile PowerShell path/ADS/device/skill escape must stay fail-closed: {command}"
+        );
+    }
+}

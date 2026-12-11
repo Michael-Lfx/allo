@@ -179,6 +179,7 @@ fn is_dynamic_context_tail_message(text: &str) -> bool {
     let trimmed = text.trim_start();
     trimmed.starts_with("[ChildWorksReadOnlySnapshot]")
         || trimmed.starts_with("[ActiveTurnSubmissionContext]")
+        || trimmed.starts_with("[WorkEventBatchAnnouncement]")
 }
 
 pub enum MockReply {

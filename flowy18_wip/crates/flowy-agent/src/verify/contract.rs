@@ -62,16 +62,33 @@ impl BriefContract {
         contract
     }
 
-    /// Build a contract from `brief` and merge explicit deliverable bindings
-    /// (for example filename/format constraints passed via `dispatch_work`).
+    /// Build a contract from `brief` using `extra_required` as the
+    /// authoritative deliverable set when non-empty (preserving `min_slides`
+    /// and `pinned_facts` from `brief` without adding heuristic filename
+    /// guesses on top of explicit deliverables).
     #[must_use]
     pub fn from_brief_with_required(
         brief: &str,
         extra_required: &[RequiredDeliverable],
     ) -> Self {
         let mut contract = Self::from_brief(brief);
-        contract.merge_required(extra_required);
+        if !extra_required.is_empty() {
+            contract.replace_required(extra_required);
+        }
         contract
+    }
+
+    pub(crate) fn replace_required(
+        &mut self,
+        explicit_required: &[RequiredDeliverable],
+    ) {
+        if explicit_required.is_empty() {
+            return;
+        }
+        self.required_items.clear();
+        self.expected_filenames.clear();
+        self.objects.clear();
+        self.merge_required(explicit_required);
     }
 
     pub(crate) fn merge_required(

@@ -29,8 +29,9 @@ pub(super) use self::dependency_gate::{
 };
 pub(super) use self::mutation_guard::{
     LatestVerifyRef, OfficeGateContext, build_live_write_hooks,
-    collect_undo_targets_for_task, evaluate_live_freshness,
-    execute_verified_rollback, now_ms_i64, reserved_flowy_write_denial,
+    collect_latest_session_undo_targets, collect_undo_targets_for_task,
+    evaluate_live_freshness, execute_verified_rollback, now_ms_i64,
+    relative_to_workspace, reserved_flowy_write_denial,
     resolve_report_artifact_path, verify_all_office_mutations,
 };
 pub use self::mutation_guard::{VerifiedSummaryContext, VerifiedUndoTarget};

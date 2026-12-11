@@ -138,7 +138,9 @@ use self::work::{
     reconcile_partial_work_after_override, submission_committed_in_session,
 };
 pub use self::work_events::sanitize_user_facing_text;
-use self::workspace_lock::{WorkspaceAccessMode, WorkspaceLockTable};
+use self::workspace_lock::{
+    WorkspaceAccessMode, WorkspaceLockScope, WorkspaceLockTable,
+};
 
 /// Maximum automatic LLM title attempts per session before falling back
 /// permanently to the graceful fallback title (prevents offline retry loops).
@@ -293,6 +295,7 @@ struct AcceptedClaim {
     attempts: u32,
     expected_task_version: Option<u32>,
     expected_deliverables: Vec<flowy_agent_core::RequiredDeliverable>,
+    expected_write_paths: Vec<String>,
     dependency_context: Option<work::DependencyContext>,
     attribution: SubmissionAttribution,
     structured_submission: Option<PromptSubmission>,
@@ -305,6 +308,12 @@ type AcceptedSubmitHook = Arc<dyn Fn(&str) + Send + Sync>;
 #[cfg(test)]
 type WorkerFaultHook =
     Arc<dyn Fn(&str, &str) -> Result<(), &'static str> + Send + Sync>;
+
+#[derive(Clone, Debug)]
+struct DeferredTerminalSlot {
+    generation: u64,
+    status: Option<TurnStatus>,
+}
 
 struct HostState {
     root: PathBuf,
@@ -333,10 +342,14 @@ struct HostState {
     /// In-memory hint mapping `session_id` -> latest persisted `VerifyReportRecord`
     /// coordinates (strict leaf lock; falls back to `RuntimeStore` across restarts).
     latest_verify_refs: Mutex<HashMap<String, work::LatestVerifyRef>>,
+    /// Monotonic turn generation counter keying `deferred_terminal_statuses`
+    /// so a delayed Turn 1 `DeferredTerminalGuard::drop` can never pop or flush
+    /// Turn 2's deferred status slot.
+    next_turn_generation: AtomicU64,
     /// Terminal `TurnStatus` staged by `UiObserver` until `submit_message` finishes
     /// post-turn commits (`commit_worker_question_result`, `finish_accepted_if_owned`,
     /// `settle_announcement`) so callers never observe idle before summary/claim settlement.
-    deferred_terminal_statuses: Mutex<HashMap<String, Option<TurnStatus>>>,
+    deferred_terminal_statuses: Mutex<HashMap<String, DeferredTerminalSlot>>,
     /// Per-Router bounded memory inbox for coalescing Worker terminal events.
     /// Strict leaf lock.
     router_inboxes: Mutex<HashMap<String, work_events::RouterInbox>>,
@@ -501,6 +514,7 @@ impl HostState {
             workspace_locks: WorkspaceLockTable::new(),
             work_pool: Arc::new(work::WorkPoolCoordinator::new(root)),
             latest_verify_refs: Mutex::new(HashMap::new()),
+            next_turn_generation: AtomicU64::new(0),
             deferred_terminal_statuses: Mutex::new(HashMap::new()),
             router_inboxes: Mutex::new(HashMap::new()),
             router_turn_submissions: Mutex::new(VecDeque::new()),
@@ -572,11 +586,81 @@ impl HostState {
             .remove(&(session_id.to_owned(), submission_id.to_owned()))
     }
 
-    fn flush_deferred_terminal_status(&self, session_id: &str) {
-        let Some(staged) =
-            lock(&self.deferred_terminal_statuses).remove(session_id)
-        else {
-            return;
+    fn arm_deferred_terminal_status(&self, session_id: &str) -> u64 {
+        let generation = self
+            .next_turn_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        lock(&self.deferred_terminal_statuses).insert(
+            session_id.to_owned(),
+            DeferredTerminalSlot {
+                generation,
+                status: None,
+            },
+        );
+        generation
+    }
+
+    fn stage_deferred_terminal_status(
+        &self,
+        session_id: &str,
+        status: TurnStatus,
+    ) -> bool {
+        let mut deferred = lock(&self.deferred_terminal_statuses);
+        if let Some(slot) = deferred.get_mut(session_id) {
+            slot.status = Some(status);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_deferred_terminal_status(&self, session_id: &str) {
+        lock(&self.deferred_terminal_statuses).remove(session_id);
+    }
+
+    fn is_deferred_completed(&self, session_id: &str) -> bool {
+        matches!(
+            lock(&self.deferred_terminal_statuses)
+                .get(session_id)
+                .and_then(|slot| slot.status.as_ref()),
+            Some(TurnStatus::Completed)
+        )
+    }
+
+    fn is_in_deferred_error_window(&self, session_id: &str) -> bool {
+        matches!(
+            lock(&self.deferred_terminal_statuses)
+                .get(session_id)
+                .map(|slot| slot.status.as_ref()),
+            Some(None | Some(TurnStatus::Error { .. } | TurnStatus::Stopped))
+        )
+    }
+
+    fn clear_deferred_error_slot(&self, session_id: &str) {
+        let mut deferred = lock(&self.deferred_terminal_statuses);
+        if matches!(
+            deferred.get(session_id).map(|slot| slot.status.as_ref()),
+            Some(None | Some(TurnStatus::Error { .. } | TurnStatus::Stopped))
+        ) {
+            deferred.remove(session_id);
+        }
+    }
+
+    fn flush_deferred_terminal_status_for_generation(
+        &self,
+        session_id: &str,
+        turn_generation: u64,
+    ) {
+        let staged = {
+            let mut deferred = lock(&self.deferred_terminal_statuses);
+            if deferred
+                .get(session_id)
+                .is_none_or(|slot| slot.generation != turn_generation)
+            {
+                return;
+            }
+            deferred.remove(session_id).and_then(|slot| slot.status)
         };
         let Some(status) = staged else {
             return;
@@ -1473,6 +1557,33 @@ impl AgentHandle {
         })
     }
 
+    /// Lists active host-side undo anchors from `RuntimeStore`'s `mutation_wal`
+    /// for `session_id` (and its owned child Workers when `session_id` is a
+    /// Router), including non-Office files (`.md`, `.txt`, code) that do not
+    /// have an Office `VerifyReportRecord`.
+    #[must_use]
+    pub fn latest_session_undo_targets(
+        &self,
+        session_id: &str,
+    ) -> Vec<VerifiedUndoTarget> {
+        let Some(rt_store) =
+            self.inner.state.work_pool.existing_runtime_store()
+        else {
+            return Vec::new();
+        };
+        let Some(candidate_sessions) = self.owned_session_scope(session_id)
+        else {
+            return Vec::new();
+        };
+        let hints = self.owned_verify_hints(&candidate_sessions);
+        let task_ids = self.owned_task_ids_for_sessions(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+        );
+        work::collect_latest_session_undo_targets(&rt_store, &task_ids)
+    }
+
     /// Host/user-only rollback of verified file mutations back to `target_wal_seq`.
     ///
     /// Strictly invoked by explicit human UI commands — NEVER registered as a
@@ -2050,6 +2161,35 @@ impl AgentRuntime {
         total
     }
 
+    /// Derives the fail-closed [`WorkspaceLockScope`] for `session_id`.
+    ///
+    /// Fine-grained [`WorkspaceLockScope::TargetFiles`] is enabled ONLY for
+    /// `Worker` sessions bound to a shared `SessionOrigin::Project` workspace
+    /// with clean, static single-file `expected_write_paths`; all other cases
+    /// fail closed to [`WorkspaceLockScope::DirectoryExclusive`].
+    fn workspace_lock_scope_for_session(
+        &self,
+        id: &str,
+        cwd: &Path,
+        expected_write_paths: &[String],
+    ) -> WorkspaceLockScope {
+        if expected_write_paths.is_empty() {
+            return WorkspaceLockScope::DirectoryExclusive;
+        }
+        let is_project_worker =
+            lock(&self.state.live).get(id).is_some_and(|session| {
+                session.role == SessionRole::Worker
+                    && matches!(session.origin, SessionOrigin::Project { .. })
+            });
+        if !is_project_worker {
+            return WorkspaceLockScope::DirectoryExclusive;
+        }
+        WorkspaceLockScope::from_expected_files_in_workspace(
+            cwd,
+            expected_write_paths,
+        )
+    }
+
     /// Mirror [`Self::settle_finishing_fence`] for `workspace_locks`: if every
     /// conflicting holder on `cwd` has already left busy/active state (its turn
     /// ended and the monitor task is microseconds away from releasing its
@@ -2060,12 +2200,15 @@ impl AgentRuntime {
         engine: &Engine,
         cwd: &Path,
         mode: WorkspaceAccessMode,
+        scope: &WorkspaceLockScope,
     ) {
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_millis(150);
         loop {
-            let holders =
-                self.state.workspace_locks.conflicting_holders(cwd, mode);
+            let holders = self
+                .state
+                .workspace_locks
+                .conflicting_holders_for_scope(cwd, mode, scope);
             if holders.is_empty() {
                 return;
             }
@@ -2092,9 +2235,10 @@ impl AgentRuntime {
             if remaining.is_zero() {
                 return;
             }
-            if self.state.workspace_locks.wait_for_release_step(
+            if self.state.workspace_locks.wait_for_release_step_for_scope(
                 cwd,
                 mode,
+                scope,
                 remaining.min(std::time::Duration::from_millis(25)),
             ) {
                 return;

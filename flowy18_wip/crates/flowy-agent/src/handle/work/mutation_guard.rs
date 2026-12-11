@@ -604,6 +604,63 @@ pub(in crate::handle) fn collect_undo_targets_for_task(
     targets
 }
 
+/// Collects the latest active rollback anchor per mutated file across `task_ids`
+/// (including non-Office files such as `.md`/`.txt`/code), ordered newest-first
+/// and deduplicated by normalized file path.
+pub(in crate::handle) fn collect_latest_session_undo_targets(
+    store: &RuntimeStore,
+    task_ids: &[TaskId],
+) -> Vec<VerifiedUndoTarget> {
+    let mut candidates: Vec<(i64, u64, VerifiedUndoTarget)> = Vec::new();
+    for task_id in task_ids {
+        let Ok(entries) = store.list_mutation_wal(task_id) else {
+            continue;
+        };
+        let committed: Vec<_> = entries
+            .into_iter()
+            .filter(|e| e.intent_state == WalIntentState::Committed)
+            .collect();
+        let Some(first_committed) = committed.first() else {
+            continue;
+        };
+        let target_wal_seq = first_committed.wal_seq.as_u64().saturating_sub(1);
+        for entry in committed {
+            candidates.push((
+                entry.recorded_at_ms,
+                entry.wal_seq.as_u64(),
+                VerifiedUndoTarget {
+                    task_id: task_id.as_str().to_owned(),
+                    path: PathBuf::from(&entry.target_path),
+                    target_wal_seq,
+                },
+            ));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut seen_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut targets = Vec::new();
+    for (_, _, target) in candidates {
+        let key = normalize_undo_path_key(&target.path);
+        if seen_keys.insert(key) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+fn normalize_undo_path_key(path: &Path) -> String {
+    let stripped = strip_verbatim_prefix(path);
+    #[cfg(windows)]
+    {
+        stripped.to_string_lossy().replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.to_string_lossy().into_owned()
+    }
+}
+
 /// Helper timestamp in milliseconds for report persistence.
 #[must_use]
 pub(in crate::handle) fn now_ms_i64() -> i64 {

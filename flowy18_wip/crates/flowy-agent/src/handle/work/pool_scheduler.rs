@@ -342,6 +342,7 @@ impl AgentRuntime {
                 expected_deliverables:
                     crate::verify::BriefContract::from_brief(brief)
                         .required_items,
+                expected_write_paths: Vec::new(),
                 dependency: None,
             };
             let inherited_submission = if latest_receipt_is_plain {

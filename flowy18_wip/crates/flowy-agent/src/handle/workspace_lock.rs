@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,14 +27,194 @@ pub(super) enum WorkspaceAccessMode {
     Write,
 }
 
+/// Write-lock granularity for a workspace directory lease.
+///
+/// Defaults fail-closed to [`Self::DirectoryExclusive`]; concurrent writes in
+/// the same workspace are allowed ONLY when both leases hold disjoint
+/// [`Self::TargetFiles`] sets derived from clean, static single-file paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::handle) enum WorkspaceLockScope {
+    #[default]
+    DirectoryExclusive,
+    TargetFiles(BTreeSet<String>),
+}
+
+impl WorkspaceLockScope {
+    /// Derives a fail-closed [`WorkspaceLockScope`] from declared `expected_files`.
+    ///
+    /// Returns [`Self::TargetFiles`] ONLY when `files` is non-empty and every
+    /// entry normalizes to a clean workspace-relative single-file path (no
+    /// wildcards, `..`, absolute/drive/UNC prefixes, reserved device names, or
+    /// bare extension-only specs). Otherwise falls back to
+    /// [`Self::DirectoryExclusive`].
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::handle) fn from_expected_files(files: &[String]) -> Self {
+        if files.is_empty() {
+            return Self::DirectoryExclusive;
+        }
+        let mut normalized = BTreeSet::new();
+        for raw in files {
+            let Some(key) = normalize_target_file_key(raw) else {
+                return Self::DirectoryExclusive;
+            };
+            normalized.insert(key);
+        }
+        if normalized.is_empty() {
+            Self::DirectoryExclusive
+        } else {
+            Self::TargetFiles(normalized)
+        }
+    }
+
+    /// Derives a fail-closed [`WorkspaceLockScope`] from declared
+    /// `expected_files` validated against `workspace_root`.
+    ///
+    /// In addition to static path validation (`from_expected_files`), verifies
+    /// confinement inside `workspace_root` and inspects every existing prefix
+    /// and target segment via `symlink_metadata`. If any existing component is
+    /// a symlink or Windows reparse point/junction (or metadata fails with an
+    /// unexpected I/O error), fails closed to [`Self::DirectoryExclusive`] so
+    /// aliased target files can never bypass disjoint lock conflict checks.
+    #[must_use]
+    pub(in crate::handle) fn from_expected_files_in_workspace(
+        workspace_root: &Path,
+        files: &[String],
+    ) -> Self {
+        if files.is_empty() {
+            return Self::DirectoryExclusive;
+        }
+        let mut normalized = BTreeSet::new();
+        for raw in files {
+            let Some(raw_segments) = normalize_target_file_segments(raw) else {
+                return Self::DirectoryExclusive;
+            };
+            let trimmed =
+                raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+            if !super::guards::confined_to(workspace_root, trimmed) {
+                return Self::DirectoryExclusive;
+            }
+            // Walk original-case normalized segments so mixed-case symlinks on
+            // case-sensitive macOS APFS volumes are detected too.
+            let mut cursor = workspace_root.to_path_buf();
+            for segment in &raw_segments {
+                cursor.push(segment);
+                match flowy_core::fs::symlink_metadata(&cursor) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink()
+                            || super::guards::is_windows_reparse_point(&meta)
+                        {
+                            return Self::DirectoryExclusive;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        break;
+                    }
+                    Err(_) => return Self::DirectoryExclusive,
+                }
+            }
+            normalized.insert(fold_target_file_segments(&raw_segments));
+        }
+        if normalized.is_empty() {
+            Self::DirectoryExclusive
+        } else {
+            Self::TargetFiles(normalized)
+        }
+    }
+
+    #[must_use]
+    pub(in crate::handle) const fn target_files(
+        &self,
+    ) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::DirectoryExclusive => None,
+            Self::TargetFiles(files) => Some(files),
+        }
+    }
+}
+
+/// Normalizes a workspace-relative single-file path into a canonical POSIX-style
+/// lock key (case-folded on Windows/macOS). Returns `None` on any wildcard,
+/// traversal, absolute/drive/UNC/device path, directory path, or bare extension spec.
+#[must_use]
+pub(in crate::handle) fn normalize_target_file_key(
+    raw: &str,
+) -> Option<String> {
+    let segments = normalize_target_file_segments(raw)?;
+    Some(fold_target_file_segments(&segments))
+}
+
+fn normalize_target_file_segments(raw: &str) -> Option<Vec<String>> {
+    let trimmed = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    if trimmed.is_empty()
+        || trimmed.starts_with(['/', '\\', '~'])
+        || trimmed.ends_with(['/', '\\'])
+        || trimmed.contains(['*', '?', '\0', '[', ']', ':'])
+        || crate::local_path::has_unc_or_device_prefix(trimmed)
+        || flowy_agent_core::tools::has_reserved_device_component(Path::new(
+            trimmed,
+        ))
+    {
+        return None;
+    }
+    let normalized_slashes = trimmed.replace('\\', "/");
+    let mut segments: Vec<String> = Vec::new();
+    for component in Path::new(&normalized_slashes).components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                let seg = part.to_str()?.trim();
+                if seg.is_empty() || seg.ends_with(['.', ' ']) {
+                    return None;
+                }
+                segments.push(seg.to_owned());
+            }
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::ParentDir => return None,
+        }
+    }
+    let last = segments.last()?;
+    // Reject bare extension-only specs (`.md`, `md`, `markdown`) so only
+    // explicit concrete filenames qualify for fine-grained file locking.
+    let (stem, ext) = last.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    Some(segments)
+}
+
+fn fold_target_file_segments(segments: &[String]) -> String {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        segments
+            .iter()
+            .map(|seg| seg.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        segments.join("/")
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ActiveWriteLease {
+    lease_id: u64,
+    session_id: String,
+    scope: WorkspaceLockScope,
+}
+
 #[derive(Debug, Default)]
 struct LockEntry {
-    writer: Option<String>,
+    writers: Vec<ActiveWriteLease>,
     readers: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 struct WorkspaceLockState {
+    next_lease_id: AtomicU64,
     entries: Mutex<HashMap<String, LockEntry>>,
     released_cv: Condvar,
 }
@@ -55,6 +236,7 @@ pub(super) struct WorkspaceLease {
     table: WorkspaceLockTable,
     key: String,
     mode: WorkspaceAccessMode,
+    lease_id: u64,
     session_id: String,
     released: bool,
 }
@@ -71,10 +253,12 @@ impl WorkspaceLease {
             if let Some(entry) = entries.get_mut(&self.key) {
                 match self.mode {
                     WorkspaceAccessMode::Write => {
-                        if entry.writer.as_deref()
-                            == Some(self.session_id.as_str())
+                        if let Some(pos) = entry
+                            .writers
+                            .iter()
+                            .position(|w| w.lease_id == self.lease_id)
                         {
-                            entry.writer = None;
+                            entry.writers.swap_remove(pos);
                         }
                     }
                     WorkspaceAccessMode::Read => {
@@ -87,7 +271,7 @@ impl WorkspaceLease {
                         }
                     }
                 }
-                if entry.writer.is_none() && entry.readers.is_empty() {
+                if entry.writers.is_empty() && entry.readers.is_empty() {
                     entries.remove(&self.key);
                 }
             }
@@ -114,9 +298,8 @@ impl WorkspaceLockTable {
         lock(&self.inner.entries).is_empty()
     }
 
-    /// Attempt a non-blocking acquisition for `path` in `mode` on behalf of
-    /// `session_id`. Returns `None` if an incompatible lease is currently held
-    /// on the exact path or any ancestor/descendant directory.
+    /// Attempt a non-blocking acquisition for `path` in `mode` with fail-closed
+    /// [`WorkspaceLockScope::DirectoryExclusive`] scope.
     #[must_use]
     pub(super) fn try_acquire(
         &self,
@@ -124,16 +307,43 @@ impl WorkspaceLockTable {
         mode: WorkspaceAccessMode,
         session_id: &str,
     ) -> Option<WorkspaceLease> {
+        self.try_acquire_with_scope(
+            path,
+            mode,
+            WorkspaceLockScope::DirectoryExclusive,
+            session_id,
+        )
+    }
+
+    /// Attempt a non-blocking acquisition for `path` in `mode` and `scope` on
+    /// behalf of `session_id`.
+    #[must_use]
+    pub(super) fn try_acquire_with_scope(
+        &self,
+        path: &Path,
+        mode: WorkspaceAccessMode,
+        scope: WorkspaceLockScope,
+        session_id: &str,
+    ) -> Option<WorkspaceLease> {
         let key = normalize_workspace_key(path);
+        let lease_id = self
+            .inner
+            .next_lease_id
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         let acquired = {
             let mut entries = lock(&self.inner.entries);
-            let ok = if has_conflict(&entries, &key, mode) {
+            let ok = if has_conflict(&entries, &key, mode, &scope) {
                 false
             } else {
                 let entry = entries.entry(key.clone()).or_default();
                 match mode {
                     WorkspaceAccessMode::Write => {
-                        entry.writer = Some(session_id.to_owned());
+                        entry.writers.push(ActiveWriteLease {
+                            lease_id,
+                            session_id: session_id.to_owned(),
+                            scope,
+                        });
                     }
                     WorkspaceAccessMode::Read => {
                         entry.readers.push(session_id.to_owned());
@@ -148,31 +358,64 @@ impl WorkspaceLockTable {
             table: self.clone(),
             key,
             mode,
+            lease_id,
             session_id: session_id.to_owned(),
             released: false,
         })
     }
 
-    /// Non-mutating check used by queue pre-filtering to skip receipts whose
-    /// workspace (or any ancestor/descendant directory) would contend,
-    /// preventing head-of-line blocking and attempt count inflation.
+    /// Non-mutating check with fail-closed [`WorkspaceLockScope::DirectoryExclusive`].
+    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub(super) fn is_locked_for(
         &self,
         path: &Path,
         mode: WorkspaceAccessMode,
     ) -> bool {
+        self.is_locked_for_scope(
+            path,
+            mode,
+            &WorkspaceLockScope::DirectoryExclusive,
+        )
+    }
+
+    /// Non-mutating check used by queue pre-filtering to skip receipts whose
+    /// workspace lease scope would contend.
+    #[must_use]
+    pub(super) fn is_locked_for_scope(
+        &self,
+        path: &Path,
+        mode: WorkspaceAccessMode,
+        scope: &WorkspaceLockScope,
+    ) -> bool {
         let key = normalize_workspace_key(path);
-        has_conflict(&lock(&self.inner.entries), &key, mode)
+        has_conflict(&lock(&self.inner.entries), &key, mode, scope)
     }
 
     /// Distinct session IDs currently holding a lease that conflicts with
-    /// acquiring `path` in `mode`.
+    /// acquiring `path` in `mode` with fail-closed directory-exclusive scope.
+    #[cfg(test)]
     #[must_use]
     pub(super) fn conflicting_holders(
         &self,
         path: &Path,
         mode: WorkspaceAccessMode,
+    ) -> Vec<String> {
+        self.conflicting_holders_for_scope(
+            path,
+            mode,
+            &WorkspaceLockScope::DirectoryExclusive,
+        )
+    }
+
+    /// Distinct session IDs currently holding a lease that conflicts with
+    /// acquiring `path` in `mode` and `scope`.
+    #[must_use]
+    pub(super) fn conflicting_holders_for_scope(
+        &self,
+        path: &Path,
+        mode: WorkspaceAccessMode,
+        scope: &WorkspaceLockScope,
     ) -> Vec<String> {
         let key = normalize_workspace_key(path);
         let entries = lock(&self.inner.entries);
@@ -181,8 +424,17 @@ impl WorkspaceLockTable {
             if !paths_overlap(&key, existing_key) {
                 continue;
             }
-            if let Some(writer) = &entry.writer {
-                holders.insert(writer.clone());
+            for writer in &entry.writers {
+                if mode == WorkspaceAccessMode::Read
+                    || write_scopes_conflict(
+                        &key,
+                        scope,
+                        existing_key,
+                        &writer.scope,
+                    )
+                {
+                    holders.insert(writer.session_id.clone());
+                }
             }
             if mode == WorkspaceAccessMode::Write {
                 for reader in &entry.readers {
@@ -195,18 +447,20 @@ impl WorkspaceLockTable {
     }
 
     /// Wait up to `timeout` on the release condvar until `path` has no
-    /// conflicting leases for `mode`. Returns `true` if now conflict-free.
+    /// conflicting leases for `mode` and `scope`. Returns `true` if now
+    /// conflict-free.
     #[must_use]
-    pub(super) fn wait_for_release_step(
+    pub(super) fn wait_for_release_step_for_scope(
         &self,
         path: &Path,
         mode: WorkspaceAccessMode,
+        scope: &WorkspaceLockScope,
         timeout: Duration,
     ) -> bool {
         let key = normalize_workspace_key(path);
         let deadline = Instant::now() + timeout;
         let mut guard = lock(&self.inner.entries);
-        while has_conflict(&guard, &key, mode) {
+        while has_conflict(&guard, &key, mode, scope) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 drop(guard);
@@ -228,16 +482,63 @@ fn has_conflict(
     entries: &HashMap<String, LockEntry>,
     key: &str,
     mode: WorkspaceAccessMode,
+    scope: &WorkspaceLockScope,
 ) -> bool {
     entries.iter().any(|(existing_key, entry)| {
         paths_overlap(key, existing_key)
             && match mode {
                 WorkspaceAccessMode::Write => {
-                    entry.writer.is_some() || !entry.readers.is_empty()
+                    !entry.readers.is_empty()
+                        || entry.writers.iter().any(|writer| {
+                            write_scopes_conflict(
+                                key,
+                                scope,
+                                existing_key,
+                                &writer.scope,
+                            )
+                        })
                 }
-                WorkspaceAccessMode::Read => entry.writer.is_some(),
+                WorkspaceAccessMode::Read => !entry.writers.is_empty(),
             }
     })
+}
+
+fn write_scopes_conflict(
+    req_key: &str,
+    req_scope: &WorkspaceLockScope,
+    existing_key: &str,
+    existing_scope: &WorkspaceLockScope,
+) -> bool {
+    // Nested ancestor/descendant workspaces stay strictly fail-closed.
+    if req_key != existing_key {
+        return true;
+    }
+    match (req_scope, existing_scope) {
+        (
+            WorkspaceLockScope::TargetFiles(a),
+            WorkspaceLockScope::TargetFiles(b),
+        ) => target_file_sets_overlap(a, b),
+        _ => true,
+    }
+}
+
+fn target_file_sets_overlap(
+    a: &BTreeSet<String>,
+    b: &BTreeSet<String>,
+) -> bool {
+    a.iter().any(|left| {
+        b.iter().any(|right| {
+            left == right
+                || is_rel_ancestor(left, right)
+                || is_rel_ancestor(right, left)
+        })
+    })
+}
+
+fn is_rel_ancestor(ancestor: &str, descendant: &str) -> bool {
+    descendant.len() > ancestor.len()
+        && descendant.starts_with(ancestor)
+        && descendant.as_bytes().get(ancestor.len()) == Some(&b'/')
 }
 
 fn paths_overlap(a: &str, b: &str) -> bool {
@@ -684,5 +985,410 @@ mod tests {
         #[cfg(windows)]
         let _ = std::fs::remove_dir(&sub_alias);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn w29a_target_files_disjoint_share_same_workspace_while_overlapping_and_exclusive_block()
+     {
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-wlock-target-files-{}", next_stamp()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let table = WorkspaceLockTable::new();
+
+        // Fail-closed derivation checks: empty, wildcards, traversal, absolute,
+        // drive-qualified, bare extensions, and directory paths all fall back
+        // to DirectoryExclusive.
+        for unsafe_specs in [
+            vec![],
+            vec!["*.md".to_owned()],
+            vec!["report?.md".to_owned()],
+            vec!["../escape.md".to_owned()],
+            vec!["/abs/report.md".to_owned()],
+            vec!["C:report.md".to_owned()],
+            vec![".md".to_owned()],
+            vec!["md".to_owned()],
+            vec!["subdir/".to_owned()],
+            vec!["sales_summary.md".to_owned(), "*.md".to_owned()],
+        ] {
+            assert_eq!(
+                WorkspaceLockScope::from_expected_files(&unsafe_specs),
+                WorkspaceLockScope::DirectoryExclusive,
+                "unsafe or vague expected_files must fail closed to DirectoryExclusive: {unsafe_specs:?}"
+            );
+        }
+
+        let scope_a = WorkspaceLockScope::from_expected_files(&[
+            "sales_summary.md".to_owned(),
+        ]);
+        let scope_b = WorkspaceLockScope::from_expected_files(&[
+            "action_items.md".to_owned(),
+        ]);
+        let scope_a_dup = WorkspaceLockScope::from_expected_files(&[
+            "./sales_summary.md".to_owned(),
+        ]);
+        assert!(scope_a.target_files().is_some());
+        assert!(scope_b.target_files().is_some());
+
+        // Disjoint TargetFiles in the SAME workspace acquire concurrently!
+        let lease_a = table
+            .try_acquire_with_scope(
+                &dir,
+                WorkspaceAccessMode::Write,
+                scope_a.clone(),
+                "w-a",
+            )
+            .expect("worker A acquires sales_summary.md");
+        assert!(
+            !table.is_locked_for_scope(
+                &dir,
+                WorkspaceAccessMode::Write,
+                &scope_b
+            ),
+            "disjoint target file must not appear locked"
+        );
+        let lease_b = table
+            .try_acquire_with_scope(
+                &dir,
+                WorkspaceAccessMode::Write,
+                scope_b,
+                "w-b",
+            )
+            .expect("worker B concurrently acquires disjoint action_items.md");
+
+        // Overlapping TargetFiles and DirectoryExclusive stay strictly blocked.
+        assert!(
+            table.is_locked_for_scope(
+                &dir,
+                WorkspaceAccessMode::Write,
+                &scope_a_dup
+            ),
+            "overlapping target file must conflict"
+        );
+        assert!(
+            table
+                .try_acquire_with_scope(
+                    &dir,
+                    WorkspaceAccessMode::Write,
+                    scope_a_dup,
+                    "w-dup",
+                )
+                .is_none()
+        );
+        assert!(
+            table
+                .try_acquire(&dir, WorkspaceAccessMode::Write, "w-excl")
+                .is_none(),
+            "DirectoryExclusive must conflict with active TargetFiles leases"
+        );
+        assert!(
+            table
+                .try_acquire(&dir, WorkspaceAccessMode::Read, "w-read")
+                .is_none(),
+            "Read lock must conflict with active TargetFiles writers"
+        );
+
+        // Path-guard write-scope enforcement blocks out-of-scope writes while
+        // allowing declared targets and read_file.
+        let targets_a = scope_a.target_files().unwrap();
+        assert!(
+            crate::handle::guards::check_target_files_write_scope(
+                &dir,
+                targets_a,
+                "write_file",
+                &serde_json::json!({ "path": "sales_summary.md" }),
+            )
+            .is_none()
+        );
+        assert!(
+            crate::handle::guards::check_target_files_write_scope(
+                &dir,
+                targets_a,
+                "read_file",
+                &serde_json::json!({ "path": "alpha_data.csv" }),
+            )
+            .is_none()
+        );
+        for tool in ["write_file", "edit_file", "create_deck"] {
+            let err = crate::handle::guards::check_target_files_write_scope(
+                &dir,
+                targets_a,
+                tool,
+                &serde_json::json!({ "path": "action_items.md" }),
+            );
+            assert!(
+                err.as_deref()
+                    .is_some_and(|e| e.contains("WRITE_SCOPE_RESTRICTED")),
+                "{tool} targeting undeclared file must be blocked fail-closed: {err:?}"
+            );
+        }
+
+        drop(lease_a);
+        assert!(!table.is_empty());
+        drop(lease_b);
+        assert!(table.is_empty());
+
+        // DirectoryExclusive blocks any TargetFiles lease.
+        let excl = table
+            .try_acquire(&dir, WorkspaceAccessMode::Write, "w-excl")
+            .expect("exclusive acquires after both release");
+        assert!(
+            table
+                .try_acquire_with_scope(
+                    &dir,
+                    WorkspaceAccessMode::Write,
+                    scope_a,
+                    "w-a",
+                )
+                .is_none()
+        );
+        drop(excl);
+        assert!(table.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w29a_target_files_shell_write_fence_and_missing_path_fail_closed() {
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-wlock-shell-fence-{}", next_stamp()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scope = WorkspaceLockScope::from_expected_files_in_workspace(
+            &dir,
+            &["sales_summary.md".to_owned()],
+        );
+        let targets = scope.target_files().expect("clean target files");
+
+        // Missing or empty `path` on file-mutating tools MUST fail closed.
+        for tool in ["write_file", "edit_file", "create_deck"] {
+            for bad_args in [
+                serde_json::json!({}),
+                serde_json::json!({ "path": "" }),
+                serde_json::json!({ "path": "   " }),
+            ] {
+                let err = crate::handle::guards::check_target_files_write_scope(
+                    &dir, targets, tool, &bad_args,
+                );
+                assert!(
+                    err.as_deref()
+                        .is_some_and(|e| e.contains("WRITE_SCOPE_RESTRICTED")),
+                    "{tool} with missing/empty path must fail closed: {err:?}"
+                );
+            }
+        }
+
+        // Verified read-only PowerShell CSV/date/arithmetic commands pass.
+        #[allow(clippy::literal_string_with_formatting_args)]
+        let allowed_ps = [
+            r"Import-Csv alpha_data.csv | Group-Object city | Select-Object Name, @{N='Total';E={($_.Group | Measure-Object amount -Sum).Sum}}",
+            r#"Get-Date -Format "yyyy-MM-dd HH:mm:ss""#,
+            "420000+385000",
+            "[math]::Round(420000 / 3.0, 2)",
+            r#"Get-Content alpha_data.csv | Select-String "Beijing""#,
+            r#"Write-Output ("{0}: {1:N2}" -f "Total", 12.34)"#,
+        ];
+        for command in allowed_ps {
+            assert_eq!(
+                crate::handle::guards::check_target_files_write_scope(
+                    &dir,
+                    targets,
+                    "powershell",
+                    &serde_json::json!({ "command": command }),
+                ),
+                None,
+                "verified read-only PowerShell command must pass under TargetFiles: {command}"
+            );
+        }
+
+        // Verified read-only bash commands pass.
+        for command in [
+            "cat alpha_data.csv | wc -l",
+            r#"rg "Beijing" alpha_data.csv"#,
+            "head -n 20 alpha_data.csv",
+        ] {
+            assert_eq!(
+                crate::handle::guards::check_target_files_write_scope(
+                    &dir,
+                    targets,
+                    "bash",
+                    &serde_json::json!({ "command": command }),
+                ),
+                None,
+                "verified read-only bash command must pass under TargetFiles: {command}"
+            );
+        }
+
+        // Mutating PowerShell/bash commands, redirections, .NET writes, and
+        // arbitrary interpreters MUST fail closed with WRITE_SCOPE_RESTRICTED.
+        let blocked_ps = [
+            "Set-Content action_items.md x",
+            "echo x > action_items.md",
+            "Remove-Item action_items.md",
+            r#"python -c "open('action_items.md','w').write('x')""#,
+            "py script.py",
+            r"[IO.File]::WriteAllText('action_items.md', 'x')",
+            r"Import-Csv alpha_data.csv | ForEach-Object { Set-Content action_items.md x }",
+            "Out-String -File action_items.md",
+            "Get-Content alpha_data.csv | Tee-Object action_items.md",
+            "pwsh -Command 'Set-Content action_items.md x'",
+            "node -e 'require(\"fs\").writeFileSync(\"action_items.md\", \"x\")'",
+            "",
+        ];
+        for command in blocked_ps {
+            let err = crate::handle::guards::check_target_files_write_scope(
+                &dir,
+                targets,
+                "powershell",
+                &serde_json::json!({ "command": command }),
+            );
+            assert!(
+                err.as_deref()
+                    .is_some_and(|e| e.contains("WRITE_SCOPE_RESTRICTED")),
+                "hostile PowerShell command must fail closed under TargetFiles: {command:?} -> {err:?}"
+            );
+        }
+        for command in [
+            "echo x > action_items.md",
+            "rm action_items.md",
+            "python3 -c 'print(1)'",
+            "find . -delete",
+            "sort -o action_items.md alpha_data.csv",
+        ] {
+            let err = crate::handle::guards::check_target_files_write_scope(
+                &dir,
+                targets,
+                "bash",
+                &serde_json::json!({ "command": command }),
+            );
+            assert!(
+                err.as_deref()
+                    .is_some_and(|e| e.contains("WRITE_SCOPE_RESTRICTED")),
+                "hostile bash command must fail closed under TargetFiles: {command:?} -> {err:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w29a_target_files_symlink_junction_fallback_and_unicode_case_folding() {
+        let dir = std::env::temp_dir()
+            .join(format!("flowy-wlock-alias-fold-{}", next_stamp()));
+        let real_sub = dir.join("real_sub");
+        std::fs::create_dir_all(&real_sub).unwrap();
+
+        // 1) Unicode & ASCII case-folding conflict on case-insensitive OSes
+        //    (Windows + macOS).
+        let table = WorkspaceLockTable::new();
+        let upper_unicode =
+            WorkspaceLockScope::from_expected_files_in_workspace(
+                &dir,
+                &["Übung.md".to_owned()],
+            );
+        let lower_unicode =
+            WorkspaceLockScope::from_expected_files_in_workspace(
+                &dir,
+                &["übung.md".to_owned()],
+            );
+        let mixed_ascii = WorkspaceLockScope::from_expected_files_in_workspace(
+            &dir,
+            &["Sales_Summary.md".to_owned()],
+        );
+        let lower_ascii = WorkspaceLockScope::from_expected_files_in_workspace(
+            &dir,
+            &["sales_summary.md".to_owned()],
+        );
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            assert_eq!(upper_unicode, lower_unicode);
+            assert_eq!(mixed_ascii, lower_ascii);
+            let _l1 = table
+                .try_acquire_with_scope(
+                    &dir,
+                    WorkspaceAccessMode::Write,
+                    upper_unicode,
+                    "w-unicode-1",
+                )
+                .expect("acquire Übung.md");
+            assert!(
+                table
+                    .try_acquire_with_scope(
+                        &dir,
+                        WorkspaceAccessMode::Write,
+                        lower_unicode,
+                        "w-unicode-2",
+                    )
+                    .is_none(),
+                "Unicode case-folded Übung.md vs übung.md must conflict"
+            );
+            let _l2 = table
+                .try_acquire_with_scope(
+                    &dir,
+                    WorkspaceAccessMode::Write,
+                    mixed_ascii,
+                    "w-ascii-1",
+                )
+                .expect("acquire Sales_Summary.md");
+            assert!(
+                table
+                    .try_acquire_with_scope(
+                        &dir,
+                        WorkspaceAccessMode::Write,
+                        lower_ascii,
+                        "w-ascii-2",
+                    )
+                    .is_none(),
+                "ASCII case-folded Sales_Summary.md vs sales_summary.md must conflict"
+            );
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (
+                table,
+                upper_unicode,
+                lower_unicode,
+                mixed_ascii,
+                lower_ascii,
+            );
+        }
+
+        // 2) Symlink / Windows junction prefix MUST fail closed to
+        //    DirectoryExclusive so aliased subtrees never bypass locking.
+        let link_sub = dir.join("link_sub");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_sub)
+                .arg(&real_sub)
+                .status()
+                .expect("invoke cmd mklink /J");
+            assert!(status.success(), "mklink /J must succeed");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_sub, &link_sub)
+                .expect("create unix symlink");
+        }
+
+        assert_eq!(
+            WorkspaceLockScope::from_expected_files_in_workspace(
+                &dir,
+                &["link_sub/report.md".to_owned()],
+            ),
+            WorkspaceLockScope::DirectoryExclusive,
+            "target path traversing a symlink/junction must fail closed to DirectoryExclusive"
+        );
+        assert!(
+            WorkspaceLockScope::from_expected_files_in_workspace(
+                &dir,
+                &["real_sub/report.md".to_owned()],
+            )
+            .target_files()
+            .is_some(),
+            "non-aliased real directory path must still produce TargetFiles"
+        );
+
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&link_sub);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -34,8 +34,9 @@ pub(super) use self::dispatch_planner::dispatch_fingerprint;
 #[cfg(test)]
 pub(super) use self::dispatch_tool::dispatch_work_tool;
 pub(super) use self::fast_lane::{
-    build_router_dynamic_context_tail, build_router_system_prompt,
-    normalize_router_provider_hint, router_tool_registry,
+    build_announcement_pre_tool_hook, build_router_dynamic_context_tail,
+    build_router_system_prompt, normalize_router_provider_hint,
+    router_tool_registry,
 };
 pub use self::managed_plan::{
     ManagedPlanWriteReceipt, guard_dispatch_directory_hijack,
@@ -141,6 +142,7 @@ pub struct RoutedPendingCard {
 /// Parsed request handed from the `dispatch_work` tool to [`AgentRuntime`].
 #[derive(Clone, Debug)]
 pub(super) struct DispatchWorkRequest {
+    pub(super) title: Option<String>,
     pub(super) brief: String,
     pub(super) requested_mode: Option<WorkAccessMode>,
     pub(super) target_work_id: Option<String>,
@@ -161,6 +163,7 @@ pub(super) struct DispatchWorkRequest {
 impl Default for DispatchWorkRequest {
     fn default() -> Self {
         Self {
+            title: None,
             brief: String::new(),
             requested_mode: None,
             target_work_id: None,

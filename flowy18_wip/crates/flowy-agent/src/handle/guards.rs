@@ -14,12 +14,16 @@ use super::{
 };
 
 mod path_guard;
+mod powershell_expr_fence;
 mod pre_tool_hook;
 mod provider_staging;
+mod readonly_shell_fence;
 mod skill_guard;
 mod skill_path_resolver;
 mod skill_shell_parser;
 
+#[cfg(test)]
+pub(super) use self::path_guard::check_target_files_write_scope;
 pub use self::path_guard::confined_to;
 pub(super) use self::path_guard::{
     AuthorizedReadAttachments, path_guard, resolve_deepest_ancestor,

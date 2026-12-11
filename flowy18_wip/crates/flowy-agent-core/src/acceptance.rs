@@ -75,6 +75,10 @@ pub struct DispatchOrigin {
     pub dependency: Option<WorkDependencySpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected_deliverables: Vec<RequiredDeliverable>,
+    /// Raw declared workspace-relative target file paths from `dispatch_work.expected_files`,
+    /// used for fail-closed fine-grained workspace locking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_write_paths: Vec<String>,
 }
 
 struct AcceptReceiptRequest<'a> {
@@ -188,6 +192,10 @@ pub struct AcceptedMessage {
     /// Required file deliverables pinned on the current dispatch contract.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected_deliverables: Vec<RequiredDeliverable>,
+    /// Raw declared workspace-relative target file paths from `dispatch_work.expected_files`,
+    /// used for fail-closed fine-grained workspace locking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_write_paths: Vec<String>,
     /// Optional structured submission payload (skills, context references,
     /// authorized attachments, and display text) persisted across replay,
     /// retries, and journal compaction.
@@ -293,6 +301,8 @@ enum JournalEntry {
         dependency: Option<WorkDependencySpec>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expected_deliverables: Vec<RequiredDeliverable>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expected_write_paths: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         submission: Option<Box<PromptSubmission>>,
     },
@@ -844,6 +854,7 @@ impl AcceptanceQueue {
             expected_task_version: origin.expected_task_version,
             dependency: origin.dependency.clone(),
             expected_deliverables: origin.expected_deliverables.clone(),
+            expected_write_paths: origin.expected_write_paths.clone(),
             submission: submission.clone().map(Box::new),
         };
         self.append_locked(&entry)?;
@@ -877,6 +888,7 @@ impl AcceptanceQueue {
             expected_task_version: origin.expected_task_version,
             dependency: origin.dependency,
             expected_deliverables: origin.expected_deliverables,
+            expected_write_paths: origin.expected_write_paths,
             submission,
         })
     }
@@ -968,6 +980,7 @@ impl AcceptanceQueue {
                 expected_task_version: dead.expected_task_version,
                 dependency: dead.dependency.clone(),
                 expected_deliverables: dead.expected_deliverables.clone(),
+                expected_write_paths: dead.expected_write_paths.clone(),
                 submission: dead.submission.clone().map(Box::new),
             },
             JournalEntry::Superseded {
@@ -1010,6 +1023,7 @@ impl AcceptanceQueue {
             expected_task_version: dead.expected_task_version,
             dependency: dead.dependency.clone(),
             expected_deliverables: dead.expected_deliverables.clone(),
+            expected_write_paths: dead.expected_write_paths.clone(),
             submission: dead.submission.clone(),
         }))
     }
@@ -1813,6 +1827,7 @@ impl AcceptanceQueue {
                 expected_task_version: r.expected_task_version,
                 dependency: r.dependency.clone(),
                 expected_deliverables: r.expected_deliverables.clone(),
+                expected_write_paths: r.expected_write_paths.clone(),
                 submission: r.submission.clone().map(Box::new),
             });
             if r.attempts > 0 {
@@ -2315,6 +2330,7 @@ fn apply_journal_entry(
             expected_task_version,
             dependency,
             expected_deliverables,
+            expected_write_paths,
             submission,
         } => {
             let pos = receipts.len();
@@ -2351,6 +2367,7 @@ fn apply_journal_entry(
                 expected_task_version,
                 dependency,
                 expected_deliverables,
+                expected_write_paths,
                 submission: submission.map(|boxed| *boxed),
             });
         }
