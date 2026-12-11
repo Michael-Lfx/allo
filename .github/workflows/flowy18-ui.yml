@@ -444,7 +444,8 @@ jobs:
               'test(p0_scenario_2_scope_handle_toctou)',
               'test(deferred_skill_and_attachment_only_submissions)',
               'test(composer_structured_submission_propagates_skills)',
-              'test(rejects_traversal_and_symlinked_sources)'
+              'test(rejects_traversal_and_symlinked_sources)',
+              'test(eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied)'
             ) -join ' | '
             & cargo nextest run -p flowy-agent --locked --no-tests=fail -E $winAgentFilter
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
