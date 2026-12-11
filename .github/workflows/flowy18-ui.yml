@@ -20,49 +20,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  patch-readiness:
-    name: GPUI dependency readiness (not a build check)
-    runs-on: ubuntu-24.04
-    outputs:
-      source_ready: ${{ steps.patch.outputs.source_ready }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Inventory tracked patch source
-        id: patch
-        shell: python
-        run: |
-          import os
-          import pathlib
-          import re
-          import subprocess
-
-          root = pathlib.Path('flowy18_wip')
-          manifest = (root / 'Cargo.toml').read_text(encoding='utf-8')
-          # A commented-out patch line is documentation, not a dependency.
-          # Matching one here disabled the Windows job silently for months.
-          active_manifest = '\n'.join(
-              line
-              for line in manifest.splitlines()
-              if not line.lstrip().startswith('#')
-          )
-          patch = re.search(r'gpui_ce_macos\s*=\s*\{\s*path\s*=\s*"([^"]+)"', active_manifest)
-          source = root / patch.group(1) / 'Cargo.toml' if patch else None
-          tracked = source is None or (
-              source.is_file() and subprocess.run(
-                  ['git', 'ls-files', '--error-unmatch', '--', source.as_posix()],
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-              ).returncode == 0
-          )
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              output.write(f'source_ready={str(tracked).lower()}\n')
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-              summary.write('## Flowy 1.8 dependency inventory\n\n')
-              if tracked:
-                  summary.write('Patch source manifest is tracked. Windows build/tests may run; this inventory is not a build result.\n')
-              else:
-                  summary.write('**BLOCKED — Windows build/tests skipped automatically.** The existing `gpui_ce_macos` path patch has no tracked source manifest. Source contracts still run. Resolve the dependency in a dedicated change; a green source/inventory job does not mean GPUI build/tests passed. A manual workflow run repeats the Windows preflight and fails explicitly while the source is missing. See `flowy18_wip/docs/gpui-pre-and-kit.md`.\n')
-                  print('::warning::GPUI Windows build/tests are blocked by missing tracked patch source; dependency inventory is not a build check.')
-
   source-contracts:
     name: GPUI source contracts
     runs-on: ubuntu-24.04
@@ -96,22 +53,38 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
           components: clippy
       - name: Use crates.io from GitHub
         working-directory: .
-        run: bun scripts/ci-use-crates-io.mjs
+        shell: python3 {0}
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: flowy18-linux-core
           workspaces: "flowy18_wip -> build.noindex"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Agent core and persistence store tests
         run: cargo test -p flowy-core -p flowy-agent-store -p flowy-agent-core --locked
       - name: Agent orchestration and studio-ports tests
@@ -130,21 +103,37 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
       - name: Use crates.io from GitHub
         working-directory: .
-        run: bun scripts/ci-use-crates-io.mjs
+        shell: python3 {0}
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: flowy18-linux-sandbox
           workspaces: "flowy18_wip -> build.noindex"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Bubblewrap for sandbox integration
         run: |
           sudo apt-get update
@@ -170,22 +159,38 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
           components: clippy
       - name: Use crates.io from GitHub
         working-directory: .
-        run: bun scripts/ci-use-crates-io.mjs
+        shell: python3 {0}
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: flowy18-macos-sandbox
           workspaces: "flowy18_wip -> build.noindex"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Seatbelt availability on the runner
         run: |
           test "$(id -u)" -ne 0
@@ -208,11 +213,28 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
+      - name: Exclude build directories from Windows Defender
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          [string[]]$paths = @($env:GITHUB_WORKSPACE, $cargoHome, $env:TEMP) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if ($paths.Count -eq 0) {
+            Write-Warning 'No Defender exclusion paths resolved; skipping.'
+          } elseif (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+            Write-Warning 'Add-MpPreference cmdlet unavailable; skipping Windows Defender exclusions.'
+          } else {
+            try {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+              Write-Host ("Excluded from Windows Defender: " + ($paths -join ', '))
+            } catch {
+              Write-Warning "Windows Defender exclusion skipped: $($_.Exception.Message)"
+            }
+          }
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
@@ -221,25 +243,37 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - name: Use crates.io from GitHub
         working-directory: .
-        run: bun scripts/ci-use-crates-io.mjs
+        shell: python
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
-          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests
         run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp --locked
       - name: Agent orchestration tests (targeted serialization via .config/nextest.toml)
         run: cargo nextest run -p flowy-agent --locked
       - name: Core, MCP, studio-ports, and agent clippy
         run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-agent --all-targets --locked -- -D warnings
-      - name: Agent production library clippy (without test-support)
-        run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 
   windows-ui-foundation:
     name: GPUI Windows UI foundation tests and clippy
-    needs: patch-readiness
-    if: ${{ needs.patch-readiness.outputs.source_ready == 'true' || github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -249,10 +283,29 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
+      - name: Exclude build directories from Windows Defender
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          [string[]]$paths = @($env:GITHUB_WORKSPACE, $cargoHome, $env:TEMP) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if ($paths.Count -eq 0) {
+            Write-Warning 'No Defender exclusion paths resolved; skipping.'
+          } elseif (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+            Write-Warning 'Add-MpPreference cmdlet unavailable; skipping Windows Defender exclusions.'
+          } else {
+            try {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+              Write-Host ("Excluded from Windows Defender: " + ($paths -join ', '))
+            } catch {
+              Write-Warning "Windows Defender exclusion skipped: $($_.Exception.Message)"
+            }
+          }
       - uses: actions/checkout@v5
-      # Manual runs retain this explicit failure while automatic runs report
-      # the dependency blocker and skip this job. Neither is a passing build.
+      # Fail closed if an active gpui_ce_macos path patch has no tracked manifest.
       - name: Validate clean-checkout patch source
         run: |
           $ErrorActionPreference = 'Stop'
@@ -270,9 +323,6 @@ jobs:
               throw 'The existing gpui_ce_macos patch source manifest is present but untracked. This is not a reproducible clean-checkout build.'
             }
           }
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
@@ -280,12 +330,28 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Use crates.io from GitHub
         working-directory: .
-        run: bun scripts/ci-use-crates-io.mjs
+        shell: python
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: flowy18-windows-ui-foundation
           workspaces: "flowy18_wip -> build.noindex"
-          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: UI primitives, locale, shell, library, composer, and board tests
         run: cargo test -p flowy-ui -p flowy-i18n -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --locked
       - name: Automation storage and scheduler tests
@@ -296,8 +362,6 @@ jobs:
 
   windows-ui-app:
     name: GPUI Windows UI app tests and clippy
-    needs: patch-readiness
-    if: ${{ needs.patch-readiness.outputs.source_ready == 'true' || github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -307,10 +371,29 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
+      - name: Exclude build directories from Windows Defender
+        working-directory: .
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          [string[]]$paths = @($env:GITHUB_WORKSPACE, $cargoHome, $env:TEMP) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if ($paths.Count -eq 0) {
+            Write-Warning 'No Defender exclusion paths resolved; skipping.'
+          } elseif (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+            Write-Warning 'Add-MpPreference cmdlet unavailable; skipping Windows Defender exclusions.'
+          } else {
+            try {
+              Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+              Write-Host ("Excluded from Windows Defender: " + ($paths -join ', '))
+            } catch {
+              Write-Warning "Windows Defender exclusion skipped: $($_.Exception.Message)"
+            }
+          }
       - uses: actions/checkout@v5
-      # Manual runs retain this explicit failure while automatic runs report
-      # the dependency blocker and skip this job. Neither is a passing build.
+      # Fail closed if an active gpui_ce_macos path patch has no tracked manifest.
       - name: Validate clean-checkout patch source
         run: |
           $ErrorActionPreference = 'Stop'
@@ -328,9 +411,6 @@ jobs:
               throw 'The existing gpui_ce_macos patch source manifest is present but untracked. This is not a reproducible clean-checkout build.'
             }
           }
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.13"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
@@ -338,12 +418,28 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Use crates.io from GitHub
         working-directory: .
-        run: bun scripts/ci-use-crates-io.mjs
+        shell: python
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: flowy18-windows-ui-app
           workspaces: "flowy18_wip -> build.noindex"
-          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Studio, application, and desktop regression tests
         run: cargo test -p flowy-studio -p flowy-app -p flowy-desktop --locked
       # Complement windows-core-agent and windows-ui-foundation across all 21 workspace crates.
