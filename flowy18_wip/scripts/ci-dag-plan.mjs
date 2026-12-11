@@ -117,6 +117,7 @@ const FAIL_CLOSED_PATTERNS = [
   /^\.github\/workflows\//,
   /^\.cargo\//,
   /^scripts\/ci-apt-install\.mjs$/,
+  /^scripts\/ci-use-crates-io\.mjs$/,
   /^flowy18_wip\/patches\//,
   /^flowy18_wip\/\.config\//,
   /^flowy18_wip\/(?:clippy\.toml|rust-toolchain\.toml)$/,
@@ -476,6 +477,7 @@ export function selfTest(manifestPath) {
     ".github/workflows/flowy18-ui.yml",
     ".cargo/config.toml",
     "scripts/ci-apt-install.mjs",
+    "scripts/ci-use-crates-io.mjs",
     "flowy18_wip/patches/accesskit_windows/Cargo.toml",
     "flowy18_wip/.config/nextest.toml",
     "flowy18_wip/clippy.toml",
@@ -492,12 +494,14 @@ export function selfTest(manifestPath) {
     });
   }
 
-  // 4b. Mixed PR touching scripts/ci-apt-install.mjs + flowy18 docs must fail closed
-  check(() => {
-    const r = planFromPaths(["scripts/ci-apt-install.mjs", "flowy18_wip/DESIGN.md"], dag);
-    assert.equal(r.fullMatrix, true, "scripts/ci-apt-install.mjs + docs must fail closed");
-    assert.equal(r.outputs.run_linux_ui, "true");
-  });
+  // 4b. Mixed PR touching CI helper scripts + flowy18 docs must fail closed
+  for (const helperScript of ["scripts/ci-apt-install.mjs", "scripts/ci-use-crates-io.mjs"]) {
+    check(() => {
+      const r = planFromPaths([helperScript, "flowy18_wip/DESIGN.md"], dag);
+      assert.equal(r.fullMatrix, true, `${helperScript} + docs must fail closed`);
+      assert.equal(r.outputs.run_linux_ui, "true");
+    });
+  }
 
   // 5. Unpartitioned workspace crate fails closed
   check(() => {

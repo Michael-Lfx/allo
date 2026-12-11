@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Pointing rsproxy-sparse at index.crates.io makes Cargo see two sources for the
@@ -15,9 +15,18 @@ export function disableRsproxyMirror(toml) {
   return toml.replace(SOURCE_BLOCK, "");
 }
 
-if (import.meta.main) {
-  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-  const path = join(root, ".cargo", "config.toml");
+const scriptPath = fileURLToPath(import.meta.url);
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+
+if (isDirectRun) {
+  const root = join(dirname(scriptPath), "..");
+  const path = process.argv[2] ? resolve(process.argv[2]) : join(root, ".cargo", "config.toml");
   writeFileSync(path, disableRsproxyMirror(readFileSync(path, "utf8")));
   console.log("disabled rsproxy crates-io mirror; using built-in crates.io");
 }

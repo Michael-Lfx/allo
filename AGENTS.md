@@ -12,7 +12,7 @@ web) and one React 19 SPA.
 - **Backend:** Rust (edition 2024, resolver 3), axum, SQLite (sqlx), Tauri 2
 - **Frontend:** React 19 + TypeScript + Vite 6 + Arco + UnoCSS
 - **Package manager:** Bun (>= 1.3.13) — not pnpm, not npm
-- **Workspace:** one Bun workspace (`ui/`), one Cargo workspace (`crates/`)
+- **Workspace:** one Bun workspace (`ui/`), one Cargo workspace (`apps/` + `crates/`, 90 crates)
 
 ## Directory Route
 
@@ -20,10 +20,12 @@ web) and one React 19 SPA.
 | --- | --- |
 | `apps/web/` | Standalone `nomifun-web` server (API + SPA). |
 | `apps/desktop/` | Tauri desktop shell with embedded backend. |
+| `apps/agent-store/` | Standalone headless `agent-store` host (App Server + resource store). |
 | `apps/voice-companion/` | Dedicated voice companion daemon (capture, KWS, VAD, ASR, TTS). |
-| `crates/agent/` | Independent AI agent engine (24 crates: 23 `nomi-*` + `flowy-web`; includes `nomi-agent-trace` for Session Logs). Largely self-contained; a few documented deps on backend utility crates. |
-| `crates/backend/` | 45 `nomifun-*` crates: HTTP/WS server, data, auth, features. |
-| `crates/shared/` | 5 cross-layer utility crates (`flowy-ssh`, `nomi-process-runtime`, `nomi-redact`, `nomifun-models-dev`, `nomifun-net`). Keep new shared crates rare. |
+| `crates/agent/` | Independent AI agent engine (25 crates: 24 `nomi-*` + `flowy-web`; includes `nomi-agent-trace` for Session Logs). Largely self-contained; a few documented deps on backend utility crates. |
+| `crates/backend/` | 53 `nomifun-*` crates: HTTP/WS server, data, auth, features. |
+| `crates/shared/` | 6 cross-layer utility crates (`flowy-link-kernel`, `flowy-ssh`, `nomi-process-runtime`, `nomi-redact`, `nomifun-models-dev`, `nomifun-net`). Keep new shared crates rare. |
+| `crates/vendor/` | 2 vendored native-binding crates (`sherpa-onnx`, `sherpa-onnx-sys`). |
 | `ui/src/common/` | Cross-host code: API clients, types, adapters, utils. |
 | `ui/src/platform/` | Host bridge: runtime bridge + theme tokens. Never import Tauri directly in renderer. |
 | `ui/src/renderer/` | Pages, components, hooks, services, styles. |
@@ -48,9 +50,9 @@ backend crates without a feature gate and documented reason.
 | `bun run build:ui` | Build the React SPA to `ui/dist/`. |
 | `bun run test` | Run `cargo test` (full Rust suite). |
 | `bun run test:fast` | Run `cargo nextest` (faster Rust tests). |
-| `bun run check` | All quality gates: `ui/` frontend (typecheck · i18n · theme · button-layout · icons · dead-css · codemirror) + repo-level (error-surface contract · support-surface contract · process-runtime-boundary · browser-platform-boundary · agent-vocabulary · windows-console-hide) + Agent Store (market manifest · protocol fingerprint · cross-repo release sync) + script-registry. |
+| `bun run check` | All quality gates: `ui/` frontend (typecheck · i18n · theme · motion · button-layout-contract · icons · css-scope · dead-css · codemirror-runtime · tauri-renderer-boundary) + repo-level (error-surface-contract · support-surface-contract · process-runtime-boundary · browser-platform-boundary · windows-console-hide · release-product-profiles · release-voice-preparation) + Agent Store (market · fingerprint) + script-registry (`help --check`). |
 | `bun run typecheck` | TypeScript type check for `ui/`. |
-| `bun run fmt` | Format Rust code (`cargo fmt`). |
+| `cargo fmt` | Format Rust code. |
 | `bun run clean` | Deep reclaim of build space. |
 | `cargo check --workspace` | Verify all Rust crates compile. |
 | `cargo test -p <crate>` | Focused Rust tests for one crate. |
@@ -80,11 +82,12 @@ Broad pre-PR pass: `cargo check --workspace && bun run check`
 > frozen, and do not run cargo builds/tests concurrently.
 
 > `bun run check` is the aggregate gate. It runs the `ui/` frontend checks
-> (typecheck · i18n · theme · button-layout · icons · dead-css · codemirror),
-> the repo-level gates (error-surface contract ·
-> support-surface contract · process runtime boundary · browser platform
-> boundary · windows-console-hide) and the Agent Store gates (market manifest ·
-> protocol fingerprint), then the script registry.
+> (typecheck · i18n · theme · motion · button-layout-contract · icons ·
+> css-scope · dead-css · codemirror-runtime · tauri-renderer-boundary), the
+> repo-level gates (error-surface-contract · support-surface-contract ·
+> process-runtime-boundary · browser-platform-boundary · windows-console-hide ·
+> release-product-profiles · release-voice-preparation), and the Agent Store
+> gates (market · fingerprint), then the script registry (`help --check`).
 >
 > The Agent Store SDK and the docs site are **independent repos**
 > (`agent-store-sdk`, `agent-store-site`) and this repo has no relationship with
@@ -202,4 +205,4 @@ Five canonical labels: needs-triage, needs-info, ready-for-agent, ready-for-huma
 
 ### Domain docs
 
-Single-context layout: one CONTEXT.md + docs/adr/ at repo root. See `docs/agents/domain.md`.
+Root `CONTEXT.md` covers the Learning module (with `docs/adr/` at repo root); other domains live separately (Agent Store: [`docs/architecture/agent-store-CONTEXT.md`](docs/architecture/agent-store-CONTEXT.md); Flowy 1.8 GPUI: [`flowy18_wip/AGENTS.md`](flowy18_wip/AGENTS.md)). See `docs/agents/domain.md`.

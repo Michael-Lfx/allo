@@ -79,7 +79,14 @@ export function shouldTriggerFlowy18Check({ updates, listChangedFiles }) {
   return false;
 }
 
-export function runPrePushCheck({ repoRoot, remoteName, stdinText, env = process.env, runner }) {
+export function runPrePushCheck({
+  repoRoot,
+  remoteName,
+  stdinText,
+  env = process.env,
+  listChangedFiles,
+  runner,
+}) {
   const updates = parsePushLines(stdinText);
   if (!updates.length) return 0;
 
@@ -88,7 +95,8 @@ export function runPrePushCheck({ repoRoot, remoteName, stdinText, env = process
 
   const needsCheck = shouldTriggerFlowy18Check({
     updates,
-    listChangedFiles: (u) => changedFilesForPushUpdate(repoRoot, remoteName, u),
+    listChangedFiles:
+      listChangedFiles ?? ((u) => changedFilesForPushUpdate(repoRoot, remoteName, u)),
   });
   if (!needsCheck) return 0;
 

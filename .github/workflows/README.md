@@ -5,8 +5,8 @@ Three workflows live here:
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `ci.yml` | every pull request, every push to `main` | compile every crate + test target, run the repo gates that are green; documentation-only changes skip the two Rust jobs, and `flowy18_wip/**` + `flowy18-ui.yml`-only changes skip root Rust and `repo-gates` |
-| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | run fast fail-closed `cargo metadata` DAG planning (`dag-plan`) in parallel with source/docs/scroll contracts and `rustfmt` (`source-contracts`), followed by Linux-first cross-platform core (`linux-core-agent`, 12 crates) and headless GPUI UI (`linux-ui-headless`, 8 crates via `cargo nextest`) tests + clippy, gated Linux/macOS sandbox integration (`flowy-agent-core`), three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`, 100% full 21-crate coverage on `main`/`workflow_dispatch`/fail-closed PRs and DAG-scoped Windows clippy + Windows-platform tests on PRs), and post-merge `main` cache pruning (`cache-gc`) |
-| `release-modelscope.yml` | tag `vX.Y.Z` / `unibuddy-vX.Y.Z` (or `workflow_dispatch`) | publish the selected product's per-OS OTA channels |
+| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**`, `.github/workflows/flowy18-ui.yml`, `.cargo/config.toml`, `scripts/ci-apt-install.mjs`, or `scripts/ci-use-crates-io.mjs` | run fast fail-closed `cargo metadata` DAG planning (`dag-plan`) in parallel with source/docs/scroll contracts and `rustfmt` (`source-contracts`), followed by Linux-first cross-platform core (`linux-core-agent`, 12 crates) and headless GPUI UI (`linux-ui-headless`, 8 crates via `cargo nextest`) tests + clippy, gated Linux/macOS sandbox integration (`flowy-agent-core`), three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`, 100% full 21-crate coverage on `main`/`workflow_dispatch`/fail-closed PRs and DAG-scoped Windows clippy + Windows-platform tests on PRs), and two-wave post-merge `main` cache pruning (`cache-gc-unix` + `cache-gc`) |
+| `release-modelscope.yml` | tag `vX.Y.Z` / `unibuddy-vX.Y.Z` / `peladnclaw-vX.Y.Z` (or `workflow_dispatch`) | publish the selected product's per-OS OTA channels |
 
 ## Workflow change policy
 
@@ -54,30 +54,36 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
   `check:codemirror-runtime`, `check:error-surface-contract`,
   `check:support-surface-contract`, `check:windows-console-hide`,
   `check:process-runtime-boundary`, `check:browser-platform-boundary`,
-  `check:market`, `check:fingerprint`, `check:release-sync`,
-  `check:release-product-profiles`, `bun run help --check`.
-  Plus, only when `web/package.json` exists, the Agent Store frontend's
-  `typecheck` + `test`. Skipped only when `flowy18_only == 'true'` (every
-  changed path is under `flowy18_wip/` or `.github/workflows/flowy18-ui.yml`);
-  runs on docs-only and mixed docs + `flowy18_wip/` changes because the
-  fingerprint and cross-repo gates read the docs and the docs site.
-- **tests** — actually *runs* two suites: `cargo test -p nomi-agent --lib` and
-  `cargo test -p nomifun-conversation --lib`. This is the job that catches
-  "compiles but the assertion is stale", which `rust-compile` structurally cannot.
-  It starts deliberately narrow: two crates whose suites are fast and
-  deterministic. Widen it once the rest of the workspace is trustworthy enough to
-  gate. Skipped only when `rust_needed == 'false'`.
+  `check:market`, `check:fingerprint`, `check:release-product-profiles`,
+  `check:release-voice-preparation`, `bun test scripts/ci-apt-install.test.mjs`,
+  `bun test scripts/ci-use-crates-io.test.mjs`,
+  `bun test scripts/pre-push-flowy18.test.mjs`,
+  `bun test scripts/verify-voice-release-package.test.mjs`,
+  `bun run help --check`, plus `typecheck:auth` + `test:auth`. Skipped only when
+  `flowy18_only == 'true'` (every changed path is under `flowy18_wip/` or
+  `.github/workflows/flowy18-ui.yml`); runs on docs-only and mixed docs +
+  `flowy18_wip/` changes because `check:fingerprint` reads `docs/agent-store/`.
+- **tests** — actually *runs* six fast, deterministic suites:
+  `cargo test -p nomi-agent --lib`, `cargo test -p nomifun-conversation --lib`,
+  `cargo test -p nomifun-api-types --lib`, `cargo test -p nomifun-audio --lib`,
+  `cargo test -p voice-companion --lib`, and
+  `cargo test -p voice-companion --features voice-skeleton --test voice_streaming`.
+  This is the job that catches "compiles but the assertion is stale", which
+  `rust-compile` structurally cannot. Widen it as additional workspace suites
+  become trustworthy enough to gate. Skipped only when `rust_needed == 'false'`.
 
 ### Docs-only and Flowy 1.8 UI-only changes
 
-A change is documentation-only when **every** changed path matches one of three
-prefixes (`DOC_PATH_PATTERNS` in `scripts/ci-changed-paths.mjs`):
+A change is documentation-only when **every** changed path matches one of five
+patterns (`DOC_PATH_PATTERNS` in `scripts/ci-changed-paths.mjs`):
 
 | Pattern | Covers |
 | --- | --- |
 | `docs/` | the whole docs tree, markdown and assets |
 | `<name>.md` at the repository root | `README.md`, `AGENTS.md`, `CHANGELOG.md`, … |
 | `.github/<name>.md` | `pull_request_template.md`, `copilot-instructions.md` |
+| `.github/workflows/README.md` | workflow documentation (never `.github/workflows/*.yml`) |
+| `.agents/skills/` | project-local agent skills (e.g. TLA+ verification specs) |
 
 A change is Flowy 1.8 UI-only (`flowy18_only=true`) when **every** changed path
 matches `FLOWY18_ONLY_PATTERNS`:
@@ -88,11 +94,11 @@ matches `FLOWY18_ONLY_PATTERNS`:
 | `.github/workflows/flowy18-ui.yml` | the Flowy 1.8 CI workflow |
 
 When every changed path matches `DOC_PATH_PATTERNS`, `rust_needed=false` and
-`repo-gates` still runs (`check:fingerprint` and `check:release-sync` read
-`docs/agent-store/`). When every changed path matches `FLOWY18_ONLY_PATTERNS`,
-`rust_needed=false` and `flowy18_only=true`, so `rust-compile`, `tests`, and
-`repo-gates` are all skipped in `ci.yml` while `flowy18-ui.yml` gates the PR.
-When a PR mixes `docs/` and `flowy18_wip/` (without touching root code/workflows/scripts),
+`repo-gates` still runs (`check:fingerprint` reads `docs/agent-store/`). When
+every changed path matches `FLOWY18_ONLY_PATTERNS`, `rust_needed=false` and
+`flowy18_only=true`, so `rust-compile`, `tests`, and `repo-gates` are all
+skipped in `ci.yml` while `flowy18-ui.yml` gates the PR. When a PR mixes `docs/`
+and `flowy18_wip/` (without touching root code/workflows/scripts),
 `rust_needed=false` and `flowy18_only=false`, so root Rust jobs skip while
 `repo-gates` still runs.
 
@@ -103,7 +109,7 @@ Markdown is compiled into Rust in this repository — `include_str!` pulls in
 (`skills/builtin.rs`) and `crates/backend/nomifun-learning/assets/tutorial/`
 (`tutorial.rs`). A rule of "any `.md` is documentation" would skip
 `cargo test -p nomi-agent --lib` — the one suite that covers those templates —
-for the pull request that edits them. Extending the list to `ui/`, `web/` or
+for the pull request that edits them. Extending the list to `ui/` or
 `apps/` markdown is a deliberate non-goal: a missing entry costs one unnecessary
 Rust run, an extra entry costs a gate.
 
@@ -139,31 +145,32 @@ persistence await, so the skip is gone and the crate is gated in full.
 
 ### Deliberately not wired in yet
 
-Four `bun run check` gates are **red on this repository today**; running them here
-would only make every pull request red without fixing anything. Add each one to
-`repo-gates` in the same pull request that makes it pass:
+Several `bun run check` frontend gates are not yet wired into `repo-gates` until
+they are green on `main`; add each one to `repo-gates` in the same pull request
+that makes it pass:
 
 - `typecheck` (`ui/`) — full SPA. A narrow green subset is already gated as
   `typecheck:auth` + `test:auth` (email OTP login path).
+- `check:motion`
 - `check:button-layout-contract`
+- `check:css-scope`
 - `check:dead-css`
+- `check:tauri-renderer-boundary`
 - `check:agent-vocabulary` (Retired — no longer part of active gates)
 
 ### Known behaviours to expect
 
-- `check:release-sync` compares against the docs-site repository, which is a
-  *separate* checkout (`../agent-store-site`, overridable with
-  `AGENT_STORE_SITE_DIR`). In CI it is absent, so the gate prints a warning and
-  checks only this repository's side. It does not fail.
 - The Rust jobs run on Linux and are green on `main`. They are the cheapest jobs
   that would have caught the Dependabot `rmcp` 1.x → 2.0 bump that landed with no
   code adaptation and left `main` uncompilable.
-- The suite itself (including the long `nomifun-db` targets and the
+- The full workspace test suite (including the long `nomifun-db` targets and the
   Windows-`sh`-dependent cases) is still run locally, not here.
 
 ## Flowy 1.8 GPUI CI (`flowy18-ui.yml`)
 
-Ten jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
+Eleven jobs gating `flowy18_wip/**`, `.github/workflows/flowy18-ui.yml`,
+`.cargo/config.toml`, `scripts/ci-apt-install.mjs`, and
+`scripts/ci-use-crates-io.mjs`:
 
 - **dag-plan (`ubuntu-24.04`)** — lightweight `fetch-depth: 0` planner using
   preinstalled `node` and preinstalled `stable` `cargo` (no `setup-bun` or
@@ -171,11 +178,14 @@ Ten jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
   then plan) in ~8–10s, releasing downstream Rust jobs immediately without
   blocking on `source-contracts`.
 - **source-contracts (`ubuntu-24.04`)** — runs in parallel with `dag-plan` and
-  downstream Rust jobs; installs Bun and `rustfmt`, verifies
-  `check-ui-contracts.mjs`, `check-docs-and-scroll.mjs` (enforcing 4-way
-  consistency across `Cargo.toml`, `AGENTS.md`, full-matrix Windows CI steps,
-  and `ci-dag-plan.mjs` `JOB_PARTITIONS`), `ci-dag-plan.mjs --self-test`,
-  `ci-cache-gc.mjs --self-test`, and `cargo fmt --check`.
+  downstream Rust jobs; installs Bun and `rustfmt`, runs
+  `bun flowy18_wip/scripts/check-fast.mjs` (covering `check-ui-contracts.mjs`,
+  `check-docs-and-scroll.mjs` with 4-way ledger consistency across `Cargo.toml`,
+  `AGENTS.md`, full-matrix Windows CI steps, and `ci-dag-plan.mjs`
+  `JOB_PARTITIONS`, `ci-dag-plan.mjs --self-test`, and `cargo fmt --check`),
+  runs `node flowy18_wip/scripts/ci-cache-gc.mjs --self-test`, and verifies the
+  active `[patch.crates-io]` manifest (`flowy18_wip/patches/accesskit_windows/Cargo.toml`)
+  is tracked in git.
 - **Fail-closed DAG planner (`flowy18_wip/scripts/ci-dag-plan.mjs`)** — builds
   the reverse-dependency closure (`normal` + `build` + `dev` edges) dynamically
   from `cargo metadata --no-deps`, plus three audited non-Cargo cross-crate file
@@ -184,10 +194,10 @@ Ten jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
   → `flowy-agent`, `flowy-mcp`; `brands/` → `flowy-app`, `flowy-desktop`).
   - `push` to `main`, `workflow_dispatch`, empty/unknown diffs, git errors, or
     any edit touching `Cargo.toml`, `Cargo.lock`, `.github/workflows/**`,
-    `.cargo/**`, `scripts/ci-apt-install.mjs`, `patches/**`, `.config/**`,
-    `clippy.toml`, `rust-toolchain.toml`, `ci-dag-plan.mjs` itself,
-    `scripts/dx-capture-wrapper/**`, or any unmapped path always fail closed to
-    `full_matrix=true` (all 21 crates).
+    `.cargo/**`, `scripts/ci-apt-install.mjs`, `scripts/ci-use-crates-io.mjs`,
+    `patches/**`, `.config/**`, `clippy.toml`, `rust-toolchain.toml`,
+    `ci-dag-plan.mjs` itself, `scripts/dx-capture-wrapper/**`, or any unmapped
+    path always fail closed to `full_matrix=true` (all 21 crates).
   - Pure `flowy18_wip/docs/**`, `flowy18_wip/*.md`, and non-DAG contract scripts
     under `flowy18_wip/scripts/*.mjs` skip Rust jobs while still gated by
     `source-contracts`.
@@ -198,23 +208,27 @@ Ten jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
   - `CARGO_PROFILE_DEV_OPT_LEVEL=0` and `CARGO_PROFILE_DEV_DEBUG=false` unify CI
     `dev` (`clippy`) and `test` profiles without altering `flowy18_wip/Cargo.toml`
     (preserving local dev/hotpatch settings).
-  - Every `Swatinem/rust-cache@v2` step sets `save-if: ${{ github.ref == 'refs/heads/main' }}`
-    (no `cache-on-failure`), keeping PR runs read-only so the repository stays
-    well under the 10 GiB cache eviction limit.
-  - **cache-gc (`ubuntu-24.04`, `push` to `main` only)** — runs after the 7 Rust
-    jobs finish on `main` using scoped least-privilege `permissions: { contents: read, actions: write }`
-    (workflow default remains `contents: read`) and runs
+  - Every `Swatinem/rust-cache@v2` step hashes both `flowy18_wip/Cargo.toml` and
+    `flowy18_wip/patches/*/Cargo.toml` via `FLOWY18_WORKSPACE_MANIFEST_HASH` and
+    sets `save-if: ${{ github.ref == 'refs/heads/main' }}` (no
+    `cache-on-failure`), keeping PR runs read-only so the repository stays well
+    under the 10 GiB cache eviction limit.
+  - **Two-wave cache GC (`cache-gc-unix` + `cache-gc`, `ubuntu-24.04`, `push` to
+    `main` only)** — `cache-gc-unix` prunes superseded Unix caches as soon as the
+    4 fast Linux/macOS jobs finish (keeping full-matrix `Cargo.toml`/`Cargo.lock`
+    rotation peaks below GitHub's 10 GiB cap while Windows jobs compile), and
+    `cache-gc` runs final cleanup after all 7 Rust jobs finish. Both use scoped
+    least-privilege `permissions: { contents: read, actions: write }` (workflow
+    default remains `contents: read`) and run
     `node flowy18_wip/scripts/ci-cache-gc.mjs --apply` to keep strictly the
     newest 1 entry per Flowy 1.8 cache prefix (never touching root
-    `v0-rust-ci-linux-check-*` or `bun-*` caches), preventing `Cargo.toml` /
-    `Cargo.lock` hash rotations from accumulating toward GitHub's 10 GiB cap.
+    `v0-rust-ci-linux-check-*` or `bun-*` caches).
   - All Rust jobs drop `oven-sh/setup-bun@v2` and strip the `.cargo/config.toml`
-    rsproxy mirror via a fail-closed inline `python3` / `python` step (`count != 1`
-    exits non-zero).
+    rsproxy mirror via `node scripts/ci-use-crates-io.mjs` (fail-closed, shared
+    with `ci.yml` and `release-modelscope.yml`).
   - The three Windows jobs exclude `$GITHUB_WORKSPACE`, `$CARGO_HOME` (fallback
     `~/.cargo`), and `$TEMP` from Windows Defender real-time scanning before
-    checkout, and run inline clean-checkout patch validation directly without a
-    blocking `patch-readiness` job.
+    checkout.
 - **Linux-first cross-platform execution + Windows platform safety**:
   - **linux-core-agent (`ubuntu-24.04`)** runs full tests across affected crates
     in the 12 non-UI crates (`flowy-automation` with `-- --test-threads=1`) plus
@@ -242,7 +256,7 @@ Ten jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
 
 ## ModelScope platform release workflow (`release-modelscope.yml`)
 
-`release-modelscope.yml` contains two release profiles that share the same
+`release-modelscope.yml` contains three release profiles that share the same
 Windows, macOS, and Linux jobs:
 
 - **Flowy** (`vX.Y.Z`): `allo/channels/<os>/latest.json` on ModelScope CN and
@@ -250,8 +264,11 @@ Windows, macOS, and Linux jobs:
 - **UniBuddy** (`unibuddy-vX.Y.Z`): `allo/unibuddy_channels/<os>/latest.json`
   on ModelScope CN and AI only. It uses UniBuddy UI/Tauri overlays and never
   publishes or consumes GitHub `releases/latest`.
+- **PeladnClaw** (`peladnclaw-vX.Y.Z`): `allo/PeladnClaw_channels/<os>/latest.json`
+  on ModelScope CN and AI only (details below). It uses PeladnClaw UI/Tauri
+  overlays and never publishes or consumes GitHub `releases/latest`.
 
-Both profiles store versioned artifacts under `allo/<os>/vX.Y.Z/`; product-
+All three profiles store versioned artifacts under `allo/<os>/vX.Y.Z/`; product-
 specific filenames keep the payloads distinct. The two ModelScope origins are:
 
 - CN: `modelscope.cn` model `flowy2025/flowyaipc`
@@ -261,7 +278,8 @@ Python upload deps are installed with `uv pip`, not `pip`.
 
 ### Trigger
 
-- Push tag `vX.Y.Z` for Flowy or `unibuddy-vX.Y.Z` for UniBuddy, or
+- Push tag `vX.Y.Z` for Flowy, `unibuddy-vX.Y.Z` for UniBuddy, or
+  `peladnclaw-vX.Y.Z` for PeladnClaw, or
 - `workflow_dispatch` with the same tag
 
 Tag version must match `[workspace.package].version` on that commit.
@@ -270,10 +288,10 @@ Tag version must match `[workspace.package].version` on that commit.
 
 ```
 release-context
-     ├─ build-ui ──────────────────────────────┐
-     ├─ build-windows (matrix: x64 ∥ arm64) ─► publish-windows ─┐
-     ├─ build-macos (needs ui-dist) ──────────► publish-macos ──┼─► release-status
-     └─ build-linux ──────────────────────────► publish-linux ──┘
+     ├─ build-ui ────────────────────────────────────────┐
+     ├─ build-windows (matrix: x64 ∥ arm64) ─────────────► publish-windows ─┐
+     ├─ build-macos (matrix: arm64 ∥ intel) ► merge-macos ► publish-macos ──┼─► release-status
+     └─ build-linux ─────────────────────────────────────► publish-linux ───┘
 ```
 
 - **Build jobs** use `TAURI_SIGNING_*` only and upload `dist/desktop/` as GitHub
