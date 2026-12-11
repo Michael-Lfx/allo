@@ -15,7 +15,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flowy_core::monotonic_clock::MonotonicClock;
-use flowy_core::persistence::ensure_no_symlink_components;
+use flowy_core::persistence::{
+    ensure_no_symlink_components, windows_extended_path,
+};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use tracing::warn;
 
@@ -95,13 +97,14 @@ impl RuntimeStore {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(windows_extended_path(parent))?;
         }
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&path, flags)
+        let open_path = windows_extended_path(&path);
+        let conn = Connection::open_with_flags(&open_path, flags)
             .map_err(StoreError::from_sqlite)?;
         Self::finish_init(conn, Some(path), boot_id, config)
     }
@@ -278,20 +281,21 @@ impl RuntimeStore {
         };
 
         let wal_path = wal_sidecar_path(db_path);
-        let wal_bytes = match fs::symlink_metadata(&wal_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(StoreError::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "refusing to checkpoint symlink WAL '{}'",
-                        wal_path.display()
-                    ),
-                )));
-            }
-            Ok(meta) => meta.len(),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
-            Err(err) => return Err(StoreError::Io(err)),
-        };
+        let wal_bytes =
+            match fs::symlink_metadata(windows_extended_path(&wal_path)) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(StoreError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing to checkpoint symlink WAL '{}'",
+                            wal_path.display()
+                        ),
+                    )));
+                }
+                Ok(meta) => meta.len(),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => 0,
+                Err(err) => return Err(StoreError::Io(err)),
+            };
 
         let conn = self.lock_conn()?;
         if threshold_frames > 0 {

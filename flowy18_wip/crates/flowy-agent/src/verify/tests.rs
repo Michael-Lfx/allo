@@ -1974,3 +1974,163 @@ fn provenance_sha256_prefix_case_insensitivity_and_strict_64_hex_validation() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn evaluate_provenance_supports_windows_extended_deep_paths() {
+    use flowy_core::persistence::{
+        atomic_write_durable, windows_extended_path,
+    };
+
+    let base = std::env::temp_dir()
+        .join(format!("flowy-prov-deep-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mut deep_ws = base.clone();
+    for i in 0..7 {
+        deep_ws.push(format!("seg_{i}_123456789012345678901234567890"));
+    }
+    let data_file = deep_ws.join("metrics_source.csv");
+    assert!(
+        data_file.to_string_lossy().len() > 265,
+        "test path must exceed 265 chars: {}",
+        data_file.display()
+    );
+    atomic_write_durable(&data_file, b"quarter,revenue\nQ1,420\n")
+        .expect("write deep provenance source");
+    let actual_hash =
+        delivery::hash_regular_file_streaming(&data_file, 1024 * 1024, None)
+            .expect("hash deep source");
+
+    let make_claim = |path: &str, sha256: Option<String>| ProvenanceClaim {
+        field: "revenue_kpi".to_owned(),
+        kind: super::provenance::ProvenanceKind::UserFile,
+        path: Some(path.to_owned()),
+        sha256,
+        note: None,
+    };
+
+    // Positive: relative & absolute deep-path claims with valid hash pass.
+    for path_arg in [
+        "metrics_source.csv".to_owned(),
+        data_file.display().to_string(),
+    ] {
+        let ok = evaluate_provenance(
+            &[make_claim(&path_arg, Some(actual_hash.clone()))],
+            Some(&deep_ws),
+        );
+        assert!(
+            ok.issues.is_empty(),
+            "deep provenance claim ({path_arg}) must pass: {ok:?}"
+        );
+    }
+
+    // Hostile: digest mismatch and missing deep file fail closed with PROVENANCE_INVALID.
+    let bad_hash = if let Some(rest) = actual_hash.strip_prefix('0') {
+        format!("1{rest}")
+    } else {
+        format!("0{}", &actual_hash[1..])
+    };
+    let mismatch = evaluate_provenance(
+        &[make_claim("metrics_source.csv", Some(bad_hash))],
+        Some(&deep_ws),
+    );
+    assert_eq!(
+        mismatch.issues,
+        vec![VerifyIssue {
+            code: PROVENANCE_INVALID,
+            field: "revenue_kpi".to_owned(),
+        }]
+    );
+
+    let missing = evaluate_provenance(
+        &[make_claim("missing_deep.csv", None)],
+        Some(&deep_ws),
+    );
+    assert_eq!(
+        missing.issues,
+        vec![VerifyIssue {
+            code: PROVENANCE_INVALID,
+            field: "revenue_kpi".to_owned(),
+        }]
+    );
+
+    let _ = std::fs::remove_file(windows_extended_path(&data_file));
+    let mut cur = deep_ws.as_path();
+    while cur != base.as_path() {
+        let _ = std::fs::remove_dir(windows_extended_path(cur));
+        let Some(parent) = cur.parent() else { break };
+        cur = parent;
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn verify_deck_accepts_crlf_and_blank_line_round_trip_while_rejecting_real_mismatch()
+ {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-verify-crlf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let deck = root.join("q4_crlf.pptx");
+    let body0 = "【要点】Q4 总结\r\n\r\n1. 营收 +12%\r\n2. 质量提升";
+    let body1 = "【计划】\n· 指标 A\n\n· 指标 B";
+    crate::pptx::write_deck(
+        &deck,
+        "Q4 复盘",
+        &[body0.to_owned(), body1.to_owned()],
+    )
+    .unwrap();
+
+    let tool = definition(None);
+    // Positive: exact CRLF + blank-line body passes verify_deck cleanly.
+    let ToolExecutionResult::Success { value: ok_val, .. } = (tool.execute)(
+        ToolCallArgs {
+            call_id: "c-crlf-ok".to_owned(),
+            name: "verify_deck".to_owned(),
+            arguments: json!({
+                "path": "q4_crlf.pptx",
+                "slides": 2,
+                "anchors": [
+                    {"anchor": "S0-title", "value": "Q4 复盘"},
+                    {"anchor": "S0-body", "value": body0},
+                    {"anchor": "S1-title", "value": "Q4 复盘 · 2"},
+                    {"anchor": "S1-body", "value": body1},
+                ],
+            }),
+        },
+        tool_context(&root),
+    )
+    .await
+    else {
+        panic!("expected structured verify_deck report");
+    };
+    assert_eq!(ok_val["ok"], true, "CRLF round-trip must pass: {ok_val}");
+    assert_eq!(ok_val["next_action"], "publish");
+
+    // Hostile: real content mismatch STILL fails closed with VALUE_MISMATCH.
+    let ToolExecutionResult::Success { value: bad_val, .. } = (tool.execute)(
+        ToolCallArgs {
+            call_id: "c-crlf-bad".to_owned(),
+            name: "verify_deck".to_owned(),
+            arguments: json!({
+                "path": "q4_crlf.pptx",
+                "slides": 2,
+                "anchors": [
+                    {"anchor": "S0-title", "value": "Q4 复盘"},
+                    {"anchor": "S0-body", "value": "【要点】Q4 总结\r\n\r\n1. 营收 +99%\r\n2. 质量提升"},
+                    {"anchor": "S1-title", "value": "Q4 复盘 · 2"},
+                    {"anchor": "S1-body", "value": body1},
+                ],
+            }),
+        },
+        tool_context(&root),
+    )
+    .await
+    else {
+        panic!("expected structured verify_deck report");
+    };
+    assert_eq!(bad_val["ok"], false, "real content mismatch must fail");
+    assert_eq!(bad_val["issues"][0]["code"], VALUE_MISMATCH);
+    assert_eq!(bad_val["issues"][0]["field"], "S0-body");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

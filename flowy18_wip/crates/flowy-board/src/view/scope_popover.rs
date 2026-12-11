@@ -7,6 +7,14 @@ use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 use super::{BoardEvent, BoardView};
 use crate::state::BoardScope;
 
+/// Builds the accessible button label for a session entry inside the Board
+/// scope popover, appending scope metadata so Windows UIA distinguishes it
+/// from the left-sidebar task button that carries bare `title`.
+#[must_use]
+pub fn scope_option_accessible_label(title: &str, meta: &str) -> String {
+    format!("{title} \u{00b7} {meta}")
+}
+
 impl BoardView {
     /// Dropdown popover listing Global overview + every active session.
     pub(super) fn board_scope_popover(
@@ -94,10 +102,12 @@ impl BoardView {
                 )
             };
 
+            let accessible_label =
+                scope_option_accessible_label(&group.title, &meta);
             list = list.child(
                 theme::interactive(
                     ("board-scope-opt", idx as u64),
-                    group.title.clone(),
+                    accessible_label,
                     &self.theme,
                 )
                 .w_full()

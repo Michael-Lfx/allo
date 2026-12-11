@@ -1196,3 +1196,165 @@ fn board_view_honest_credit_tag_distinguishes_loading_syncing_partial_and_comple
         assert_eq!(board.session_honest_credit_tag(&group), "260+");
     });
 }
+
+#[gpui::test]
+fn orchestration_tree_with_running_workers_schedules_zero_animation_frames_in_full_motion(
+    cx: &mut TestAppContext,
+) {
+    use flowy_studio_ports::WorkBoardSnapshot;
+
+    use crate::state::TopologyViewMode;
+    use crate::view::{BoardDataSnapshot, BoardView};
+
+    let mut i18n = I18n::embedded("Flowy");
+    i18n.set_locale(Locale::En);
+    let (view, vcx) = cx.add_window_view(|_window, cx| {
+        let ui = flowy_ui::UiContext::new(ThemeOptions::default(), true, cx);
+        BoardView::new(ui, i18n.clone(), cx)
+    });
+
+    let mut group = make_session_group("s-motion", TestGroupState::Running);
+    group.child_workers = vec![
+        make_worker(
+            "w-run",
+            WorkAccessMode::ReadWrite,
+            true,
+            false,
+            false,
+            1200,
+        ),
+        make_worker(
+            "w-dec",
+            WorkAccessMode::ReadWrite,
+            false,
+            true,
+            false,
+            900,
+        ),
+        make_worker(
+            "w-done",
+            WorkAccessMode::ReadOnly,
+            false,
+            false,
+            false,
+            600,
+        ),
+    ];
+
+    view.update(vcx, |board, cx| {
+        assert_eq!(
+            board.theme.motion_policy(),
+            MotionPolicy::Full,
+            "regression test must exercise MotionPolicy::Full"
+        );
+        board.board_state.board_width_px = 1180.0;
+        board.board_state.enter_session("s-motion".into());
+        board.board_state.topology_view = TopologyViewMode::OrchestrationTree;
+        board.sync_data(
+            BoardDataSnapshot {
+                snapshot: WorkBoardSnapshot {
+                    sessions: vec![group],
+                    ..WorkBoardSnapshot::default()
+                },
+                ..BoardDataSnapshot::default()
+            },
+            cx,
+        );
+    });
+
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let edge_bounds = vcx
+        .debug_bounds("board-topo-edge-column")
+        .expect("board-topo-edge-column debug bounds");
+    assert!(
+        f32::from(edge_bounds.size.height) >= 100.0,
+        "OrchestrationEdgeColumn must stretch across worker rows: {:?}",
+        edge_bounds.size
+    );
+    assert!(
+        settle_board_frames(vcx, 24),
+        "orchestration tree with active workers must settle to 0 animation frames"
+    );
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    assert_eq!(
+        vcx.update(Window::simulate_next_frame),
+        0,
+        "running/decision orchestration edges must not schedule infinite CPU animation frames"
+    );
+}
+
+#[gpui::test]
+fn board_scope_popover_disambiguates_session_rows_from_sidebar_title(
+    cx: &mut TestAppContext,
+) {
+    use flowy_studio_ports::WorkBoardSnapshot;
+    use gpui::AppContext as _;
+
+    use crate::view::{
+        BoardDataSnapshot, BoardView, scope_option_accessible_label,
+    };
+
+    struct ScopePopoverHarness {
+        board: gpui::Entity<BoardView>,
+    }
+
+    impl Render for ScopePopoverHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            let popover = self.board.update(cx, |board, cx| {
+                board.render_scope_popover(cx).into_any_element()
+            });
+            div().w(gpui::px(420.)).h(gpui::px(420.)).child(popover)
+        }
+    }
+
+    for (locale, expected_suffix) in
+        [(Locale::ZhCn, "直连"), (Locale::En, "Direct")]
+    {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let direct_meta = i18n.t("board.direct_turn_tag");
+        assert_eq!(direct_meta, expected_suffix);
+        let disambiguated =
+            scope_option_accessible_label("Q4 Board Motion", &direct_meta);
+        assert_eq!(
+            disambiguated,
+            format!("Q4 Board Motion \u{00b7} {expected_suffix}")
+        );
+        assert_ne!(
+            disambiguated, "Q4 Board Motion",
+            "popover label must differ from bare sidebar session title"
+        );
+
+        let (harness, vcx) = cx.add_window_view(|_window, cx| {
+            let ui =
+                flowy_ui::UiContext::new(ThemeOptions::default(), true, cx);
+            let board = cx.new(|cx| BoardView::new(ui, i18n.clone(), cx));
+            ScopePopoverHarness { board }
+        });
+
+        let mut group = make_session_group("s-scope", TestGroupState::Done);
+        group.title = "Q4 Board Motion".into();
+        harness.update(vcx, |h, cx| {
+            h.board.update(cx, |board, cx| {
+                board.sync_data(
+                    BoardDataSnapshot {
+                        snapshot: WorkBoardSnapshot {
+                            sessions: vec![group],
+                            ..WorkBoardSnapshot::default()
+                        },
+                        scope_popover_open: true,
+                        ..BoardDataSnapshot::default()
+                    },
+                    cx,
+                );
+            });
+        });
+
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+}

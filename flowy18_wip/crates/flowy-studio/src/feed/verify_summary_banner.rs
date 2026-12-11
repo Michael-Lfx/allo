@@ -17,6 +17,7 @@ use gpui::{
     App, Context, Entity, FontWeight, IntoElement, RenderOnce, SharedString,
     Task, Window, div, prelude::*, px,
 };
+use gpui_kit::base::TestSupportExt as _;
 
 use crate::feed::ChatFeed;
 use crate::pending_card::stable_card_hash;
@@ -215,13 +216,20 @@ impl RenderOnce for VerifySummaryBanner {
         } else {
             theme::PillTone::Success
         };
-        let denom_pill = theme::StatusPill::new(denom_text)
-            .tone(denom_tone)
-            .compact()
-            .debug_selector("verify-summary-denominator")
-            .theme(theme);
-
         let title = self.i18n.t("verify.summary.title");
+        let denom_status_label = format!("{title} \u{00b7} {denom_text}");
+        let denom_pill = div()
+            .id(("verify-summary-status", hash))
+            .role(gpui::Role::Status)
+            .aria_label(denom_status_label)
+            .child(
+                theme::StatusPill::new(denom_text)
+                    .tone(denom_tone)
+                    .compact()
+                    .debug_selector("verify-summary-denominator")
+                    .theme(theme),
+            )
+            .test_support();
         let subtitle = if self.projection.artifact_sha256_short.is_empty() {
             self.projection.artifact_name.clone()
         } else {
@@ -670,5 +678,78 @@ mod tests {
             vcx.debug_bounds("chat-verify-summary-banner").is_none(),
             "Session A's Undo banner must never leak onto Session B"
         );
+    }
+
+    #[gpui::test]
+    fn verify_summary_banner_exposes_localized_status_and_undo_a11y_labels(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestQueryExt as _;
+
+        for (locale, expected_title, expected_undo) in [
+            (Locale::ZhCn, "核验摘要", "撤销修改"),
+            (Locale::En, "Verification summary", "Undo changes"),
+        ] {
+            let mut i18n = I18n::embedded("Flowy");
+            i18n.set_locale(locale);
+            let expected_denom = i18n.tf(
+                "verify.summary.denominator",
+                &[("passed", "2"), ("total", "2")],
+            );
+            let expected_status =
+                format!("{expected_title} \u{00b7} {expected_denom}");
+            assert!(
+                !expected_status.contains("verify."),
+                "status label must not leak raw i18n keys: {expected_status}"
+            );
+
+            let (feed, vcx) = cx.add_window_view(|_, cx| {
+                let ui = UiContext::new(ThemeOptions::default(), false, cx);
+                ChatFeed::new(ui, i18n.clone(), Some("session-a11y".into()), cx)
+            });
+            vcx.update(|_, cx| {
+                feed.update(cx, |feed, cx| {
+                    feed.set_verify_summary(
+                        Some(VerifySummaryProjection {
+                            run_id: "run-a11y".to_owned(),
+                            task_id: "task-a11y".to_owned(),
+                            artifact_name: "deck.pptx".to_owned(),
+                            artifact_path: "/work/deck.pptx".to_owned(),
+                            artifact_sha256_short: "aabbccdd".to_owned(),
+                            freshness: VerifyReportFreshness::Fresh,
+                            stale_reason: None,
+                            checks: vec![
+                                check("slides", VerifyCheckState::Passed),
+                                check("anchors", VerifyCheckState::Passed),
+                            ],
+                            undo_targets: vec![UndoTargetSummary::new(
+                                "task-a11y",
+                                "/work/deck.pptx",
+                                3,
+                            )],
+                        }),
+                        cx,
+                    );
+                });
+            });
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let (status_hits, undo_hits) = vcx.update(|window, _| {
+                (
+                    window.find_all_by_label(&expected_status),
+                    window.find_all_by_label(expected_undo),
+                )
+            });
+            assert_eq!(
+                status_hits.len(),
+                1,
+                "VerifySummaryBanner must expose localized Role::Status label {expected_status:?}"
+            );
+            assert_eq!(
+                undo_hits.len(),
+                1,
+                "VerifySummaryBanner must keep Undo button independently accessible as {expected_undo:?}"
+            );
+        }
     }
 }

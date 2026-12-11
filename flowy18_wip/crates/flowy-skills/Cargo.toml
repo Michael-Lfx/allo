@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 flate2 = { workspace = true }
+flowy-core = { workspace = true }
 flowy-net = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }

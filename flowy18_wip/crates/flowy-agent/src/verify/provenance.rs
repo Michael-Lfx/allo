@@ -192,7 +192,11 @@ pub(super) fn evaluate_provenance_with_signal(
                         );
                         continue;
                     };
-                    let cache_key = std::fs::canonicalize(&candidate)
+                    let candidate_os =
+                        flowy_core::persistence::windows_extended_path(
+                            &candidate,
+                        );
+                    let cache_key = std::fs::canonicalize(&candidate_os)
                         .unwrap_or_else(|_| candidate.clone());
                     let actual = hash_cache
                         .entry(cache_key)

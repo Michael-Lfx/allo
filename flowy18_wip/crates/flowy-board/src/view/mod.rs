@@ -3,6 +3,8 @@
 
 mod header;
 mod scope_popover;
+#[cfg(test)]
+pub use scope_popover::scope_option_accessible_label;
 
 use std::collections::HashSet;
 

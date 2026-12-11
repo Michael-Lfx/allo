@@ -1,17 +1,13 @@
 //! Band 1 Orchestration Tree stage: Lead/Router cards, finished-work collapse,
-//! animated Bezier `OrchestrationEdgeColumn`, and stage legend.
+//! GPU-painted Bezier `OrchestrationEdgeColumn`, and stage legend.
 
 use flowy_studio_ports::{
     AgentPersonaRole, ChildWorkDelegation, SessionBoardGroup,
 };
 use flowy_ui as theme;
-use flowy_ui::motion::RING_PULSE;
 use flowy_ui::prelude::*;
 use flowy_ui::selectable;
-use gpui::{
-    Animation, AnimationExt, AnyElement, Context, FontWeight, Rgba, Role, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Context, FontWeight, Rgba, Role, div, prelude::*, px};
 use gpui_kit::base::TestSupportExt as _;
 
 use super::AgentVisualState;
@@ -375,44 +371,8 @@ impl BoardView {
         let selected_work_idx = visible_works
             .iter()
             .position(|w| w.session_id == selected_id);
-        let has_active_edge = edge_tones
-            .iter()
-            .any(|t| matches!(t, EdgeTone::Running | EdgeTone::Decision));
-        let reduced =
-            self.theme.motion_policy() == theme::MotionPolicy::Reduced;
-        let edge_col_theme = self.theme;
-        let edge_column_inner: AnyElement = if has_active_edge && !reduced {
-            let tones_anim = edge_tones;
-            div()
-                .w(px(44.))
-                .flex_1()
-                .flex()
-                .flex_col()
-                .with_animation(
-                    "board-topo-edges-pulse",
-                    Animation::new(RING_PULSE).repeat(),
-                    move |el, delta| {
-                        let pulse = (delta * std::f32::consts::TAU)
-                            .sin()
-                            .mul_add(0.22, 0.72);
-                        el.child(
-                            OrchestrationEdgeColumn::new(
-                                tones_anim.clone(),
-                                edge_col_theme,
-                                pulse,
-                            )
-                            .selected_index(selected_work_idx)
-                            .bead_progress(Some(delta)),
-                        )
-                    },
-                )
-                .into_any_element()
-        } else {
-            OrchestrationEdgeColumn::new(edge_tones, edge_col_theme, 0.9)
-                .selected_index(selected_work_idx)
-                .bead_progress(None)
-                .into_any_element()
-        };
+        // Static Bezier edges avoid infinite CPU animation frames that would
+        // flood Windows AccessKit / UIA tree updates at 90 Hz while workers run.
         let edge_column = div()
             .id("board-topo-edge-column")
             .debug_selector(|| "board-topo-edge-column".to_owned())
@@ -420,7 +380,10 @@ impl BoardView {
             .flex_none()
             .flex()
             .flex_col()
-            .child(edge_column_inner);
+            .child(
+                OrchestrationEdgeColumn::new(edge_tones, self.theme, 0.9)
+                    .selected_index(selected_work_idx),
+            );
 
         let mut work_rows =
             div().flex_1().min_w_0().flex().flex_col().gap(px(8.));

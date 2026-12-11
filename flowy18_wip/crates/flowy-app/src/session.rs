@@ -313,10 +313,12 @@ pub fn runtime_temp_dir(root: &Path) -> PathBuf {
 /// mid-turn.
 pub fn ensure_runtime_temp(root: &Path) -> std::io::Result<PathBuf> {
     let dir = runtime_temp_dir(root);
-    std::fs::create_dir_all(&dir)?;
+    let dir_os = flowy_core::persistence::windows_extended_path(&dir);
+    std::fs::create_dir_all(&dir_os)?;
     let probe = dir.join(format!(".probe-{}", std::process::id()));
-    std::fs::write(&probe, b"ok")?;
-    std::fs::remove_file(&probe)?;
+    let probe_os = flowy_core::persistence::windows_extended_path(&probe);
+    std::fs::write(&probe_os, b"ok")?;
+    std::fs::remove_file(&probe_os)?;
     Ok(dir)
 }
 

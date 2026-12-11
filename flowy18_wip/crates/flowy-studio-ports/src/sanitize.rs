@@ -57,6 +57,17 @@ pub fn public_tool_stage_key(raw: &str) -> Option<&'static str> {
     }
 }
 
+fn observer_action_i18n_key(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "thinking" | "reasoning" => Some("chat.thinking"),
+        "writing" | "evaluating tool evidence" => Some("chat.status_running"),
+        "saving_files" => Some("chat.status_saving_files"),
+        "waiting_for_user" => Some("chat.status_waiting_for_user"),
+        "stopping" => Some("chat.status_stopping"),
+        _ => None,
+    }
+}
+
 pub fn sanitize_public_progress_segment(
     raw: &str,
     t: &dyn Fn(&str) -> String,
@@ -66,7 +77,9 @@ pub fn sanitize_public_progress_segment(
         return None;
     }
     let clean_name = trimmed.strip_suffix(" (error)").unwrap_or(trimmed).trim();
-    if let Some(key) = public_tool_stage_key(clean_name) {
+    if let Some(key) = observer_action_i18n_key(clean_name)
+        .or_else(|| public_tool_stage_key(clean_name))
+    {
         let localized = t(key);
         let localized = localized.trim();
         return (!localized.is_empty()).then(|| localized.to_owned());
@@ -186,36 +199,30 @@ pub fn localize_heartbeat_action(
     t: &dyn Fn(&str) -> String,
 ) -> Option<String> {
     let action = heartbeat.current_action.trim();
-    match action {
-        "" => {
-            if heartbeat.awaiting_evidence {
-                let waiting = t("card.heartbeat_waiting");
-                let waiting = waiting.trim();
-                (!waiting.is_empty()).then(|| waiting.to_owned())
-            } else {
-                None
-            }
+    if action.is_empty() {
+        if heartbeat.awaiting_evidence {
+            let waiting = t("card.heartbeat_waiting");
+            let waiting = waiting.trim();
+            return (!waiting.is_empty()).then(|| waiting.to_owned());
         }
-        "thinking" | "reasoning" => Some(t("chat.thinking")),
-        "writing" => Some(t("chat.status_running")),
-        "saving_files" => Some(t("chat.status_saving_files")),
-        "waiting_for_user" => Some(t("chat.status_waiting_for_user")),
-        "stopping" => Some(t("chat.status_stopping")),
-        "evaluating tool evidence" => {
-            let status = t("chat.status_running");
-            if let Some(safe) = heartbeat
-                .last_completed
-                .as_deref()
-                .and_then(|last| sanitize_public_progress_segment(last, t))
-            {
-                return Some(format!("{safe} \u{00b7} {status}"));
-            }
-            Some(status)
-        }
-        other => sanitize_public_progress_segment(other, t).map(|safe| {
-            format!("{safe} \u{00b7} {}", t("chat.status_running"))
-        }),
+        return None;
     }
+    if action.eq_ignore_ascii_case("evaluating tool evidence") {
+        let status = t("chat.status_running");
+        if let Some(safe) = heartbeat
+            .last_completed
+            .as_deref()
+            .and_then(|last| sanitize_public_progress_segment(last, t))
+        {
+            return Some(format!("{safe} \u{00b7} {status}"));
+        }
+        return Some(status);
+    }
+    if let Some(key) = observer_action_i18n_key(action) {
+        return Some(t(key));
+    }
+    sanitize_public_progress_segment(action, t)
+        .map(|safe| format!("{safe} \u{00b7} {}", t("chat.status_running")))
 }
 
 /// Formats a live [`BranchHeartbeat`] for multi-work pills and rows using
@@ -314,4 +321,55 @@ pub fn sanitize_user_facing_summary(
     let bubble = sanitize_user_facing_bubble(raw, t);
     let plain = flowy_agent::strip_markdown_inline(&bubble);
     crate::redact_trace_text(&plain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_public_progress_segment_localizes_observer_action_literals() {
+        let zh_t = |key: &str| -> String {
+            match key {
+                "chat.thinking" => "思考中".to_owned(),
+                "chat.status_running" => "处理中".to_owned(),
+                "chat.status_saving_files" => "正在保存文件".to_owned(),
+                "chat.status_waiting_for_user" => "等待你确认".to_owned(),
+                "chat.status_stopping" => "正在停止".to_owned(),
+                "chat.progress_running_task" => "正在执行任务".to_owned(),
+                other => other.to_owned(),
+            }
+        };
+
+        for (raw, expected) in [
+            ("evaluating tool evidence", "处理中"),
+            ("Evaluating Tool Evidence", "处理中"),
+            ("evaluating tool evidence (error)", "处理中"),
+            ("thinking", "思考中"),
+            ("reasoning", "思考中"),
+            ("writing", "处理中"),
+            ("saving_files", "正在保存文件"),
+            ("waiting_for_user", "等待你确认"),
+            ("stopping", "正在停止"),
+        ] {
+            let actual = sanitize_public_progress_segment(raw, &zh_t);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected),
+                "observer literal {raw:?} must localize without leaking English"
+            );
+        }
+
+        // Non-observer human text is preserved; internal IDs map to localized task label; blanks return None.
+        assert_eq!(
+            sanitize_public_progress_segment("整理季度数据", &zh_t).as_deref(),
+            Some("整理季度数据")
+        );
+        assert_eq!(
+            sanitize_public_progress_segment("w-1796968009050001", &zh_t)
+                .as_deref(),
+            Some("正在执行任务")
+        );
+        assert_eq!(sanitize_public_progress_segment("   ", &zh_t), None);
+    }
 }

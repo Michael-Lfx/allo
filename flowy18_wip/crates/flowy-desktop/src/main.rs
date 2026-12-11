@@ -24,16 +24,24 @@ struct InstanceLock {
 
 impl InstanceLock {
     fn acquire(data_root: &std::path::Path) -> std::io::Result<Self> {
-        std::fs::create_dir_all(data_root)?;
+        #[cfg(windows)]
+        let dir = flowy_core::persistence::windows_extended_path(data_root);
+        #[cfg(not(windows))]
+        let dir = data_root.to_path_buf();
+        std::fs::create_dir_all(&dir)?;
         Self::acquire_file(&data_root.join("instance.lock"))
     }
 
     fn acquire_file(path: &std::path::Path) -> std::io::Result<Self> {
+        #[cfg(windows)]
+        let open_path = flowy_core::persistence::windows_extended_path(path);
+        #[cfg(not(windows))]
+        let open_path = path.to_path_buf();
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(path)?;
+            .open(&open_path)?;
         file.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,

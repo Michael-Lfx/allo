@@ -2,9 +2,8 @@
 
 use flowy_ui::ResolvedTheme;
 use gpui::{
-    App, BorderStyle, Bounds, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, PathBuilder, Pixels, Size, Style, Window,
-    point, px, quad, size,
+    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, PathBuilder, Pixels, Size, Style, Window, point, px,
 };
 
 // ---------------------------------------------------------------------------
@@ -26,7 +25,6 @@ pub struct OrchestrationEdgeColumn {
     selected_index: Option<usize>,
     theme: ResolvedTheme,
     pulse_alpha: f32,
-    bead_progress: Option<f32>,
 }
 
 impl OrchestrationEdgeColumn {
@@ -46,19 +44,12 @@ impl OrchestrationEdgeColumn {
             selected_index: None,
             theme,
             pulse_alpha: safe_alpha,
-            bead_progress: None,
         }
     }
 
     #[must_use]
     pub const fn selected_index(mut self, index: Option<usize>) -> Self {
         self.selected_index = index;
-        self
-    }
-
-    #[must_use]
-    pub const fn bead_progress(mut self, progress: Option<f32>) -> Self {
-        self.bead_progress = progress;
         self
     }
 }
@@ -165,44 +156,6 @@ impl Element for OrchestrationEdgeColumn {
             );
             if let Ok(path) = builder.build() {
                 window.paint_path(path, Hsla::from(color));
-            }
-
-            // Flowing light bead along running Bezier edges (suppressed under
-            // MotionPolicy::Reduced because caller passes `None`).
-            if matches!(tone, EdgeTone::Running)
-                && let Some(raw_t) = self.bead_progress
-                && raw_t.is_finite()
-            {
-                let t = (idx as f32).mul_add(0.17, raw_t).rem_euclid(1.0);
-                let mt = 1.0 - t;
-                let mt2 = mt * mt;
-                let t2 = t * t;
-                let bx = (t2 * t).mul_add(
-                    x1,
-                    (3.0 * mt * t2).mul_add(
-                        p2x,
-                        (3.0 * mt2 * t).mul_add(p1x, mt2 * mt * x0),
-                    ),
-                );
-                let by = (t2 * t).mul_add(
-                    target_y,
-                    (3.0 * mt * t2).mul_add(
-                        target_y,
-                        (3.0 * mt2 * t).mul_add(mid_y, mt2 * mt * mid_y),
-                    ),
-                );
-                let bead_r = 2.6_f32;
-                window.paint_quad(quad(
-                    Bounds::new(
-                        point(px(bx - bead_r), px(by - bead_r)),
-                        size(px(bead_r * 2.0), px(bead_r * 2.0)),
-                    ),
-                    px(bead_r),
-                    Hsla::from(self.theme.viz_blue()),
-                    px(1.0),
-                    Hsla::from(self.theme.card()),
-                    BorderStyle::Solid,
-                ));
             }
         }
     }

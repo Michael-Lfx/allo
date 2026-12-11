@@ -35,7 +35,9 @@ pub(super) use self::skill_guard::{shell_guard, skill_scope};
 
 pub(super) fn ensure_tool_cwd(root: &Path) -> PathBuf {
     let dir = root.join("sessions").join("cwd");
-    if let Err(error) = std::fs::create_dir_all(&dir) {
+    if let Err(error) = std::fs::create_dir_all(
+        flowy_core::persistence::windows_extended_path(&dir),
+    ) {
         log_storage_io_error("create tool working directory", &dir, &error);
     }
     dir

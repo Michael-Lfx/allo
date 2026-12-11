@@ -1682,3 +1682,74 @@ fn snapshot_committed_records_for_none_and_some_match_with_missing_manifest_and_
     assert!(empty_ids.is_empty());
     assert!(empty_records.is_empty());
 }
+
+#[test]
+fn artifact_store_and_storage_io_support_windows_extended_deep_paths() {
+    use flowy_core::persistence::{
+        atomic_write_durable, windows_extended_path,
+    };
+
+    let scratch = Scratch::new();
+    let mut deep_base = scratch.0.clone();
+    for i in 0..7 {
+        deep_base.push(format!("seg_{i}_123456789012345678901234567890"));
+    }
+
+    // 1) storage_io helpers directly on >265-char paths.
+    let json_path = deep_base.join("meta_dir").join("record.json");
+    let synced_path = deep_base.join("meta_dir").join("marker.bin");
+    assert!(
+        json_path.to_string_lossy().len() > 265,
+        "test path must exceed 265 chars: {}",
+        json_path.display()
+    );
+    super::storage_io::atomic_write(&json_path, br#"{"v":42}"#).unwrap();
+    let parsed: serde_json::Value =
+        super::storage_io::read_limited_json(&json_path, 1024).unwrap();
+    assert_eq!(parsed["v"], 42);
+    // Hostile: oversized metadata fails closed.
+    assert!(
+        super::storage_io::read_limited_json::<serde_json::Value>(
+            &json_path, 2
+        )
+        .is_err()
+    );
+
+    super::storage_io::write_new_synced(&synced_path, b"synced").unwrap();
+    assert!(super::storage_io::write_new_synced(&synced_path, b"dup").is_err());
+    super::storage_io::remove_file_if_exists(&synced_path).unwrap();
+    super::storage_io::remove_file_if_exists(&synced_path).unwrap();
+
+    // 2) Full ArtifactStore::open -> prepare -> commit -> copy_to on >265-char paths.
+    let deep_store_root = deep_base.join("artifacts");
+    let deep_ws = deep_base.join("workspace");
+    let deep_src = deep_ws.join("outputs").join("summary.md");
+    atomic_write_durable(&deep_src, b"# Deep Report\n").unwrap();
+
+    let store = ArtifactStore::open(&deep_store_root).unwrap();
+    let mut req = request(&deep_base, "outputs/summary.md", "deep-report");
+    req.source_root = deep_ws;
+    let receipt = store.prepare(req).unwrap();
+    store.commit_delivery(&commit(&receipt)).unwrap();
+
+    let export_dir = deep_base.join("exports");
+    fs::create_dir_all(windows_extended_path(&export_dir)).unwrap();
+    let export_dest = export_dir.join("saved_summary.md");
+    store.copy_to(&receipt.artifact_id, &export_dest).unwrap();
+    assert_eq!(
+        fs::read(windows_extended_path(&export_dest)).unwrap(),
+        b"# Deep Report\n"
+    );
+
+    // Hostile: copy_to into managed artifact storage stays blocked even on deep paths.
+    let inside_store = deep_store_root.join("items").join("escape.md");
+    assert!(store.copy_to(&receipt.artifact_id, &inside_store).is_err());
+
+    let _ = fs::remove_dir_all(windows_extended_path(&deep_base));
+    let mut cur = deep_base.as_path();
+    while cur != scratch.0.as_path() {
+        let _ = fs::remove_dir(windows_extended_path(cur));
+        let Some(parent) = cur.parent() else { break };
+        cur = parent;
+    }
+}

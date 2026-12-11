@@ -544,18 +544,14 @@ impl ChatFeed {
             }
 
             if !provenance_warnings.is_empty() {
-                let prov_label = format!(
-                    "{}: {}",
-                    self.t("verify.provenance_invalid"),
-                    provenance_warnings
-                        .iter()
-                        .map(|w| crate::ports::redact_trace_text(w))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
+                let prov_label =
+                    self.format_provenance_warning_label(provenance_warnings);
                 card = card.child(theme::h_divider()).child(
                     div()
                         .id(("verify-provenance-warn", row_id))
+                        .debug_selector(|| {
+                            "chat-verify-provenance-warn".to_owned()
+                        })
                         .role(gpui::Role::Status)
                         .aria_label(prov_label.clone())
                         .w_full()
@@ -922,5 +918,30 @@ impl ChatFeed {
         );
 
         card.into_any_element()
+    }
+
+    pub(super) fn format_provenance_warning_label(
+        &self,
+        warnings: &[String],
+    ) -> String {
+        let base = self.tf(
+            "board.provenance_warn_n",
+            &[("count", &warnings.len().to_string())],
+        );
+        let fields: Vec<String> = warnings
+            .iter()
+            .filter_map(|raw| {
+                let (_, field) = raw.split_once(':')?;
+                let clean = crate::ports::redact_trace_text(field.trim());
+                let trimmed = clean.trim();
+                (!trimmed.is_empty() && trimmed != "provenance")
+                    .then(|| trimmed.to_owned())
+            })
+            .collect();
+        if fields.is_empty() {
+            base
+        } else {
+            format!("{base}: {}", fields.join(", "))
+        }
     }
 }

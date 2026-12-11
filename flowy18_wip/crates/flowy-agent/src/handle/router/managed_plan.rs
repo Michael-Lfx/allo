@@ -123,9 +123,11 @@ pub fn issue_router_managed_plan_write(
     let plan_root = data_root.join("managed_plans").join(trimmed);
     ensure_no_symlink_components(&plan_root)
         .map_err(|err| ("BUSINESS_WRITE_FORBIDDEN", err.to_string()))?;
-    std::fs::create_dir_all(&plan_root)
+    let plan_root_os =
+        flowy_core::persistence::windows_extended_path(&plan_root);
+    std::fs::create_dir_all(&plan_root_os)
         .map_err(|err| ("STORAGE_ERROR", err.to_string()))?;
-    let canonical = std::fs::canonicalize(&plan_root)
+    let canonical = std::fs::canonicalize(&plan_root_os)
         .unwrap_or_else(|_| resolve_deepest_ancestor(&plan_root));
     let root_for_cap = crate::strip_verbatim_prefix(&canonical);
     let cap_path = if root_for_cap.is_absolute() {
@@ -508,8 +510,10 @@ pub(in crate::handle) fn read_file_fast_lane(
     let max_lines = requested_max_lines
         .unwrap_or(ROUTER_FAST_READ_DEFAULT_LINES)
         .clamp(1, ROUTER_FAST_READ_MAX_LINES.min(budget_max_lines));
-    let file = std::fs::File::open(&safe_file)
-        .map_err(|err| ("FAST_READ_FAILED", err.to_string()))?;
+    let file = std::fs::File::open(
+        flowy_core::persistence::windows_extended_path(&safe_file),
+    )
+    .map_err(|err| ("FAST_READ_FAILED", err.to_string()))?;
     let mut raw_bytes = Vec::new();
     std::io::Read::read_to_end(
         &mut std::io::Read::take(file, (ROUTER_FAST_READ_MAX_BYTES + 1) as u64),

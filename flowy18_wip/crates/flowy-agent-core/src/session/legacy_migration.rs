@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use flowy_agent_store::SessionJsonlLog;
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components,
+    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
 };
 use serde::Deserialize;
 
@@ -55,7 +55,7 @@ pub fn legacy_migrated_backup_path(root: &Path) -> PathBuf {
 pub fn migrate_legacy_history_if_present(root: &Path) -> io::Result<bool> {
     let legacy_path = SessionIndex::legacy_history_path(root);
     ensure_no_symlink_components(&legacy_path)?;
-    let bytes = match fs::read(&legacy_path) {
+    let bytes = match fs::read(windows_extended_path(&legacy_path)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(false);
@@ -103,7 +103,10 @@ pub fn migrate_legacy_history_if_present(root: &Path) -> io::Result<bool> {
 
     let backup_path = legacy_migrated_backup_path(root);
     ensure_no_symlink_components(&backup_path)?;
-    fs::rename(&legacy_path, &backup_path)?;
+    fs::rename(
+        windows_extended_path(&legacy_path),
+        windows_extended_path(&backup_path),
+    )?;
     tracing::info!(
         target: "flowy.storage",
         legacy = %legacy_path.display(),
@@ -136,13 +139,14 @@ pub(super) fn migrate_inline_manifest_sessions(
 /// contains invalid JSON. Future-schema files (`min_reader_version > CURRENT`)
 /// and transient read errors return `false` so fail-closed files are preserved.
 pub(super) fn is_legacy_history_corrupt(legacy_path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(legacy_path) else {
+    let os_path = windows_extended_path(legacy_path);
+    let Ok(meta) = fs::symlink_metadata(&os_path) else {
         return false;
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
         return true;
     }
-    let Ok(bytes) = fs::read(legacy_path) else {
+    let Ok(bytes) = fs::read(&os_path) else {
         return false;
     };
     serde_json::from_slice::<LegacyHistorySnapshot>(&bytes).is_err()
@@ -159,7 +163,9 @@ fn seed_missing_session_logs(
             SessionIndex::session_log_path(root, &record.id)
         };
         ensure_no_symlink_components(&log_path)?;
-        let should_write = match fs::symlink_metadata(&log_path) {
+        let should_write = match fs::symlink_metadata(windows_extended_path(
+            &log_path,
+        )) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => true,
             Err(err) => return Err(err),
             Ok(meta) if meta.file_type().is_symlink() => {
