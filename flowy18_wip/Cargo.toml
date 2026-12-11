@@ -201,17 +201,58 @@ float_cmp = "allow"
 debug = "line-tables-only"
 opt-level = 1
 
+# Keep default third-party builds at opt-level = 0 so cold/CI builds avoid
+# LLVM -O2 codegen on 1,000+ non-rendering crates (windows, oxml/rpptx/undoc,
+# hayro, icu, reqwest/rustls, rusqlite, etc.), while preserving interactive
+# GPUI frame/image/SVG responsiveness on the small set of CPU-bound rendering
+# crates below. `[profile.test]` inherits `[profile.dev.package.*]` identically
+# so `dev` and `test` share 100% of external crate artifacts without rebuilding.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 0
 debug = false
+
+[profile.dev.package.gpui-pre]
+opt-level = 1
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.image-webp]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.usvg]
+opt-level = 2
 
 [profile.test]
 debug = false
 opt-level = 0
-
-[profile.test.package."*"]
-opt-level = 2
-debug = false
 
 [profile.release]
 lto = "thin"
