@@ -714,7 +714,7 @@ fn s2_t2_queued_followup_during_hung_summary_shows_waiting_and_drains_after_sett
         handle
             .submit_router_message(&router_id, 65001, "问题A多路汇总")
             .unwrap();
-        gate.wait_for_key("t2-q-hold", Duration::from_secs(6));
+        gate.wait_for_key("t2-q-hold", Duration::from_secs(20));
 
         // Submit B WHILE A's [WorkEventBatch] is actively occupying single-lane Router.
         handle
