@@ -2,5 +2,6 @@
 
 pub mod context;
 pub mod motion;
+mod motion_policy;
 pub mod theme;
 pub mod typeface;

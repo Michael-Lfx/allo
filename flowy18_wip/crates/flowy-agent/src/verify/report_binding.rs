@@ -10,7 +10,7 @@ use flowy_agent_store::{
     VerifyReportRecord, WalIntentState, WalSeq,
 };
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components,
+    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -143,7 +143,7 @@ pub fn paths_match_normalized(a: &Path, b: &Path) -> bool {
         if is_lexical_unsafe_path(&abs) || has_unsafe_reparse_ancestor(&abs) {
             return None;
         }
-        let canon = std::fs::canonicalize(&abs).ok()?;
+        let canon = std::fs::canonicalize(windows_extended_path(&abs)).ok()?;
         let stripped = strip_verbatim_prefix(&canon);
         if has_unsafe_reparse_ancestor(&stripped) {
             return None;
@@ -226,7 +226,7 @@ fn open_host_verified_file(
         });
     }
     ensure_no_symlink_components(&abs)?;
-    let canon = std::fs::canonicalize(&abs)?;
+    let canon = std::fs::canonicalize(windows_extended_path(&abs))?;
     ensure_no_symlink_components(&canon)?;
     open_pinned_absolute(&canon).map_err(ReportBindingError::Io)
 }

@@ -350,24 +350,30 @@ pub fn settled_collapse_reveal(
         .into_any_element()
 }
 
-/// Shared 6px live-status indicator dot with optional breathing pulse gated by
-/// [`MotionPolicy`].
+/// Shared 6px live-status indicator dot with a soft halo ring (static; 0 CPU
+/// animation frames so long-running work never floods Windows UIA at 90 Hz).
 pub fn live_dot(
     id: impl Into<ElementId>,
     color: gpui::Rgba,
     policy: MotionPolicy,
 ) -> AnyElement {
-    let dot = div().size(px(6.)).flex_none().rounded_full().bg(color);
-    if travel_scale(policy) > 0.0 {
-        dot.with_animation(
-            id,
-            Animation::new(PULSE).repeat().with_easing(pulsing_sine()),
-            |el, t| el.opacity(0.45_f32.mul_add(t, 0.55)),
-        )
+    let _ = (id.into(), policy);
+    let halo = div()
+        .absolute()
+        .size(px(10.))
+        .rounded_full()
+        .bg(color.opacity(0.24));
+    let core = div().size(px(6.)).flex_none().rounded_full().bg(color);
+    div()
+        .size(px(6.))
+        .flex_none()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(halo)
+        .child(core)
         .into_any_element()
-    } else {
-        dot.into_any_element()
-    }
 }
 
 /// Smoothly rotates an [`Icon`](crate::icons::Icon) to `target_radians` using

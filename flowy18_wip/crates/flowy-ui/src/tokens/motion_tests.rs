@@ -1062,3 +1062,74 @@ fn token_revive_preserves_exact_pill_size_across_full_and_reduced(
     assert_eq!(reduced.size, gpui::size(px(72.), px(20.)));
     assert_eq!(full.size, reduced.size);
 }
+
+#[gpui::test]
+fn live_dot_schedules_zero_animation_frames_and_preserves_6px_layout(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct LiveDotHarness {
+        full_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+        reduced_bounds:
+            std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+    }
+    impl gpui::Render for LiveDotHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<'_, Self>,
+        ) -> impl IntoElement {
+            let color = crate::ResolvedTheme::default().status_active();
+            div()
+                .w(px(64.))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .on_children_prepainted({
+                            let out = self.full_bounds.clone();
+                            move |bounds, _, _| {
+                                out.set(bounds.first().copied());
+                            }
+                        })
+                        .child(live_dot("dot-full", color, MotionPolicy::Full)),
+                )
+                .child(
+                    div()
+                        .on_children_prepainted({
+                            let out = self.reduced_bounds.clone();
+                            move |bounds, _, _| {
+                                out.set(bounds.first().copied());
+                            }
+                        })
+                        .child(live_dot(
+                            "dot-reduced",
+                            color,
+                            MotionPolicy::Reduced,
+                        )),
+                )
+        }
+    }
+
+    let full_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+    let reduced_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (_view, cx) = cx.add_window_view({
+        let full_bounds = full_bounds.clone();
+        let reduced_bounds = reduced_bounds.clone();
+        move |_, _| LiveDotHarness {
+            full_bounds,
+            reduced_bounds,
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(gpui::Window::simulate_next_frame),
+        0,
+        "live_dot must not schedule infinite CPU animation frames"
+    );
+    let full = full_bounds.get().expect("full live_dot bounds");
+    let reduced = reduced_bounds.get().expect("reduced live_dot bounds");
+    assert_eq!(full.size, gpui::size(px(6.), px(6.)));
+    assert_eq!(reduced.size, gpui::size(px(6.), px(6.)));
+}

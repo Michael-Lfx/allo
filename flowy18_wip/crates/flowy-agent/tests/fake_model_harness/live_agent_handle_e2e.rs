@@ -1278,3 +1278,143 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
         .expect("item B exists");
     assert_eq!(item_b.status, WorkQueueStatus::Completed);
 }
+
+#[test]
+fn live_agent_handle_blocks_unverified_office_when_reused_tool_call_id_errors_later()
+ {
+    let scratch = IsolatedWorkspace::new("live-reused-call-id-gate");
+    let data_root = scratch.join("data");
+    let project_root = scratch.join("project");
+    fs::create_dir_all(&data_root).expect("create data root");
+    fs::create_dir_all(&project_root).expect("create project root");
+
+    let gate = PromptGate::new();
+    let worker_step = Arc::new(AtomicUsize::new(0));
+    let worker_step_c = Arc::clone(&worker_step);
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, g| {
+            if is_router_req(req) {
+                if req.last_user.contains("reused-call-id-deck")
+                    && req.last_tool_result.is_none()
+                {
+                    return MockReply::ToolCalls(vec![(
+                        "call_0".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "brief": "Create report.pptx then attempt verify_artifact with reused call_0",
+                            "mode": "read_write",
+                            "request_id": "req-reused-call-id-1"
+                        }),
+                    )]);
+                }
+                return MockReply::Text("Dispatched reused-id worker.".into());
+            }
+
+            match worker_step_c.fetch_add(1, Ordering::SeqCst) {
+                0 => MockReply::ToolCalls(vec![(
+                    "call_0".into(),
+                    "create_deck".into(),
+                    json!({
+                        "path": "report.pptx",
+                        "title": "Q4 Board Brief",
+                        "slides": ["Key financial summary"]
+                    }),
+                )]),
+                1 => MockReply::ToolCalls(vec![(
+                    // Reuses exact same `call_0` as step 0, and triggers INVALID_ARGS error.
+                    "call_0".into(),
+                    "verify_artifact".into(),
+                    json!({
+                        "path": "report.pptx",
+                        "unexpected_schema_field": true
+                    }),
+                )]),
+                _ => {
+                    g.record_arrival("reused-call-id-worker-done");
+                    MockReply::Text("Created report.pptx and finished!".into())
+                }
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(data_root.clone(), server.config());
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-reused-call-id".into(),
+            root: project_root,
+        })
+        .expect("create router project session");
+    handle.set_autonomous_drain(true);
+
+    handle
+        .submit_router_message(
+            &router_id,
+            50_001,
+            "reused-call-id-deck must not bypass host verification gate",
+        )
+        .expect("submit router message");
+
+    gate.wait_for_key("reused-call-id-worker-done", Duration::from_secs(10));
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).first().is_some_and(|w| {
+                    !matches!(
+                        w.state,
+                        ChildWorkState::Idle
+                            | ChildWorkState::Running
+                            | ChildWorkState::Queued
+                            | ChildWorkState::Verifying
+                    )
+                })
+        },
+        "reused-call-id worker settled",
+    );
+
+    let child = handle.child_works(&router_id)[0].clone();
+    assert_eq!(
+        child.state,
+        ChildWorkState::Failed,
+        "unverified create_deck('report.pptx') MUST be blocked even when later verify_artifact reuses call_0 and errors"
+    );
+    assert_eq!(
+        handle.session_status(&child.work_id),
+        TurnStatus::DeliveryFailed,
+        "host terminal gate must surface TurnStatus::DeliveryFailed"
+    );
+    let worker_id = child.work_id;
+    drop(handle);
+
+    let store = RuntimeStore::open(
+        data_root.join("runtime.sqlite"),
+        BootId::generate(),
+        HostImmutableConfig::default(),
+    )
+    .expect("reopen runtime.sqlite");
+    let task_ids = store
+        .list_task_ids_for_session(&worker_id)
+        .expect("list worker task ids");
+    assert!(!task_ids.is_empty(), "expected work_queue row for worker");
+    let item = store
+        .get_work_item(&task_ids[0])
+        .expect("get work item")
+        .expect("work item exists");
+    assert_eq!(
+        item.status,
+        WorkQueueStatus::Failed,
+        "work_queue must settle to Failed, never Completed"
+    );
+    let wal = store
+        .list_mutation_wal(&task_ids[0])
+        .expect("list mutation wal");
+    assert!(
+        wal.iter().any(|entry| {
+            entry.intent_state == WalIntentState::Committed
+                && entry.target_path.ends_with("report.pptx")
+        }),
+        "expected committed WAL entry for report.pptx: {wal:?}"
+    );
+}

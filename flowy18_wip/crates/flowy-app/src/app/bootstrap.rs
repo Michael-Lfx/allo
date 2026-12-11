@@ -263,16 +263,11 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
     // first so the app's own bindings win at the same context depth.
     gpui_kit::base::init(cx);
     flowy_ui::init_system_fonts(cx);
-    flowy_ui::install_scrollbar_motion(
-        cx,
-        flowy_ui::ResolvedTheme::default().motion_policy(),
-    );
+    let motion_policy = flowy_ui::desktop_motion_policy();
+    flowy_ui::install_scrollbar_motion(cx, motion_policy);
     let bindings = global_key_bindings(cx);
     cx.bind_keys(bindings);
-    cx.set_reduce_motion(
-        flowy_ui::ResolvedTheme::default().motion_policy()
-            == flowy_ui::MotionPolicy::Reduced,
-    );
+    cx.set_reduce_motion(motion_policy == flowy_ui::MotionPolicy::Reduced);
     flowy_ui::install_initial_tab_focus(cx).detach();
     tracing::debug!(
         target: "flowy.boot",

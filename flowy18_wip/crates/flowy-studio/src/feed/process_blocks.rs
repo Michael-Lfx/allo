@@ -2,10 +2,7 @@
 
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
-use gpui::{
-    Animation, AnimationExt, Context, FontWeight, SharedString, div,
-    prelude::*, px,
-};
+use gpui::{Context, FontWeight, SharedString, div, prelude::*, px};
 
 use super::ChatFeed;
 
@@ -106,8 +103,6 @@ impl ChatFeed {
         let glimpse = (!expanded)
             .then(|| crate::history::last_line_snippet(text, 56))
             .flatten();
-        let animate_pulse =
-            crate::motion::travel_scale(self.theme.motion_policy()) > 0.0;
         let title = if live {
             self.t("chat.reasoning_live")
         } else {
@@ -115,7 +110,7 @@ impl ChatFeed {
             self.tf("chat.thought_for", &[("duration", &duration)])
         };
         let leading = if live {
-            let row = div()
+            div()
                 .flex_none()
                 .flex()
                 .items_center()
@@ -132,19 +127,8 @@ impl ChatFeed {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.muted())
                         .child(crate::selectable::label(title.clone())),
-                );
-            if animate_pulse {
-                row.with_animation(
-                    ("reasoning-live", row_id),
-                    Animation::new(crate::motion::PULSE)
-                        .repeat()
-                        .with_easing(crate::motion::pulsing_sine()),
-                    |el, delta| el.opacity(0.45f32.mul_add(-delta, 1.0)),
                 )
                 .into_any_element()
-            } else {
-                row.into_any_element()
-            }
         } else {
             div()
                 .flex_none()

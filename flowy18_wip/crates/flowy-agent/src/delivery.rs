@@ -213,7 +213,8 @@ pub(crate) fn read_regular_file_bounded(
             "reserved device path refused",
         ));
     }
-    let meta = std::fs::symlink_metadata(path)?;
+    let os_path = flowy_core::persistence::windows_extended_path(path);
+    let meta = std::fs::symlink_metadata(&os_path)?;
     if !meta.is_file()
         || meta.file_type().is_symlink()
         || flowy_agent_core::tools::is_windows_reparse_point(&meta)
@@ -229,7 +230,7 @@ pub(crate) fn read_regular_file_bounded(
             format!("file exceeds maximum size limit ({max_bytes} bytes)"),
         ));
     }
-    let file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(&os_path)?;
     let mut buf = Vec::with_capacity(
         usize::try_from(meta.len().min(max_bytes)).unwrap_or(0),
     );
@@ -253,7 +254,8 @@ pub(crate) fn verify_regular_file_exists(path: &Path) -> io::Result<()> {
             "reserved device path refused",
         ));
     }
-    let meta = std::fs::symlink_metadata(path)?;
+    let os_path = flowy_core::persistence::windows_extended_path(path);
+    let meta = std::fs::symlink_metadata(&os_path)?;
     if !meta.is_file()
         || meta.file_type().is_symlink()
         || flowy_agent_core::tools::is_windows_reparse_point(&meta)
@@ -274,14 +276,15 @@ pub(crate) fn hash_regular_file_streaming(
     signal: Option<&flowy_agent_core::CancelToken>,
 ) -> io::Result<String> {
     verify_regular_file_exists(path)?;
-    let meta = std::fs::symlink_metadata(path)?;
+    let os_path = flowy_core::persistence::windows_extended_path(path);
+    let meta = std::fs::symlink_metadata(&os_path)?;
     if meta.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("file exceeds maximum size limit ({max_bytes} bytes)"),
         ));
     }
-    let mut file = std::fs::File::open(path)?;
+    let mut file = std::fs::File::open(&os_path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -326,10 +329,15 @@ pub(crate) fn artifact_key(path: &Path) -> String {
             other => normalized.push(other.as_os_str()),
         }
     }
-    let resolved = std::fs::canonicalize(&normalized).unwrap_or_else(|_| {
+    let resolved = std::fs::canonicalize(
+        flowy_core::persistence::windows_extended_path(&normalized),
+    )
+    .unwrap_or_else(|_| {
         if let (Some(parent), Some(name)) =
             (normalized.parent(), normalized.file_name())
-            && let Ok(canon_parent) = std::fs::canonicalize(parent)
+            && let Ok(canon_parent) = std::fs::canonicalize(
+                flowy_core::persistence::windows_extended_path(parent),
+            )
         {
             canon_parent.join(name)
         } else {

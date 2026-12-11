@@ -102,7 +102,8 @@ pub(super) fn validate_relative_path(raw: &str) -> io::Result<PathBuf> {
 }
 
 pub(super) fn reject_link(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+    let os_path = flowy_core::persistence::windows_extended_path(path);
+    let metadata = fs::symlink_metadata(&os_path)?;
     if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata)
     {
         return Err(invalid(

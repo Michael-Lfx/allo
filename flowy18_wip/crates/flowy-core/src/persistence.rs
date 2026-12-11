@@ -4,12 +4,48 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+
+/// Converts long absolute local Windows paths (`>= 240` bytes, non-UNC,
+/// non-verbatim, without `..`) into extended-length `\\?\` paths so Win32
+/// file APIs succeed past the legacy 260-character `MAX_PATH` limit.
+///
+/// Returns `path.to_path_buf()` unchanged on non-Windows platforms or when the
+/// path is short, relative, already verbatim/UNC, or contains `..`.
+#[must_use]
+pub fn windows_extended_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        if let Some(raw) = path.to_str()
+            && path.is_absolute()
+            && !raw.starts_with(r"\\")
+            && !raw.starts_with("//")
+            && raw.len() >= 240
+            && matches!(
+                path.components().next(),
+                Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_))
+            )
+            && !path.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            let mut normalized = PathBuf::new();
+            for component in path.components() {
+                if !matches!(component, Component::CurDir) {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            let cleaned = normalized.to_string_lossy().replace('/', r"\");
+            return PathBuf::from(format!(r"\\?\{cleaned}"));
+        }
+    }
+    path.to_path_buf()
+}
 
 /// Writes bytes to `path` through a temporary file and rename.
 ///
@@ -58,10 +94,11 @@ fn normalize_trailing_separators(path: &Path) -> PathBuf {
 }
 
 fn check_not_symlink(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
+    let os_path = windows_extended_path(path);
+    match fs::symlink_metadata(&os_path) {
         Ok(meta) => {
             #[cfg(windows)]
-            let is_link = is_symlink_or_link_reparse(path, &meta)?;
+            let is_link = is_symlink_or_link_reparse(&os_path, &meta)?;
             #[cfg(not(windows))]
             let is_link = meta.file_type().is_symlink();
             if is_link {
@@ -142,34 +179,44 @@ fn write_via_temp_rename(
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    fs::create_dir_all(parent)?;
+    let parent_os = windows_extended_path(parent);
+    fs::create_dir_all(&parent_os)?;
+    let target_os = windows_extended_path(path);
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("flowy");
-    let temporary = path.with_file_name(format!(
-        ".{file_name}.{}.{stamp}.{seq}.tmp",
-        std::process::id()
-    ));
+    let (temporary_os, mut file) = {
+        let mut attempt = 0_u8;
+        loop {
+            let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let temporary = path.with_file_name(format!(
+                ".flw.{:x}.{seq:x}.tmp",
+                std::process::id()
+            ));
+            let temp_os = windows_extended_path(&temporary);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                options.mode(0o600);
+            }
+            match options.open(&temp_os) {
+                Ok(opened) => break (temp_os, opened),
+                Err(err)
+                    if err.kind() == io::ErrorKind::AlreadyExists
+                        && attempt < 8 =>
+                {
+                    attempt += 1;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    };
 
     let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
 
-        fs::rename(&temporary, path)?;
+        fs::rename(&temporary_os, &target_os)?;
         #[cfg(unix)]
         if sync_parent_dir {
             sync_directory(parent)?;
@@ -180,7 +227,7 @@ fn write_via_temp_rename(
     })();
 
     if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(&temporary_os);
     }
     result
 }
@@ -355,6 +402,87 @@ mod tests {
 
         let _ = fs::remove_dir(&junc);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_durable_supports_long_windows_paths_and_rejects_long_junctions()
+     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir()
+            .join(format!("flowy-core-long-{}-{stamp}", std::process::id()));
+        let mut deep_dir = root.clone();
+        for idx in 0..6 {
+            deep_dir.push(format!(
+                "segment_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ));
+        }
+        let long_file = deep_dir.join("quarterly_report_deliverable.pptx");
+        assert!(
+            long_file.to_string_lossy().len() > 265,
+            "test path must exceed 265 chars, got {}",
+            long_file.to_string_lossy().len()
+        );
+
+        let extended = windows_extended_path(&long_file);
+        assert!(
+            extended.to_string_lossy().starts_with(r"\\?\"),
+            "long local path must get extended prefix: {}",
+            extended.display()
+        );
+        // Short, relative, and `..` paths remain untouched.
+        assert_eq!(
+            windows_extended_path(Path::new(r"C:\short\file.txt")),
+            PathBuf::from(r"C:\short\file.txt")
+        );
+        let traversing = long_file.join("..").join("escape.pptx");
+        assert_eq!(windows_extended_path(&traversing), traversing);
+
+        // Positive: atomic_write_durable creates parent dirs, writes, and replaces >265-char files.
+        atomic_write_durable(&long_file, b"first-long-payload")
+            .expect("initial long-path atomic_write_durable");
+        atomic_write_durable(&long_file, b"second-long-payload")
+            .expect("replacement long-path atomic_write_durable");
+        assert_eq!(
+            fs::read(windows_extended_path(&long_file))
+                .expect("read back long file"),
+            b"second-long-payload"
+        );
+
+        // Hostile: NTFS junction along a >265-char path must still fail closed.
+        let real_target = root.join("real-target");
+        fs::create_dir_all(&real_target).expect("create real target");
+        let junc = root.join("junc-long");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&real_target)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("invoke cmd mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J must succeed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut long_via_junc = junc.clone();
+        for idx in 0..6 {
+            long_via_junc.push(format!(
+                "nested_{idx}_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            ));
+        }
+        let junc_leaf = long_via_junc.join("hijack.pptx");
+        assert!(junc_leaf.to_string_lossy().len() > 265);
+        let err = atomic_write_durable(&junc_leaf, b"pwn").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let _ = fs::remove_dir(&junc);
+        let _ = fs::remove_dir_all(windows_extended_path(&root));
     }
 
     #[cfg(unix)]

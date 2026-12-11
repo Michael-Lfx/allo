@@ -498,7 +498,12 @@ impl FlowyApp {
             .update(cx, |state, cx| state.update(options, dark, cx));
         self.theme = self.ui.theme.read(cx).resolved();
         flowy_ui::sync_native_titlebar_appearance(window, &self.theme);
-        flowy_ui::install_scrollbar_motion(cx, self.theme.motion_policy());
+        let scrollbar_policy = if cx.reduce_motion() {
+            flowy_ui::MotionPolicy::Reduced
+        } else {
+            self.theme.motion_policy()
+        };
+        flowy_ui::install_scrollbar_motion(cx, scrollbar_policy);
         window.set_rem_size(px(f32::from(self.prefs.font_size) / 0.875));
     }
 }

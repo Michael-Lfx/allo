@@ -9,7 +9,7 @@ use flowy_studio::StudioSurface;
 use flowy_ui as theme;
 use flowy_ui::ResolvedTheme;
 use flowy_ui::prelude::*;
-use gpui::{Animation, AnimationExt, App, Window, div, prelude::*, px};
+use gpui::{App, Window, div, prelude::*, px};
 
 use super::{
     DockAction, DockActionHandler, DockIcon, DockProps, item_row,
@@ -41,21 +41,7 @@ pub(super) fn render_chief_assistant_card(
         .items_center()
         .justify_center()
         .child(product_mark(34.));
-    let badge = if is_working && scale > 0.0 {
-        badge_core
-            .with_animation(
-                "dock-chief-pulse",
-                Animation::new(theme::motion::PULSE)
-                    .repeat()
-                    .with_easing(theme::motion::pulsing_sine()),
-                move |el, t| {
-                    el.opacity(0.14_f32.mul_add(t, 0.86))
-                        .relative()
-                        .top(px(-1.5 * scale * t))
-                },
-            )
-            .into_any_element()
-    } else if hovered && scale > 0.0 {
+    let badge = if hovered && scale > 0.0 {
         badge_core
             .relative()
             .top(px(-1.2 * scale))
@@ -105,45 +91,21 @@ pub(super) fn render_chief_assistant_card(
         theme.hairline()
     };
     let active_tint = theme.status_active();
-    let flow_bar = if is_working {
-        let track = div()
+    let flow_bar = is_working.then(|| {
+        div()
             .w_full()
             .h(px(2.))
             .rounded_full()
             .overflow_hidden()
-            .bg(active_tint.opacity(0.16));
-        if scale > 0.0 {
-            let runner = div()
-                .h_full()
-                .w(gpui::relative(0.42))
-                .rounded_full()
-                .bg(active_tint)
-                .with_animation(
-                    "dock-chief-flow",
-                    Animation::new(theme::motion::RING_PULSE).repeat(),
-                    move |el, t| {
-                        // Smooth left-to-right sweep with soft edge fade.
-                        let fade = (t * std::f32::consts::PI).sin().max(0.25);
-                        el.relative()
-                            .left(gpui::relative(t.mul_add(1.18, -0.30)))
-                            .opacity(fade)
-                    },
-                );
-            Some(track.child(runner))
-        } else {
-            Some(
-                track.child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(0.55))
-                        .rounded_full()
-                        .bg(active_tint),
-                ),
+            .bg(active_tint.opacity(0.16))
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui::relative(0.55))
+                    .rounded_full()
+                    .bg(active_tint),
             )
-        }
-    } else {
-        None
-    };
+    });
 
     let on_open = Rc::clone(&props.on_action);
     theme::interactive("dock-chief-assistant", title.clone(), &theme)
@@ -360,15 +322,4 @@ fn quiet_nav_item(
             on_select(DockAction::SelectNavigation { id, section }, window, cx);
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn dock_uses_shared_ring_pulse_duration_token() {
-        assert_eq!(
-            flowy_ui::motion::RING_PULSE,
-            std::time::Duration::from_millis(1600)
-        );
-    }
 }

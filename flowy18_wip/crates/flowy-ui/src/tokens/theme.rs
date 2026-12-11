@@ -718,16 +718,20 @@ impl ResolvedTheme {
             0x00fa_faf8
         })
     }
-    /// Active motion policy for animations. Respects `FLOWY_REDUCED_MOTION=1`.
+    /// Active deterministic motion policy for theme components.
+    ///
+    /// Precedence: `FLOWY_REDUCED_MOTION` > `FLOWY_E2E_ISOLATED=1` > `Full`.
     pub fn motion_policy(self) -> MotionPolicy {
-        if std::env::var_os("FLOWY_REDUCED_MOTION")
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        {
-            MotionPolicy::Reduced
-        } else {
-            MotionPolicy::Full
-        }
+        super::motion_policy::active_motion_policy()
     }
+}
+
+/// Active desktop boot motion policy including cached OS reduced-motion preference.
+///
+/// Precedence: `FLOWY_REDUCED_MOTION` > `FLOWY_E2E_ISOLATED=1` > OS setting > `Full`.
+#[must_use]
+pub fn desktop_motion_policy() -> MotionPolicy {
+    super::motion_policy::desktop_motion_policy()
 }
 
 #[derive(Debug)]

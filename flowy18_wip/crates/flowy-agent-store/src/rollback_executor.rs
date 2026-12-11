@@ -10,7 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flowy_core::persistence::ensure_no_symlink_components;
+use flowy_core::persistence::{
+    ensure_no_symlink_components, windows_extended_path,
+};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -463,12 +465,11 @@ impl RollbackExecutor {
             return Err(E::UnsafeTargetPath(target.into(), "no parent".into()));
         };
         ensure_no_symlink_components(parent)?;
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(windows_extended_path(parent))?;
 
         let (seq, pid) =
             (TMP_SEQ.fetch_add(1, Ordering::Relaxed), std::process::id());
-        let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("rb");
-        let tmp = target.with_file_name(format!(".{name}.rb.{pid}.{seq}.tmp"));
+        let tmp = target.with_file_name(format!(".flw.rb.{pid:x}.{seq:x}.tmp"));
         let res = (|| -> RbRes<()> {
             let mut r = open_regular_reader(&cas_path)?;
             let mut w = create_private_tmp_file(&tmp)?;
@@ -481,7 +482,10 @@ impl RollbackExecutor {
             w.sync_all()?;
             drop(w);
             validate_target_path(target)?;
-            fs::rename(&tmp, target)?;
+            fs::rename(
+                windows_extended_path(&tmp),
+                windows_extended_path(target),
+            )?;
             #[cfg(unix)]
             sync_dir_if_unix(parent)?;
             Ok(())
