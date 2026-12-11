@@ -1,7 +1,23 @@
-# Workspace-wide Rust naming guardrail enforced by `cargo clippy -- -D warnings`.
-# Extends Clippy's built-in defaults (`foo`, `baz`, `quux`) with unambiguous
+# Workspace-wide Rust guardrails enforced by `cargo clippy --all-targets -- -D warnings`.
+# Naming extends Clippy's built-in defaults (`foo`, `baz`, `quux`) with unambiguous
 # placeholder bindings while avoiding legitimate Flowy domain nouns (`bar`,
-# `placeholder`, `obj`, `val`, `tmp`). See `flowy18_wip/docs/conventions.md`.
+# `placeholder`, `obj`, `val`, `tmp`). See `flowy18_wip/AGENTS.md`.
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "gpui::Animation::repeat", reason = "Infinite CPU animations flood Windows UIA at 90Hz; use TimedTransformation::rotation (GPU) gated on MotionPolicy::Reduced or static state." },
+    { path = "gpui::Animation::repeat_synced", reason = "Infinite CPU animations flood Windows UIA at 90Hz; use TimedTransformation::rotation (GPU) gated on MotionPolicy::Reduced or static state." },
+    { path = "gpui::StatefulInteractiveElement::aria_expanded", reason = ".aria_expanded() strips Windows UIA InvokePattern in gpui-pre 0.3.14; convey state visually." },
+    { path = "gpui_base::input::Input::new", reason = "Use flowy_ui::{TextField, SearchField} instead of raw gpui_base::input::Input::new." },
+    { path = "gpui_base::input::Textarea::new", reason = "Use flowy_ui::{TextAreaField, RichTextarea, text_area_with_padding} instead of raw gpui_base::input::Textarea::new." },
+    { path = "gpui::Styled::scrollbar_width", reason = "Use flowy_ui::{scroll_area, scroll_list_host} instead of setting .scrollbar_width() directly." },
+    { path = "gpui::StatefulInteractiveElement::overflow_scroll", reason = "Use flowy_ui::{scroll_area, scroll_list_host} instead of raw .overflow_scroll()." },
+    { path = "gpui::StatefulInteractiveElement::overflow_x_scroll", reason = "Use flowy_ui::{scroll_area, scroll_list_host} instead of raw .overflow_x_scroll()." },
+    { path = "gpui::StatefulInteractiveElement::overflow_y_scroll", reason = "Use flowy_ui::{scroll_area, scroll_list_host} instead of raw .overflow_y_scroll()." },
+    { path = "gpui::font", reason = "Use flowy_ui::{ui_font, ui_font_for_locale, mono_font} instead of gpui::font()." },
+    { path = "gpui::Styled::border_l_2", reason = ".border_l_2() accent stripe is reserved for markdown blockquotes (flowy-library/src/markdown/blocks.rs)." },
+]
+
 disallowed-names = [
     "..",
     "asdf",

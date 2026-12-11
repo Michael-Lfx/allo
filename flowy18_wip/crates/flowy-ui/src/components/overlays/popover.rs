@@ -371,7 +371,13 @@ fn popover_with_placement(
         let outside_host = ui.overlays.downgrade();
         panel = panel.occlude().max_h(px(max_h));
         if outer_scroll {
-            panel = panel.overflow_y_scroll();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Popover overlay shell owns outer_scroll overflow_y_scroll fallback"
+            )]
+            {
+                panel = panel.overflow_y_scroll();
+            }
         }
         panel = panel.on_mouse_down_out(move |event, _, cx| {
             // Let the trigger perform its normal toggle rather than closing

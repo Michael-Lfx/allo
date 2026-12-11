@@ -182,7 +182,7 @@ impl LiveSessionState {
     /// External local workspace root explicitly bound to this session.
     /// Managed `SessionOrigin::Home` sandboxes always return `None` so
     /// internal `sessions/workspaces/<id>` paths never leak into UI surfaces.
-    pub(super) fn bound_workspace_root(&self) -> Option<PathBuf> {
+    fn bound_workspace_root(&self) -> Option<PathBuf> {
         match &self.origin {
             SessionOrigin::Home => None,
             SessionOrigin::Project { .. } => self
@@ -198,7 +198,7 @@ impl LiveSessionState {
         }
     }
 
-    pub(super) fn legacy_project_id(&self) -> Option<String> {
+    fn legacy_project_id(&self) -> Option<String> {
         self.workspace
             .as_ref()
             .map(|ws| ws.project_id.clone())
@@ -228,28 +228,28 @@ impl RouterTurnSubmissionContext {
 }
 
 struct ResumedSubmission {
-    pub(super) contract: Option<crate::verify::BriefContract>,
-    pub(super) skip_contract_evolve: bool,
-    pub(super) model_prompt_override: Option<String>,
-    pub(super) model_prompt_suffix: Option<String>,
-    pub(super) display_text_override: Option<String>,
-    pub(super) skip_push_user_line: bool,
-    pub(super) preserve_turn_denial: bool,
-    pub(super) preserve_tool_approval: bool,
-    pub(super) prompt_source: MessageSource,
-    pub(super) is_router_announcement: bool,
-    pub(super) bypass_busy_queue: bool,
+    contract: Option<crate::verify::BriefContract>,
+    skip_contract_evolve: bool,
+    model_prompt_override: Option<String>,
+    model_prompt_suffix: Option<String>,
+    display_text_override: Option<String>,
+    skip_push_user_line: bool,
+    preserve_turn_denial: bool,
+    preserve_tool_approval: bool,
+    prompt_source: MessageSource,
+    is_router_announcement: bool,
+    bypass_busy_queue: bool,
     /// When set, `submit_message_targeted_with_staged` verifies inside the
     /// `dispatch` mutex that this `submission_id` is still queued in
     /// `pending_router_followups`, preventing TOCTOU dispatch of a cancelled
     /// follow-up.
-    pub(super) expected_pending_followup_id: Option<String>,
-    pub(super) dispatch_receipt_id: Option<String>,
-    pub(super) origin_message_id: Option<String>,
-    pub(super) dispatch_identity: Option<String>,
-    pub(super) force_reconfirm_tools: BTreeSet<String>,
-    pub(super) pre_staged: Option<guards::PreStagedWorkerProviders>,
-    pub(super) structured_submission: Option<PromptSubmission>,
+    expected_pending_followup_id: Option<String>,
+    dispatch_receipt_id: Option<String>,
+    origin_message_id: Option<String>,
+    dispatch_identity: Option<String>,
+    force_reconfirm_tools: BTreeSet<String>,
+    pre_staged: Option<guards::PreStagedWorkerProviders>,
+    structured_submission: Option<PromptSubmission>,
 }
 
 impl Default for ResumedSubmission {
@@ -424,9 +424,7 @@ fn env_semantic_verify_enabled() -> bool {
 impl HostState {
     /// `web_search` bound to the network master switch and a router that is
     /// built on first use.
-    pub(super) fn web_search_tool(
-        &self,
-    ) -> Arc<flowy_agent_core::tools::ToolDefinition> {
+    fn web_search_tool(&self) -> Arc<flowy_agent_core::tools::ToolDefinition> {
         let router = self.web_search_router.get_or_init(|| {
             Arc::new(crate::web_tools::default_search_router())
         });
@@ -438,7 +436,7 @@ impl HostState {
 
     /// `web_fetch` for one Worker session. The session id isolates the result
     /// cache; any http(s) URL that passes the transport checks may be opened.
-    pub(super) fn web_fetch_tool(
+    fn web_fetch_tool(
         &self,
         session_id: &str,
     ) -> Arc<flowy_agent_core::tools::ToolDefinition> {
@@ -452,7 +450,7 @@ impl HostState {
     /// Removes any buffered live telemetry tail for `session_id` and bumps
     /// `telemetry_revision` whenever a non-empty tail was removed so cached UI
     /// diagnostics views immediately reconcile against durable `Engine` state.
-    pub(super) fn clear_live_telemetry(&self, session_id: &str) -> bool {
+    fn clear_live_telemetry(&self, session_id: &str) -> bool {
         let removed = lock(&self.live_telemetry)
             .remove(session_id)
             .is_some_and(|entries| !entries.is_empty());
@@ -465,7 +463,7 @@ impl HostState {
     /// Removes buffered live telemetry tails for multiple sessions (e.g.
     /// Router + owned Workers on cascade delete) and bumps `telemetry_revision`
     /// once if any non-empty tail was cleared.
-    pub(super) fn clear_live_telemetry_for_sessions<'a>(
+    fn clear_live_telemetry_for_sessions<'a>(
         &self,
         session_ids: impl IntoIterator<Item = &'a str>,
     ) -> bool {
@@ -560,16 +558,12 @@ impl HostState {
         }
     }
 
-    pub(super) fn mark_dependency_requeue(
-        &self,
-        session_id: &str,
-        submission_id: &str,
-    ) {
+    fn mark_dependency_requeue(&self, session_id: &str, submission_id: &str) {
         lock(&self.dependency_requeues)
             .insert((session_id.to_owned(), submission_id.to_owned()));
     }
 
-    pub(super) fn take_dependency_requeue(
+    fn take_dependency_requeue(
         &self,
         session_id: &str,
         submission_id: &str,
@@ -578,7 +572,7 @@ impl HostState {
             .remove(&(session_id.to_owned(), submission_id.to_owned()))
     }
 
-    pub(super) fn flush_deferred_terminal_status(&self, session_id: &str) {
+    fn flush_deferred_terminal_status(&self, session_id: &str) {
         let Some(staged) =
             lock(&self.deferred_terminal_statuses).remove(session_id)
         else {
@@ -771,7 +765,7 @@ impl AgentHandle {
         let handle = Self::uninitialized(store_root, config);
         let worker = handle.clone();
         if std::thread::Builder::new()
-            .name("flowy-storage-init".into())
+            .name("flowy-store-ini".into())
             .spawn(move || worker.initialize())
             .is_err()
         {
@@ -1749,10 +1743,7 @@ impl AgentHandle {
 }
 
 impl AgentRuntime {
-    pub(super) fn register_tool_provider(
-        &self,
-        provider: Arc<dyn ToolProvider>,
-    ) {
+    fn register_tool_provider(&self, provider: Arc<dyn ToolProvider>) {
         let id = provider.id().trim().to_owned();
         if id.is_empty() {
             return;
@@ -1789,7 +1780,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn unregister_tool_provider(&self, provider_id: &str) -> bool {
+    fn unregister_tool_provider(&self, provider_id: &str) -> bool {
         let trimmed = provider_id.trim();
         if trimmed.is_empty() {
             return false;
@@ -1815,7 +1806,7 @@ impl AgentRuntime {
         true
     }
 
-    pub(super) fn session_role(&self, id: &str) -> SessionRole {
+    fn session_role(&self, id: &str) -> SessionRole {
         let live_role =
             lock(&self.state.live).get(id).map(|session| session.role);
         if let Some(role) = live_role {
@@ -1831,10 +1822,7 @@ impl AgentRuntime {
     /// - `Router` -> `None` (never acquires a directory lock)
     /// - `Worker(ReadOnly)` -> `Some(WorkspaceAccessMode::Read)`
     /// - `Worker(ReadWrite)` / `Standard` -> `Some(WorkspaceAccessMode::Write)`
-    pub(super) fn session_access_mode(
-        &self,
-        id: &str,
-    ) -> Option<WorkspaceAccessMode> {
+    fn session_access_mode(&self, id: &str) -> Option<WorkspaceAccessMode> {
         let role_and_mode = lock(&self.state.live)
             .get(id)
             .map(|session| (session.role, session.access_mode));
@@ -1858,7 +1846,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn schedule_pending_router_followups(self: &Arc<Self>) {
+    fn schedule_pending_router_followups(self: &Arc<Self>) {
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()
         {
@@ -1882,7 +1870,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn router_turn_submission_with_fallback(
+    fn router_turn_submission_with_fallback(
         &self,
         router_id: &str,
         key_id: &str,
@@ -1917,23 +1905,23 @@ impl AgentRuntime {
             .unwrap_or_default()
     }
 
-    pub(super) fn is_initializing(&self) -> bool {
+    fn is_initializing(&self) -> bool {
         *lock(&self.state.initializing)
     }
 
-    pub(super) fn skill_catalog(&self) -> Vec<InstalledSkill> {
+    fn skill_catalog(&self) -> Vec<InstalledSkill> {
         lock(&self.skills).clone()
     }
 
-    pub(super) fn tool_providers(&self) -> Vec<RegisteredProvider> {
+    fn tool_providers(&self) -> Vec<RegisteredProvider> {
         lock(&self.providers).clone()
     }
 
-    pub(super) fn can_run_turns(&self) -> bool {
+    fn can_run_turns(&self) -> bool {
         lock(&self.config).can_run_turns()
     }
 
-    pub(super) fn root_session_id_for(&self, session_id: &str) -> String {
+    fn root_session_id_for(&self, session_id: &str) -> String {
         lock(&self.engine)
             .as_ref()
             .and_then(|engine| engine.session(session_id))
@@ -1948,7 +1936,7 @@ impl AgentRuntime {
     /// is microseconds away from calling `ticket.finish()`. Wait briefly for the
     /// `RunFence` drop so callers polling `session_status` never observe a
     /// spurious `notice.agent_busy` or stale `has_busy_session() == true`.
-    pub(super) fn settle_finishing_fence(&self, engine: &Engine, id: &str) {
+    fn settle_finishing_fence(&self, engine: &Engine, id: &str) {
         if engine.is_active(id)
             && !engine.is_cancelling(id)
             && lock(&self.state.live)
@@ -1960,7 +1948,7 @@ impl AgentRuntime {
         }
     }
 
-    pub(super) fn has_busy_session(&self) -> bool {
+    fn has_busy_session(&self) -> bool {
         let live_busy = lock(&self.state.live)
             .values()
             .any(|session| session.status.is_busy());
@@ -1980,7 +1968,7 @@ impl AgentRuntime {
         !engine.active_session_ids().is_empty()
     }
 
-    pub(super) fn is_session_busy_or_active(&self, id: &str) -> bool {
+    fn is_session_busy_or_active(&self, id: &str) -> bool {
         if lock(&self.state.live)
             .get(id)
             .is_some_and(|session| session.status.is_busy())
@@ -1994,7 +1982,7 @@ impl AgentRuntime {
         engine.is_active(id)
     }
 
-    pub(super) fn is_session_waiting_for_user(&self, id: &str) -> bool {
+    fn is_session_waiting_for_user(&self, id: &str) -> bool {
         if lock(&self.state.live).get(id).is_some_and(|session| {
             matches!(session.status, TurnStatus::WaitingForUser)
         }) {
@@ -2014,7 +2002,7 @@ impl AgentRuntime {
     /// Legacy Standard and Worker sessions pause the entire session while
     /// waiting on a card; Router sessions scope pending cards per request so
     /// independent prompts and announcements continue uninterrupted.
-    pub(super) fn is_blocking_waiting_for_user(&self, id: &str) -> bool {
+    fn is_blocking_waiting_for_user(&self, id: &str) -> bool {
         if self.session_role(id) == SessionRole::Router {
             return false;
         }
@@ -2025,7 +2013,7 @@ impl AgentRuntime {
     /// an unsettled acceptance claim (combining foreground direct Standard
     /// turns, active queue claims, and still-reaping engine turns, while
     /// excluding lightweight `SessionRole::Router` turns across all 3 sources).
-    pub(super) fn in_flight_work_count(&self) -> usize {
+    fn in_flight_work_count(&self) -> usize {
         let sessions: BTreeSet<String> = {
             let live = lock(&self.state.live);
             let mut ids: BTreeSet<String> = live
@@ -2118,7 +2106,7 @@ impl AgentRuntime {
 
     /// Resolve the working directory for `session_id` without mutating the
     /// filesystem, matching the exact resolution in `submit_message_targeted_locked`.
-    pub(super) fn session_workspace_path(&self, id: &str) -> Option<PathBuf> {
+    fn session_workspace_path(&self, id: &str) -> Option<PathBuf> {
         let engine = lock(&self.engine).clone();
         if let Some(root) = engine
             .as_ref()
@@ -2145,7 +2133,7 @@ impl AgentRuntime {
 
     /// Create a new durable Home session in the background without ever
     /// mutating the UI's active selection or `context_generation`.
-    pub(super) fn create_background_session_with_role(
+    fn create_background_session_with_role(
         &self,
         origin: SessionOrigin,
         mut workspace: Option<AgentWorkspace>,

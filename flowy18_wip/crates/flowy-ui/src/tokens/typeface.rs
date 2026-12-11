@@ -303,6 +303,10 @@ pub fn init_system_fonts(cx: &App) {
 /// Window roots should attach [`ui_font_for_locale`] so descendant `.font(ui_font())`
 /// calls inherit the active CJK fallback while leaving non-CJK locales on the OS cascade.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "flowy_ui::tokens::typeface owns gpui::font construction"
+)]
 pub fn ui_font() -> gpui::Font {
     gpui::font(active_ui_family())
 }
@@ -322,6 +326,10 @@ pub fn ui_font_for_locale(locale_code: &str) -> gpui::Font {
 /// Platform-native monospace font (`SF Mono`/`Menlo` on macOS, `Cascadia Mono`/
 /// `Consolas` on Windows, probed installed mono on Linux).
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "flowy_ui::tokens::typeface owns gpui::font construction"
+)]
 pub fn mono_font() -> gpui::Font {
     gpui::font(active_mono_family())
 }

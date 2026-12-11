@@ -72,6 +72,10 @@ struct ThemedTextInput {
 }
 
 impl RenderOnce for ThemedTextInput {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "flowy_ui owns themed gpui_base::input::Input construction"
+    )]
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         // The editor paints selection and caret itself; inherited text colors
         // on the shell do not reach them. Refresh for this window's theme.
@@ -90,6 +94,10 @@ struct ThemedTextArea {
 }
 
 impl RenderOnce for ThemedTextArea {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "flowy_ui owns themed gpui_base::input::Textarea construction"
+    )]
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         self.state.update(cx, |state, _| {
             state.set_editor_style(field_editor_style(self.theme));

@@ -1,7 +1,7 @@
 //! Shared deterministic mock provider and timing harness for `flowy-agent`
 //! router/worker integration tests (also reused by white-box `router_tests.rs`).
 
-#![allow(dead_code)]
+#![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -32,18 +32,16 @@ pub struct PromptGate {
     cv: Condvar,
 }
 
-/// Floors `PromptGate` and `wait_until` wait deadlines on Windows where 4-vCPU
-/// CI runners under concurrent `nextest` scheduling can stall SQLite/NTFS
+/// Floors `PromptGate` and `wait_until` wait deadlines on Windows and CI
+/// runners where 4-vCPU `-O0` concurrent test scheduling can stall SQLite/FS
 /// `fsync` beyond 5–8s, while keeping genuine deadlocks fail-closed at 20s.
-const fn effective_wait_timeout(timeout: Duration) -> Duration {
-    #[cfg(windows)]
-    {
-        const WINDOWS_MIN_GATE_TIMEOUT: Duration = Duration::from_secs(20);
-        if timeout.as_nanos() < WINDOWS_MIN_GATE_TIMEOUT.as_nanos() {
-            return WINDOWS_MIN_GATE_TIMEOUT;
-        }
+fn effective_wait_timeout(timeout: Duration) -> Duration {
+    const MIN_CI_GATE_TIMEOUT: Duration = Duration::from_secs(20);
+    if cfg!(windows) || std::env::var_os("CI").is_some() {
+        timeout.max(MIN_CI_GATE_TIMEOUT)
+    } else {
+        timeout
     }
-    timeout
 }
 
 #[derive(Default)]

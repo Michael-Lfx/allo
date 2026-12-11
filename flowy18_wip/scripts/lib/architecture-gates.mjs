@@ -9,6 +9,9 @@
  * 4. Crate layer DAG enforcement (prevents reverse runtime dependencies in Cargo.toml).
  * 5. Legacy theme-render anti-regression guard (forbids new `pub fn render(...)`
  *    or `pub fn render_interactive(...)` in `flowy-ui/src/`).
+ * 6. `flowy-desktop` direct UI hot-patch dependency guard (dx 0.7.10 1-hop watcher).
+ * 7. Top-level `src/<mod>/mod.rs` `pub(super)` anti-widening guard (0 exemptions).
+ * 8. `types.rs` production line cap (<= 300 lines across crates, 0 exemptions).
  *
  * Safe to import from Bun or Node.
  */
@@ -31,6 +34,15 @@ export const UI_ARCH_CRATES = new Set([
 ]);
 
 export const PROD_FILE_WARN_LINES = 800;
+export const TYPES_RS_MAX_PROD_LINES = 300;
+export const DESKTOP_HOTPATCH_UI_DEPS = Object.freeze([
+  "flowy-board",
+  "flowy-composer",
+  "flowy-i18n",
+  "flowy-library",
+  "flowy-studio",
+  "flowy-ui",
+]);
 
 export const STUDIO_PANEL_CORE_FILES = new Set([
   "flowy-studio/src/panel/board_bridge.rs",
@@ -580,21 +592,21 @@ function updateTomlNesting(text, depth) {
 
 function classifyManifestHeader(header) {
   const segs = splitTomlKeySegments(header);
-  if (segs.length === 1 && segs[0] === "dependencies") return { kind: "deps", depName: null };
-  if (segs.length === 2 && segs[0] === "dependencies") return { kind: "dep-subtable", depName: segs[1] };
+  if (segs.length === 1 && segs[0] === "dependencies") return { kind: "deps", depName: null, targetScoped: false };
+  if (segs.length === 2 && segs[0] === "dependencies") return { kind: "dep-subtable", depName: segs[1], targetScoped: false };
   if (segs.length === 3 && segs[0] === "target" && segs[2] === "dependencies") {
-    return { kind: "deps", depName: null };
+    return { kind: "deps", depName: null, targetScoped: true };
   }
   if (segs.length === 4 && segs[0] === "target" && segs[2] === "dependencies") {
-    return { kind: "dep-subtable", depName: segs[3] };
+    return { kind: "dep-subtable", depName: segs[3], targetScoped: true };
   }
-  return { kind: "none", depName: null };
+  return { kind: "none", depName: null, targetScoped: false };
 }
 
-function pushInlinePackages(text, line, deps) {
+function pushInlinePackages(text, line, deps, targetScoped = false) {
   INLINE_PKG_RE.lastIndex = 0;
   for (const match of text.matchAll(INLINE_PKG_RE)) {
-    deps.push({ name: match[1] ?? match[2], line });
+    deps.push({ name: match[1] ?? match[2], line, targetScoped });
   }
 }
 
@@ -607,8 +619,10 @@ function parseRuntimeDependencies(cargoTomlText) {
   const deps = [];
   const lines = cargoTomlText.split(/\r?\n/);
   let sectionKind = "root";
+  let sectionTargetScoped = false;
   let nestingDepth = 0;
   let trackNestedPackages = false;
+  let nestedTargetScoped = false;
 
   for (let i = 0; i < lines.length; i++) {
     const lineNo = i + 1;
@@ -618,17 +632,19 @@ function parseRuntimeDependencies(cargoTomlText) {
     if (nestingDepth === 0 && stripped.startsWith("[") && stripped.endsWith("]")) {
       if (stripped.startsWith("[[")) {
         sectionKind = "none";
+        sectionTargetScoped = false;
         continue;
       }
       const classified = classifyManifestHeader(stripped.slice(1, -1).trim());
       sectionKind = classified.kind;
-      if (classified.depName) deps.push({ name: classified.depName, line: lineNo });
+      sectionTargetScoped = classified.targetScoped;
+      if (classified.depName) deps.push({ name: classified.depName, line: lineNo, targetScoped: classified.targetScoped });
       continue;
     }
 
     if (sectionKind === "dep-subtable") {
       const pkgMatch = stripped.match(SUBTABLE_PKG_RE);
-      if (pkgMatch) deps.push({ name: pkgMatch[1] ?? pkgMatch[2], line: lineNo });
+      if (pkgMatch) deps.push({ name: pkgMatch[1] ?? pkgMatch[2], line: lineNo, targetScoped: sectionTargetScoped });
       continue;
     }
 
@@ -640,25 +656,29 @@ function parseRuntimeDependencies(cargoTomlText) {
       const segments = splitTomlKeySegments(stripped.slice(0, eqIndex));
       const rhs = stripped.slice(eqIndex + 1).trim();
       let depSegs = null;
+      let targetScoped = sectionTargetScoped;
       if (sectionKind === "deps") {
         depSegs = segments;
       } else if (segments[0] === "dependencies" && segments.length >= 2) {
         depSegs = segments.slice(1);
+        targetScoped = false;
       } else if (segments[0] === "target" && segments.length >= 4 && segments[2] === "dependencies") {
         depSegs = segments.slice(3);
+        targetScoped = true;
       }
       trackNestedPackages = Boolean(depSegs);
+      nestedTargetScoped = targetScoped;
       if (depSegs) {
-        deps.push({ name: depSegs[0], line: lineNo });
+        deps.push({ name: depSegs[0], line: lineNo, targetScoped });
         if (depSegs.length === 2 && depSegs[1] === "package") {
           const valMatch = rhs.match(QUOTED_VALUE_RE);
-          if (valMatch) deps.push({ name: valMatch[1] ?? valMatch[2], line: lineNo });
+          if (valMatch) deps.push({ name: valMatch[1] ?? valMatch[2], line: lineNo, targetScoped });
         }
-        pushInlinePackages(rhs, lineNo, deps);
+        pushInlinePackages(rhs, lineNo, deps, targetScoped);
       }
       nestingDepth = updateTomlNesting(rhs, 0);
     } else {
-      if (trackNestedPackages) pushInlinePackages(stripped, lineNo, deps);
+      if (trackNestedPackages) pushInlinePackages(stripped, lineNo, deps, nestedTargetScoped);
       nestingDepth = updateTomlNesting(stripped, nestingDepth);
     }
   }
@@ -737,6 +757,65 @@ export function inspectCrateLayerDag(cratesRoot) {
     issues.push(...inspectCrateManifestDeps(crateName, readFileSync(manifestPath, "utf8")));
   }
   return issues;
+}
+
+/** Pure manifest checker enforcing that `flowy-desktop` directly depends on all 6 UI crates for dx 0.7.10 1-hop hot-patching. */
+export function inspectDesktopHotpatchManifest(cargoTomlText) {
+  const directDeps = new Set(
+    parseRuntimeDependencies(cargoTomlText)
+      .filter((dep) => !dep.targetScoped)
+      .map((dep) => dep.name.replaceAll("_", "-")),
+  );
+  const issues = [];
+  for (const required of DESKTOP_HOTPATCH_UI_DEPS) {
+    if (!directDeps.has(required)) {
+      issues.push(
+        `flowy-desktop/Cargo.toml: missing direct [dependencies] entry '${required}' — required so dx 0.7.10 1-hop local_dependencies watcher hot-patches UI workspace crates`,
+      );
+    }
+  }
+  return issues;
+}
+
+/** Verify `crates/flowy-desktop/Cargo.toml` directly lists all 6 hot-patch UI crates. */
+export function inspectDesktopHotpatchDirectDeps(cratesRoot) {
+  const manifestPath = join(cratesRoot, "flowy-desktop", "Cargo.toml");
+  if (!existsSync(manifestPath)) {
+    return ["flowy-desktop/Cargo.toml: missing desktop manifest required for hot-patch direct-dependency check"];
+  }
+  return inspectDesktopHotpatchManifest(readFileSync(manifestPath, "utf8"));
+}
+
+const TOP_LEVEL_MOD_RS_RE = /^flowy-[^/]+\/src\/[^/]+\/mod\.rs$/;
+const PUB_SUPER_RE = /\bpub\s*\(\s*super\s*\)/g;
+
+/** Forbid `pub(super)` in top-level `src/<mod>/mod.rs` files where it silently widens to `pub(crate)`. */
+export function inspectTopLevelModPubSuper(relPath, prepared) {
+  const normalized = normalizePath(relPath);
+  if (!TOP_LEVEL_MOD_RS_RE.test(normalized)) return [];
+  const { production, code } = resolvePreparedCode(prepared);
+  const issues = [];
+  PUB_SUPER_RE.lastIndex = 0;
+  for (const match of code.matchAll(PUB_SUPER_RE)) {
+    const line = production.slice(0, match.index).split("\n").length;
+    issues.push(
+      `${normalized}:${line}: pub(super) in top-level module '${normalized}' silently widens to pub(crate) — keep child-shared items private, or write explicit pub(crate) if sibling modules call them`,
+    );
+  }
+  return issues;
+}
+
+/** Enforce hard 300-production-line ceiling on every `types.rs` module. */
+export function inspectTypesRsSize(relPath, source, prepared) {
+  const normalized = normalizePath(relPath);
+  if (!/(?:^|\/)types\.rs$/.test(normalized)) return [];
+  const lineCount = prepared
+    ? (prepared.prodLineCount ??= countProductionLines(source))
+    : countProductionLines(source);
+  if (lineCount <= TYPES_RS_MAX_PROD_LINES) return [];
+  return [
+    `${normalized}: production line count ${lineCount} exceeds types.rs hard limit (${TYPES_RS_MAX_PROD_LINES} lines, excluding #[cfg(test)]) — split domain types into focused modules`,
+  ];
 }
 
 /** Unit fixtures executed by `check-ui-contracts.mjs --self-test`. */
@@ -1034,4 +1113,52 @@ export function selfTestArchitectureGates(check) {
     },
   );
   check(() => assert.equal(staleRenderIssues.length, 2, "detects stale and missing entries in LEGACY_THEME_RENDER_ALLOWLIST"));
+
+  // 6. flowy-desktop direct UI hot-patch deps (dx 0.7.10 1-hop watcher)
+  const fullDesktopManifest = [
+    "[dependencies]",
+    ...DESKTOP_HOTPATCH_UI_DEPS.map((dep) => `${dep} = { workspace = true }`),
+  ].join("\n");
+  check(() => assert.deepEqual(inspectDesktopHotpatchManifest(fullDesktopManifest), []));
+  check(() =>
+    assert.match(
+      inspectDesktopHotpatchManifest(fullDesktopManifest.replace("flowy-board = { workspace = true }\n", ""))[0] ?? "",
+      /missing direct \[dependencies\] entry 'flowy-board'/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectDesktopHotpatchManifest(
+        fullDesktopManifest.replace("flowy-ui = { workspace = true }", "[target.'cfg(unix)'.dependencies]\nflowy-ui = { workspace = true }"),
+      )[0] ?? "",
+      /missing direct \[dependencies\] entry 'flowy-ui'/,
+    ),
+  );
+
+  // 7. Top-level src/<mod>/mod.rs pub(super) anti-widening guard
+  check(() => assert.deepEqual(inspectTopLevelModPubSuper("flowy-agent/src/handle/mod.rs", prep("fn child_shared() {}\npub(crate) fn sibling() {}\n// pub(super) fn comment() {}\n#[cfg(test)]\npub(super) fn test_only() {}")), []));
+  check(() => assert.deepEqual(inspectTopLevelModPubSuper("flowy-agent/src/handle/guards/mod.rs", prep("pub(super) fn nested_ok() {}")), []));
+  check(() => assert.deepEqual(inspectTopLevelModPubSuper("flowy-agent/src/handle/submit.rs", prep("pub(super) fn sibling_ok() {}")), []));
+  check(() =>
+    assert.match(
+      inspectTopLevelModPubSuper("flowy-agent/src/handle/mod.rs", prep("pub(super) fn widened() {}"))[0] ?? "",
+      /handle\/mod\.rs:1:.*pub\(super\).*pub\(crate\)/,
+    ),
+  );
+
+  // 8. types.rs 300-line production cap
+  check(() => assert.deepEqual(inspectTypesRsSize("flowy-studio/src/types.rs", lines(300)), []));
+  check(() =>
+    assert.deepEqual(
+      inspectTypesRsSize("flowy-studio/src/types.rs", `${lines(250)}#[cfg(test)]\nmod tests {\n${lines(100)}}\n`),
+      [],
+    ),
+  );
+  check(() => assert.deepEqual(inspectTypesRsSize("flowy-studio/src/other.rs", lines(500)), []));
+  check(() =>
+    assert.match(
+      inspectTypesRsSize("flowy-studio/src/types.rs", lines(301))[0] ?? "",
+      /types\.rs: production line count 301 exceeds types\.rs hard limit \(300/,
+    ),
+  );
 }

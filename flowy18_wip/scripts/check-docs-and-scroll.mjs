@@ -1,31 +1,27 @@
 #!/usr/bin/env bun
 /**
- * Flowy 1.8 static doc, ScrollArea anti-regression, and a11y key contracts.
+ * Flowy 1.8 static doc, line-anchor, test-filter, crate-ledger, and a11y key contracts.
  * Companion to check-ui-contracts.mjs; safe to run with Bun or Node.
+ * (Raw ScrollArea / scrollbar_width rules are enforced by Clippy `disallowed-methods`.)
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { allLinuxPartitionedCrates, allPartitionedCrates } from "./ci-dag-plan.mjs";
 import { scanTomlUnquoted, stripTomlComment } from "./lib/architecture-gates.mjs";
 import {
+  closing,
   codeOnly,
-  collectCrateProductionSources,
   resolveTestOnlyPaths,
+  rustFiles,
   stripTestCode,
+  testItemEnd,
 } from "./lib/rust-scan.mjs";
 
 export { stripTestCode };
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-// Shrink-only allowlist of legacy raw scroll viewports outside flowy-ui/src/components/scroll.rs.
-// flowy-library/src/markdown/ has migrated to ScrollArea (0); only legacy
-// popover_with_placement in flowy-ui/src/components/overlays/popover.rs remains (1).
-const rawScrollAllowlist = new Map([
-  ["flowy-ui/src/components/overlays/popover.rs", 1],
-]);
 
 // Shrink-only baseline of historical docs/plans links predating this check.
 // All live docs (AGENTS.md, DESIGN.md, docs/architecture/**, new plans) require 0.
@@ -44,8 +40,19 @@ const livingDocBacktickPathDocs = new Set([
   "docs/architecture/router-work-and-tool-extension.md",
 ]);
 
+// Living docs where `#L<n>` / `#L<n>-L<m>` anchors on relative links or backtick paths
+// must resolve within the target file's actual line count.
+const livingDocLineAnchorDocs = new Set([
+  ...livingDocBacktickPathDocs,
+  "BLOCKED.md",
+  "docs/architecture/flowy-v0/BLOCKED.md",
+  "docs/plans/windows-build-rebase-pitfalls.md",
+]);
+
 const BACKTICK_RUST_PATH_RE =
-  /`((?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs)(?:#[^`]+|:[0-9:-]+|::[A-Za-z0-9_:]+)?`/g;
+  /`((?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs)(#[^`]+|:[0-9:-]+|::[A-Za-z0-9_:]+)?`/g;
+
+const LINE_ANCHOR_RE = /^#?L(\d+)(?:-L(\d+))?$/;
 
 // Only inspects explicit crate-relative .rs paths inside Mermaid blocks of living docs
 // (bare filenames without a crate/(src|tests|examples) prefix are not guessed).
@@ -98,27 +105,32 @@ function validateLivingDocRustPath(relPath, lineNo, rawTarget, kind, pathExists,
   return null;
 }
 
-export function inspectScrollUsage(path, source) {
-  if (path === "flowy-ui/src/components/scroll.rs") return [];
-  const production = stripTestCode(source);
-  const code = codeOnly(production);
-  const issues = [];
-  const add = (offset, message) =>
-    issues.push(`${path}:${production.slice(0, offset).split("\n").length}: ${message}`);
+const lineCountCache = new Map();
 
-  const rawMatches = [...code.matchAll(/\.(overflow_y_scroll|overflow_x_scroll|overflow_scroll)\s*\(/g)];
-  const allowed = rawScrollAllowlist.get(path) ?? 0;
-  if (rawMatches.length > allowed) {
-    const first = rawMatches[allowed] ?? rawMatches[0];
-    add(
-      first.index,
-      `raw .${first[1]}() exceeds ScrollArea baseline (${rawMatches.length} > ${allowed}); use flowy_ui::{scroll_area, scroll_list_host}`,
-    );
+function defaultReadLineCount(targetPath) {
+  if (lineCountCache.has(targetPath)) return lineCountCache.get(targetPath);
+  if (!existsSync(targetPath) || !statSync(targetPath).isFile()) {
+    lineCountCache.set(targetPath, null);
+    return null;
   }
-  for (const match of code.matchAll(/\.scrollbar_width\s*\(/g)) {
-    add(match.index, "do not set .scrollbar_width() outside flowy-ui/src/components/scroll.rs");
+  const text = readFileSync(targetPath, "utf8");
+  const lines = text.length === 0 ? 0 : text.replace(/\r?\n$/, "").split(/\r?\n/).length;
+  lineCountCache.set(targetPath, lines);
+  return lines;
+}
+
+function validateLineAnchor(relPath, lineNo, displayTarget, fragment, resolvedTarget, readLineCount) {
+  if (!fragment) return null;
+  const anchor = fragment.match(LINE_ANCHOR_RE);
+  if (!anchor) return null;
+  const start = Number(anchor[1]);
+  const end = anchor[2] ? Number(anchor[2]) : null;
+  const totalLines = readLineCount(resolvedTarget);
+  if (totalLines === null) return null;
+  if (start < 1 || start > totalLines || (end !== null && (end < start || end > totalLines))) {
+    return `${relPath}:${lineNo}: out-of-range line anchor in living doc: ${displayTarget} (target has ${totalLines} lines)`;
   }
-  return issues;
+  return null;
 }
 
 export function inspectMarkdownContent(
@@ -127,6 +139,7 @@ export function inspectMarkdownContent(
   baseDir,
   pathExists = existsSync,
   repoRoot = defaultRoot,
+  readLineCount = defaultReadLineCount,
 ) {
   const rawBuffer = typeof rawBytesOrText === "string" ? Buffer.from(rawBytesOrText, "utf8") : rawBytesOrText;
   const issues = [];
@@ -141,6 +154,7 @@ export function inspectMarkdownContent(
   const lines = text.split(/\r?\n/);
   let openFence = null;
   const linkIssues = [];
+  const checkLineAnchors = livingDocLineAnchorDocs.has(relPath);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -166,7 +180,10 @@ export function inspectMarkdownContent(
         linkIssues.push(`${relPath}:${i + 1}: machine-local or root-absolute link is forbidden: ${target}`);
         continue;
       }
-      const clean = target.split("#", 1)[0].split("?", 1)[0];
+      const hashIdx = target.indexOf("#");
+      const beforeHash = hashIdx >= 0 ? target.slice(0, hashIdx) : target;
+      const fragment = hashIdx >= 0 ? target.slice(hashIdx + 1) : "";
+      const clean = beforeHash.split("?", 1)[0];
       if (!clean) continue;
       let decoded = clean;
       try { decoded = decodeURIComponent(clean); } catch { /* keep literal */ }
@@ -174,13 +191,29 @@ export function inspectMarkdownContent(
       if (!pathExists(resolvedLink)) {
         brokenLinkResolved.add(resolvedLink);
         linkIssues.push(`${relPath}:${i + 1}: broken relative markdown link: ${target}`);
+      } else if (checkLineAnchors && fragment) {
+        const anchorIssue = validateLineAnchor(relPath, i + 1, target, fragment, resolvedLink, readLineCount);
+        if (anchorIssue) issues.push(anchorIssue);
       }
     }
 
-    if (livingDocBacktickPathDocs.has(relPath)) {
+    if (livingDocBacktickPathDocs.has(relPath) || checkLineAnchors) {
       for (const match of line.matchAll(BACKTICK_RUST_PATH_RE)) {
-        const issue = validateLivingDocRustPath(relPath, i + 1, match[1], "backtick", pathExists, repoRoot, brokenLinkResolved);
-        if (issue) issues.push(issue);
+        if (livingDocBacktickPathDocs.has(relPath)) {
+          const issue = validateLivingDocRustPath(relPath, i + 1, match[1], "backtick", pathExists, repoRoot, brokenLinkResolved);
+          if (issue) {
+            issues.push(issue);
+            continue;
+          }
+        }
+        if (checkLineAnchors && match[2]?.startsWith("#")) {
+          const strippedTarget = match[1].replace(/^(?:\.\/)+/, "").replace(/^flowy18_wip\//, "");
+          const resolvedTarget = resolve(repoRoot, strippedTarget.startsWith("crates/") ? strippedTarget : `crates/${strippedTarget}`);
+          if (pathExists(resolvedTarget)) {
+            const anchorIssue = validateLineAnchor(relPath, i + 1, `\`${match[1]}${match[2]}\``, match[2], resolvedTarget, readLineCount);
+            if (anchorIssue) issues.push(anchorIssue);
+          }
+        }
       }
     }
   }
@@ -191,6 +224,10 @@ export function inspectMarkdownContent(
   const allowedLinks = legacyDocLinkAllowlist.get(relPath) ?? 0;
   if (linkIssues.length > allowedLinks) {
     issues.push(...linkIssues.slice(allowedLinks));
+  } else if (allowedLinks > 0 && linkIssues.length < allowedLinks) {
+    issues.push(
+      `${relPath}: stale entry in legacyDocLinkAllowlist (actual ${linkIssues.length} < allowed ${allowedLinks}) — shrink or remove it in scripts/check-docs-and-scroll.mjs`,
+    );
   }
   return issues;
 }
@@ -586,24 +623,324 @@ export function inspectDagPartitions(
   return issues;
 }
 
-export function runChecks(root = defaultRoot) {
-  const issues = [];
-  const cratesRoot = join(root, "crates");
-  for (const crate of ["flowy-ui", "flowy-library", "flowy-composer", "flowy-board", "flowy-app", "flowy-studio"]) {
-    for (const { relPath, source } of collectCrateProductionSources(cratesRoot, crate)) {
-      issues.push(...inspectScrollUsage(relPath, source));
+const TEST_ATTR_RE = /^#\s*\[\s*(?:[A-Za-z_]\w*::)*test(?:\s*\(|\s*\])/;
+
+/** Collect `#[test]` / `#[tokio::test]` / `#[gpui::test]` attributed function names in `maskedCode`. */
+function collectTestAttributedFns(maskedCode) {
+  const fnNames = new Set();
+  const attrRanges = [];
+  for (const m of maskedCode.matchAll(/#\s*\[/g)) {
+    const bracketStart = m.index + m[0].length - 1;
+    const bracketEnd = closing(maskedCode, bracketStart);
+    const attrText = maskedCode.slice(m.index, bracketEnd + 1);
+    attrRanges.push({ start: m.index, end: bracketEnd + 1, isTest: TEST_ATTR_RE.test(attrText) });
+  }
+  const attrByEnd = new Map(attrRanges.map((a) => [a.end, a]));
+
+  const fnRe = /\b(?:(?:pub(?:\s*\([^)]*\))?)\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+([A-Za-z_]\w*)\s*[<(]/g;
+  for (const m of maskedCode.matchAll(fnRe)) {
+    let cursor = m.index;
+    let hasTestAttr = false;
+    while (cursor > 0) {
+      while (cursor > 0 && /\s/.test(maskedCode[cursor - 1])) cursor--;
+      const attr = attrByEnd.get(cursor);
+      if (!attr) break;
+      if (attr.isTest) hasTestAttr = true;
+      cursor = attr.start;
+    }
+    if (hasTestAttr) fnNames.add(m[1]);
+  }
+  return fnNames;
+}
+
+/**
+ * Extract test-only function and module names from one Rust source file without
+ * letting ordinary production helper functions mask deleted tests.
+ */
+export function extractTestSymbolsFromSource(source, { isTestOnlyFile = false } = {}) {
+  const masked = codeOnly(source);
+  const fnNames = new Set();
+  const modNames = new Set();
+
+  if (isTestOnlyFile) {
+    for (const fnName of collectTestAttributedFns(masked)) fnNames.add(fnName);
+    for (const m of masked.matchAll(/\bmod\s+([A-Za-z_]\w*)\b/g)) modNames.add(m[1]);
+    return { fnNames, modNames, hasTests: fnNames.size > 0 || modNames.size > 0 };
+  }
+
+  let hasCfgTest = false;
+  let coveredUntil = 0;
+  for (const m of masked.matchAll(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g)) {
+    if (m.index < coveredUntil) continue;
+    hasCfgTest = true;
+    const end = testItemEnd(masked, m.index + m[0].length);
+    const slice = masked.slice(m.index, end);
+    for (const fnName of collectTestAttributedFns(slice)) fnNames.add(fnName);
+    for (const modM of slice.matchAll(/\bmod\s+([A-Za-z_]\w*)\b/g)) modNames.add(modM[1]);
+    coveredUntil = end;
+  }
+  for (const fnName of collectTestAttributedFns(masked)) fnNames.add(fnName);
+
+  return { fnNames, modNames, hasTests: hasCfgTest || fnNames.size > 0 };
+}
+
+function buildCrateTestSymbolIndex(cratesRoot, crateName) {
+  const crateDir = join(cratesRoot, crateName);
+  const fnNames = new Set();
+  const modNames = new Set();
+  const binaries = new Set();
+
+  const testsDir = join(crateDir, "tests");
+  if (existsSync(testsDir)) {
+    for (const entry of readdirSync(testsDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".rs")) {
+        binaries.add(entry.name.replace(/\.rs$/, ""));
+      } else if (entry.isDirectory() && existsSync(join(testsDir, entry.name, "main.rs"))) {
+        binaries.add(entry.name);
+      }
     }
   }
 
+  const manifestPath = join(crateDir, "Cargo.toml");
+  if (existsSync(manifestPath)) {
+    const manifestText = readFileSync(manifestPath, "utf8");
+    for (const m of manifestText.matchAll(/^\s*\[\[(?:test|bin)\]\]\s*$([\s\S]*?)(?=^\s*\[|$)/gm)) {
+      const nameMatch = m[1].match(/^\s*name\s*=\s*"([^"]+)"/m);
+      if (nameMatch) binaries.add(nameMatch[1]);
+    }
+  }
+
+  const srcDir = join(crateDir, "src");
+  const srcFiles = rustFiles(srcDir);
+  const buildRs = join(crateDir, "build.rs");
+  const allSrcEntries = (existsSync(buildRs) ? [...srcFiles, buildRs] : srcFiles).map((file) => ({
+    file,
+    relPath: relative(cratesRoot, file).replaceAll("\\", "/"),
+    source: readFileSync(file, "utf8"),
+  }));
+  const testOnlySrc = resolveTestOnlyPaths(crateName, allSrcEntries);
+
+  for (const entry of allSrcEntries) {
+    if (entry.file === buildRs) continue;
+    const isTestOnlyFile = testOnlySrc.has(entry.relPath);
+    const extracted = extractTestSymbolsFromSource(entry.source, { isTestOnlyFile });
+    for (const f of extracted.fnNames) fnNames.add(f);
+    for (const m of extracted.modNames) modNames.add(m);
+    if (isTestOnlyFile || extracted.hasTests) {
+      const rel = relative(srcDir, entry.file).replaceAll("\\", "/");
+      const stem = basename(entry.file, ".rs");
+      if (stem !== "mod" && stem !== "lib" && stem !== "main") modNames.add(stem);
+      for (const seg of rel.split("/").slice(0, -1)) {
+        if (seg) modNames.add(seg);
+      }
+    }
+  }
+
+  for (const file of rustFiles(testsDir)) {
+    const rel = relative(testsDir, file).replaceAll("\\", "/");
+    const stem = basename(file, ".rs");
+    if (stem !== "mod" && stem !== "lib" && stem !== "main") modNames.add(stem);
+    for (const seg of rel.split("/").slice(0, -1)) {
+      if (seg) modNames.add(seg);
+    }
+    const extracted = extractTestSymbolsFromSource(readFileSync(file, "utf8"), { isTestOnlyFile: true });
+    for (const f of extracted.fnNames) fnNames.add(f);
+    for (const m of extracted.modNames) modNames.add(m);
+  }
+
+  return { fnNames, modNames, binaries };
+}
+
+/** Parse balanced `package(...)`, `binary(...)`, and `test(...)` tokens (handling `/.../` regexes containing `)`). */
+function extractFilterTokens(expr) {
+  const tokens = [];
+  const headRe = /\b(package|binary|test)\s*\(/g;
+  for (const m of expr.matchAll(headRe)) {
+    const kind = m[1];
+    const open = m.index + m[0].length - 1;
+    let depth = 1;
+    let inRegex = false;
+    let close = -1;
+    for (let i = open + 1; i < expr.length; i++) {
+      const ch = expr[i];
+      if (inRegex) {
+        if (ch === "\\") { i++; continue; }
+        if (ch === "/") inRegex = false;
+        continue;
+      }
+      if (ch === "/" && i === open + 1) { inRegex = true; continue; }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) { close = i; break; }
+      }
+    }
+    if (close < 0) continue;
+    tokens.push({ kind, val: expr.slice(open + 1, close).trim() });
+  }
+  return tokens;
+}
+
+function testFilterMatchesIndex(pattern, index) {
+  if (!index) return false;
+  if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
+    let re;
+    try {
+      re = new RegExp(pattern.slice(1, -1));
+    } catch {
+      return false;
+    }
+    for (const m of index.modNames) {
+      if (re.test(`${m}::dummy`)) return true;
+    }
+    for (const f of index.fnNames) {
+      if (re.test(f)) return true;
+    }
+    return false;
+  }
+  if (pattern.endsWith("::")) {
+    const segs = pattern.slice(0, -2).split("::").filter(Boolean);
+    return segs.length > 0 && segs.every((seg) => index.modNames.has(seg));
+  }
+  for (const f of index.fnNames) {
+    if (f.includes(pattern)) return true;
+  }
+  for (const m of index.modNames) {
+    if (m.includes(pattern)) return true;
+  }
+  return false;
+}
+
+const EXPECTED_FILTERED_CARGO_TEST_CRATES = ["flowy-studio", "flowy-app"];
+
+/**
+ * Verify `.config/nextest.toml` binary/test selectors and `.github/workflows/flowy18-ui.yml`
+ * Windows PR test filters (`$winAgentFilter`, `flowy-studio`, `flowy-app`) still resolve to
+ * real tests/modules/binaries in workspace crates (fail-closed on missing/reformatted rules).
+ */
+export function inspectTestFiltersForSources({ nextestTomlText, workflowYmlText, crateIndex }) {
+  const issues = [];
+
+  // 1. Parse `.config/nextest.toml` override `filter = '...'` or `filter = "..."` expressions
+  const nextestFilters = [];
+  for (const rawLine of nextestTomlText.split(/\r?\n/)) {
+    const stripped = stripTomlComment(rawLine).trim();
+    const m = stripped.match(/^filter\s*=\s*(?:'([^']+)'|"((?:\\.|[^"\\])+)")$/);
+    if (!m) continue;
+    const expr = m[1] ?? m[2].replace(/\\(.)/g, "$1");
+    nextestFilters.push(expr);
+  }
+  if (nextestFilters.length === 0) {
+    issues.push(".config/nextest.toml: failed to parse any override filter rules");
+  }
+  for (const expr of nextestFilters) {
+    const tokens = extractFilterTokens(expr);
+    let currentPkg = null;
+    for (const { kind, val } of tokens) {
+      if (kind === "package") {
+        currentPkg = val;
+        if (!crateIndex.has(currentPkg)) {
+          issues.push(`.config/nextest.toml: filter references unknown crate '${currentPkg}'`);
+        }
+        continue;
+      }
+      if (!currentPkg) {
+        issues.push(`.config/nextest.toml: ${kind}(${val}) appears without a preceding package(...) scope`);
+        continue;
+      }
+      const idx = crateIndex.get(currentPkg);
+      if (kind === "binary") {
+        if (!idx?.binaries.has(val)) {
+          issues.push(`.config/nextest.toml: binary(${val}) does not exist in crate '${currentPkg}'`);
+        }
+      } else if (kind === "test") {
+        if (!testFilterMatchesIndex(val, idx)) {
+          issues.push(`.config/nextest.toml: test(${val}) matches no test or module in crate '${currentPkg}'`);
+        }
+      }
+    }
+  }
+
+  // 2. Parse `.github/workflows/flowy18-ui.yml` `$winAgentFilter = @(...)`
+  const winAgentMatch = workflowYmlText.match(/\$winAgentFilter\s*=\s*@\(([\s\S]*?)\)\s*-join/);
+  if (!winAgentMatch) {
+    issues.push(".github/workflows/flowy18-ui.yml: missing $winAgentFilter block");
+  } else {
+    const idx = crateIndex.get("flowy-agent");
+    const winAgentTokens = extractFilterTokens(winAgentMatch[1]).filter((t) => t.kind === "test");
+    if (winAgentTokens.length === 0) {
+      issues.push(".github/workflows/flowy18-ui.yml: $winAgentFilter parsed 0 test(...) entries");
+    }
+    for (const { val: pattern } of winAgentTokens) {
+      if (!testFilterMatchesIndex(pattern, idx)) {
+        issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter 'test(${pattern})' matches no test or module in flowy-agent`);
+      }
+    }
+  }
+
+  // 3. Parse `Invoke-FilteredCargoTest '<crate>' @(...)` blocks (fail-closed on missing expected crates)
+  const seenFilteredCrates = new Map();
+  for (const call of workflowYmlText.matchAll(/Invoke-FilteredCargoTest\s+'(flowy-[a-z0-9-]+)'\s*@\(([\s\S]*?)\)/g)) {
+    const crateName = call[1];
+    const idx = crateIndex.get(crateName);
+    const items = [...call[2].matchAll(/'([^']+)'/g)].map((item) => item[1].trim()).filter(Boolean);
+    seenFilteredCrates.set(crateName, (seenFilteredCrates.get(crateName) ?? 0) + items.length);
+    for (const pattern of items) {
+      if (!testFilterMatchesIndex(pattern, idx)) {
+        issues.push(`.github/workflows/flowy18-ui.yml: Invoke-FilteredCargoTest '${crateName}' filter '${pattern}' matches no test or module`);
+      }
+    }
+  }
+  for (const expectedCrate of EXPECTED_FILTERED_CARGO_TEST_CRATES) {
+    if ((seenFilteredCrates.get(expectedCrate) ?? 0) === 0) {
+      issues.push(`.github/workflows/flowy18-ui.yml: missing or empty Invoke-FilteredCargoTest block for '${expectedCrate}'`);
+    }
+  }
+
+  return issues;
+}
+
+export function inspectTestFilterDrift(root = defaultRoot) {
+  const nextestPath = join(root, ".config", "nextest.toml");
+  const workflowPath = resolve(root, "..", ".github", "workflows", "flowy18-ui.yml");
+  const missing = [];
+  if (!existsSync(nextestPath)) missing.push(".config/nextest.toml: required nextest config file is missing");
+  if (!existsSync(workflowPath)) missing.push(".github/workflows/flowy18-ui.yml: required workflow file is missing");
+  if (missing.length > 0) return missing;
+
+  const nextestTomlText = readFileSync(nextestPath, "utf8");
+  const workflowYmlText = readFileSync(workflowPath, "utf8");
+  const cratesRoot = join(root, "crates");
+  const crateNames = new Set(["flowy-agent", "flowy-automation", "flowy-studio", "flowy-app"]);
+  for (const m of nextestTomlText.matchAll(/package\(([a-z0-9-]+)\)/g)) crateNames.add(m[1]);
+  for (const m of workflowYmlText.matchAll(/Invoke-FilteredCargoTest\s+'(flowy-[a-z0-9-]+)'/g)) crateNames.add(m[1]);
+  const crateIndex = new Map();
+  for (const crateName of crateNames) {
+    if (existsSync(join(cratesRoot, crateName))) {
+      crateIndex.set(crateName, buildCrateTestSymbolIndex(cratesRoot, crateName));
+    }
+  }
+  return inspectTestFiltersForSources({ nextestTomlText, workflowYmlText, crateIndex });
+}
+
+export function runChecks(root = defaultRoot) {
+  const issues = [];
   const mdFiles = [
-    ...["AGENTS.md", "README.md", "DESIGN.md", "PRODUCT.md"]
+    ...["AGENTS.md", "README.md", "DESIGN.md", "PRODUCT.md", "BLOCKED.md", "PROGRESS.md"]
       .map((name) => join(root, name))
       .filter((p) => existsSync(p)),
     ...collectFiles(join(root, "docs"), ".md"),
   ];
+  const scannedRelDocs = new Set();
   for (const file of mdFiles) {
     const rel = relative(root, file).replaceAll("\\", "/");
+    scannedRelDocs.add(rel);
     issues.push(...inspectMarkdownContent(rel, readFileSync(file), dirname(file), existsSync, root));
+  }
+  for (const allowRel of legacyDocLinkAllowlist.keys()) {
+    if (!scannedRelDocs.has(allowRel)) {
+      issues.push(`${allowRel}: stale entry in legacyDocLinkAllowlist (file no longer exists) — remove it from scripts/check-docs-and-scroll.mjs`);
+    }
   }
 
   const localeDir = join(root, "crates", "flowy-i18n", "locales");
@@ -631,6 +968,7 @@ export function runChecks(root = defaultRoot) {
     issues.push(...inspectCrateLedger(cargoText, agentsText, workflowText));
     issues.push(...inspectDagPartitions(cargoText));
   }
+  issues.push(...inspectTestFilterDrift(root));
   return issues;
 }
 
@@ -638,34 +976,35 @@ export function selfTest() {
   let count = 0;
   const check = (fn) => { fn(); count++; };
 
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/components/scroll.rs", "fn wrap() { div().overflow_y_scroll().scrollbar_width(px(10.0)); }"), []));
-  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().overflow_y_scroll(); }").length, 1));
-  check(() => assert.equal(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "fn list() { div().scrollbar_width(px(6.0)); }").length, 1));
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-app/src/app/shell/dock.rs", "#[cfg(test)]\nmod tests {\n fn t() { div().overflow_y_scroll(); }\n}"), []));
-  check(() => assert.deepEqual(inspectScrollUsage("flowy-ui/src/components/overlays/popover.rs", "fn a() { div().overflow_y_scroll(); }"), []));
-  check(() => assert.equal(inspectScrollUsage("flowy-ui/src/components/overlays/popover.rs", "fn a() { div().overflow_y_scroll(); div().overflow_y_scroll(); }").length, 1));
-  check(() => assert.equal(inspectScrollUsage("flowy-library/src/markdown/blocks.rs", "fn a() { div().overflow_x_scroll(); }").length, 1));
-
-  // Verify out-of-line #[cfg(test)] mod files are skipped via shared rust-scan.mjs
-  const testOnly = resolveTestOnlyPaths("demo", [
-    { relPath: "demo/src/lib.rs", source: "mod prod;\n#[cfg(test)]\nmod scroll_tests;" },
-    { relPath: "demo/src/prod.rs", source: "fn ok() {}" },
-    { relPath: "demo/src/scroll_tests.rs", source: "fn t() { div().overflow_y_scroll(); }" },
-  ]);
-  check(() => assert.equal(testOnly.has("demo/src/scroll_tests.rs") && !testOnly.has("demo/src/prod.rs"), true));
-
   const memExists = (p) => p.endsWith("ok.md");
-  check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("# Title\n[link](./ok.md)\n", "utf8"), "/repo/docs", memExists), []));
-  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from([0xef, 0xbb, 0xbf, 0x23]), "/repo/docs", memExists).length, 1));
-  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("line1\r\nline2\n", "utf8"), "/repo/docs", memExists).length, 1));
-  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("```rs\nfn a() {}\n", "utf8"), "/repo/docs", memExists).length, 1));
-  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[bad](./missing.md)\n", "utf8"), "/repo/docs", memExists).length, 1));
-  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[abs](D:/foo/bar.md)\n", "utf8"), "/repo/docs", memExists).length, 1));
-  check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("```\n[skip](./missing.md)\n```\n`[inline](./missing.md)`\n", "utf8"), "/repo/docs", memExists), []));
+  const memLines = () => 100;
+  check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("# Title\n[link](./ok.md)\n", "utf8"), "/repo/docs", memExists, "/repo", memLines), []));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from([0xef, 0xbb, 0xbf, 0x23]), "/repo/docs", memExists, "/repo", memLines).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("line1\r\nline2\n", "utf8"), "/repo/docs", memExists, "/repo", memLines).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("```rs\nfn a() {}\n", "utf8"), "/repo/docs", memExists, "/repo", memLines).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[bad](./missing.md)\n", "utf8"), "/repo/docs", memExists, "/repo", memLines).length, 1));
+  check(() => assert.equal(inspectMarkdownContent("docs/a.md", Buffer.from("[abs](D:/foo/bar.md)\n", "utf8"), "/repo/docs", memExists, "/repo", memLines).length, 1));
+  check(() => assert.deepEqual(inspectMarkdownContent("docs/a.md", Buffer.from("```\n[skip](./missing.md)\n```\n`[inline](./missing.md)`\n", "utf8"), "/repo/docs", memExists, "/repo", memLines), []));
+  // Bidirectional stale legacyDocLinkAllowlist detection
+  check(() =>
+    assert.match(
+      inspectMarkdownContent("docs/plans/conversation-artifact-library.zh.md", Buffer.from("[ok](./ok.md)\n", "utf8"), "/repo/docs/plans", memExists, "/repo", memLines)[0] ?? "",
+      /stale entry in legacyDocLinkAllowlist/,
+    ),
+  );
 
   const memRepoExists = (p) => p.replaceAll("\\", "/").endsWith("crates/flowy-ui/src/ok.rs");
-  const mdCheck = (docRel, body, docDir = dirname(resolve("/repo", docRel))) =>
-    inspectMarkdownContent(docRel, Buffer.from(body, "utf8"), docDir, memRepoExists, "/repo");
+  const mdCheck = (docRel, body, docDir = dirname(resolve("/repo", docRel)), lineCountFn = () => 100) =>
+    inspectMarkdownContent(docRel, Buffer.from(body, "utf8"), docDir, memRepoExists, "/repo", lineCountFn);
+
+  // Living-doc `#L<n>` / `#L<n>-L<m>` out-of-range line anchor validation
+  check(() => assert.deepEqual(mdCheck("DESIGN.md", "[ok](crates/flowy-ui/src/ok.rs#L1-L100)\n"), []));
+  check(() => assert.match(mdCheck("DESIGN.md", "[bad](crates/flowy-ui/src/ok.rs#L101)\n")[0] ?? "", /out-of-range line anchor.*target has 100 lines/));
+  check(() => assert.match(mdCheck("BLOCKED.md", "[bad](crates/flowy-ui/src/ok.rs#L50-L150)\n")[0] ?? "", /out-of-range line anchor/));
+  check(() => assert.match(mdCheck("docs/plans/windows-build-rebase-pitfalls.md", "[bad](../../crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/));
+  check(() => assert.match(mdCheck("docs/architecture/router-work-and-tool-extension.md", "See `crates/flowy-ui/src/ok.rs#L200`.\n")[0] ?? "", /out-of-range line anchor/));
+  check(() => assert.match(mdCheck("DESIGN.md", "[reversed](crates/flowy-ui/src/ok.rs#L50-L10)\n")[0] ?? "", /out-of-range line anchor/));
+  check(() => assert.deepEqual(mdCheck("docs/plans/historical.md", "[old](../../crates/flowy-ui/src/ok.rs#L9999)\n"), []));
 
   check(() => assert.deepEqual(mdCheck("DESIGN.md", "See `crates/flowy-ui/src/ok.rs`, `flowy-ui/src/ok.rs:42`, and `flowy-ui/src/ok.rs::widget`.\n```\n`crates/flowy-ui/src/missing.rs`\n```\n"), []));
   for (const snippet of [
@@ -810,7 +1149,142 @@ export function selfTest() {
 
   check(() => assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []));
   check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));
-  console.log(`Flowy 1.8 docs & scroll scanner: ${count} fixture assertions passed`);
+
+  // Test filter drift guard (nextest.toml + workflow Windows PR filters)
+  const sampleCrateIndex = new Map([
+    ["flowy-automation", { fnNames: new Set(["tick"]), modNames: new Set(["schedule"]), binaries: new Set() }],
+    [
+      "flowy-agent",
+      {
+        fnNames: new Set(["contention_2_foo", "windows_path_test", "rejects_traversal_and_symlinked_sources"]),
+        modNames: new Set(["artifact_source", "handle", "tests"]),
+        binaries: new Set(["fake_model_harness"]),
+      },
+    ],
+    ["flowy-studio", { fnNames: new Set(["office_loader_test"]), modNames: new Set(["drawer"]), binaries: new Set() }],
+    ["flowy-app", { fnNames: new Set(["save_picker_test"]), modNames: new Set(["navigation_tests"]), binaries: new Set() }],
+  ]);
+  const sampleNextest = [
+    "[[profile.default.overrides]]",
+    "filter = 'package(flowy-automation) | (package(flowy-agent) & (test(contention_2_) | binary(fake_model_harness) | test(handle::) | test(/^tests::/)))'",
+  ].join("\n");
+  const sampleWfFilters = [
+    "$winAgentFilter = @(",
+    "  'test(windows_)',",
+    "  'test(artifact_source::)',",
+    "  'test(rejects_traversal_and_symlinked_sources)'",
+    ") -join ' | '",
+    "Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_test') 1",
+    "Invoke-FilteredCargoTest 'flowy-app' @('navigation_tests', 'save_picker_test') 2",
+  ].join("\n");
+  check(() => assert.deepEqual(inspectTestFiltersForSources({ nextestTomlText: sampleNextest, workflowYmlText: sampleWfFilters, crateIndex: sampleCrateIndex }), []));
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest.replace("binary(fake_model_harness)", "binary(deleted_bin)"),
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /binary\(deleted_bin\) does not exist/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest.replace("test(contention_2_)", "test(renamed_missing_test)"),
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /test\(renamed_missing_test\) matches no test or module/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest,
+        workflowYmlText: sampleWfFilters.replace("rejects_traversal_and_symlinked_sources", "ghost_agent_test"),
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /\$winAgentFilter 'test\(ghost_agent_test\)'/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest,
+        workflowYmlText: sampleWfFilters.replace("office_loader_test", "deleted_studio_test"),
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /Invoke-FilteredCargoTest 'flowy-studio' filter 'deleted_studio_test'/,
+    ),
+  );
+  // Fail-closed & edge-case fixtures: missing files, double-quoted TOML, regex parens, missing blocks, unscoped selector, prod helper non-masking
+  check(() => assert.equal(inspectTestFilterDrift("/nonexistent-flowy18-root").length, 2, "missing nextest.toml & workflow fail closed"));
+  check(() =>
+    assert.deepEqual(
+      inspectTestFiltersForSources({
+        nextestTomlText: 'filter = "package(flowy-agent) & test(/^(handle|tests)::/)"',
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      }),
+      [],
+      "double-quoted TOML filter and regex containing parentheses parse cleanly",
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: "# no filters here",
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /failed to parse any override filter rules/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: "filter = 'test(contention_2_)'",
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /without a preceding package\(\.\.\.\) scope/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest,
+        workflowYmlText: "Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_test') 1\nInvoke-FilteredCargoTest 'flowy-app' @('navigation_tests') 1",
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /missing \$winAgentFilter block/,
+    ),
+  );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest,
+        workflowYmlText: sampleWfFilters.replace(/Invoke-FilteredCargoTest 'flowy-app'[\s\S]*$/, ""),
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /missing or empty Invoke-FilteredCargoTest block for 'flowy-app'/,
+    ),
+  );
+  check(() => {
+    const prodOnly = extractTestSymbolsFromSource(
+      "fn deleted_test_name() {}\nmod prod_helper {}\n#[cfg(test)]\nmod unit_tests {\n  fn test_helper_only() {}\n  #[tokio::test]\n  async fn real_async_test() {}\n}",
+      { isTestOnlyFile: false },
+    );
+    assert.equal(prodOnly.fnNames.has("deleted_test_name"), false, "production fn cannot mask deleted test");
+    assert.equal(prodOnly.fnNames.has("test_helper_only"), false, "non-test helper fn inside #[cfg(test)] cannot mask deleted test");
+    assert.equal(prodOnly.modNames.has("prod_helper"), false, "production mod cannot mask deleted test module");
+    assert.equal(prodOnly.fnNames.has("real_async_test"), true);
+    assert.equal(prodOnly.modNames.has("unit_tests"), true);
+  });
+  check(() => assert.match(mdCheck("docs/architecture/flowy-v0/BLOCKED.md", "[bad](../../../crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/));
+
+  console.log(`Flowy 1.8 docs & contract ledger scanner: ${count} fixture assertions passed`);
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
@@ -823,7 +1297,7 @@ if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
       console.error(issues.join("\n"));
       process.exitCode = 1;
     } else {
-      console.log("Flowy 1.8 docs, ScrollArea, and a11y contracts passed");
+      console.log("Flowy 1.8 docs, line-anchor, test-filter, and ledger contracts passed");
     }
   }
 }

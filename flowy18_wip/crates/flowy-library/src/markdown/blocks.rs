@@ -295,6 +295,10 @@ impl Renderer<'_> {
                     heading.into_any_element()
                 }
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "markdown blockquotes are the sole owner of .border_l_2()"
+            )]
             OwnedTag::BlockQuote => self
                 .blocks(children)
                 .border_l_2()

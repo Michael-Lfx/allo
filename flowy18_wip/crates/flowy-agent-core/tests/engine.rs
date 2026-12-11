@@ -1,5 +1,7 @@
 //! Black-box public-API integration tests extracted from `src/engine_tests.rs`.
 
+#![allow(clippy::unwrap_used)]
+
 mod common;
 
 use common::{Recorder, Scratch, config, text_stream};

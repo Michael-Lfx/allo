@@ -1,5 +1,7 @@
 //! Black-box integration tests for `flowy_agent_core::loop_runner` public API.
 
+#![allow(clippy::unwrap_used)]
+
 use flowy_agent_core::loop_runner::{
     LoopOutcome, ModelRoute, TurnRequest, log_preview, run_turn,
 };

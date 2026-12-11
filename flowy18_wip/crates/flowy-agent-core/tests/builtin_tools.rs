@@ -1,5 +1,7 @@
 //! Black-box integration tests for `flowy_agent_core::tools` built-in tools.
 
+#![allow(clippy::unwrap_used)]
+
 use flowy_agent_core::tools::{ToolRegistry, register_builtin_tools};
 use flowy_agent_core::types::{
     CancelToken, TodoItem, TodoSink, TodoStatus, ToolExecutionResult,

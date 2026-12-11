@@ -152,18 +152,15 @@ fn main() {
                         let bytes = std::fs::read(&path)
                             .expect("read explicit preview fixture");
                         file_payloads.insert(id.clone(), bytes);
+                        let file_name = path
+                            .file_name()
+                            .expect("canonicalized preview file has a name")
+                            .to_string_lossy()
+                            .into_owned();
                         file_items.push(LibraryItem {
                             id,
-                            title: path
-                                .file_name()
-                                .unwrap()
-                                .to_string_lossy()
-                                .into_owned(),
-                            original_name: path
-                                .file_name()
-                                .unwrap()
-                                .to_string_lossy()
-                                .into_owned(),
+                            title: file_name.clone(),
+                            original_name: file_name,
                             description: path.display().to_string(),
                             category: Category::Document,
                             date: "2026-11-20".into(),
