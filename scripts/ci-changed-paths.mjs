@@ -1,10 +1,11 @@
 /**
- * Decide whether a change can affect the Rust build, so CI can skip
- * `cargo check` / `cargo test` for documentation-only pull requests.
+ * Decide whether a change can affect the root Rust workspace build or repo gates,
+ * so CI can skip `cargo check` / `cargo test` for documentation-only or
+ * Flowy 1.8 (`flowy18_wip/`) pull requests.
  *
  * Two rules keep that skip safe:
  *
- *   1. The allowlist is narrow and by prefix, never by file extension. Markdown
+ *   1. The allowlists are narrow and by prefix, never by file extension. Markdown
  *      is *compiled into Rust* in this repository:
  *      `crates/agent/nomi-agent/src/goal/templates/` (goal/runtime.rs,
  *      horizon/delta.rs), `crates/agent/nomi-vimax/skills/builtin/`
@@ -15,8 +16,8 @@
  *      suite that covers those templates — for a pull request that edits them.
  *   2. Every unknown is answered with "run the Rust jobs". An empty change set,
  *      an unrecognised event, a missing or all-zero base commit and a failing
- *      `git` all yield `docsOnly: false`. The one failure this file must never
- *      have is a silent skip.
+ *      `git` all yield `docsOnly: false`, `flowy18Only: false`, `rustNeeded: true`.
+ *      The one failure this file must never have is a silent skip.
  *
  * Paths are matched with forward slashes, the way `git diff --name-only` prints
  * them.
@@ -39,13 +40,30 @@ export const DOC_PATH_PATTERNS = [
   /^\.github\/[^/]+\.md$/, // .github markdown: PR template, copilot instructions
 ];
 
+export const FLOWY18_ONLY_PATTERNS = [
+  /^flowy18_wip\//, // nested GPUI workspace gated by flowy18-ui.yml
+  /^\.github\/workflows\/flowy18-ui\.yml$/, // Flowy 1.8 UI workflow itself
+];
+
 export function isDocPath(path) {
   return DOC_PATH_PATTERNS.some((pattern) => pattern.test(path));
+}
+
+export function isFlowy18Path(path) {
+  return FLOWY18_ONLY_PATTERNS.some((pattern) => pattern.test(path));
 }
 
 /** An empty change set is *not* docs-only: "nothing changed" is never proven. */
 export function isDocsOnly(paths) {
   return paths.length > 0 && paths.every(isDocPath);
+}
+
+export function isFlowy18Only(paths) {
+  return paths.length > 0 && paths.every(isFlowy18Path);
+}
+
+export function isExemptFromRootRust(paths) {
+  return paths.length > 0 && paths.every((path) => isDocPath(path) || isFlowy18Path(path));
 }
 
 /**
@@ -111,27 +129,43 @@ export function changedPaths({ eventName, event, headSha, run }) {
   }
 }
 
-/** `{ docsOnly, paths, reason }` — `docsOnly` is false whenever anything is unknown. */
+/** `{ docsOnly, flowy18Only, rustNeeded, paths, reason }` — fail-closed whenever anything is unknown. */
 export function decide({ eventName, event, headSha, run }) {
   const paths = changedPaths({ eventName, event, headSha, run });
   if (paths === null) {
     return {
       docsOnly: false,
+      flowy18Only: false,
+      rustNeeded: true,
       paths: [],
       reason: `cannot determine the changed paths of a \`${eventName || "unknown"}\` event`,
     };
   }
   if (paths.length === 0) {
-    return { docsOnly: false, paths, reason: "the change set is empty" };
+    return { docsOnly: false, flowy18Only: false, rustNeeded: true, paths, reason: "the change set is empty" };
   }
   if (isDocsOnly(paths)) {
-    return { docsOnly: true, paths, reason: `all ${paths.length} changed paths are documentation` };
+    return { docsOnly: true, flowy18Only: false, rustNeeded: false, paths, reason: `all ${paths.length} changed paths are documentation` };
   }
-  const offenders = paths.filter((path) => !isDocPath(path));
+  if (isFlowy18Only(paths)) {
+    return { docsOnly: false, flowy18Only: true, rustNeeded: false, paths, reason: `all ${paths.length} changed paths are Flowy 1.8 UI` };
+  }
+  if (isExemptFromRootRust(paths)) {
+    return {
+      docsOnly: false,
+      flowy18Only: false,
+      rustNeeded: false,
+      paths,
+      reason: `all ${paths.length} changed paths are documentation or Flowy 1.8 UI`,
+    };
+  }
+  const offenders = paths.filter((path) => !isDocPath(path) && !isFlowy18Path(path));
   return {
     docsOnly: false,
+    flowy18Only: false,
+    rustNeeded: true,
     paths,
-    reason: `not documentation: ${offenders.slice(0, 5).join(", ")}${offenders.length > 5 ? ", …" : ""}`,
+    reason: `not documentation or Flowy 1.8 UI: ${offenders.slice(0, 5).join(", ")}${offenders.length > 5 ? ", …" : ""}`,
   };
 }
 
@@ -254,17 +288,94 @@ function selfTest() {
   const boom = () => {
     throw new Error("git: command not found");
   };
-  eq("git failure is not docs-only", decide({ eventName: "push", event: pushEvent, headSha: PUSH_AFTER, run: boom }).docsOnly, false);
-  eq("empty diff is not docs-only", decide({ eventName: "push", event: pushEvent, headSha: PUSH_AFTER, run: () => "\n" }).docsOnly, false);
+  eq("git failure is fail-closed", (() => {
+    const r = decide({ eventName: "push", event: pushEvent, headSha: PUSH_AFTER, run: boom });
+    return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+  })(), { docsOnly: false, flowy18Only: false, rustNeeded: true });
+  eq("empty diff is fail-closed", (() => {
+    const r = decide({ eventName: "push", event: pushEvent, headSha: PUSH_AFTER, run: () => "\n" });
+    return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+  })(), { docsOnly: false, flowy18Only: false, rustNeeded: true });
+  eq("unknown event is fail-closed", (() => {
+    const r = decide({ eventName: "workflow_dispatch", event: {}, headSha: PR_HEAD, run: boom });
+    return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+  })(), { docsOnly: false, flowy18Only: false, rustNeeded: true });
   eq(
     "docs-only decision",
-    decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "docs/a.md\n"]).run }).docsOnly,
-    true,
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "docs/a.md\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: true, flowy18Only: false, rustNeeded: false },
+  );
+  eq(
+    "flowy18_wip-only decision",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "flowy18_wip/crates/flowy-ui/src/lib.rs\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: true, rustNeeded: false },
+  );
+  eq(
+    "flowy18-ui.yml-only decision",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, ".github/workflows/flowy18-ui.yml\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: true, rustNeeded: false },
+  );
+  eq(
+    "flowy18_wip + flowy18-ui.yml decision",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "flowy18_wip/Cargo.toml\n.github/workflows/flowy18-ui.yml\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: true, rustNeeded: false },
+  );
+  eq(
+    "flowy18_wip_other prefix false-positive guard",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "flowy18_wip_other/x.rs\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: false, rustNeeded: true },
+  );
+  eq(
+    "docs + flowy18_wip exempts root rust but keeps repo-gates",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "docs/a.md\nflowy18_wip/Cargo.toml\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: false, rustNeeded: false },
+  );
+  eq(
+    "flowy18_wip mixed with ci.yml requires root CI",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "flowy18_wip/Cargo.toml\n.github/workflows/ci.yml\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: false, rustNeeded: true },
+  );
+  eq(
+    "flowy18_wip mixed with scripts requires root CI",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "flowy18_wip/Cargo.toml\nscripts/ci-changed-paths.mjs\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: false, rustNeeded: true },
+  );
+  eq(
+    "flowy18_wip mixed with include_str template requires root CI",
+    (() => {
+      const r = decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "flowy18_wip/Cargo.toml\ncrates/agent/nomi-agent/src/goal/templates/continuation.md\n"]).run });
+      return { docsOnly: r.docsOnly, flowy18Only: r.flowy18Only, rustNeeded: r.rustNeeded };
+    })(),
+    { docsOnly: false, flowy18Only: false, rustNeeded: true },
   );
   eq(
     "code decision names the offender",
     decide({ eventName: "pull_request", event: pullRequestEvent, headSha: PR_HEAD, run: recording([`${MERGE_BASE}\n`, "docs/a.md\nsrc/main.rs\n"]).run }).reason,
-    "not documentation: src/main.rs",
+    "not documentation or Flowy 1.8 UI: src/main.rs",
   );
 
   console.log(`ci-changed-paths: ${assertions} assertions passed`);
@@ -283,14 +394,20 @@ if (import.meta.main) {
 
     const output = process.env.GITHUB_OUTPUT;
     if (output) {
-      appendFileSync(output, `docs_only=${result.docsOnly}\n`);
+      appendFileSync(
+        output,
+        `docs_only=${result.docsOnly}\nflowy18_only=${result.flowy18Only}\nrust_needed=${result.rustNeeded}\n`,
+      );
     } else {
       // Not fatal: a job that receives no output sees an empty string, which is
-      // still `!= 'true'` in the workflow's condition, so the Rust jobs run.
+      // still `!= 'false'` / `!= 'true'` in the workflow's conditions, so the
+      // downstream jobs run fail-closed.
       console.warn("GITHUB_OUTPUT is unset; printing the decision instead of exporting it");
     }
 
-    console.log(`docs_only=${result.docsOnly} — ${result.reason}`);
+    console.log(
+      `docs_only=${result.docsOnly} flowy18_only=${result.flowy18Only} rust_needed=${result.rustNeeded} — ${result.reason}`,
+    );
     for (const path of result.paths) {
       console.log(`  ${path}`);
     }

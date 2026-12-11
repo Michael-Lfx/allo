@@ -17,7 +17,7 @@ permissions:
 
 concurrency:
   group: flowy18-ui-${{ github.event_name }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   patch-readiness:
@@ -162,7 +162,7 @@ jobs:
 
   macos-sandbox:
     name: Flowy macOS Seatbelt integration
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -190,8 +190,8 @@ jobs:
         run: |
           test "$(id -u)" -ne 0
           test -x /usr/bin/sandbox-exec
-      - name: Agent core and orchestration tests
-        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-agent-core -p flowy-agent --locked
+      - name: Agent core tests
+        run: cargo test -p flowy-agent-core --locked
       - name: Nonprivileged macOS sandbox integration
         run: cargo test -p flowy-agent-core --locked --lib macos_seatbelt_ -- --ignored --test-threads=1
       - name: Agent core Clippy
@@ -218,6 +218,7 @@ jobs:
           toolchain: "1.100"
           components: clippy
       - uses: ilammy/msvc-dev-cmd@v1
+      - uses: taiki-e/install-action@nextest
       - name: Use crates.io from GitHub
         working-directory: .
         run: bun scripts/ci-use-crates-io.mjs
@@ -228,19 +229,19 @@ jobs:
           cache-on-failure: true
       - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests
         run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp --locked
-      - name: Agent orchestration tests (serial for Windows fsync determinism)
-        run: cargo test -p flowy-agent --locked -- --test-threads=1
+      - name: Agent orchestration tests (targeted serialization via .config/nextest.toml)
+        run: cargo nextest run -p flowy-agent --locked
       - name: Core, MCP, studio-ports, and agent clippy
         run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-agent --all-targets --locked -- -D warnings
       - name: Agent production library clippy (without test-support)
         run: cargo clippy -p flowy-agent --lib --locked -- -D warnings
 
-  windows-ui:
-    name: GPUI Windows tests and compile
+  windows-ui-foundation:
+    name: GPUI Windows UI foundation tests and clippy
     needs: patch-readiness
     if: ${{ needs.patch-readiness.outputs.source_ready == 'true' || github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -282,32 +283,69 @@ jobs:
         run: bun scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: flowy18-windows-ui
+          shared-key: flowy18-windows-ui-foundation
           workspaces: "flowy18_wip -> build.noindex"
           cache-on-failure: true
-      # Cargo operations are intentionally sequential, including the tests.
-      - name: UI primitives and overlays
-        run: cargo test -p flowy-ui --locked
-      - name: All 23 locale dictionaries
-        run: cargo test -p flowy-i18n --locked
+      - name: UI primitives, locale, shell, library, composer, and board tests
+        run: cargo test -p flowy-ui -p flowy-i18n -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --locked
       - name: Automation storage and scheduler tests
         run: cargo test -p flowy-automation --locked -- --test-threads=1
-      - name: Shell integration tests
-        run: cargo test -p flowy-shell --locked
-      - name: Library and markdown preview tests
-        run: cargo test -p flowy-library --locked
-      - name: Composer, completion, and draft tests
-        run: cargo test -p flowy-composer --locked
-      - name: Progress Board, charts, and calls timeline tests
-        run: cargo test -p flowy-board --locked
-      - name: Studio regression tests
-        run: cargo test -p flowy-studio --locked
-      - name: Application regression tests
-        run: cargo test -p flowy-app --locked
-      - name: Desktop regression tests
-        run: cargo test -p flowy-desktop --locked
-      - name: Desktop compile check
-        run: cargo check -p flowy-desktop --locked
-      # Complement windows-core-agent's clippy set across all 21 workspace crates without double-checking.
-      - name: UI and desktop clippy
-        run: cargo clippy -p flowy-ui -p flowy-i18n -p flowy-automation -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings
+      # Complement windows-core-agent and windows-ui-app across all 21 workspace crates.
+      - name: UI foundation clippy
+        run: cargo clippy -p flowy-ui -p flowy-i18n -p flowy-automation -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --all-targets --locked -- -D warnings
+
+  windows-ui-app:
+    name: GPUI Windows UI app tests and clippy
+    needs: patch-readiness
+    if: ${{ needs.patch-readiness.outputs.source_ready == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: flowy18_wip
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+    steps:
+      - uses: actions/checkout@v5
+      # Manual runs retain this explicit failure while automatic runs report
+      # the dependency blocker and skip this job. Neither is a passing build.
+      - name: Validate clean-checkout patch source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content -LiteralPath Cargo.toml -Raw
+          # Ignore commented-out patch lines: only an active dependency can be missing.
+          $activeManifest = ($manifest -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+          $patch = [regex]::Match($activeManifest, 'gpui_ce_macos\s*=\s*\{\s*path\s*=\s*"([^"]+)"')
+          if ($patch.Success) {
+            $patchManifest = Join-Path $patch.Groups[1].Value 'Cargo.toml'
+            if (-not (Test-Path -LiteralPath $patchManifest)) {
+              throw 'Clean checkout is missing the existing gpui_ce_macos patch source. Resolve its tracked, licensed dependency source in a dedicated change; do not delete or bypass the patch to make UI CI green. See flowy18_wip/docs/gpui-pre-and-kit.md.'
+            }
+            git ls-files --error-unmatch -- $patchManifest | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              throw 'The existing gpui_ce_macos patch source manifest is present but untracked. This is not a reproducible clean-checkout build.'
+            }
+          }
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.13"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: clippy
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Use crates.io from GitHub
+        working-directory: .
+        run: bun scripts/ci-use-crates-io.mjs
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: flowy18-windows-ui-app
+          workspaces: "flowy18_wip -> build.noindex"
+          cache-on-failure: true
+      - name: Studio, application, and desktop regression tests
+        run: cargo test -p flowy-studio -p flowy-app -p flowy-desktop --locked
+      # Complement windows-core-agent and windows-ui-foundation across all 21 workspace crates.
+      - name: UI app and desktop clippy
+        run: cargo clippy -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings

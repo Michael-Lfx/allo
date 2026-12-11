@@ -191,6 +191,11 @@ export function findLiveProcessesUnder(dirPrefixes, snapshot = snapshotRunningPr
   );
 }
 
+/** Return true for isolated Cargo `flowy18*build*` directories under Temp. */
+export function isFlowy18TempBuildName(name) {
+  return /^flowy18(?:[-_.].*)?build/i.test(name);
+}
+
 /** Candidate temporary directories where Windows/Unix Cargo `build-dir` isolation caches live. */
 export function tempSearchRoots() {
   const roots = new Set([resolve(tmpdir())]);

@@ -4,8 +4,8 @@ Three workflows live here:
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `ci.yml` | every pull request, every push to `main` | compile every crate + test target, run the repo gates that are green; a documentation-only change skips the two Rust jobs |
-| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | validate `flowy18_wip` source/docs/scroll contracts and `rustfmt` (`source-contracts`), all 15 workspace crates' unit/integration tests and complementary `--all-targets` clippy across two parallel Windows jobs (`windows-ui` + `windows-core-agent`), plus Linux/macOS sandbox integration |
+| `ci.yml` | every pull request, every push to `main` | compile every crate + test target, run the repo gates that are green; documentation-only changes skip the two Rust jobs, and `flowy18_wip/**` + `flowy18-ui.yml`-only changes skip root Rust and `repo-gates` |
+| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | validate `flowy18_wip` source/docs/scroll contracts and `rustfmt` (`source-contracts`), all 21 workspace crates' unit/integration tests (`cargo test` for core/UI crates + `cargo nextest` for `flowy-agent`) and complementary `--all-targets` clippy across three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`), plus Linux/macOS sandbox integration (`macos-latest`) |
 | `release-modelscope.yml` | tag `vX.Y.Z` / `unibuddy-vX.Y.Z` (or `workflow_dispatch`) | publish the selected product's per-OS OTA channels |
 
 ## Workflow change policy
@@ -35,8 +35,8 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
   like `packages.microsoft.com` that intermittently return `403 Forbidden`) and
   runs fail-closed retries (never `--fix-missing`).
 
-- **changes** — `bun scripts/ci-changed-paths.mjs` decides between "documentation
-  only" and "may affect the build", running its own contract assertions
+- **changes** — `bun scripts/ci-changed-paths.mjs` decides `docs_only`,
+  `flowy18_only`, and `rust_needed`, running its own contract assertions
   (`--self-test`) first. It is deliberately the cheapest job here: `fetch-depth: 0`
   (the payload's base and head commits must exist locally for `git merge-base`)
   together with `sparse-checkout: scripts`, which keeps it off the 111 MiB /
@@ -46,7 +46,8 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
 - **rust-compile** — `cargo check --workspace --tests --locked`. Compiles every
   crate *and* every test target; it does not run them. A cold run is slow (the
   workspace includes the vendored sherpa/onnx build scripts), which is what the
-  cache and the 120-minute timeout are for. Skipped for a docs-only change.
+  cache and the 120-minute timeout are for. Skipped only when
+  `rust_needed == 'false'` (all changed paths are docs or Flowy 1.8 UI).
 - **repo-gates** — the gates that are green today, one per line so a failure
   names the offender: `check:i18n`, `check:theme`, `check:icons`,
   `check:codemirror-runtime`, `check:error-surface-contract`,
@@ -55,16 +56,18 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
   `check:market`, `check:fingerprint`, `check:release-sync`,
   `check:release-product-profiles`, `bun run help --check`.
   Plus, only when `web/package.json` exists, the Agent Store frontend's
-  `typecheck` + `test`. This job is never skipped: the fingerprint and cross-repo
-  gates read the docs and the docs site.
+  `typecheck` + `test`. Skipped only when `flowy18_only == 'true'` (every
+  changed path is under `flowy18_wip/` or `.github/workflows/flowy18-ui.yml`);
+  runs on docs-only and mixed docs + `flowy18_wip/` changes because the
+  fingerprint and cross-repo gates read the docs and the docs site.
 - **tests** — actually *runs* two suites: `cargo test -p nomi-agent --lib` and
   `cargo test -p nomifun-conversation --lib`. This is the job that catches
   "compiles but the assertion is stale", which `rust-compile` structurally cannot.
   It starts deliberately narrow: two crates whose suites are fast and
   deterministic. Widen it once the rest of the workspace is trustworthy enough to
-  gate. Skipped for a docs-only change.
+  gate. Skipped only when `rust_needed == 'false'`.
 
-### Docs-only changes
+### Docs-only and Flowy 1.8 UI-only changes
 
 A change is documentation-only when **every** changed path matches one of three
 prefixes (`DOC_PATH_PATTERNS` in `scripts/ci-changed-paths.mjs`):
@@ -75,9 +78,22 @@ prefixes (`DOC_PATH_PATTERNS` in `scripts/ci-changed-paths.mjs`):
 | `<name>.md` at the repository root | `README.md`, `AGENTS.md`, `CHANGELOG.md`, … |
 | `.github/<name>.md` | `pull_request_template.md`, `copilot-instructions.md` |
 
-Then `rust-compile` and `tests` are skipped and `repo-gates` still runs, because
-`check:fingerprint` and `check:release-sync` read `docs/agent-store/` and the
-docs-site checkout.
+A change is Flowy 1.8 UI-only (`flowy18_only=true`) when **every** changed path
+matches `FLOWY18_ONLY_PATTERNS`:
+
+| Pattern | Covers |
+| --- | --- |
+| `flowy18_wip/` | the independent Flowy 1.8 GPUI workspace |
+| `.github/workflows/flowy18-ui.yml` | the Flowy 1.8 CI workflow |
+
+When every changed path matches `DOC_PATH_PATTERNS`, `rust_needed=false` and
+`repo-gates` still runs (`check:fingerprint` and `check:release-sync` read
+`docs/agent-store/`). When every changed path matches `FLOWY18_ONLY_PATTERNS`,
+`rust_needed=false` and `flowy18_only=true`, so `rust-compile`, `tests`, and
+`repo-gates` are all skipped in `ci.yml` while `flowy18-ui.yml` gates the PR.
+When a PR mixes `docs/` and `flowy18_wip/` (without touching root code/workflows/scripts),
+`rust_needed=false` and `flowy18_only=false`, so root Rust jobs skip while
+`repo-gates` still runs.
 
 **The allowlist is by prefix, never by extension, and that is the whole point.**
 Markdown is compiled into Rust in this repository — `include_str!` pulls in
@@ -92,16 +108,20 @@ Rust run, an extra entry costs a gate.
 
 Two further properties, both about never skipping silently:
 
-- **Every unknown runs the Rust jobs.** An empty change set, an unrecognised
-  event, an all-zero `before` (a branch is created), and a failing `git` all
-  decide `docs_only=false`. So does an empty output, because the condition is
-  `!= 'true'`.
+- **Every unknown runs the Rust jobs and `repo-gates`.** An empty change set, an
+  unrecognised event, an all-zero `before` (a branch is created), and a failing
+  `git` all decide `docs_only=false`, `flowy18_only=false`, `rust_needed=true`.
+  So does an empty output, because the Rust condition is `!= 'false'` and the
+  `repo-gates` condition is `!= 'true'`.
 - **The gate is a job-level `if`, not a trigger-level `paths-ignore`.** A skipped
   job is still reported as a check run on the pull request, whereas a path filter
-  makes the check never appear at all — which would leave a docs-only pull request
-  pending forever once `main` has required checks. The condition also carries
-  `!cancelled()`, because the implicit `success()` would skip both Rust jobs
-  whenever the detector job fails.
+  makes the check never appear at all — which would leave a docs-only or
+  Flowy 1.8-only pull request pending forever once `main` has required checks.
+  The condition also carries `!cancelled()`, because the implicit `success()`
+  would skip downstream jobs whenever the detector job fails.
+- **Concurrency never cancels `push` to `main`.** Both `ci.yml` and
+  `flowy18-ui.yml` set `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`
+  so rapid merges to `main` never abort in-flight `main` verification runs.
 
 `git diff` runs with `--no-renames` for two reasons: with rename detection a move
 from `crates/…/templates/a.md` to `docs/a.md` reports only the new path and would
