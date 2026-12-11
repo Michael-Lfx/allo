@@ -1396,7 +1396,7 @@ fn cancel_work_during_deferred_error_flush_stays_stopped_not_failed() {
     index.save(&root).expect("save history");
 
     let queue = AcceptanceQueue::new(root.clone());
-    let rcpt = queue.accept(Some(wid.into()), "抓取今日新闻", now).unwrap();
+    let rcpt = queue.accept(Some(wid), "抓取今日新闻", now).unwrap();
     queue.take(&rcpt.id, "att-1", now, 60_000).unwrap().unwrap();
     assert!(queue.release(&rcpt.id, "att-1", now, 60_000).unwrap());
 
@@ -1526,7 +1526,7 @@ fn cancel_work_during_deferred_completed_flush_stays_completed() {
     index.save(&root).expect("save history");
 
     let queue = AcceptanceQueue::new(root.clone());
-    let rcpt = queue.accept(Some(wid.into()), "查询天气", now).unwrap();
+    let rcpt = queue.accept(Some(wid), "查询天气", now).unwrap();
     queue.take(&rcpt.id, "att-1", now, 60_000).unwrap().unwrap();
 
     let reopened = AgentHandle::with_config(
@@ -1547,7 +1547,7 @@ fn cancel_work_during_deferred_completed_flush_stays_completed() {
     let stop = reopened.cancel_work(&router_id, wid).unwrap();
     assert_eq!(stop.outcome, "already_settled");
     assert_eq!(stop.status, super::TurnStatus::Completed.key());
-    assert!(stop.cancelled_receipt_ids.is_empty());
+    assert_eq!(stop.cancelled_receipt_ids, Vec::<String>::new());
     assert_ne!(
         reopened.receipt_state(&rcpt.id),
         Some(ReceiptState::Cancelled)
