@@ -140,7 +140,7 @@ flowchart TD
 4. **注册期零副作用 + 无引用环与激活上限**：`submit.rs` 每轮提交均通过 [stage_tool_providers](../../crates/flowy-agent/src/handle/guards.rs#L260-L317) 调用 `ToolProvider::register_tools(ctx, &staging)`。**`register_tools` 必须是纯内存、零网络/磁盘扫描/子进程启动的惰性构造**；真正的连接、浏览器标签或定时器资源只在工具 `execute` 闭包内按需懒创建。同时 [`tool_search_definition`](../../crates/flowy-agent-core/src/tools/search.rs#L187-L227) 仅捕获 [`SearchableToolEntry`](../../crates/flowy-agent-core/src/tools/search.rs#L40-L47) 值快照以消除 `Arc` 引用环，并设定每轮搜索累计激活上限 `MAX_ACTIVATED_TOOLS_PER_TURN = 32`（宿主 `pre_activated_tools` 豁免）。
 5. **防阴影覆盖、防单 Provider 重名与跨实例审批防绕过红线**：[stage_tool_providers / merge_staged_providers](../../crates/flowy-agent/src/handle/guards.rs#L260-L368) 为每个 Provider 分配 `ToolRegistry::new_rejecting_duplicates()` 临时表（整名 fail-closed 拒绝同一 Provider 内重名注册），并在合并时拦截空/空白名、`RESERVED_HOST_TOOLS` 或与宿主/先注册工具重名的条目，强制剥离 `artifact_delivery` 并覆写 `ToolSource::Provider(id)`。Provider 审批严格绑定 `process_nonce`、`(provider_id, registration_id)`、`tool_fingerprint`（含 `ToolProvider::version()`）与 `cwd_key`，热替换/升版/卸载/重启后经 [verify_provider_approval_binding](../../crates/flowy-agent/src/handle/work.rs#L1386-L1459) 作废旧卡并注入 `force_reconfirm_tools`（即便新实例无 `Ask` 仍强制重确认）。
 6. **产物交付单一出口**：自动化任务产出的交付文件（导出报表、截图成品、生成文档）必须落入 `ToolRunContext.output_root` 并通过模型调用 `publish_file`（走 `DeliveryStore` + `RegistryTool` 校验）交付资料库。只有名为 `"publish_file"` 且标记 `.with_artifact_delivery()` 的工具才允许携带 `ArtifactReceipt`（见 [adapter.rs](../../crates/flowy-agent-core/src/tools/adapter.rs#L97-L140)）。
-7. **`flowy-agent-core` 轻量与紧凑体积红线**：`flowy-agent-core` 无重量级运行时依赖；同时 [flowy18_wip/AGENTS.md](../../AGENTS.md#L50) 明确约束改动 `flowy-agent-core` / `flowy-agent` 公开结构体时须防止下游 `flowy-studio` / `flowy-app` / `flowy-desktop` 触发 `clippy::large_enum_variant`（`EngineConfig` 仅增 `pre_activated_tools: Vec<String>`，`TurnRequest` 将 `rpi_agent::PrepareNextTurn` 封装在 `loop_runner` 内部不对外泄漏）。
+7. **`flowy-agent-core` 轻量与紧凑体积红线**：`flowy-agent-core` 无重量级运行时依赖；同时 [flowy18_wip/AGENTS.md](../../AGENTS.md) 明确约束改动 `flowy-agent-core` / `flowy-agent` 公开结构体时须防止下游 `flowy-studio` / `flowy-app` / `flowy-desktop` 触发 `clippy::large_enum_variant`（`EngineConfig` 仅增 `pre_activated_tools: Vec<String>`，`TurnRequest` 将 `rpi_agent::PrepareNextTurn` 封装在 `loop_runner` 内部不对外泄漏）。
 8. **Workspace Lints 与跨平台红线**：全工作区开启 `unsafe_code = "deny"`、`rust_2018_idioms = "deny"`、`clippy::pedantic = "deny"`（见 [flowy18_wip/Cargo.toml](../../Cargo.toml#L126-L175)），单测目标同样受 `pedantic` 约束；所有自动化工具必须同时考虑 Windows 与 macOS 编译通过（不可无门控依赖单一 OS API）。
 
 ---
@@ -394,7 +394,7 @@ impl ToolProvider for AutomationToolProvider {
 
 ### 5.2 分层验证梯子 (Verification Ladder)
 
-开发与提交 PR 时严格遵循 [flowy18_wip/AGENTS.md](../../AGENTS.md#L46-L54) 与全仓规则：
+开发与提交 PR 时严格遵循 [flowy18_wip/AGENTS.md](../../AGENTS.md) 与全仓规则：
 
 1. **底座与扩展 Crate 内循环（秒级）**：
    - `cargo test -p flowy-agent-core --test <target>`（如 `engine` / `loop_runner` / `session` / `builtin_tools` / `acceptance`，独立集成测试 target 秒级单跑）
