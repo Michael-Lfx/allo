@@ -32,9 +32,9 @@ pub struct PromptGate {
     cv: Condvar,
 }
 
-/// Floors `PromptGate` wait deadlines on Windows where 4-vCPU CI runners under
-/// concurrent `nextest` scheduling can stall SQLite/NTFS `fsync` beyond 5–8s,
-/// while keeping genuine deadlocks fail-closed at 20s.
+/// Floors `PromptGate` and `wait_until` wait deadlines on Windows where 4-vCPU
+/// CI runners under concurrent `nextest` scheduling can stall SQLite/NTFS
+/// `fsync` beyond 5–8s, while keeping genuine deadlocks fail-closed at 20s.
 const fn effective_wait_timeout(timeout: Duration) -> Duration {
     #[cfg(windows)]
     {
@@ -68,7 +68,8 @@ impl PromptGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.arrived.push(key.to_owned());
         self.cv.notify_all();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline =
+            Instant::now() + effective_wait_timeout(Duration::from_secs(10));
         while !guard.release_all && !guard.released.contains(key) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -765,14 +766,15 @@ pub fn wait_until(
     mut cond: impl FnMut() -> bool,
     msg: &str,
 ) {
-    let deadline = Instant::now() + timeout;
+    let effective = effective_wait_timeout(timeout);
+    let deadline = Instant::now() + effective;
     while Instant::now() < deadline {
         if cond() {
             return;
         }
         thread::sleep(Duration::from_millis(15));
     }
-    panic!("timed out waiting for: {msg}");
+    panic!("timed out waiting for: {msg} (after {effective:?})");
 }
 
 pub fn wait_idle(handle: &AgentHandle, sid: &str, msg: &str) {
