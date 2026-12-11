@@ -205,6 +205,7 @@ impl WorkbenchDrawer {
 
         let session_undo_targets: &[flowy_studio_ports::UndoTargetSummary] =
             if active_session.is_some()
+                && self.undo_targets_loaded
                 && self.undo_targets_session_id.as_deref()
                     == active_session.as_deref()
             {

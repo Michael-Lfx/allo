@@ -1424,6 +1424,52 @@ fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
     assert!(vcx.debug_bounds("drawer-wal-undo-0").is_none());
     assert!(vcx.debug_bounds("drawer-deliv-undo-0").is_none());
 
+    // 6. Returning A (in-flight) -> B -> A: restoring `set_verify_undo_in_flight(true)`
+    //    before async refresh settles must NOT be clobbered by subsequent
+    //    `clear_undo_targets_if_session_changed(Some(A))` or `toggle_deliverables`.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.open_session(&sid_a, cx);
+        // Simulate FlowyApp's SessionOpened handler restoring in-flight state
+        // while `verify_summary_refresh` for `sid_a` is still pending on background executor.
+        panel.set_verify_undo_in_flight(true, cx);
+        assert!(panel.drawer.read(cx).undo_in_flight);
+        assert!(!panel.drawer.read(cx).undo_targets_loaded);
+        assert_eq!(
+            panel.drawer.read(cx).undo_targets_session_id.as_deref(),
+            Some(sid_a.as_str())
+        );
+
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.clear_undo_targets_if_session_changed(
+                Some(sid_a.as_str()),
+                cx,
+            );
+        });
+        assert!(
+            panel.drawer.read(cx).undo_in_flight,
+            "same-session clear check while async refresh is pending must preserve undo_in_flight"
+        );
+
+        panel.toggle_deliverables(cx);
+        assert!(
+            panel.drawer.read(cx).undo_in_flight,
+            "toggle_deliverables while async refresh is pending must preserve undo_in_flight"
+        );
+    });
+    vcx.run_until_parked();
+    panel.read_with(&vcx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(
+            drawer.undo_in_flight,
+            "completing async refresh for session A must preserve undo_in_flight"
+        );
+        assert!(drawer.undo_targets_loaded);
+        assert_eq!(
+            drawer.undo_targets_session_id.as_deref(),
+            Some(sid_a.as_str())
+        );
+    });
+
     drop(vcx);
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

@@ -176,6 +176,7 @@ pub struct WorkbenchDrawer {
     /// identified by `undo_targets_session_id`.
     pub session_undo_targets: Vec<flowy_studio_ports::UndoTargetSummary>,
     pub undo_targets_session_id: Option<String>,
+    pub undo_targets_loaded: bool,
     pub undo_in_flight: bool,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
@@ -265,6 +266,7 @@ impl WorkbenchDrawer {
             deliverable_statuses: HashMap::new(),
             session_undo_targets: Vec::new(),
             undo_targets_session_id: None,
+            undo_targets_loaded: false,
             undo_in_flight: false,
             drawer_meta_generation: 0,
             drawer_meta_task: None,

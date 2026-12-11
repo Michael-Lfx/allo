@@ -315,11 +315,16 @@ pub(super) fn append_text(
     let selectable = SelectableText::new(("markdown-text", id), text.clone())
         .highlights(highlights);
     if interactive {
+        let aria_label = if text.contains('\u{200B}') {
+            text.replace('\u{200B}', "")
+        } else {
+            text
+        };
         parent.child(
             div()
                 .id(("markdown-text-wrap", id))
                 .role(gpui::Role::Label)
-                .aria_label(text)
+                .aria_label(aria_label)
                 .max_w_full()
                 .min_w_0()
                 .child(selectable),

@@ -216,16 +216,15 @@ impl WorkbenchDrawer {
         );
         let task_id = target.task_id.clone();
         let target_wal_seq = target.target_wal_seq;
-        let undo_in_flight = self.undo_in_flight;
         let btn = theme::Button::new(id, undo_label)
             .a11y_label(a11y_label)
             .variant(theme::ControlVariant::Secondary)
             .size(theme::ControlSize::Small)
-            .disabled(undo_in_flight)
-            .loading(undo_in_flight)
-            .on_click(cx.listener(move |_drawer, _, _, cx| {
+            .disabled(self.undo_in_flight)
+            .loading(self.undo_in_flight)
+            .on_click(cx.listener(move |drawer, _, _, cx| {
                 cx.stop_propagation();
-                if undo_in_flight {
+                if drawer.undo_in_flight {
                     return;
                 }
                 cx.emit(crate::drawer::DrawerEvent::UndoVerifiedMutation {

@@ -25,12 +25,9 @@ fn is_absolute_key(key: &str) -> bool {
             && key.as_bytes().get(2) == Some(&b'/'))
 }
 
-fn paths_match_exact_or_relative(a_key: &str, b_key: &str) -> bool {
+fn paths_match_relative_suffix(a_key: &str, b_key: &str) -> bool {
     if a_key.is_empty() || b_key.is_empty() {
         return false;
-    }
-    if a_key == b_key {
-        return true;
     }
     let a_abs = is_absolute_key(a_key);
     let b_abs = is_absolute_key(b_key);
@@ -114,12 +111,41 @@ pub(super) fn match_drawer_undo_targets<'a>(
 
     let mut matched_target = vec![false; undo_targets.len()];
 
-    // Pass 1: exact normalized path or multi-segment relative suffix match.
+    // Pass 1a: exact normalized path equality strictly first (unambiguous 1-to-1).
     for (i, d_key) in deliv_keys.iter().enumerate() {
-        if let Some(j) = target_keys
-            .iter()
-            .position(|t_key| paths_match_exact_or_relative(d_key, t_key))
+        if d_key.is_empty() {
+            continue;
+        }
+        if let Some(j) =
+            target_keys.iter().enumerate().find_map(|(j, t_key)| {
+                (!matched_target[j] && t_key == d_key).then_some(j)
+            })
         {
+            by_deliverable[i] = Some(&undo_targets[j]);
+            matched_target[j] = true;
+        }
+    }
+
+    // Pass 1b: multi-segment relative suffix match ONLY when strictly unique on
+    // both sides among remaining unmatched deliverables and targets (fail-closed
+    // to full-path `unmatched` WAL rows whenever ambiguous).
+    let mut suffix_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut deliv_suffix_hits = vec![0usize; deliverables.len()];
+    let mut target_suffix_hits = vec![0usize; undo_targets.len()];
+    for (i, d_key) in deliv_keys.iter().enumerate() {
+        if by_deliverable[i].is_some() {
+            continue;
+        }
+        for (j, t_key) in target_keys.iter().enumerate() {
+            if !matched_target[j] && paths_match_relative_suffix(d_key, t_key) {
+                suffix_pairs.push((i, j));
+                deliv_suffix_hits[i] += 1;
+                target_suffix_hits[j] += 1;
+            }
+        }
+    }
+    for (i, j) in suffix_pairs {
+        if deliv_suffix_hits[i] == 1 && target_suffix_hits[j] == 1 {
             by_deliverable[i] = Some(&undo_targets[j]);
             matched_target[j] = true;
         }
@@ -138,7 +164,10 @@ pub(super) fn match_drawer_undo_targets<'a>(
         {
             continue;
         }
-        if let Some(j) = target_bases.iter().position(|t_base| t_base == d_base)
+        if let Some(j) =
+            target_bases.iter().enumerate().find_map(|(j, t_base)| {
+                (!matched_target[j] && t_base == d_base).then_some(j)
+            })
             && (!d_key.contains('/') || !target_keys[j].contains('/'))
         {
             by_deliverable[i] = Some(&undo_targets[j]);
@@ -290,5 +319,50 @@ mod tests {
         let matched = match_drawer_undo_targets(&[], &published, &targets);
         assert_eq!(matched.by_published[0], None);
         assert_eq!(matched.unmatched.len(), 2);
+    }
+
+    #[test]
+    fn ambiguous_nested_relative_suffixes_fail_closed_and_never_shadow_exact() {
+        // Hostile case 1: nested suffix `archive/team_a/report.md` vs `team_a/report.md`
+        // must fail closed to full-path unmatched WAL rows instead of binding the wrong file.
+        let delivs = vec![
+            make_deliv("team_a/report.md"),
+            make_deliv("archive/team_a/report.md"),
+        ];
+        let targets = vec![
+            UndoTargetSummary::new(
+                "task-archive-newer",
+                r"D:\ws\archive\team_a\report.md",
+                9,
+            ),
+            UndoTargetSummary::new("task-team-a", r"D:\ws\team_a\report.md", 4),
+        ];
+        let matched = match_drawer_undo_targets(&delivs, &[], &targets);
+        assert_eq!(
+            matched.by_deliverable[0], None,
+            "team_a/report.md matches both targets and must fail closed"
+        );
+        assert_eq!(
+            matched.by_deliverable[1], None,
+            "archive/team_a/report.md shares target 0 with team_a/report.md and must fail closed"
+        );
+        assert_eq!(matched.unmatched.len(), 2);
+
+        // Hostile case 2: an earlier nested suffix target must never shadow an exact match.
+        let exact_delivs = vec![make_deliv(r"D:\ws\team_a\report.md")];
+        let exact_matched =
+            match_drawer_undo_targets(&exact_delivs, &[], &targets);
+        assert_eq!(
+            exact_matched.by_deliverable[0].map(|t| t.task_id.as_str()),
+            Some("task-team-a")
+        );
+        assert_eq!(
+            exact_matched
+                .unmatched
+                .iter()
+                .map(|t| t.task_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["task-archive-newer"]
+        );
     }
 }

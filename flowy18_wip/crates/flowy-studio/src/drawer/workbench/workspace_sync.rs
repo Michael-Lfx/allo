@@ -81,17 +81,20 @@ impl WorkbenchDrawer {
     }
 
     /// Updates active host-side WAL undo targets for `session_id` (notifying
-    /// only when the session or target list actually changed).
+    /// only when the session, load state, or target list actually changed).
     pub fn set_session_undo_targets(
         &mut self,
         session_id: Option<String>,
         targets: Vec<flowy_studio_ports::UndoTargetSummary>,
         cx: &mut Context<'_, Self>,
     ) {
+        let loaded = session_id.is_some();
         if self.undo_targets_session_id != session_id
+            || self.undo_targets_loaded != loaded
             || self.session_undo_targets != targets
         {
             self.undo_targets_session_id = session_id;
+            self.undo_targets_loaded = loaded;
             self.session_undo_targets = targets;
             cx.notify();
         }
@@ -100,6 +103,10 @@ impl WorkbenchDrawer {
     /// Immediately clears stale WAL undo targets and in-flight state whenever
     /// the active session changes so another conversation's rollback anchors
     /// never bleed into the drawer while background refresh is pending.
+    ///
+    /// Tracks `undo_targets_session_id` separately from `undo_targets_loaded`
+    /// so repeated calls for the same session while an async refresh is still
+    /// pending never clobber a restored `undo_in_flight` flag (`A -> B -> A`).
     pub fn clear_undo_targets_if_session_changed(
         &mut self,
         active_session: Option<&str>,
@@ -108,9 +115,11 @@ impl WorkbenchDrawer {
         if self.undo_targets_session_id.as_deref() != active_session {
             let had_state = !self.session_undo_targets.is_empty()
                 || self.undo_in_flight
+                || self.undo_targets_loaded
                 || self.undo_targets_session_id.is_some();
             self.session_undo_targets.clear();
-            self.undo_targets_session_id = None;
+            self.undo_targets_session_id = active_session.map(str::to_owned);
+            self.undo_targets_loaded = false;
             self.undo_in_flight = false;
             if had_state {
                 cx.notify();

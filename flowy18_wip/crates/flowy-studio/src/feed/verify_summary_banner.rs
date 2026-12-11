@@ -136,9 +136,9 @@ impl VerifySummaryRefreshSlot {
         });
     }
 
-    /// Schedules a refresh only if the active session has not yet populated
-    /// `drawer.undo_targets_session_id` (avoids clobbering already-loaded
-    /// session targets when toggling the drawer on the same conversation).
+    /// Schedules a refresh only if the active session has not yet finished
+    /// loading drawer undo targets (avoids clobbering already-loaded session
+    /// targets when toggling the drawer on the same conversation).
     pub fn schedule_if_drawer_stale<E: 'static>(
         &mut self,
         agent: &flowy_agent::AgentHandle,
@@ -147,8 +147,12 @@ impl VerifySummaryRefreshSlot {
         cx: &mut Context<'_, E>,
     ) {
         let active = agent.active_session_id();
-        if active.is_some() && drawer.read(cx).undo_targets_session_id != active
-        {
+        let stale = {
+            let drawer_ref = drawer.read(cx);
+            !drawer_ref.undo_targets_loaded
+                || drawer_ref.undo_targets_session_id != active
+        };
+        if active.is_some() && stale {
             self.schedule(agent, active.as_deref(), feed, drawer, cx);
         }
     }
