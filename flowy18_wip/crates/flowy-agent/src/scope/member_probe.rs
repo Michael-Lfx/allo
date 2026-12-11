@@ -252,6 +252,13 @@ pub(super) fn probe_existing_file_identity(
     Ok(Some(identity))
 }
 
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "Windows handle identity probe is fallible and shares this cross-platform signature"
+    )
+)]
 fn probe_handle_volume_file_id(
     file: &File,
     meta: &Metadata,
