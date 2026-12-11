@@ -295,7 +295,7 @@ function isAllowedFullCoverageJobIf(expr) {
   if (!expr) return true;
   const inner = unwrapActionsExpr(expr);
   if (!inner) return false;
-  return /^!cancelled\(\)\s*&&\s*needs\.source-contracts\.outputs\.run_windows_(?:core|ui_foundation|ui_app)\s*!=\s*['"]false['"]$/.test(inner);
+  return /^!cancelled\(\)\s*&&\s*needs\.dag-plan\.outputs\.run_windows_(?:core|ui_foundation|ui_app)\s*!=\s*['"]false['"]$/.test(inner);
 }
 
 function isAllowedFullMatrixStepIf(expr) {
@@ -303,8 +303,8 @@ function isAllowedFullMatrixStepIf(expr) {
   const inner = unwrapActionsExpr(expr);
   if (!inner) return false;
   return (
-    /^needs\.source-contracts\.outputs\.full_matrix\s*(?:!=\s*['"]false['"]|==\s*['"]true['"])$/.test(inner)
-    || /^(?:['"]false['"]\s*!=|['"]true['"]\s*==)\s*needs\.source-contracts\.outputs\.full_matrix$/.test(inner)
+    /^needs\.dag-plan\.outputs\.full_matrix\s*(?:!=\s*['"]false['"]|==\s*['"]true['"])$/.test(inner)
+    || /^(?:['"]false['"]\s*!=|['"]true['"]\s*==)\s*needs\.dag-plan\.outputs\.full_matrix$/.test(inner)
   );
 }
 
@@ -765,8 +765,8 @@ export function selfTest() {
   check(() => assert.deepEqual(
     ledger(
       sampleWorkflow
-        .replace("  windows-ui-app:\n", "  windows-ui-app:\n    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_ui_app != 'false' }}\n")
-        .replace("      - name: Studio nextest and clippy", "      - name: Studio nextest and clippy\n        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}"),
+        .replace("  windows-ui-app:\n", "  windows-ui-app:\n    if: ${{ !cancelled() && needs.dag-plan.outputs.run_windows_ui_app != 'false' }}\n")
+        .replace("      - name: Studio nextest and clippy", "      - name: Studio nextest and clippy\n        if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}"),
     ),
     [],
     "allowlisted job gate + full_matrix != 'false' step satisfies full-matrix coverage",
@@ -784,9 +784,9 @@ export function selfTest() {
     ));
   }
   for (const badStepIf of [
-    "${{ needs.source-contracts.outputs.full_matrix == 'false' }}",
-    "${{ needs.source-contracts.outputs.full_matrix != 'true' }}",
-    "${{ 'false' == needs.source-contracts.outputs.full_matrix }}",
+    "${{ needs.dag-plan.outputs.full_matrix == 'false' }}",
+    "${{ needs.dag-plan.outputs.full_matrix != 'true' }}",
+    "${{ 'false' == needs.dag-plan.outputs.full_matrix }}",
     "${{ github.ref != 'refs/heads/main' }}",
     "${{ github.event_name == 'pull_request' }}",
     "${{ !true }}",
@@ -799,7 +799,7 @@ export function selfTest() {
     ));
   }
   check(() => assert.match(
-    ledger(sampleWorkflow.replace("          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings", "          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings\n        if: ${{ needs.source-contracts.outputs.full_matrix != 'true' }}")).join("\n"),
+    ledger(sampleWorkflow.replace("          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings", "          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings\n        if: ${{ needs.dag-plan.outputs.full_matrix != 'true' }}")).join("\n"),
     /'flowy-studio' is missing --all-targets cargo clippy/,
   ));
   const fullSampleSet = new Set(["flowy-core", "flowy-agent", "flowy-ui", "flowy-studio", "flowy-mcp"]);
