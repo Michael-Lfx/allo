@@ -1,6 +1,6 @@
 [package]
 name = "flowy-core"
-description = "Atomic/durable file persistence and monotonic clock for Flowy"
+description = "Atomic/durable file persistence, long-path-safe filesystem gateway (flowy_core::fs), and monotonic clock for Flowy"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -286,7 +286,7 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
                 break;
             }
             visited = visited.saturating_add(1);
-            let path = entry.path();
+            let path = dir.join(entry.file_name());
             let path_os = flowy_core::persistence::windows_extended_path(&path);
             let Ok(meta) = tokio::fs::symlink_metadata(&path_os).await else {
                 continue;
@@ -438,6 +438,143 @@ mod tests {
             let _ = std::fs::remove_dir(&junc);
             let _ = std::fs::remove_dir_all(&ws);
             let _ = std::fs::remove_dir_all(&outside);
+        }
+    }
+
+    #[cfg(windows)]
+    mod windows_long_path_tests {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use serde_json::json;
+
+        use crate::tools::{ToolRegistry, register_builtin_tools};
+        use crate::types::{CancelToken, ToolExecutionResult, ToolRunContext};
+
+        struct CleanupDir(PathBuf);
+
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = flowy_core::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn make_root() -> CleanupDir {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "flowy-search-long-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = flowy_core::fs::remove_dir_all(&root);
+            flowy_core::fs::create_dir_all(&root).unwrap();
+            CleanupDir(root)
+        }
+
+        #[tokio::test]
+        async fn glob_and_grep_succeed_past_265_chars_without_verbatim_prefix()
+        {
+            let root = make_root();
+            let mut deep_dir = root.0.clone();
+            for idx in 0..6 {
+                deep_dir.push(format!(
+                    "segment_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ));
+            }
+            let target = deep_dir.join("needle_target.txt");
+            assert!(
+                target.to_string_lossy().len() > 265,
+                "expected path > 265 chars, got {}",
+                target.to_string_lossy().len()
+            );
+            flowy_core::fs::create_dir_all(&deep_dir).unwrap();
+            flowy_core::fs::write(
+                &target,
+                "alpha\nLONG_PATH_NEEDLE_42\nomega\n",
+            )
+            .unwrap();
+
+            let expected_rel = target
+                .strip_prefix(&root.0)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            let reg = ToolRegistry::new();
+            register_builtin_tools(&reg);
+            let ctx = || ToolRunContext {
+                signal: CancelToken::new(),
+                agent_id: Some("agent-1".into()),
+                cwd: Some(root.0.display().to_string()),
+                todos: None,
+                submission_id: None,
+                session_origin: crate::session::SessionOrigin::Unknown,
+                output_root: None,
+                artifact_delivery_available: false,
+            };
+
+            let glob_res = reg
+                .execute(
+                    "lp1".into(),
+                    "glob".into(),
+                    json!({ "pattern": "**/*.txt" }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: gv, .. } = glob_res
+            else {
+                panic!("expected glob success for >265-char path");
+            };
+            assert_eq!(gv["count"], 1, "unexpected glob result: {gv}");
+            let matched = gv["matches"][0].as_str().unwrap();
+            assert!(
+                !matched.starts_with(r"\\?\"),
+                "glob leaked verbatim prefix: {matched}"
+            );
+            assert_eq!(matched, expected_rel);
+
+            let grep_res = reg
+                .execute(
+                    "lp2".into(),
+                    "grep".into(),
+                    json!({ "pattern": "LONG_PATH_NEEDLE_42" }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: rv, .. } = grep_res
+            else {
+                panic!("expected grep success for >265-char path");
+            };
+            let hits = rv.as_array().unwrap();
+            assert_eq!(hits.len(), 1, "unexpected grep result: {rv}");
+            let hit_path = hits[0]["path"].as_str().unwrap();
+            assert!(
+                !hit_path.starts_with(r"\\?\"),
+                "grep leaked verbatim prefix: {hit_path}"
+            );
+            assert!(hit_path.ends_with("needle_target.txt"));
+            assert_eq!(hits[0]["line"], 2);
+
+            let deep_glob = reg
+                .execute(
+                    "lp3".into(),
+                    "glob".into(),
+                    json!({
+                        "pattern": "*.txt",
+                        "path": deep_dir.display().to_string(),
+                    }),
+                    ctx(),
+                )
+                .await;
+            let ToolExecutionResult::Success { value: dgv, .. } = deep_glob
+            else {
+                panic!("expected glob success with >265-char base dir");
+            };
+            assert_eq!(
+                dgv["count"], 1,
+                "unexpected deep-base glob result: {dgv}"
+            );
+            assert_eq!(dgv["matches"][0].as_str(), Some("needle_target.txt"));
         }
     }
 

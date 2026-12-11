@@ -609,9 +609,8 @@ pub fn cleanup_staging(root: &Path) {
     let staging = root.join("skills").join("staging");
     if let Ok(entries) = fs::read_dir(staging) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let _ = fs::remove_dir_all(path);
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                let _ = fs::remove_dir_all(entry.path());
             }
         }
     }

@@ -3,7 +3,6 @@
 
 use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::DirEntry;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -251,9 +250,9 @@ pub(super) fn scan_workspace_candidates_for_names(
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        let mut sorted: Vec<DirEntry> =
+        let mut sorted: Vec<fs::DirEntry> =
             entries.filter_map(Result::ok).collect();
-        sorted.sort_by_key(DirEntry::file_name);
+        sorted.sort_by_key(fs::DirEntry::file_name);
         for entry in sorted {
             if visited >= MAX_SCAN_ENTRIES {
                 break;

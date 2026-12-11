@@ -5,11 +5,70 @@
 //! `std::fs`, preventing legacy 260-character `MAX_PATH` failures on Windows
 //! while remaining a zero-cost passthrough on Unix.
 
-use std::fs::{File, Metadata, OpenOptions, Permissions, ReadDir};
+use std::ffi::OsString;
+use std::fs::{File, FileType, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::persistence::windows_extended_path;
+
+/// Iterator over the entries in a directory returned by [`read_dir`].
+///
+/// Preserves the caller's original directory prefix on [`DirEntry::path`] so
+/// internal Windows `\\?\` extended-length prefixes never leak into downstream
+/// `Path::strip_prefix` calls or user-facing output.
+#[derive(Debug)]
+pub struct ReadDir {
+    dir: PathBuf,
+    inner: std::fs::ReadDir,
+}
+
+impl Iterator for ReadDir {
+    type Item = io::Result<DirEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|result| {
+            result.map(|inner| DirEntry {
+                dir: self.dir.clone(),
+                inner,
+            })
+        })
+    }
+}
+
+/// An entry inside a directory returned by [`ReadDir`].
+#[derive(Debug)]
+pub struct DirEntry {
+    dir: PathBuf,
+    inner: std::fs::DirEntry,
+}
+
+impl DirEntry {
+    /// Returns the full path to this entry using the caller's original
+    /// directory prefix (without leaking any internal Windows `\\?\` prefix).
+    #[must_use]
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(self.inner.file_name())
+    }
+
+    /// Returns the bare file name of this directory entry without any leading
+    /// path component.
+    #[must_use]
+    pub fn file_name(&self) -> OsString {
+        self.inner.file_name()
+    }
+
+    /// Returns the metadata for the file that this entry points at.
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        self.inner.metadata()
+    }
+
+    /// Returns the file type for the file that this entry points at without
+    /// following symlinks.
+    pub fn file_type(&self) -> io::Result<FileType> {
+        self.inner.file_type()
+    }
+}
 
 /// Reads the entire contents of a file into a bytes vector.
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
@@ -45,7 +104,12 @@ pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 
 /// Returns an iterator over the entries within a directory.
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
-    std::fs::read_dir(windows_extended_path(path.as_ref()))
+    let path = path.as_ref();
+    let inner = std::fs::read_dir(windows_extended_path(path))?;
+    Ok(ReadDir {
+        dir: path.to_path_buf(),
+        inner,
+    })
 }
 
 /// Reads a symbolic link, returning the path that the link points to.
@@ -323,6 +387,26 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("collect read_dir >265 chars");
         assert_eq!(entries.len(), 4);
+        for entry in &entries {
+            let entry_path = entry.path();
+            assert!(
+                !entry_path.to_string_lossy().starts_with(r"\\?\"),
+                "DirEntry::path leaked Windows verbatim prefix: {}",
+                entry_path.display()
+            );
+            assert!(
+                entry_path.strip_prefix(&deep_dir).is_ok(),
+                "DirEntry::path {} should preserve deep_dir prefix {}",
+                entry_path.display(),
+                deep_dir.display()
+            );
+            assert!(
+                entry
+                    .file_type()
+                    .expect("DirEntry::file_type >265 chars")
+                    .is_file()
+            );
+        }
 
         remove_file(&created_new).expect("remove_file >265 chars");
         remove_file(&linked).expect("remove hard_link >265 chars");

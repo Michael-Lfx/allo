@@ -132,9 +132,10 @@ fn rewrite_session_logs_in_dir(
     };
     let mut log_paths = Vec::new();
     for entry in entries {
-        let path = entry?.path();
+        let entry = entry?;
+        let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-            && path.is_file()
+            && entry.file_type().is_ok_and(|ft| ft.is_file())
         {
             log_paths.push(path);
         }
