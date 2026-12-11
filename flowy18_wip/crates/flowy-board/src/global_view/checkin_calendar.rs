@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Local, NaiveDate};
 use flowy_studio_ports::credits::{
-    AutoCheckinState, BillingMode, CheckinDayEntry, grouped,
+    AutoCheckinState, BillingMode, CheckinDayEntry, RemoteLoadState, grouped,
 };
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
@@ -52,6 +52,64 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 fn month_first_weekday_monday0(year: i32, month: u32) -> usize {
     NaiveDate::from_ymd_opt(year, month, 1)
         .map_or(0, |d| d.weekday().num_days_from_monday() as usize)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckinDayStatus {
+    /// Confirmed by server monthly check-in history with its recorded grant.
+    Recorded(i64),
+    /// Synthesized for today from `AutoCheckinState::Completed` while monthly
+    /// history is still loading or has not yet returned today's entry.
+    CompletedToday { credits_granted: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EffectiveCheckinMonth {
+    day_records: HashMap<u32, CheckinDayStatus>,
+    checked_in_month: usize,
+    total_checkin_days: Option<i64>,
+}
+
+fn resolve_effective_checkin_month(
+    checkin_days: &RemoteLoadState<Vec<CheckinDayEntry>>,
+    checkin_state: &AutoCheckinState,
+    total_checkin_days: Option<i64>,
+    is_current_month: bool,
+    today_num: u32,
+) -> EffectiveCheckinMonth {
+    let mut day_records = HashMap::new();
+    if let Some(entries) = checkin_days.data() {
+        for entry in entries {
+            if entry.day > 0 {
+                day_records.insert(
+                    entry.day,
+                    CheckinDayStatus::Recorded(entry.granted_points.max(0)),
+                );
+            }
+        }
+    }
+    if is_current_month
+        && today_num > 0
+        && let AutoCheckinState::Completed {
+            credits_granted, ..
+        } = checkin_state
+    {
+        day_records.entry(today_num).or_insert_with(|| {
+            CheckinDayStatus::CompletedToday {
+                credits_granted: (*credits_granted).max(0),
+            }
+        });
+    }
+    let checked_in_month = day_records.len();
+    let checked_in_month_i64 =
+        i64::try_from(checked_in_month).unwrap_or(i64::MAX);
+    let adjusted_total =
+        total_checkin_days.map(|total| total.max(checked_in_month_i64));
+    EffectiveCheckinMonth {
+        day_records,
+        checked_in_month,
+        total_checkin_days: adjusted_total,
+    }
 }
 
 impl BoardView {
@@ -110,35 +168,40 @@ impl BoardView {
         let cal_m = self.board_state.cal_month;
         let is_current_month = cal_y == cur_y && cal_m == cur_m;
 
-        let mut day_records: HashMap<u32, &CheckinDayEntry> = HashMap::new();
-        if let Some(entries) = self.board_credits().checkin_days.data() {
-            for entry in entries {
-                if entry.day > 0 {
-                    day_records.insert(entry.day, entry);
+        let effective = resolve_effective_checkin_month(
+            &self.board_credits().checkin_days,
+            &self.board_credits().checkin_state,
+            self.board_credits().total_checkin_days,
+            is_current_month,
+            today_num,
+        );
+        let day_records = effective.day_records;
+        let checked_in_month = effective.checked_in_month;
+        let total_days_label = if checked_in_month == 0
+            && self.board_credits().checkin_days.is_loading()
+        {
+            self.t("credits.loading")
+        } else {
+            match effective.total_checkin_days {
+                Some(total) if checked_in_month == 1 => self.tf(
+                    "board.checkin_month_and_total_one",
+                    &[("total", &total.max(0).to_string())],
+                ),
+                Some(total) => self.tf(
+                    "board.checkin_month_and_total",
+                    &[
+                        ("month", &checked_in_month.to_string()),
+                        ("total", &total.max(0).to_string()),
+                    ],
+                ),
+                None if checked_in_month == 1 => {
+                    self.t("board.checkin_month_only_one")
                 }
+                None => self.tf(
+                    "board.checkin_month_only",
+                    &[("month", &checked_in_month.to_string())],
+                ),
             }
-        }
-
-        let checked_in_month = day_records.len();
-        let total_days_label = match self.board_credits().total_checkin_days {
-            Some(total) if checked_in_month == 1 => self.tf(
-                "board.checkin_month_and_total_one",
-                &[("total", &total.max(0).to_string())],
-            ),
-            Some(total) => self.tf(
-                "board.checkin_month_and_total",
-                &[
-                    ("month", &checked_in_month.to_string()),
-                    ("total", &total.max(0).to_string()),
-                ],
-            ),
-            None if checked_in_month == 1 => {
-                self.t("board.checkin_month_only_one")
-            }
-            None => self.tf(
-                "board.checkin_month_only",
-                &[("month", &checked_in_month.to_string())],
-            ),
         };
 
         let banner: AnyElement = match &self.board_credits().checkin_state {
@@ -386,32 +449,47 @@ impl BoardView {
             .board_state
             .cal_selected_day
             .unwrap_or(if is_current_month { today_num } else { 1 });
-        let detail_text = if let Some(rec) = day_records.get(&selected_day) {
-            let pts = grouped(rec.granted_points.max(0) as u64);
-            self.tf(
-                "board.checkin_day_detail_ok",
-                &[
-                    ("month", &cal_m.to_string()),
-                    ("day", &selected_day.to_string()),
-                    ("points", &pts),
-                ],
-            )
-        } else if is_current_month && selected_day > today_num {
-            self.tf(
+        let detail_text = match day_records.get(&selected_day) {
+            Some(&CheckinDayStatus::Recorded(points)) => {
+                let pts = grouped(points as u64);
+                self.tf(
+                    "board.checkin_day_detail_ok",
+                    &[
+                        ("month", &cal_m.to_string()),
+                        ("day", &selected_day.to_string()),
+                        ("points", &pts),
+                    ],
+                )
+            }
+            Some(&CheckinDayStatus::CompletedToday { credits_granted }) => {
+                if credits_granted > 0 {
+                    let pts = grouped(credits_granted as u64);
+                    self.tf(
+                        "board.checkin_day_detail_ok",
+                        &[
+                            ("month", &cal_m.to_string()),
+                            ("day", &selected_day.to_string()),
+                            ("points", &pts),
+                        ],
+                    )
+                } else {
+                    self.t("board.checkin_auto_done")
+                }
+            }
+            None if is_current_month && selected_day > today_num => self.tf(
                 "board.checkin_day_detail_future",
                 &[
                     ("month", &cal_m.to_string()),
                     ("day", &selected_day.to_string()),
                 ],
-            )
-        } else {
-            self.tf(
+            ),
+            None => self.tf(
                 "board.checkin_day_detail_none",
                 &[
                     ("month", &cal_m.to_string()),
                     ("day", &selected_day.to_string()),
                 ],
-            )
+            ),
         };
 
         let header_leading = div()
@@ -540,5 +618,125 @@ impl BoardView {
                     .child(selectable::label(detail_text)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod checkin_calendar_tests {
+    use flowy_studio_ports::credits::{
+        AutoCheckinState, CheckinDayEntry, RemoteLoadState,
+    };
+
+    use super::{CheckinDayStatus, resolve_effective_checkin_month};
+
+    #[test]
+    fn completed_auto_checkin_syncs_today_while_history_loading_or_stale() {
+        let completed = AutoCheckinState::Completed {
+            credits_granted: 50,
+            checked_at: Some("2026-12-12T08:30:00Z".into()),
+            already_checked: false,
+        };
+
+        // While monthly checkin_days is still Loading, today is counted and highlighted.
+        let while_loading = resolve_effective_checkin_month(
+            &RemoteLoadState::Loading,
+            &completed,
+            Some(0),
+            true,
+            12,
+        );
+        assert_eq!(while_loading.checked_in_month, 1);
+        assert_eq!(while_loading.total_checkin_days, Some(1));
+        assert_eq!(
+            while_loading.day_records.get(&12),
+            Some(&CheckinDayStatus::CompletedToday {
+                credits_granted: 50
+            })
+        );
+
+        // When monthly history is Ready without today yet, today is merged cleanly.
+        let stale_ready = resolve_effective_checkin_month(
+            &RemoteLoadState::Ready(vec![CheckinDayEntry {
+                day: 3,
+                granted_points: 100,
+                ..CheckinDayEntry::default()
+            }]),
+            &AutoCheckinState::Completed {
+                credits_granted: 0,
+                checked_at: None,
+                already_checked: true,
+            },
+            Some(1),
+            true,
+            12,
+        );
+        assert_eq!(stale_ready.checked_in_month, 2);
+        assert_eq!(stale_ready.total_checkin_days, Some(2));
+        assert_eq!(
+            stale_ready.day_records.get(&3),
+            Some(&CheckinDayStatus::Recorded(100))
+        );
+        assert_eq!(
+            stale_ready.day_records.get(&12),
+            Some(&CheckinDayStatus::CompletedToday { credits_granted: 0 })
+        );
+
+        // When server history already includes today, authoritative server grant wins with zero double-count.
+        let caught_up = resolve_effective_checkin_month(
+            &RemoteLoadState::Ready(vec![CheckinDayEntry {
+                day: 12,
+                granted_points: 200,
+                ..CheckinDayEntry::default()
+            }]),
+            &AutoCheckinState::Completed {
+                credits_granted: 0,
+                checked_at: None,
+                already_checked: true,
+            },
+            Some(5),
+            true,
+            12,
+        );
+        assert_eq!(caught_up.checked_in_month, 1);
+        assert_eq!(caught_up.total_checkin_days, Some(5));
+        assert_eq!(
+            caught_up.day_records.get(&12),
+            Some(&CheckinDayStatus::Recorded(200))
+        );
+    }
+
+    #[test]
+    fn completed_auto_checkin_does_not_leak_to_other_months_or_incomplete_states()
+     {
+        let completed = AutoCheckinState::Completed {
+            credits_granted: 50,
+            checked_at: None,
+            already_checked: false,
+        };
+        let previous_month = resolve_effective_checkin_month(
+            &RemoteLoadState::Loading,
+            &completed,
+            Some(4),
+            false,
+            12,
+        );
+        assert_eq!(previous_month.checked_in_month, 0);
+        assert!(!previous_month.day_records.contains_key(&12));
+
+        for state in [
+            AutoCheckinState::Idle,
+            AutoCheckinState::InFlight,
+            AutoCheckinState::Failed,
+        ] {
+            let not_done = resolve_effective_checkin_month(
+                &RemoteLoadState::Loading,
+                &state,
+                None,
+                true,
+                12,
+            );
+            assert_eq!(not_done.checked_in_month, 0);
+            assert!(!not_done.day_records.contains_key(&12));
+        }
     }
 }

@@ -355,11 +355,8 @@ impl WorkbenchDrawer {
             self.clean_public_task_title(&work.title, "chat.bg_task_running");
         let badge_key = crate::router_works::work_row_badge_key(work);
         let state_label = self.t(badge_key);
-        let heartbeat = work.heartbeat.as_ref().and_then(|hb| {
-            crate::pending_card::format_heartbeat_line_localized(hb, &|key| {
-                self.t(key)
-            })
-        });
+        let subtitle =
+            crate::router_works::work_row_progress_subtitle(work, &self.i18n);
         let is_running = work.state == flowy_agent::ChildWorkState::Running;
         let pill_tone = if badge_key == "verify.card.passed" {
             theme::PillTone::Success
@@ -434,7 +431,7 @@ impl WorkbenchDrawer {
                         .truncate()
                         .child(title),
                 )
-                .when_some(heartbeat, |col, hb| {
+                .when_some(subtitle, |col, sub| {
                     col.child(
                         div()
                             .text_xs()
@@ -442,7 +439,7 @@ impl WorkbenchDrawer {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .child(hb),
+                            .child(sub),
                     )
                 }),
         )

@@ -60,14 +60,9 @@ fn summarize_works_slice(
         + receipt_failed_count;
     let detail = include_detail
         .then(|| {
-            works.first().and_then(|top| {
-                top.heartbeat.as_ref().and_then(|hb| {
-                    crate::pending_card::format_heartbeat_line_localized(
-                        hb,
-                        &|key| i18n.t(key),
-                    )
-                })
-            })
+            works
+                .first()
+                .and_then(|top| super::work_row_progress_subtitle(top, i18n))
         })
         .flatten();
     if approval_count > 0 {

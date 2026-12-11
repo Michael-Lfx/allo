@@ -235,11 +235,7 @@ pub fn render_child_work_row(
         .map_or(work.title.as_str(), |item| item.title.as_str());
     let title =
         clean_public_task_title(i18n, raw_title, "chat.bg_task_running");
-    let heartbeat_detail = work.heartbeat.as_ref().and_then(|hb| {
-        crate::pending_card::format_heartbeat_line_localized(hb, &|key| {
-            i18n.t(key)
-        })
-    });
+    let heartbeat_detail = super::work_row_progress_subtitle(work, i18n);
     let safe_parent = parent_label
         .map(|p| {
             crate::ports::redact_trace_text(

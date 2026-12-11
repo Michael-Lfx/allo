@@ -124,6 +124,35 @@ fn stop_handoff_visibility_and_rollback_localization_work() {
     );
 }
 
+#[test]
+fn disambiguation_option_subtitle_deduplicates_identical_anchor_and_preserves_distinct()
+ {
+    use super::disambiguation_card::disambiguation_option_subtitle;
+
+    assert_eq!(
+        disambiguation_option_subtitle("team_a/report.md", "team_a/report.md"),
+        None
+    );
+    assert_eq!(
+        disambiguation_option_subtitle(
+            "Team_A/Report.md",
+            "  team_a\\report.md  "
+        ),
+        None
+    );
+    assert_eq!(
+        disambiguation_option_subtitle("team_a/report.md", "   "),
+        None
+    );
+    assert_eq!(
+        disambiguation_option_subtitle(
+            "青禾项目报价汇报.pptx",
+            "首页日期 2026-11-30"
+        ),
+        Some("首页日期 2026-11-30")
+    );
+}
+
 #[gpui::test]
 fn stopping_and_waiting_statuses_localize_and_cards_render(
     cx: &mut gpui::TestAppContext,

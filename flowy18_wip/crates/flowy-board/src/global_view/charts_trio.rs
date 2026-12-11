@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use flowy_studio_ports::credits::{
-    BillingMode, RemoteLoadState, UsageTypeSummary, grouped,
+    BillingMode, ModelCallsSnapshot, RemoteLoadState, UsageTypeSummary, grouped,
 };
 use flowy_ui as theme;
 use flowy_ui::selectable;
@@ -36,6 +36,51 @@ fn localized_usage_title(
         item.title.trim().to_owned()
     } else {
         item.kind.clone()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModelCallsCardState {
+    Loading,
+    Unavailable,
+    Empty,
+    Populated(Vec<(String, usize, u64)>),
+}
+
+fn classify_model_calls_state(
+    model_calls: &RemoteLoadState<ModelCallsSnapshot>,
+) -> ModelCallsCardState {
+    match model_calls {
+        RemoteLoadState::Loading | RemoteLoadState::Idle => {
+            ModelCallsCardState::Loading
+        }
+        RemoteLoadState::Error | RemoteLoadState::Unavailable => {
+            ModelCallsCardState::Unavailable
+        }
+        RemoteLoadState::Ready(calls) => {
+            let mut agg: BTreeMap<String, (usize, u64)> = BTreeMap::new();
+            for entry in &calls.entries {
+                let name = if entry.model_name.trim().is_empty() {
+                    "model".to_owned()
+                } else {
+                    entry.model_name.clone()
+                };
+                let bucket = agg.entry(name).or_default();
+                bucket.0 += 1;
+                bucket.1 += entry.credit_consumed.max(0) as u64;
+            }
+            let mut ranked: Vec<(String, usize, u64)> = agg
+                .into_iter()
+                .map(|(name, (calls, creds))| (name, calls, creds))
+                .collect();
+            ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
+            ranked.truncate(5);
+            if ranked.is_empty() {
+                ModelCallsCardState::Empty
+            } else {
+                ModelCallsCardState::Populated(ranked)
+            }
+        }
     }
 }
 
@@ -148,178 +193,182 @@ impl BoardView {
             self.theme.viz_warn(),
         ];
 
-        let mut agg: BTreeMap<String, (usize, u64)> = BTreeMap::new();
-        if let Some(calls) = self.board_credits().model_calls.data() {
-            for entry in &calls.entries {
-                let name = if entry.model_name.trim().is_empty() {
-                    "model".to_owned()
-                } else {
-                    entry.model_name.clone()
-                };
-                let bucket = agg.entry(name).or_default();
-                bucket.0 += 1;
-                bucket.1 += entry.credit_consumed.max(0) as u64;
-            }
-        }
-        let mut ranked: Vec<(String, usize, u64)> = agg
-            .into_iter()
-            .map(|(name, (calls, creds))| (name, calls, creds))
-            .collect();
-        ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
-        ranked.truncate(5);
-
-        let total_calls: usize = ranked.iter().map(|r| r.1).sum();
-        let total_credits: u64 = ranked.iter().map(|r| r.2).sum();
-        let subtitle = if self.board_credits().model_calls.is_loading() {
-            self.t("credits.loading")
-        } else if total_calls == 0 {
-            self.t("board.model_calls_empty_tag")
-        } else {
-            self.tf(
-                "board.model_calls_total",
-                &[("count", &total_calls.to_string())],
-            )
-        };
-
-        let body: AnyElement = if ranked.is_empty() {
-            div()
-                .text_size(px(11.5))
-                .text_color(self.theme.muted())
-                .child(selectable::label(
-                    self.t("board.model_calls_empty_desc"),
-                ))
-                .into_any_element()
-        } else {
-            let denom_credits = total_credits.max(1);
-            let denom_calls = total_calls.max(1);
-            let slices: Vec<DonutSlice> = ranked
-                .iter()
-                .enumerate()
-                .map(|(i, (name, calls, creds))| {
-                    let share = ((*creds * 100) / denom_credits).min(100);
-                    let weight = if *creds > 0 {
-                        *creds as f32
-                    } else {
-                        *calls as f32
-                    };
-                    DonutSlice {
-                        label: format!("{name} ({calls})"),
-                        detail: self.tf(
-                            "board.tip_model_share",
-                            &[
-                                ("credits", &grouped(*creds)),
-                                ("pct", &share.to_string()),
-                            ],
-                        ),
-                        value: weight,
-                        color: palette[i % palette.len()],
-                    }
-                })
-                .collect();
-
-            let donut = InteractiveDonut::new(
-                "board-model-dist-donut",
-                slices,
-                88.0,
-                7.5,
-                total_calls.to_string(),
-                self.t("board.model_calls_center"),
-                self.theme,
-            );
-
-            let mut legend =
-                div().flex_1().min_w_0().flex().flex_col().gap(px(5.));
-            for (i, (name, _, creds)) in ranked.iter().enumerate() {
-                let col = palette[i % palette.len()];
-                legend = legend.child(
+        let (subtitle, body): (String, AnyElement) =
+            match classify_model_calls_state(&self.board_credits().model_calls)
+            {
+                ModelCallsCardState::Loading => (
+                    String::new(),
                     div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
                         .text_size(px(11.5))
-                        .child(
+                        .text_color(self.theme.muted())
+                        .child(selectable::label(self.t("credits.loading")))
+                        .into_any_element(),
+                ),
+                ModelCallsCardState::Unavailable => (
+                    self.t("credits.unavailable"),
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(self.theme.muted())
+                        .child(selectable::label(
+                            self.t("board.billing_load_failed"),
+                        ))
+                        .into_any_element(),
+                ),
+                ModelCallsCardState::Empty => (
+                    self.t("board.model_calls_empty_tag"),
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(self.theme.muted())
+                        .child(selectable::label(
+                            self.t("board.model_calls_empty_desc"),
+                        ))
+                        .into_any_element(),
+                ),
+                ModelCallsCardState::Populated(ranked) => {
+                    let total_calls: usize = ranked.iter().map(|r| r.1).sum();
+                    let total_credits: u64 = ranked.iter().map(|r| r.2).sum();
+                    let denom_credits = total_credits.max(1);
+                    let denom_calls = total_calls.max(1);
+                    let slices: Vec<DonutSlice> = ranked
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (name, calls, creds))| {
+                            let share =
+                                ((*creds * 100) / denom_credits).min(100);
+                            let weight = if *creds > 0 {
+                                *creds as f32
+                            } else {
+                                *calls as f32
+                            };
+                            DonutSlice {
+                                label: format!("{name} ({calls})"),
+                                detail: self.tf(
+                                    "board.tip_model_share",
+                                    &[
+                                        ("credits", &grouped(*creds)),
+                                        ("pct", &share.to_string()),
+                                    ],
+                                ),
+                                value: weight,
+                                color: palette[i % palette.len()],
+                            }
+                        })
+                        .collect();
+
+                    let donut = InteractiveDonut::new(
+                        "board-model-dist-donut",
+                        slices,
+                        88.0,
+                        7.5,
+                        total_calls.to_string(),
+                        self.t("board.model_calls_center"),
+                        self.theme,
+                    );
+
+                    let mut legend =
+                        div().flex_1().min_w_0().flex().flex_col().gap(px(5.));
+                    for (i, (name, _, creds)) in ranked.iter().enumerate() {
+                        let col = palette[i % palette.len()];
+                        legend = legend.child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .w_full()
                                 .flex()
                                 .items_center()
+                                .justify_between()
                                 .gap(px(6.))
-                                .child(
-                                    div()
-                                        .size(px(8.))
-                                        .flex_none()
-                                        .rounded(px(2.))
-                                        .bg(col),
-                                )
+                                .text_size(px(11.5))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .text_color(self.theme.muted())
-                                        .child(selectable::label(name.clone())),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .size(px(8.))
+                                                .flex_none()
+                                                .rounded(px(2.))
+                                                .bg(col),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .truncate()
+                                                .text_color(self.theme.muted())
+                                                .child(selectable::label(
+                                                    name.clone(),
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(self.theme.ink())
+                                        .child(grouped(*creds)),
                                 ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(self.theme.ink())
-                                .child(grouped(*creds)),
+                        );
+                    }
+
+                    let mut bars = div().w_full().flex().flex_col().gap(px(7.));
+                    for (i, (name, calls, _)) in ranked.iter().enumerate() {
+                        let pct = (*calls * 100) / denom_calls;
+                        bars = bars.child(proportional_hbar_row(
+                            name.clone(),
+                            self.tf(
+                                "board.model_calls_pct",
+                                &[
+                                    ("count", &calls.to_string()),
+                                    ("pct", &pct.to_string()),
+                                ],
+                            ),
+                            (*calls as f32) / (denom_calls as f32),
+                            palette[i % palette.len()],
+                            self.theme,
+                        ));
+                    }
+
+                    (
+                        self.tf(
+                            "board.model_calls_total",
+                            &[("count", &total_calls.to_string())],
                         ),
-                );
-            }
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(donut)
+                                    .child(legend),
+                            )
+                            .child(bars)
+                            .into_any_element(),
+                    )
+                }
+            };
 
-            let mut bars = div().w_full().flex().flex_col().gap(px(7.));
-            for (i, (name, calls, _)) in ranked.iter().enumerate() {
-                let pct = (*calls * 100) / denom_calls;
-                bars = bars.child(proportional_hbar_row(
-                    name.clone(),
-                    self.tf(
-                        "board.model_calls_pct",
-                        &[
-                            ("count", &calls.to_string()),
-                            ("pct", &pct.to_string()),
-                        ],
-                    ),
-                    (*calls as f32) / (denom_calls as f32),
-                    palette[i % palette.len()],
-                    self.theme,
-                ));
-            }
-
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(donut)
-                        .child(legend),
-                )
-                .child(bars)
-                .into_any_element()
-        };
-
-        theme::PanelCard::new(self.t("board.model_dist_title"))
-            .trailing(
+        let mut card = theme::PanelCard::new(self.t("board.model_dist_title"))
+            .h_full()
+            .child(body);
+        if !subtitle.is_empty() {
+            card = card.trailing(
                 div()
                     .flex_none()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
                     .child(selectable::label(subtitle)),
-            )
-            .h_full()
-            .child(body)
-            .into_any_element()
+            );
+        }
+        card.into_any_element()
     }
 
     fn render_credits_mix_card(&self) -> AnyElement {
@@ -530,7 +579,7 @@ impl BoardView {
                 )
             }
             RemoteLoadState::Loading | RemoteLoadState::Idle => (
-                self.t("credits.loading"),
+                String::new(),
                 div()
                     .text_size(px(11.5))
                     .text_color(self.theme.muted())
@@ -644,5 +693,65 @@ impl BoardView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod charts_trio_tests {
+    use flowy_studio_ports::credits::{
+        ModelCallEntry, ModelCallsSnapshot, RemoteLoadState,
+    };
+
+    use super::{ModelCallsCardState, classify_model_calls_state};
+
+    #[test]
+    fn model_calls_loading_and_error_never_collapse_into_empty_state() {
+        assert_eq!(
+            classify_model_calls_state(&RemoteLoadState::Loading),
+            ModelCallsCardState::Loading
+        );
+        assert_eq!(
+            classify_model_calls_state(&RemoteLoadState::Idle),
+            ModelCallsCardState::Loading
+        );
+        assert_eq!(
+            classify_model_calls_state(&RemoteLoadState::Error),
+            ModelCallsCardState::Unavailable
+        );
+        assert_eq!(
+            classify_model_calls_state(&RemoteLoadState::Unavailable),
+            ModelCallsCardState::Unavailable
+        );
+        assert_eq!(
+            classify_model_calls_state(&RemoteLoadState::Ready(
+                ModelCallsSnapshot::default()
+            )),
+            ModelCallsCardState::Empty
+        );
+
+        let populated = classify_model_calls_state(&RemoteLoadState::Ready(
+            ModelCallsSnapshot {
+                total: 2,
+                entries: vec![
+                    ModelCallEntry {
+                        model_name: "model-a".into(),
+                        credit_consumed: 20,
+                        ..ModelCallEntry::default()
+                    },
+                    ModelCallEntry {
+                        model_name: "model-b".into(),
+                        credit_consumed: 80,
+                        ..ModelCallEntry::default()
+                    },
+                ],
+            },
+        ));
+        assert_eq!(
+            populated,
+            ModelCallsCardState::Populated(vec![
+                ("model-b".into(), 1, 80),
+                ("model-a".into(), 1, 20),
+            ])
+        );
     }
 }
