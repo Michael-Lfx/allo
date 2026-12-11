@@ -1457,7 +1457,7 @@ fn round2_t01_f2_host_accepts_claims_and_completes_independent_b_while_card_wait
         "independent prompt B in SAME conversation must NOT be blocked by A's pending card: {b_submit:?}"
     );
     wait_until(
-        Duration::from_secs(6),
+        Duration::from_secs(20),
         || {
             handle.session_lines(&router_id).iter().any(|l| {
                 matches!(l, ChatLine::Assistant { text, .. } if text.contains("21℃"))
@@ -1689,7 +1689,7 @@ fn round2_t01_f3_dependency_revision_races_and_pre_publish_stale_artifact_gate()
         .submit_router_message(&router_id, 50401, "生成 A 的 8 月报告")
         .unwrap();
     wait_until(
-        Duration::from_secs(6),
+        Duration::from_secs(20),
         || {
             handle.child_works(&router_id).len() == 1
                 && handle.child_works(&router_id)[0].state

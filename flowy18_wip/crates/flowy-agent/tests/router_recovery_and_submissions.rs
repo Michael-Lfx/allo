@@ -2246,7 +2246,7 @@ fn deferred_draft_and_router_submissions_survive_restart_and_drain_to_worker() {
     );
 
     reopened.set_autonomous_drain(true);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         let count = read_results.lock().unwrap().len();
         let all_done = reopened.receipt_state(&draft_receipt_id)

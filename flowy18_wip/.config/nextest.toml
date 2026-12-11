@@ -1,8 +1,8 @@
 # cargo-nextest 配置（flowy18_wip 独立工作区）。
 #
 # Windows NTFS 下仅有少数时序/租约/fsync 压测与 flowy-automation 需要严格单线程
-# （serial-storage = 1），RouterMockServer 集成测试收口为低争用并发（router-bounded = 2，
-# 匹配 4-vCPU Windows CI runner 以避免 Tokio/SQLite WAL fsync 争抢触发 5s/10s 超时），
+# （serial-storage = 1），RouterMockServer/AgentHandle 集成测试收口为低争用并发
+# （router-bounded = 2，避免 4-vCPU Windows CI 上 SQLite WAL fsync 争抢），
 # 其余纯单测保持默认高并发运行。
 
 [test-groups]
@@ -14,5 +14,5 @@ filter = 'package(flowy-automation) | (package(flowy-agent) & (test(contention_2
 test-group = 'serial-storage'
 
 [[profile.default.overrides]]
-filter = 'package(flowy-agent) & (binary(router_artifacts_and_delivery) | binary(router_cards_and_revision) | binary(router_dispatch_and_concurrency) | binary(router_recovery_and_submissions) | test(artifact_integration_tests::) | test(handle::tests::) | test(handle::router_tests::) | test(handle::router::router_tests::) | test(handle::provider_tests::))'
+filter = 'package(flowy-agent) & (binary(fake_model_harness) | binary(router_artifacts_and_delivery) | binary(router_cards_and_revision) | binary(router_dispatch_and_concurrency) | binary(router_recovery_and_submissions) | test(artifact_integration_tests::) | test(handle::) | test(/^tests::/))'
 test-group = 'router-bounded'

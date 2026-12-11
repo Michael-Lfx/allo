@@ -5,7 +5,7 @@ Three workflows live here:
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `ci.yml` | every pull request, every push to `main` | compile every crate + test target, run the repo gates that are green; documentation-only changes skip the two Rust jobs, and `flowy18_wip/**` + `flowy18-ui.yml`-only changes skip root Rust and `repo-gates` |
-| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | validate `flowy18_wip` source/docs/scroll contracts and `rustfmt` (`source-contracts`), all 21 workspace crates' unit/integration tests (`cargo nextest` + `flowy-agent-store` doctests) and complementary `--all-targets` clippy across three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`), plus Linux/macOS sandbox integration (`macos-latest`) |
+| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | validate `flowy18_wip` source/docs/scroll contracts and `rustfmt` (`source-contracts`), all 21 workspace crates' unit/integration tests (`cargo test` for core/UI crates + `cargo nextest` for `flowy-agent`) and complementary `--all-targets` clippy across three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`), plus Linux/macOS sandbox integration (`macos-latest`) |
 | `release-modelscope.yml` | tag `vX.Y.Z` / `unibuddy-vX.Y.Z` (or `workflow_dispatch`) | publish the selected product's per-OS OTA channels |
 
 ## Workflow change policy

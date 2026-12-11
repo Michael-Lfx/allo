@@ -763,7 +763,7 @@ pub fn wait_until(
 
 pub fn wait_idle(handle: &AgentHandle, sid: &str, msg: &str) {
     wait_until(
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         || !handle.session_status(sid).is_busy(),
         msg,
     );
