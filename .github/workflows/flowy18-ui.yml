@@ -127,9 +127,12 @@ jobs:
               f.write(updated)
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-linux-core
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cross-platform core, agent, and automation tests
         env:
@@ -234,9 +237,12 @@ jobs:
             libssl-dev \
             libvulkan-dev
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-linux-ui
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Headless GPUI tests and all-targets clippy
         env:
@@ -304,9 +310,12 @@ jobs:
               f.write(updated)
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-linux-sandbox
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Bubblewrap for sandbox integration
         run: |
@@ -363,9 +372,12 @@ jobs:
               f.write(updated)
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-macos-sandbox
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Seatbelt availability on the runner
         run: |
@@ -440,9 +452,12 @@ jobs:
               f.write(updated)
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests (full matrix)
         if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
@@ -597,9 +612,12 @@ jobs:
               f.write(updated)
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-windows-ui-foundation
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: UI primitives, locale, shell, library, composer, and board tests (full matrix)
         if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}
@@ -720,9 +738,12 @@ jobs:
               f.write(updated)
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
         with:
           shared-key: flowy18-windows-ui-app
           workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Studio, application, and desktop regression tests (full matrix)
         if: ${{ needs.dag-plan.outputs.full_matrix != 'false' }}

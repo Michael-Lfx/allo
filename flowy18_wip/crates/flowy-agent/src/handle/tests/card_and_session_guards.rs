@@ -1336,3 +1336,242 @@ fn manual_rename_locks_out_pending_auto_title_and_bounds_retries() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cancel_work_during_deferred_error_flush_stays_stopped_not_failed() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-cancel-deferred-error-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let router_id = handle.create_router_session().unwrap();
+    let wid = "w-deferred-cancel";
+    let sub_id = "submission-deferred-1";
+    let now = super::now_ms();
+    {
+        let engine = lock(&handle.inner.engine).clone().expect("engine");
+        engine
+            .create_session_with_role(
+                wid.into(),
+                now,
+                SessionOrigin::Home,
+                None,
+                flowy_agent_core::SessionRole::Worker,
+                Some(router_id.clone()),
+                flowy_agent_core::WorkAccessMode::ReadOnly,
+            )
+            .unwrap();
+    }
+    drop(handle);
+
+    let mut index =
+        flowy_agent_core::SessionIndex::load(&root).expect("load history");
+    let mut rec = index.get(wid).expect("worker session").clone();
+    rec.status = TurnState::Error {
+        message: "chat.status_error".into(),
+    };
+    rec.messages.push(Message {
+        id: sub_id.into(),
+        role: Role::User,
+        content: vec![ContentBlock::text("抓取今日新闻")],
+        source: MessageSource::User,
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    });
+    rec.submission_outcomes.insert(
+        sub_id.into(),
+        flowy_agent_core::SubmissionOutcome::Failed {
+            message: "503".into(),
+        },
+    );
+    index.upsert(rec);
+    index.save(&root).expect("save history");
+
+    let queue = AcceptanceQueue::new(root.clone());
+    let rcpt = queue.accept(Some(wid), "抓取今日新闻", now).unwrap();
+    queue.take(&rcpt.id, "att-1", now, 60_000).unwrap().unwrap();
+    assert!(queue.release(&rcpt.id, "att-1", now, 60_000).unwrap());
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    // Simulate the post-`turn.await` / pre-`DeferredTerminalGuard::drop` window:
+    // engine is idle, receipt is Retrying, live status is still Running, and
+    // `deferred_terminal_statuses` stages `TurnStatus::Error`.
+    lock(&reopened.inner.state.live)
+        .get_mut(wid)
+        .expect("hydrated worker")
+        .status = super::TurnStatus::Running;
+    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
+        wid.into(),
+        Some(super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        }),
+    );
+
+    let stop = reopened.cancel_work(&router_id, wid).unwrap();
+    assert_eq!(stop.outcome, "cancelled");
+    assert_eq!(stop.cancelled_receipt_ids, vec![rcpt.id.clone()]);
+    assert_eq!(
+        reopened.receipt_state(&rcpt.id),
+        Some(ReceiptState::Cancelled)
+    );
+
+    // Late `DeferredTerminalGuard::drop` (including a pre-popped Error or
+    // superseded Completed status) must never clobber `TurnStatus::Stopped`
+    // or emit a contradictory `SessionResultSettled`.
+    let _ = reopened.drain_updates();
+    reopened.inner.state.flush_deferred_terminal_status(wid);
+    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
+        wid.into(),
+        Some(super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        }),
+    );
+    reopened.inner.state.flush_deferred_terminal_status(wid);
+    lock(&reopened.inner.state.deferred_terminal_statuses)
+        .insert(wid.into(), Some(super::TurnStatus::Completed));
+    reopened.inner.state.flush_deferred_terminal_status(wid);
+    let updates = reopened.drain_updates();
+    assert!(
+        !updates.iter().any(|u| matches!(
+            u,
+            super::AgentUpdate::SessionResultSettled { session_id } if session_id == wid
+        )),
+        "stopped session must never emit SessionResultSettled"
+    );
+
+    assert_eq!(reopened.session_status(wid), super::TurnStatus::Stopped);
+    let eng = lock(&reopened.inner.engine).clone().expect("engine");
+    assert_eq!(
+        eng.session(wid)
+            .expect("worker")
+            .submission_outcomes
+            .get(sub_id),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+    let works = reopened.child_works(&router_id);
+    let worker = works.iter().find(|w| w.work_id == wid).expect("child work");
+    assert_eq!(worker.state, super::ChildWorkState::Stopped);
+
+    drop(eng);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cancel_work_during_deferred_completed_flush_stays_completed() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-cancel-deferred-completed-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let router_id = handle.create_router_session().unwrap();
+    let wid = "w-deferred-completed";
+    let sub_id = "submission-completed-1";
+    let now = super::now_ms();
+    {
+        let engine = lock(&handle.inner.engine).clone().expect("engine");
+        engine
+            .create_session_with_role(
+                wid.into(),
+                now,
+                SessionOrigin::Home,
+                None,
+                flowy_agent_core::SessionRole::Worker,
+                Some(router_id.clone()),
+                flowy_agent_core::WorkAccessMode::ReadOnly,
+            )
+            .unwrap();
+    }
+    drop(handle);
+
+    let mut index =
+        flowy_agent_core::SessionIndex::load(&root).expect("load history");
+    let mut rec = index.get(wid).expect("worker session").clone();
+    rec.status = TurnState::Completed;
+    rec.messages.push(Message {
+        id: sub_id.into(),
+        role: Role::User,
+        content: vec![ContentBlock::text("查询天气")],
+        source: MessageSource::User,
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    });
+    rec.submission_outcomes.insert(
+        sub_id.into(),
+        flowy_agent_core::SubmissionOutcome::Completed,
+    );
+    index.upsert(rec);
+    index.save(&root).expect("save history");
+
+    let queue = AcceptanceQueue::new(root.clone());
+    let rcpt = queue.accept(Some(wid), "查询天气", now).unwrap();
+    queue.take(&rcpt.id, "att-1", now, 60_000).unwrap().unwrap();
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    lock(&reopened.inner.state.live)
+        .get_mut(wid)
+        .expect("hydrated worker")
+        .status = super::TurnStatus::Running;
+    lock(&reopened.inner.state.deferred_terminal_statuses)
+        .insert(wid.into(), Some(super::TurnStatus::Completed));
+    let _ = reopened.drain_updates();
+
+    let stop = reopened.cancel_work(&router_id, wid).unwrap();
+    assert_eq!(stop.outcome, "already_settled");
+    assert_eq!(stop.status, super::TurnStatus::Completed.key());
+    assert_eq!(stop.cancelled_receipt_ids, Vec::<String>::new());
+    assert_ne!(
+        reopened.receipt_state(&rcpt.id),
+        Some(ReceiptState::Cancelled)
+    );
+
+    reopened.inner.state.flush_deferred_terminal_status(wid);
+    assert_eq!(reopened.session_status(wid), super::TurnStatus::Completed);
+    let updates = reopened.drain_updates();
+    assert!(
+        updates.iter().any(|u| matches!(
+            u,
+            super::AgentUpdate::SessionResultSettled { session_id } if session_id == wid
+        )),
+        "completed worker flush must emit SessionResultSettled"
+    );
+    let eng = lock(&reopened.inner.engine).clone().expect("engine");
+    let saved = eng.session(wid).expect("worker");
+    assert_eq!(saved.status, TurnState::Completed);
+    assert_eq!(
+        saved.submission_outcomes.get(sub_id),
+        Some(&flowy_agent_core::SubmissionOutcome::Completed)
+    );
+
+    drop(eng);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}

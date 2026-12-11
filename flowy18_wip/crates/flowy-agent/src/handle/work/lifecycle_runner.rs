@@ -52,6 +52,31 @@ impl AgentRuntime {
                 lock(&self.engine).clone().ok_or("notice.agent_failed")?;
             let worker =
                 verify_child_ownership(&engine, root_session_id, worker_id)?;
+            if !engine.is_active(worker_id)
+                && lock(&self.state.live)
+                    .get(worker_id)
+                    .is_some_and(|s| s.status.is_busy())
+                && matches!(
+                    lock(&self.state.deferred_terminal_statuses).get(worker_id),
+                    Some(Some(TurnStatus::Completed))
+                )
+            {
+                let committed_artifact_ids: Vec<String> = engine
+                    .session(worker_id)
+                    .unwrap_or(worker)
+                    .delivery_commits
+                    .into_iter()
+                    .filter(|c| c.completed_successfully)
+                    .flat_map(|c| c.artifact_ids)
+                    .collect();
+                return Ok(StopWorkResult {
+                    work_id: worker_id.to_owned(),
+                    outcome: "already_settled".to_owned(),
+                    status: TurnStatus::Completed.key().to_owned(),
+                    cancelled_receipt_ids: Vec::new(),
+                    committed_artifact_ids,
+                });
+            }
             let mut cancelled_receipt_ids =
                 crate::handle::observer::cancel_receipts_for_sessions(
                     &self.state,
@@ -76,19 +101,22 @@ impl AgentRuntime {
                     committed_artifact_ids,
                 });
             }
-            let cleared_waiting_or_backoff = if session_outcome
+            let cleared_waiting_or_backoff = if (session_outcome
                 == CancelOutcome::AlreadySettled
+                || (session_outcome == CancelOutcome::Cancelled
+                    && reap_wait.is_none()))
                 && (!cancelled_receipt_ids.is_empty()
                     || !worker.pending_cards.is_empty()
                     || worker.status == TurnState::WaitingForUser
                     || lock(&self.state.live).get(worker_id).is_some_and(|s| {
                         s.status == TurnStatus::WaitingForUser
                     })) {
+                let fresh_worker = engine.session(worker_id).unwrap_or(worker);
                 let _ =
                     engine.clear_pending_cards(worker_id, TurnState::Stopped);
-                if let Some(sub) = latest_session_submission_id(&worker)
+                if let Some(sub) = latest_session_submission_id(&fresh_worker)
                     && matches!(
-                        worker.submission_outcomes.get(&sub),
+                        fresh_worker.submission_outcomes.get(&sub),
                         None | Some(SubmissionOutcome::Failed { .. })
                     )
                 {
@@ -238,6 +266,14 @@ impl AgentRuntime {
         if !live_busy && !engine_busy {
             return Ok((CancelOutcome::AlreadySettled, None));
         }
+        if !engine_busy
+            && matches!(
+                lock(&self.state.deferred_terminal_statuses).get(id),
+                Some(Some(TurnStatus::Completed))
+            )
+        {
+            return Ok((CancelOutcome::AlreadySettled, None));
+        }
         let mut storage_err: Option<&'static str> = None;
         if let Some(eng) = &engine {
             match eng.request_cancel(id) {
@@ -284,6 +320,17 @@ impl AgentRuntime {
                     }
                 }
                 session.updated_at = now_ms();
+            }
+        }
+        if !still_reaping {
+            let mut deferred = lock(&self.state.deferred_terminal_statuses);
+            if matches!(
+                deferred.get(id),
+                Some(
+                    None | Some(TurnStatus::Error { .. } | TurnStatus::Stopped)
+                )
+            ) {
+                deferred.remove(id);
             }
         }
         let matching_claims =
