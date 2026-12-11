@@ -853,10 +853,11 @@ impl AgentHandle {
             .spawn(move || worker.initialize())
             .is_err()
         {
+            let mut initializing = lock(&handle.inner.state.initializing);
             *lock(&handle.inner.state.load_failed) = true;
-            *lock(&handle.inner.state.initializing) = false;
             handle.inner.state.report_storage_error();
             handle.inner.state.push_update(AgentUpdate::Initialized);
+            *initializing = false;
         }
         handle
     }
