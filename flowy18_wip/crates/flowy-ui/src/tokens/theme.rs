@@ -718,15 +718,11 @@ impl ResolvedTheme {
             0x00fa_faf8
         })
     }
-    /// Active motion policy for animations. Respects `FLOWY_REDUCED_MOTION=1`.
+    /// Active motion policy for animations.
+    ///
+    /// Precedence: `FLOWY_REDUCED_MOTION` > `FLOWY_E2E_ISOLATED=1` > OS setting > `Full`.
     pub fn motion_policy(self) -> MotionPolicy {
-        if std::env::var_os("FLOWY_REDUCED_MOTION")
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        {
-            MotionPolicy::Reduced
-        } else {
-            MotionPolicy::Full
-        }
+        super::motion_policy::active_motion_policy()
     }
 }
 

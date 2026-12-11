@@ -130,7 +130,8 @@ fn validate_deck_inputs(
     }
     flowy_core::persistence::ensure_no_symlink_components(path)
         .map_err(|error| error.to_string())?;
-    if let Ok(meta) = std::fs::symlink_metadata(path)
+    let os_path = flowy_core::persistence::windows_extended_path(path);
+    if let Ok(meta) = std::fs::symlink_metadata(&os_path)
         && (!meta.is_file()
             || meta.file_type().is_symlink()
             || flowy_agent_core::tools::is_windows_reparse_point(&meta))
@@ -142,12 +143,11 @@ fn validate_deck_inputs(
     Ok(())
 }
 
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn write_deck(
+fn write_deck_bytes(
     path: &Path,
     title: &str,
     slides: &[String],
-) -> Result<usize, String> {
+) -> Result<Vec<u8>, String> {
     validate_deck_inputs(path, title, slides)?;
     let mut presentation =
         Presentation::new().map_err(|error| error.to_string())?;
@@ -193,14 +193,22 @@ pub(crate) fn write_deck(
             body_box.set_text(body).map_err(|error| error.to_string())?;
         }
     }
-    if slides.is_empty() {
-        return Err("a deck needs at least one slide".to_owned());
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    presentation.save(path).map_err(|error| error.to_string())?;
-    Ok(slides.len())
+    let bytes = presentation
+        .to_bytes_for_path(path)
+        .map_err(|error| error.to_string())?;
+    flowy_core::persistence::atomic_write_durable(path, &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn write_deck(
+    path: &Path,
+    title: &str,
+    slides: &[String],
+) -> Result<usize, String> {
+    write_deck_bytes(path, title, slides).map(|_| slides.len())
 }
 
 /// Shared execution path for tests.
@@ -248,31 +256,14 @@ fn execute_with_hooks(
     {
         return ToolExecutionResult::error("BACKUP_FAILED", reason);
     }
-    match write_deck(&path, &args.title, &args.slides) {
-        Ok(count) => {
-            if let Some(commit) = post_write_commit {
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        if let Err(reason) = commit(&path, Ok(&bytes)) {
-                            return ToolExecutionResult::error(
-                                "WAL_COMMIT_FAILED",
-                                reason,
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        let msg = format!(
-                            "could not read {} after write for WAL commit: {error}",
-                            path.display()
-                        );
-                        let _ = commit(&path, Err(&msg));
-                        return ToolExecutionResult::error(
-                            "WAL_COMMIT_FAILED",
-                            msg,
-                        );
-                    }
-                }
+    match write_deck_bytes(&path, &args.title, &args.slides) {
+        Ok(bytes) => {
+            if let Some(commit) = post_write_commit
+                && let Err(reason) = commit(&path, Ok(&bytes))
+            {
+                return ToolExecutionResult::error("WAL_COMMIT_FAILED", reason);
             }
+            let count = args.slides.len();
             let mut anchors = Vec::with_capacity(count * 2);
             for (index, body) in args.slides.iter().enumerate() {
                 anchors.push(format!("S{index}-title"));
@@ -466,5 +457,123 @@ mod tests {
         );
         assert!(matches!(too_many, ToolExecutionResult::Error { .. }));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_long_path_write_deck_verify_cas_and_rollback_roundtrip() {
+        use flowy_agent_core::{CancelToken, SessionOrigin, ToolRunContext};
+        use flowy_agent_store::{
+            BootId, CasStore, ContentDigest, HostImmutableConfig,
+            QuotaReservationKind, RollbackExecutor, RuntimeStore, TaskId,
+            WalSeq,
+        };
+
+        let root = scratch("long-path");
+        let mut deep_output = root.join("outputs");
+        for idx in 0..6 {
+            deep_output.push(format!(
+                "sub_{idx}_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            ));
+        }
+        let deck_path = deep_output.join("q4_board_briefing.pptx");
+        assert!(
+            deck_path.to_string_lossy().len() > 265,
+            "deck path must exceed 265 chars, got {}",
+            deck_path.to_string_lossy().len()
+        );
+
+        // 1. Atomic write_deck works past Windows MAX_PATH (260 chars).
+        let v1_bytes = write_deck_bytes(
+            &deck_path,
+            "Quarterly Review",
+            &["Slide one body".to_owned()],
+        )
+        .expect("write_deck_bytes v1 on >265-char Windows path");
+        assert_eq!(&v1_bytes[..2], b"PK");
+
+        // 2. verify_deck reads and verifies the >265-char .pptx end-to-end.
+        let delivery = crate::delivery::DeliveryStore::new(root.join("deliv"));
+        let verify_tool = crate::verify::definition(Some(delivery));
+        let verify_out = (verify_tool.execute)(
+            ToolCallArgs {
+                call_id: "call-verify-long".to_owned(),
+                name: "verify_deck".to_owned(),
+                arguments: json!({
+                    "path": "q4_board_briefing.pptx",
+                    "slides": 1,
+                    "anchors": [
+                        {"anchor": "S0-title", "value": "Quarterly Review"},
+                        {"anchor": "S0-body", "value": "Slide one body"},
+                    ],
+                }),
+            },
+            ToolRunContext {
+                signal: CancelToken::new(),
+                agent_id: Some("session-long".to_owned()),
+                cwd: Some(root.to_string_lossy().into_owned()),
+                todos: None,
+                submission_id: Some("submission-long".to_owned()),
+                session_origin: SessionOrigin::Home,
+                output_root: Some(deep_output.clone()),
+                artifact_delivery_available: true,
+            },
+        )
+        .await;
+        let ToolExecutionResult::Success { value, .. } = verify_out else {
+            panic!("verify_deck on >265-char path failed: {verify_out:?}");
+        };
+        assert_eq!(value["ok"], true, "verify_deck must pass: {value}");
+
+        // 3. CasStore::backup_file + RollbackExecutor record, overwrite, and restore >265-char file.
+        let rt_store = Arc::new(
+            RuntimeStore::open(
+                root.join("runtime.sqlite"),
+                BootId::generate(),
+                HostImmutableConfig::default(),
+            )
+            .expect("open runtime store"),
+        );
+        let cas =
+            CasStore::for_workspace(&root, Arc::clone(&rt_store)).expect("cas");
+        let backed = cas
+            .backup_file(&deck_path, QuotaReservationKind::RollbackPinned)
+            .expect("CasStore::backup_file on >265-char path");
+        assert_eq!(backed.digest, ContentDigest::from_bytes(&v1_bytes));
+
+        let executor = RollbackExecutor::new(cas);
+        let tid = TaskId::new("task-long-path").expect("task id");
+        let wal = executor
+            .record_prepared_mutation(&tid, &deck_path, None)
+            .expect("record prepared mutation on >265-char path");
+        let v2_bytes = write_deck_bytes(
+            &deck_path,
+            "Updated Review",
+            &["Slide v2 body".to_owned()],
+        )
+        .expect("write_deck_bytes v2 on >265-char path");
+        assert_ne!(v1_bytes, v2_bytes);
+        executor
+            .commit_mutation(
+                &tid,
+                wal.wal_seq,
+                ContentDigest::from_bytes(&v2_bytes),
+            )
+            .expect("commit mutation");
+
+        let plan = executor
+            .plan_rollback(&tid, WalSeq::ZERO)
+            .expect("plan rollback");
+        let report = executor.execute_plan(&plan.plan_id).expect("rollback");
+        assert_eq!(report.files_mutated, 1);
+        let restored = std::fs::read(
+            flowy_core::persistence::windows_extended_path(&deck_path),
+        )
+        .expect("read restored >265-char deck");
+        assert_eq!(restored, v1_bytes);
+
+        let _ = std::fs::remove_dir_all(
+            flowy_core::persistence::windows_extended_path(&root),
+        );
     }
 }

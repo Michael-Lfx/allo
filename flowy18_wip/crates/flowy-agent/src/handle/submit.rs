@@ -1891,10 +1891,50 @@ impl AgentRuntime {
                                         }
                                     }
                                 }
-                                let mutated: Vec<PathBuf> = mutated_entries
+                                let mut mutated: Vec<PathBuf> = mutated_entries
                                     .into_iter()
                                     .map(|entry| entry.path)
                                     .collect();
+                                // Union authoritative host WAL committed mutations
+                                // for this task so no committed disk write (especially
+                                // Office artifacts) can disappear from the terminal gate.
+                                if let Some(wal_entries) =
+                                    rt_store_opt.as_deref().and_then(|store| {
+                                        let tid = flowy_agent_store::TaskId::new(
+                                            &pool_task_id,
+                                        )
+                                        .ok()?;
+                                        store.list_mutation_wal(&tid).ok()
+                                    })
+                                {
+                                    for wal in wal_entries {
+                                        if wal.intent_state
+                                            != flowy_agent_store::WalIntentState::Committed
+                                        {
+                                            continue;
+                                        }
+                                        let wal_path =
+                                            PathBuf::from(&wal.target_path);
+                                        if super::work::is_deterministic_office_extension(
+                                            &wal_path,
+                                        ) && !office_paths.iter().any(
+                                            |existing| {
+                                                crate::verify::report_binding::paths_match_normalized(
+                                                    existing, &wal_path,
+                                                ) || existing == &wal_path
+                                            },
+                                        ) {
+                                            office_paths.push(wal_path.clone());
+                                        }
+                                        if !mutated.iter().any(|existing| {
+                                            crate::verify::report_binding::paths_match_normalized(
+                                                existing, &wal_path,
+                                            ) || existing == &wal_path
+                                        }) {
+                                            mutated.push(wal_path);
+                                        }
+                                    }
+                                }
                                 let has_office = !office_paths.is_empty();
                                 let sub_outcome = expected_sub
                                     .as_deref()
@@ -2617,24 +2657,20 @@ fn resolve_mutated_tool_path(
         ),
         "publish_file" => {
             let raw_str = raw.to_string_lossy();
-            let slashed = raw_str.replace('\\', "/");
-            let trimmed = slashed.strip_prefix("./").unwrap_or(&slashed);
-            let normalized = match submission_id {
-                Some(sub) => {
-                    let expected_prefix = format!("outputs/{sub}/");
-                    trimmed.strip_prefix(&expected_prefix).unwrap_or(trimmed)
-                }
-                None => trimmed,
-            };
             if let Some(out_root) = output_root
-                && !Path::new(normalized).is_absolute()
+                && let Ok(rel) =
+                    crate::publish_tool::normalize_publish_relative_path(
+                        &raw_str,
+                        out_root,
+                        submission_id.unwrap_or(""),
+                    )
             {
-                out_root.join(normalized)
+                out_root.join(rel)
             } else {
                 crate::pptx::resolve_turn_path(
                     cwd.to_str(),
                     output_root,
-                    normalized,
+                    &raw_str,
                 )
             }
         }
@@ -2642,10 +2678,56 @@ fn resolve_mutated_tool_path(
     }
 }
 
+fn parse_mutated_tool_call(
+    name: &str,
+    arguments: &str,
+) -> Option<MutatedToolPath> {
+    let static_tool = match name {
+        "write_file" => Some("write_file"),
+        "edit_file" => Some("edit_file"),
+        "create_deck" => Some("create_deck"),
+        "publish_file" => Some("publish_file"),
+        "bash" => {
+            return Some(MutatedToolPath {
+                tool: "bash",
+                path: PathBuf::from("<shell:bash>"),
+            });
+        }
+        "powershell" => {
+            return Some(MutatedToolPath {
+                tool: "powershell",
+                path: PathBuf::from("<shell:powershell>"),
+            });
+        }
+        _ => None,
+    }?;
+    let path = serde_json::from_str::<serde_json::Value>(arguments)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from(format!("<{static_tool}>")));
+    Some(MutatedToolPath {
+        tool: static_tool,
+        path,
+    })
+}
+
 fn submission_mutated_files(
     messages: &[flowy_agent_core::Message],
     submission_id: Option<&str>,
 ) -> Vec<MutatedToolPath> {
+    struct PendingToolCall<'a> {
+        call_id: &'a str,
+        mutated: Option<MutatedToolPath>,
+        settled_is_error: Option<bool>,
+    }
+
     let slice = match submission_id {
         Some(sub) => messages
             .iter()
@@ -2653,70 +2735,46 @@ fn submission_mutated_files(
             .map_or(&[][..], |idx| &messages[idx..]),
         None => messages,
     };
-    let errored_ids: std::collections::HashSet<&str> = slice
-        .iter()
-        .flat_map(|msg| msg.content.iter())
-        .filter_map(|block| match block {
-            flowy_agent_core::types::ContentBlock::ToolResult {
-                tool_call_id,
-                is_error: Some(true),
-                ..
-            } => Some(tool_call_id.as_str()),
-            _ => None,
-        })
-        .collect();
-    let mut mutated = Vec::new();
+    let mut calls: Vec<PendingToolCall<'_>> = Vec::new();
     for msg in slice {
         for block in &msg.content {
-            if let flowy_agent_core::types::ContentBlock::ToolCall {
-                id,
-                name,
-                arguments,
-            } = block
-                && !errored_ids.contains(id.as_str())
-            {
-                let static_tool = match name.as_str() {
-                    "write_file" => Some("write_file"),
-                    "edit_file" => Some("edit_file"),
-                    "create_deck" => Some("create_deck"),
-                    "publish_file" => Some("publish_file"),
-                    "bash" => {
-                        mutated.push(MutatedToolPath {
-                            tool: "bash",
-                            path: PathBuf::from("<shell:bash>"),
-                        });
-                        None
-                    }
-                    "powershell" => {
-                        mutated.push(MutatedToolPath {
-                            tool: "powershell",
-                            path: PathBuf::from("<shell:powershell>"),
-                        });
-                        None
-                    }
-                    _ => None,
-                };
-                if let Some(tool) = static_tool {
-                    let path =
-                        serde_json::from_str::<serde_json::Value>(arguments)
-                            .ok()
-                            .and_then(|parsed| {
-                                parsed
-                                    .get("path")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(PathBuf::from)
-                            })
-                            .unwrap_or_else(|| {
-                                PathBuf::from(format!("<{tool}>"))
-                            });
-                    mutated.push(MutatedToolPath { tool, path });
+            match block {
+                flowy_agent_core::types::ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    calls.push(PendingToolCall {
+                        call_id: id.as_str(),
+                        mutated: parse_mutated_tool_call(
+                            name.as_str(),
+                            arguments.as_str(),
+                        ),
+                        settled_is_error: None,
+                    });
                 }
+                flowy_agent_core::types::ContentBlock::ToolResult {
+                    tool_call_id,
+                    is_error,
+                    ..
+                } => {
+                    if let Some(pending) = calls.iter_mut().find(|entry| {
+                        entry.settled_is_error.is_none()
+                            && entry.call_id == tool_call_id.as_str()
+                    }) {
+                        pending.settled_is_error =
+                            Some(is_error.unwrap_or(false));
+                    }
+                }
+                _ => {}
             }
         }
     }
-    mutated
+    calls
+        .into_iter()
+        .filter(|entry| entry.settled_is_error != Some(true))
+        .filter_map(|entry| entry.mutated)
+        .collect()
 }
 
 fn submission_invoked_mutating_file_tool(
@@ -2753,7 +2811,7 @@ fn submission_invoked_mutating_file_tool(
 mod mutated_path_tests {
     use std::path::{Path, PathBuf};
 
-    use super::resolve_mutated_tool_path;
+    use super::{resolve_mutated_tool_path, submission_mutated_files};
 
     #[test]
     fn resolves_mutated_office_paths_per_tool_semantics_in_home_mode() {
@@ -2795,7 +2853,8 @@ mod mutated_path_tests {
             output_root.join("report.pptx")
         );
 
-        // publish_file normalizes backslashes, leading `./`, and `outputs/<sub>/`.
+        // publish_file normalizes backslashes, leading `./`, `outputs/<sub>/`,
+        // and in-scope absolute paths via the single-source helper.
         assert_eq!(
             resolve_mutated_tool_path(
                 "publish_file",
@@ -2816,5 +2875,134 @@ mod mutated_path_tests {
             ),
             output_root.join("report.pptx")
         );
+        let abs_ws = std::env::temp_dir().join("flowy-submit-abs-ws");
+        let abs_out = abs_ws.join("outputs").join(sub_id);
+        let abs_report = abs_out.join("report.pptx");
+        assert_eq!(
+            resolve_mutated_tool_path(
+                "publish_file",
+                &abs_report,
+                &abs_ws,
+                Some(&abs_out),
+                Some(sub_id),
+            ),
+            abs_out.join("report.pptx")
+        );
+    }
+
+    #[test]
+    fn submission_mutated_files_pairs_reused_tool_call_ids_in_order() {
+        use flowy_agent_core::types::{ContentBlock, MessageSource, Role};
+
+        let sub = "submission-reuse-0001";
+        let make_msg = |id: &str,
+                        role: Role,
+                        source: MessageSource,
+                        content: Vec<ContentBlock>| {
+            flowy_agent_core::Message {
+                id: id.to_owned(),
+                role,
+                content,
+                source,
+                display_text: None,
+                dispatch_receipt_id: None,
+                turn_id: None,
+                submission: None,
+            }
+        };
+        let messages = vec![
+            make_msg(
+                sub,
+                Role::User,
+                MessageSource::User,
+                vec![ContentBlock::text("make deck")],
+            ),
+            // Step 1: failed create_deck with call_0 -> excluded.
+            make_msg(
+                "a1",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "mock".into(),
+                    model: "mock".into(),
+                },
+                vec![ContentBlock::ToolCall {
+                    id: "call_0".to_owned(),
+                    name: "create_deck".to_owned(),
+                    arguments: r#"{"path":"failed.pptx"}"#.to_owned(),
+                }],
+            ),
+            make_msg(
+                "t1",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "create_deck".into(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "call_0".to_owned(),
+                    content: vec![ContentBlock::text("err")],
+                    is_error: Some(true),
+                    artifact: None,
+                }],
+            ),
+            // Step 2: succeeded create_deck reusing call_0 -> MUST be kept.
+            make_msg(
+                "a2",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "mock".into(),
+                    model: "mock".into(),
+                },
+                vec![ContentBlock::ToolCall {
+                    id: "call_0".to_owned(),
+                    name: "create_deck".to_owned(),
+                    arguments: r#"{"path":"report.pptx"}"#.to_owned(),
+                }],
+            ),
+            make_msg(
+                "t2",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "create_deck".into(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "call_0".to_owned(),
+                    content: vec![ContentBlock::text("ok")],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+            ),
+            // Step 3: later verify_artifact reusing call_0 fails -> MUST NOT erase Step 2!
+            make_msg(
+                "a3",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "mock".into(),
+                    model: "mock".into(),
+                },
+                vec![ContentBlock::ToolCall {
+                    id: "call_0".to_owned(),
+                    name: "verify_artifact".to_owned(),
+                    arguments: r#"{"path":"report.pptx"}"#.to_owned(),
+                }],
+            ),
+            make_msg(
+                "t3",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "verify_artifact".into(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "call_0".to_owned(),
+                    content: vec![ContentBlock::text("invalid args")],
+                    is_error: Some(true),
+                    artifact: None,
+                }],
+            ),
+        ];
+
+        let mutated = submission_mutated_files(&messages, Some(sub));
+        assert_eq!(mutated.len(), 1);
+        assert_eq!(mutated[0].tool, "create_deck");
+        assert_eq!(mutated[0].path, PathBuf::from("report.pptx"));
     }
 }

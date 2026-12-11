@@ -74,9 +74,11 @@ pub(in crate::handle) fn relative_to_workspace(
     if let Some(rel) = strip_prefix_cross_os(&clean_target, &clean_ws) {
         return Some(rel);
     }
-    let canon_ws = std::fs::canonicalize(workspace_root)
-        .ok()
-        .map(|p| strip_verbatim_prefix(&p))?;
+    let canon_ws = std::fs::canonicalize(
+        flowy_core::persistence::windows_extended_path(workspace_root),
+    )
+    .ok()
+    .map(|p| strip_verbatim_prefix(&p))?;
     if let Some(rel) = strip_prefix_cross_os(&clean_target, &canon_ws) {
         return Some(rel);
     }
@@ -556,7 +558,9 @@ pub(in crate::handle) fn resolve_report_artifact_path(
     if let Some(root) = workspace_root
         && let Ok(slot_path) =
             reserved_report_slot_path(root, &record.task_id, &record.run_id)
-        && let Ok(bytes) = std::fs::read(&slot_path)
+        && let Ok(bytes) = std::fs::read(
+            flowy_core::persistence::windows_extended_path(&slot_path),
+        )
         && let Ok(envelope) =
             serde_json::from_slice::<PersistedBoundReport>(&bytes)
         && !envelope.artifact_path.trim().is_empty()

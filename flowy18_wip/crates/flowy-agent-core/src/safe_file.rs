@@ -130,8 +130,9 @@ pub fn validate_windows_root(root: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn is_verified_cloud_reparse(path: &Path, meta: &std::fs::Metadata) -> bool {
+    let os_path = flowy_core::persistence::windows_extended_path(path);
     !meta.file_type().is_symlink()
-        && std::fs::read_link(path).is_err_and(|e| {
+        && std::fs::read_link(&os_path).is_err_and(|e| {
             !matches!(
                 e.kind(),
                 ErrorKind::PermissionDenied | ErrorKind::NotFound
@@ -150,11 +151,12 @@ fn walk_win(
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const REPARSE: u32 = 0x0400;
     let open_dir = |p: &Path| -> io::Result<(File, std::fs::Metadata)> {
+        let os_p = flowy_core::persistence::windows_extended_path(p);
         let h = OpenOptions::new()
             .access_mode(0)
             .share_mode(3)
             .custom_flags(0x0220_0000)
-            .open(p)?;
+            .open(&os_p)?;
         let m = h.metadata()?;
         (m.file_attributes() & 0x0010 != 0)
             .then_some((h, m))
@@ -175,11 +177,12 @@ fn walk_win(
         ancs.push(h);
     }
     cur.push(leaf);
+    let leaf_os = flowy_core::persistence::windows_extended_path(&cur);
     let probe = OpenOptions::new()
         .read(true)
         .share_mode(1)
         .custom_flags(0x0020_0000)
-        .open(&cur)?;
+        .open(&leaf_os)?;
     let m = probe.metadata()?;
     if m.file_type().is_symlink() {
         return Err(inv("not regular file"));
@@ -192,9 +195,9 @@ fn walk_win(
         // Reopen verified non-symlink cloud placeholder without
         // FILE_FLAG_OPEN_REPARSE_POINT so dehydrated OneDrive files hydrate.
         let hydrated =
-            OpenOptions::new().read(true).share_mode(1).open(&cur)?;
+            OpenOptions::new().read(true).share_mode(1).open(&leaf_os)?;
         let hm = hydrated.metadata()?;
-        let lmeta = std::fs::symlink_metadata(&cur)?;
+        let lmeta = std::fs::symlink_metadata(&leaf_os)?;
         let still_safe = !lmeta.file_type().is_symlink()
             && (lmeta.file_attributes() & REPARSE == 0
                 || is_verified_cloud_reparse(&cur, &lmeta));

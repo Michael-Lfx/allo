@@ -260,14 +260,18 @@ pub fn confined_to(root: &Path, raw: &str) -> bool {
                 if !current.pop() {
                     return false;
                 }
-                if let Ok(canon) = std::fs::canonicalize(&current) {
+                if let Ok(canon) = std::fs::canonicalize(
+                    flowy_core::persistence::windows_extended_path(&current),
+                ) {
                     current = canon;
                 }
             }
             std::path::Component::Normal(part) => {
                 current.push(part);
-                if let Ok(meta) = std::fs::symlink_metadata(&current) {
-                    if let Ok(canon) = std::fs::canonicalize(&current) {
+                let os_cur =
+                    flowy_core::persistence::windows_extended_path(&current);
+                if let Ok(meta) = std::fs::symlink_metadata(&os_cur) {
+                    if let Ok(canon) = std::fs::canonicalize(&os_cur) {
                         current = canon;
                     } else if meta.file_type().is_symlink()
                         || is_windows_reparse_point(&meta)
@@ -285,7 +289,9 @@ pub fn confined_to(root: &Path, raw: &str) -> bool {
 }
 
 pub(in crate::handle) fn resolve_deepest_ancestor(path: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
+    if let Ok(canonical) = std::fs::canonicalize(
+        flowy_core::persistence::windows_extended_path(path),
+    ) {
         return canonical;
     }
     // Walk top-down component by component, canonicalizing every existing prefix
@@ -304,7 +310,11 @@ pub(in crate::handle) fn resolve_deepest_ancestor(path: &Path) -> PathBuf {
             std::path::Component::RootDir => {
                 current.push(component.as_os_str());
                 if missing_depth == 0
-                    && let Ok(canon) = std::fs::canonicalize(&current)
+                    && let Ok(canon) = std::fs::canonicalize(
+                        flowy_core::persistence::windows_extended_path(
+                            &current,
+                        ),
+                    )
                 {
                     current = canon;
                 }
@@ -320,7 +330,11 @@ pub(in crate::handle) fn resolve_deepest_ancestor(path: &Path) -> PathBuf {
             std::path::Component::Normal(part) => {
                 current.push(part);
                 if missing_depth == 0 {
-                    if let Ok(canon) = std::fs::canonicalize(&current) {
+                    if let Ok(canon) = std::fs::canonicalize(
+                        flowy_core::persistence::windows_extended_path(
+                            &current,
+                        ),
+                    ) {
                         current = canon;
                     } else {
                         missing_depth = 1;
@@ -338,7 +352,11 @@ pub(in crate::handle) fn resolve_deepest_ancestor(path: &Path) -> PathBuf {
                     Some(std::path::Component::Normal(_))
                 ) {
                     current.pop();
-                    if let Ok(canon) = std::fs::canonicalize(&current) {
+                    if let Ok(canon) = std::fs::canonicalize(
+                        flowy_core::persistence::windows_extended_path(
+                            &current,
+                        ),
+                    ) {
                         current = canon;
                     }
                 } else if !matches!(
