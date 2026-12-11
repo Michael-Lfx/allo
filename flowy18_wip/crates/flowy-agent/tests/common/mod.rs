@@ -32,6 +32,20 @@ pub struct PromptGate {
     cv: Condvar,
 }
 
+/// Floors `PromptGate` wait deadlines on Windows where 4-vCPU CI runners under
+/// concurrent `nextest` scheduling can stall SQLite/NTFS `fsync` beyond 5–8s,
+/// while keeping genuine deadlocks fail-closed at 20s.
+const fn effective_wait_timeout(timeout: Duration) -> Duration {
+    #[cfg(windows)]
+    {
+        const WINDOWS_MIN_GATE_TIMEOUT: Duration = Duration::from_secs(20);
+        if timeout.as_nanos() < WINDOWS_MIN_GATE_TIMEOUT.as_nanos() {
+            return WINDOWS_MIN_GATE_TIMEOUT;
+        }
+    }
+    timeout
+}
+
 #[derive(Default)]
 pub struct GateState {
     pub arrived: Vec<String>,
@@ -83,7 +97,7 @@ impl PromptGate {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + effective_wait_timeout(timeout);
         while !guard.arrived.iter().any(|k| k == key) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -107,7 +121,7 @@ impl PromptGate {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + effective_wait_timeout(timeout);
         while guard.arrived.len() < expected {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

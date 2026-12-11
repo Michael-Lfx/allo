@@ -2484,6 +2484,7 @@ version = "1.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "flowy-core",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2660,6 +2661,7 @@ name = "flowy-skills"
 version = "1.8.0"
 dependencies = [
  "flate2",
+ "flowy-core",
  "flowy-net",
  "reqwest",
  "rusqlite",

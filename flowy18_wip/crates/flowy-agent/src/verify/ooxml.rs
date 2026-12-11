@@ -30,6 +30,14 @@ pub(super) fn push_unique(
     }
 }
 
+fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 pub(super) fn evaluate_pairs(
     observed: &[(String, String)],
     expected: &[DeckAnchor],
@@ -45,7 +53,10 @@ pub(super) fn evaluate_pairs(
             .collect();
         match matches.as_slice() {
             [] => push_unique(issues, ANCHOR_MISSING, &anchor.anchor),
-            [actual] if *actual != anchor.value => {
+            [actual]
+                if normalize_line_endings(actual)
+                    != normalize_line_endings(&anchor.value) =>
+            {
                 push_unique(issues, VALUE_MISMATCH, &anchor.anchor);
             }
             [_] => {}

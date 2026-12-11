@@ -659,7 +659,9 @@ pub(super) fn workspace_has_user_files(
     dir: &Path,
     current_submission: &str,
 ) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) =
+        std::fs::read_dir(flowy_core::persistence::windows_extended_path(dir))
+    else {
         return false;
     };
     for entry in entries.flatten() {
@@ -671,10 +673,11 @@ pub(super) fn workspace_has_user_files(
             continue;
         }
         if name == "outputs" {
-            if let Ok(sub_entries) = std::fs::read_dir(entry.path())
-                && sub_entries.flatten().any(|sub| {
-                    sub.file_name().to_str() != Some(current_submission)
-                })
+            if let Ok(sub_entries) = std::fs::read_dir(
+                flowy_core::persistence::windows_extended_path(&entry.path()),
+            ) && sub_entries
+                .flatten()
+                .any(|sub| sub.file_name().to_str() != Some(current_submission))
             {
                 return true;
             }

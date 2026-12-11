@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components,
+    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -168,7 +168,8 @@ async fn execute_edit_file(
             format!("refusing symlink path {}: {reason}", path.display()),
         );
     }
-    match tokio::fs::symlink_metadata(&path).await {
+    let os_path = windows_extended_path(&path);
+    match tokio::fs::symlink_metadata(&os_path).await {
         Ok(meta)
             if !meta.is_file()
                 || meta.file_type().is_symlink()
@@ -198,7 +199,7 @@ async fn execute_edit_file(
         Ok(_) => {}
     }
 
-    let content = match tokio::fs::read_to_string(&path).await {
+    let content = match tokio::fs::read_to_string(&os_path).await {
         Ok(content) => content,
         Err(err) => {
             return ToolExecutionResult::error(
@@ -266,7 +267,8 @@ async fn validate_write_target(
             ),
         ));
     }
-    if let Ok(meta) = tokio::fs::symlink_metadata(path).await
+    let os_path = windows_extended_path(path);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&os_path).await
         && (!meta.is_file()
             || meta.file_type().is_symlink()
             || is_windows_reparse_point(&meta))
@@ -288,9 +290,10 @@ fn reject_symlink_or_junction_chain(
         if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
             continue;
         }
-        match std::fs::symlink_metadata(ancestor) {
+        let os_ancestor = windows_extended_path(ancestor);
+        match std::fs::symlink_metadata(&os_ancestor) {
             Ok(meta) if is_windows_reparse_point(&meta) => {
-                let unsafe_link = match std::fs::read_link(ancestor) {
+                let unsafe_link = match std::fs::read_link(&os_ancestor) {
                     Ok(_) => true,
                     Err(e) => matches!(
                         e.kind(),
@@ -616,5 +619,103 @@ mod tests {
         );
         assert_eq!(*hook_calls.lock().unwrap(), 0);
         assert_eq!(std::fs::read_to_string(&real_file).unwrap(), "untouched");
+    }
+
+    #[tokio::test]
+    async fn write_and_edit_support_windows_extended_deep_paths_and_keep_guards()
+     {
+        use flowy_core::persistence::windows_extended_path;
+
+        let dir = TempDir::new("deep-write");
+        let mut deep_dir = dir.0.clone();
+        for i in 0..8 {
+            deep_dir.push(format!("seg_{i}_123456789012345678901234567890"));
+        }
+        let deep_file = deep_dir.join("notes.txt");
+        assert!(
+            deep_file.to_string_lossy().len() > 265,
+            "test path must exceed 265 chars: {}",
+            deep_file.display()
+        );
+
+        let reg = ToolRegistry::new();
+        register_builtin_tools(&reg);
+
+        // Positive: write_file + edit_file succeed past MAX_PATH without exposing \\?\
+        let write_res = reg
+            .execute(
+                "w-deep".into(),
+                "write_file".into(),
+                json!({
+                    "path": deep_file.display().to_string(),
+                    "content": "hello deep world\n"
+                }),
+                ctx(dir.0.clone()),
+            )
+            .await;
+        assert!(
+            !write_res.is_error(),
+            "deep write_file failed: {write_res:?}"
+        );
+
+        let edit_res = reg
+            .execute(
+                "e-deep".into(),
+                "edit_file".into(),
+                json!({
+                    "path": deep_file.display().to_string(),
+                    "old_string": "deep",
+                    "new_string": "extended"
+                }),
+                ctx(dir.0.clone()),
+            )
+            .await;
+        assert!(!edit_res.is_error(), "deep edit_file failed: {edit_res:?}");
+        assert_eq!(
+            std::fs::read_to_string(windows_extended_path(&deep_file)).unwrap(),
+            "hello extended world\n"
+        );
+
+        // Hostile: sensitive credential path & directory target at >265 chars still fail closed.
+        let deep_secret = deep_dir.join(".ssh").join("id_rsa");
+        let blocked = reg
+            .execute(
+                "w-secret".into(),
+                "write_file".into(),
+                json!({
+                    "path": deep_secret.display().to_string(),
+                    "content": "nope"
+                }),
+                ctx(dir.0.clone()),
+            )
+            .await;
+        assert!(
+            matches!(blocked, ToolExecutionResult::Error { ref code, .. } if code == "SENSITIVE_PATH_BLOCKED"),
+            "deep sensitive path must be blocked: {blocked:?}"
+        );
+
+        let dir_write = reg
+            .execute(
+                "w-dir".into(),
+                "write_file".into(),
+                json!({
+                    "path": deep_dir.display().to_string(),
+                    "content": "nope"
+                }),
+                ctx(dir.0.clone()),
+            )
+            .await;
+        assert!(
+            matches!(dir_write, ToolExecutionResult::Error { ref code, .. } if code == "WRITE_FAILED"),
+            "writing over a >265-char directory must fail closed: {dir_write:?}"
+        );
+
+        let _ = std::fs::remove_file(windows_extended_path(&deep_file));
+        let mut cur = deep_dir.as_path();
+        while cur != dir.0.as_path() {
+            let _ = std::fs::remove_dir(windows_extended_path(cur));
+            let Some(parent) = cur.parent() else { break };
+            cur = parent;
+        }
     }
 }

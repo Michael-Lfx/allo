@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use std::os::unix::fs::OpenOptionsExt;
 
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components,
+    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -47,7 +47,7 @@ impl SessionJsonlLog {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(windows_extended_path(parent))?;
         }
 
         let mut encoded = serde_json::to_vec(record)?;
@@ -60,7 +60,7 @@ impl SessionJsonlLog {
             options.mode(0o600);
         }
 
-        let mut file = options.open(&self.path)?;
+        let mut file = options.open(windows_extended_path(&self.path))?;
         file.write_all(&encoded)?;
         file.sync_all()?;
         drop(file);
@@ -74,7 +74,7 @@ impl SessionJsonlLog {
         &self,
     ) -> StoreResult<JsonlRecoveryReport<T>> {
         ensure_no_symlink_components(&self.path)?;
-        let bytes = match fs::read(&self.path) {
+        let bytes = match fs::read(windows_extended_path(&self.path)) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Ok(JsonlRecoveryReport {
@@ -159,7 +159,7 @@ impl SessionJsonlLog {
         now: SystemTime,
     ) -> StoreResult<usize> {
         ensure_no_symlink_components(archive_dir)?;
-        let entries = match fs::read_dir(archive_dir) {
+        let entries = match fs::read_dir(windows_extended_path(archive_dir)) {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(err) => return Err(StoreError::Io(err)),
@@ -173,7 +173,8 @@ impl SessionJsonlLog {
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
-            let meta = match fs::symlink_metadata(&path) {
+            let os_path = windows_extended_path(&path);
+            let meta = match fs::symlink_metadata(&os_path) {
                 Ok(meta) => meta,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(StoreError::Io(err)),
@@ -186,7 +187,7 @@ impl SessionJsonlLog {
             }
             let modified = meta.modified()?;
             if modified < cutoff {
-                match fs::remove_file(&path) {
+                match fs::remove_file(&os_path) {
                     Ok(()) => removed += 1,
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     Err(err) => return Err(StoreError::Io(err)),
@@ -200,4 +201,47 @@ impl SessionJsonlLog {
 
 fn trim_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+#[cfg(test)]
+mod deep_path_tests {
+    use super::*;
+    use crate::{BootId, HostImmutableConfig, RuntimeStore};
+
+    #[test]
+    fn session_jsonl_and_runtime_store_support_windows_extended_deep_paths() {
+        let base = std::env::temp_dir()
+            .join(format!("flowy-store-deep-{}", std::process::id()));
+        let mut dir = base.clone();
+        while dir.to_string_lossy().len() < 268 {
+            dir.push("store_deep_segment_1234567890_abcdef");
+        }
+        let log_path = dir.join("sessions").join("s-deep.jsonl");
+        let db_path = dir.join("runtime.sqlite");
+        assert!(log_path.to_string_lossy().len() > 265);
+        assert!(db_path.to_string_lossy().len() > 265);
+
+        let log = SessionJsonlLog::new(&log_path);
+        log.append_record(&serde_json::json!({"seq": 1}))
+            .expect("append deep jsonl");
+        let recovered = log
+            .read_all_recovering_tail::<serde_json::Value>()
+            .expect("read deep jsonl");
+        assert_eq!(recovered.records.len(), 1);
+        assert_eq!(recovered.truncated_tail_bytes, 0);
+
+        let store = RuntimeStore::open(
+            &db_path,
+            BootId::new("boot-deep-1").expect("boot id"),
+            HostImmutableConfig::default(),
+        )
+        .expect("open deep runtime sqlite");
+        let ckpt = store
+            .checkpoint_passive_if_needed(1)
+            .expect("checkpoint deep wal");
+        assert!(!ckpt.busy);
+        drop(store);
+
+        let _ = fs::remove_dir_all(windows_extended_path(&base));
+    }
 }

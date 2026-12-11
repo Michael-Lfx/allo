@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use flowy_core::persistence::windows_extended_path;
+
 const BOUNDARY_SLICE_BYTES: usize = 4096;
 const MAX_CACHE_ENTRIES: usize = 64;
 const COMPACT_MIN_LINES: usize = 512;
@@ -429,7 +431,7 @@ impl AcceptanceQueue {
     ) -> io::Result<(Vec<AcceptedMessage>, usize)> {
         let raw_path = Self::path(&self.root);
         let cache_key = normalize_cache_path(&raw_path);
-        let mut file = match fs::File::open(&raw_path) {
+        let mut file = match fs::File::open(windows_extended_path(&raw_path)) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 cache_invalidate(&cache_key);
@@ -1588,7 +1590,7 @@ impl AcceptanceQueue {
         let dir = path
             .parent()
             .ok_or_else(|| io::Error::other("missing acceptance directory"))?;
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(windows_extended_path(dir))?;
         let mut buf = Vec::new();
         for entry in entries {
             let line = serde_json::to_vec(entry).map_err(io::Error::other)?;
@@ -1599,12 +1601,13 @@ impl AcceptanceQueue {
         // partial bytes, or terminate a complete JSON record) so a torn tail
         // never gets promoted into an interior corrupt line on the next append.
         let repaired = repair_torn_tail_locked(&path, &cache_key)?;
-        let pre_len = fs::metadata(&path).map_or(0, |m| m.len());
+        let os_path = windows_extended_path(&path);
+        let pre_len = fs::metadata(&os_path).map_or(0, |m| m.len());
         let write_result = (|| {
             let mut handle = fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&path)?;
+                .open(&os_path)?;
             handle.write_all(&buf)?;
             handle.flush()?;
             handle.sync_all()?;
@@ -1663,7 +1666,7 @@ impl AcceptanceQueue {
         static REPLACE: Mutex<()> = Mutex::new(());
 
         let path = Self::path(&self.root);
-        let bytes = match fs::read(&path) {
+        let bytes = match fs::read(windows_extended_path(&path)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(false);
@@ -1966,13 +1969,15 @@ impl AcceptanceQueue {
             match fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&tmp)
+                .open(windows_extended_path(&tmp))
             {
                 Ok(file) => break (tmp, file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         };
+        let tmp_os = windows_extended_path(&tmp);
+        let path_os = windows_extended_path(&path);
         let replace_result = (|| {
             tmp_file.write_all(&out_buf)?;
             tmp_file.flush()?;
@@ -1980,10 +1985,10 @@ impl AcceptanceQueue {
             drop(tmp_file);
             let _replace =
                 REPLACE.lock().unwrap_or_else(PoisonError::into_inner);
-            fs::rename(&tmp, &path)
+            fs::rename(&tmp_os, &path_os)
         })();
         if replace_result.is_err() {
-            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(&tmp_os);
             return replace_result.map(|()| false);
         }
         cache_invalidate(&normalize_cache_path(&path));
@@ -2103,7 +2108,7 @@ fn normalize_cache_path(path: &Path) -> PathBuf {
     let mut tail = Vec::new();
     let mut probe = clean.as_path();
     loop {
-        if let Ok(canon) = fs::canonicalize(probe) {
+        if let Ok(canon) = fs::canonicalize(windows_extended_path(probe)) {
             let mut out = canon;
             for seg in tail.into_iter().rev() {
                 out.push(seg);
@@ -2588,7 +2593,8 @@ fn now_ms() -> u64 {
 ///   the torn bytes are never promoted into an interior corrupt line that would
 ///   quarantine earlier healthy receipts, invalidates cache, and returns `Ok(true)`.
 fn repair_torn_tail_locked(path: &Path, cache_key: &Path) -> io::Result<bool> {
-    let mut file = match fs::File::open(path) {
+    let os_path = windows_extended_path(path);
+    let mut file = match fs::File::open(&os_path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(false);
@@ -2609,7 +2615,7 @@ fn repair_torn_tail_locked(path: &Path, cache_key: &Path) -> io::Result<bool> {
     }
     drop(file);
     // Rare crash-recovery path: the final line lacks a trailing newline.
-    let bytes = fs::read(path)?;
+    let bytes = fs::read(&os_path)?;
     if bytes.is_empty() || bytes.ends_with(b"\n") {
         return Ok(false);
     }
@@ -2622,12 +2628,12 @@ fn repair_torn_tail_locked(path: &Path, cache_key: &Path) -> io::Result<bool> {
     if !trimmed.is_empty()
         && serde_json::from_str::<JournalEntry>(trimmed).is_ok()
     {
-        let mut handle = fs::OpenOptions::new().append(true).open(path)?;
+        let mut handle = fs::OpenOptions::new().append(true).open(&os_path)?;
         handle.write_all(b"\n")?;
         handle.flush()?;
         handle.sync_all()?;
     } else {
-        let handle = fs::OpenOptions::new().write(true).open(path)?;
+        let handle = fs::OpenOptions::new().write(true).open(&os_path)?;
         handle.set_len(cut as u64)?;
         handle.sync_all()?;
     }

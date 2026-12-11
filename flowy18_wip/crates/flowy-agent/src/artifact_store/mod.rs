@@ -205,9 +205,10 @@ impl std::fmt::Debug for ArtifactStore {
 impl ArtifactStore {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        fs::create_dir_all(&root)?;
+        let root_os = flowy_core::persistence::windows_extended_path(&root);
+        fs::create_dir_all(&root_os)?;
         reject_link(&root)?;
-        let root = fs::canonicalize(root)?;
+        let root = fs::canonicalize(&root_os)?;
         for name in [
             "staging",
             "items",
@@ -1152,13 +1153,16 @@ impl ArtifactStore {
         let parent = destination
             .parent()
             .ok_or_else(|| invalid("destination has no parent directory"))?;
-        let canonical_parent = fs::canonicalize(parent)?;
+        let parent_os = flowy_core::persistence::windows_extended_path(parent);
+        let canonical_parent = fs::canonicalize(&parent_os)?;
         if canonical_parent.starts_with(&self.inner.root) {
             return Err(invalid("cannot save over managed artifact storage"));
         }
-        if destination.exists() {
+        let dest_os =
+            flowy_core::persistence::windows_extended_path(destination);
+        if fs::symlink_metadata(&dest_os).is_ok() {
             reject_link(destination)?;
-            let canonical_destination = fs::canonicalize(destination)?;
+            let canonical_destination = fs::canonicalize(&dest_os)?;
             if canonical_destination.starts_with(&self.inner.root) {
                 return Err(invalid(
                     "cannot save over managed artifact storage",

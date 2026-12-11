@@ -325,3 +325,24 @@ fn runs_revision_advances_across_all_run_mutations() {
     assert!(store.delete(task.id).unwrap());
     assert!(store.runs_revision() > rev);
 }
+
+#[test]
+fn automation_store_open_supports_windows_extended_deep_paths() {
+    let base = std::env::temp_dir()
+        .join(format!("flowy-auto-deep-{}", std::process::id()));
+    let mut dir = base.clone();
+    while dir.to_string_lossy().len() < 268 {
+        dir.push("auto_deep_segment_1234567890_abcdef");
+    }
+    let db_path = dir.join("automations.sqlite3");
+    assert!(db_path.to_string_lossy().len() > 265);
+    let store =
+        AutomationStore::open(&db_path).expect("open deep automation sqlite");
+    let task = automation("deep-task", "r-deep", 10);
+    store.save(&task).unwrap();
+    assert_eq!(store.get(task.id).unwrap(), Some(task));
+    drop(store);
+    let _ = fs::remove_dir_all(flowy_core::persistence::windows_extended_path(
+        &base,
+    ));
+}

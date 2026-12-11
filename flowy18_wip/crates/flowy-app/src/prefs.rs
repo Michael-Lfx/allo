@@ -166,7 +166,11 @@ impl Default for Preferences {
 impl Preferences {
     #[must_use]
     pub fn load(root: &Path) -> Self {
-        let text = fs::read_to_string(root.join("preferences.json")).ok();
+        let path = root.join("preferences.json");
+        let text = fs::read_to_string(
+            flowy_core::persistence::windows_extended_path(&path),
+        )
+        .ok();
         let Some(text) = text else {
             return Self::default();
         };

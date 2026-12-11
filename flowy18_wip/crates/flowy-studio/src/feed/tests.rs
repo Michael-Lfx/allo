@@ -5462,3 +5462,78 @@ fn automation_result_card_redacts_secrets_internal_codes_and_preserves_untitled_
         "Succeeded card must not strip ordinary bold Markdown headings matching the title"
     );
 }
+
+#[gpui::test]
+fn verify_card_localizes_advisory_provenance_warnings_without_raw_tags(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::base::init);
+    for (locale, expected_missing, expected_field_prefix, forbidden_err) in [
+        (
+            flowy_i18n::Locale::ZhCn,
+            "溯源告警 (1)",
+            "溯源告警 (2): ",
+            "数据来源无效",
+        ),
+        (
+            flowy_i18n::Locale::En,
+            "Source alert (1)",
+            "Source alert (2): ",
+            "Invalid data source",
+        ),
+    ] {
+        let mut i18n = I18n::embedded("Flowy");
+        i18n.set_locale(locale);
+        let (feed, vcx, _) = mount_test_feed(
+            cx,
+            "verify-prov-warn",
+            i18n,
+            true,
+            vec![ChatLine::Verification {
+                report_id: "rep-prov-1".into(),
+                artifact_path: "q4_deck.pptx".into(),
+                artifact_hash: "1234567890abcdef".into(),
+                ok: true,
+                issues: Vec::new(),
+                semantic_hint: None,
+                override_used: false,
+                provenance_warnings: vec!["provenance_missing".into()],
+                source_session_id: None,
+            }],
+        );
+        draw_feed(vcx);
+        assert!(
+            vcx.debug_bounds("chat-verify-provenance-warn").is_some(),
+            "advisory provenance warning row must render ({locale:?})"
+        );
+
+        vcx.read_entity(&feed, |feed, _| {
+            let missing_label = feed.format_provenance_warning_label(&[
+                "provenance_missing".to_owned(),
+            ]);
+            assert_eq!(missing_label, expected_missing);
+            assert!(!missing_label.contains("provenance_missing"));
+            assert!(!missing_label.contains(forbidden_err));
+
+            let field_label = feed.format_provenance_warning_label(&[
+                "model_recall:revenue_q4".to_owned(),
+                "unattributed_fetched:Bearer sk-live-provsecret999".to_owned(),
+            ]);
+            assert!(
+                field_label.starts_with(expected_field_prefix),
+                "unexpected prefix: {field_label}"
+            );
+            assert!(field_label.contains("revenue_q4"), "{field_label}");
+            assert!(!field_label.contains("model_recall"), "{field_label}");
+            assert!(
+                !field_label.contains("unattributed_fetched"),
+                "{field_label}"
+            );
+            assert!(
+                !field_label.contains("sk-live-provsecret999"),
+                "secret must be redacted: {field_label}"
+            );
+            assert!(field_label.contains("[REDACTED]"), "{field_label}");
+        });
+    }
+}

@@ -182,7 +182,7 @@ impl TurnUsageStore {
             return LoadedTurnUsage::empty(partition_key, true);
         }
 
-        match fs::read(&path) {
+        match fs::read(flowy_core::persistence::windows_extended_path(&path)) {
             Ok(bytes) => {
                 match serde_json::from_slice::<PersistedTurnUsageFile>(&bytes) {
                     Ok(mut file)
@@ -329,7 +329,10 @@ impl TurnUsageStore {
         else {
             return false;
         };
-        if let Err(error) = fs::rename(path, &quarantine) {
+        if let Err(error) = fs::rename(
+            flowy_core::persistence::windows_extended_path(path),
+            flowy_core::persistence::windows_extended_path(&quarantine),
+        ) {
             tracing::warn!(
                 target: "flowy.billing",
                 %error,

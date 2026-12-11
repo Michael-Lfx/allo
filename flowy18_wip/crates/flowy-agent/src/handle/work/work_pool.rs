@@ -712,8 +712,10 @@ pub(in crate::handle) fn issue_task_business_write(
 }
 
 fn canonicalize_capability_root(path: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(path)
-        .unwrap_or_else(|_| resolve_deepest_ancestor(path));
+    let resolved = std::fs::canonicalize(
+        flowy_core::persistence::windows_extended_path(path),
+    )
+    .unwrap_or_else(|_| resolve_deepest_ancestor(path));
     let stripped = crate::strip_verbatim_prefix(&resolved);
     if stripped.is_absolute() && !stripped.as_os_str().is_empty() {
         stripped

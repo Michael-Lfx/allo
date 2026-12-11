@@ -103,9 +103,12 @@ impl std::fmt::Debug for AutomationStore {
 impl AutomationStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(
+                flowy_core::persistence::windows_extended_path(parent),
+            )?;
         }
-        let mut conn = Connection::open(path)?;
+        let open_path = flowy_core::persistence::windows_extended_path(path);
+        let mut conn = Connection::open(&open_path)?;
         if user_version(&conn).ok() == Some(PREVIOUS_SCHEMA_VERSION)
             && migrate_v2_to_v3(&mut conn).is_ok()
         {
@@ -114,8 +117,12 @@ impl AutomationStore {
         // An unreadable file counts as unknown and is kept as a backup.
         if !is_current_or_empty(&conn).unwrap_or(false) {
             drop(conn);
-            fs::rename(path, backup_path(path))?;
-            conn = Connection::open(path)?;
+            let backup = backup_path(path);
+            fs::rename(
+                &open_path,
+                flowy_core::persistence::windows_extended_path(&backup),
+            )?;
+            conn = Connection::open(&open_path)?;
         }
         Self::init(conn)
     }

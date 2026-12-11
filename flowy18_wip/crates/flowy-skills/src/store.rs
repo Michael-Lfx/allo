@@ -56,12 +56,15 @@ impl Store {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(
+                flowy_core::persistence::windows_extended_path(parent),
+            )?;
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
-        let connection = Connection::open_with_flags(path, flags)?;
+        let open_path = flowy_core::persistence::windows_extended_path(path);
+        let connection = Connection::open_with_flags(&open_path, flags)?;
         let store = Self { connection };
         store.migrate()?;
         Ok(store)
@@ -953,5 +956,28 @@ mod tests {
         store.save_categories(&categories, 1000).unwrap();
         assert_eq!(store.categories_fresh(87_399).unwrap(), Some(categories));
         assert_eq!(store.categories_fresh(87_400).unwrap(), None);
+    }
+
+    #[test]
+    fn store_open_supports_windows_extended_deep_paths() {
+        let base = std::env::temp_dir()
+            .join(format!("flowy-skills-deep-{}", std::process::id()));
+        let mut dir = base.clone();
+        while dir.to_string_lossy().len() < 268 {
+            dir.push("skill_deep_segment_1234567890_abcdef");
+        }
+        let db_path = dir.join("market.sqlite3");
+        assert!(db_path.to_string_lossy().len() > 265);
+        let store = Store::open(&db_path).expect("open deep skills sqlite");
+        let categories = vec![Category {
+            slug: "deep".into(),
+            label: "Deep".into(),
+        }];
+        store.save_categories(&categories, 100).unwrap();
+        assert_eq!(store.categories_fresh(200).unwrap(), Some(categories));
+        drop(store);
+        let _ = fs::remove_dir_all(
+            flowy_core::persistence::windows_extended_path(&base),
+        );
     }
 }

@@ -257,7 +257,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-hotpatch.p
 - Windows 默认数据根为 `%APPDATA%\FlowyStudio\data`。请先退出使用旧数据的 Flowy。新版验证暂存副本并记下待切换状态后，将 `%APPDATA%\Flowy\Flowy\data\instance.lock` 封存为只读，再启用新目录。若封存后中断，从默认入口重试。切换完成前，同一目标的 `FLOWY_DATA_DIR` 启动会提示恢复。重试会清理有迁移归属标记的暂存数据，早期开发版本留下的无标记目录需按内容人工核对。
 - 如需查看旧版快照，先退出 FlowyStudio，再复制旧目录到独立位置。只在该副本里解除实例锁文件的只读属性，并通过绝对 `FLOWY_DATA_DIR` 启动旧版。旧队列反映迁移前的时点，需在隔离环境中核对任务再用于回退。开发版 v1 升级会保留新根已有数据并封存旧根。旧根可确认的遥测退出标记也会保留。
 - Windows 热补丁使用工作树自己的 `.scratch/hotpatch-data`，并跳过写入系统开机脚本、托盘和 URL 注册。
-- 常规桌面验证使用独立的绝对 `FLOWY_DATA_DIR` 和 `FLOWY_E2E_ISOLATED=1`。要验默认路径升级，请在隔离 Windows 用户或虚拟机使用旧数据夹具，然后启动导出程序并复验重启，日用目录只作为实际用户的升级来源。
+- 常规桌面验证使用独立的绝对 `FLOWY_DATA_DIR` 和 `FLOWY_E2E_ISOLATED=1`（通过 `pwsh -NoProfile -ExecutionPolicy Bypass` 运行 `flowy-gpui-e2e` 的 `ui-shot.ps1 -DataMode IsolatedDir`，勿用 Windows PowerShell 5.1 执行含 UTF-8 中文正则的脚本，避免 GBK 乱码导致选择器失配）。Windows 超过 `MAX_PATH`（260 字符）的深目录与 SQLite 打开须统一经 `flowy_core::persistence::windows_extended_path`（单源，勿在下游 crate 复制实现）。要验默认路径升级，请在隔离 Windows 用户或虚拟机使用旧数据夹具，然后启动导出程序并复验重启，日用目录只作为实际用户的升级来源。
 
 ## 七、别做的事
 

@@ -4,7 +4,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use flowy_core::persistence::ensure_no_symlink_components;
+use flowy_core::persistence::{
+    ensure_no_symlink_components, windows_extended_path,
+};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -73,11 +75,13 @@ pub fn sensitive_credential_path_reason(
 ) -> Option<&'static str> {
     let mut candidates =
         vec![raw.to_owned(), resolved.to_string_lossy().into_owned()];
-    if let Ok(canon) = std::fs::canonicalize(resolved) {
+    let resolved_os = windows_extended_path(resolved);
+    if let Ok(canon) = std::fs::canonicalize(&resolved_os) {
         candidates.push(canon.to_string_lossy().into_owned());
     } else if let (Some(parent), Some(name)) =
         (resolved.parent(), resolved.file_name())
-        && let Ok(canon_parent) = std::fs::canonicalize(parent)
+        && let Ok(canon_parent) =
+            std::fs::canonicalize(windows_extended_path(parent))
     {
         candidates.push(canon_parent.join(name).to_string_lossy().into_owned());
     }
@@ -330,7 +334,8 @@ async fn execute_read_file(
             format!("refusing symlink component for {}: {err}", path.display()),
         );
     }
-    match tokio::fs::symlink_metadata(&path).await {
+    let os_path = windows_extended_path(&path);
+    match tokio::fs::symlink_metadata(&os_path).await {
         Ok(meta)
             if !meta.is_file()
                 || meta.file_type().is_symlink()
@@ -350,7 +355,7 @@ async fn execute_read_file(
         Ok(_) => {}
     }
 
-    let file = match tokio::fs::File::open(&path).await {
+    let file = match tokio::fs::File::open(&os_path).await {
         Ok(file) => file,
         Err(err) => {
             return ToolExecutionResult::error(
@@ -643,5 +648,73 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir(&junc);
+    }
+
+    #[tokio::test]
+    async fn read_file_supports_windows_extended_deep_paths_and_blocks_sensitive_paths()
+     {
+        use flowy_core::persistence::{
+            atomic_write_durable, windows_extended_path,
+        };
+
+        let dir = TempDir::new("deep-read");
+        let mut deep_dir = dir.0.clone();
+        for i in 0..8 {
+            deep_dir.push(format!("seg_{i}_123456789012345678901234567890"));
+        }
+        let deep_file = deep_dir.join("story.txt");
+        assert!(
+            deep_file.to_string_lossy().len() > 265,
+            "test path must exceed 265 chars: {}",
+            deep_file.display()
+        );
+        atomic_write_durable(&deep_file, b"line-1\nline-2\nline-3\n").unwrap();
+
+        // Positive: full read and line-sliced read succeed past 265 chars.
+        let full = dir
+            .ok(json!({ "path": deep_file.display().to_string() }))
+            .await;
+        assert_eq!(full["content"], "line-1\nline-2\nline-3\n");
+
+        let slice = dir
+            .ok(json!({
+                "path": deep_file.display().to_string(),
+                "offset_line": 2,
+                "max_lines": 1
+            }))
+            .await;
+        assert_eq!(slice["content"], "line-2\n");
+        assert_eq!(slice["has_more"], true);
+
+        // Hostile: deep sensitive credential path & deep directory fail closed.
+        let deep_secret = deep_dir.join(".ssh").join("id_rsa");
+        atomic_write_durable(&deep_secret, b"PRIVATE").unwrap();
+        let blocked = dir
+            .read(json!({ "path": deep_secret.display().to_string() }))
+            .await;
+        assert!(
+            matches!(blocked, ToolExecutionResult::Error { ref code, .. } if code == "SENSITIVE_PATH_BLOCKED"),
+            "deep sensitive file must be blocked: {blocked:?}"
+        );
+
+        let dir_err = dir
+            .read(json!({ "path": deep_dir.display().to_string() }))
+            .await;
+        assert!(
+            matches!(dir_err, ToolExecutionResult::Error { ref code, .. } if code == "READ_FAILED"),
+            "deep directory read must fail closed: {dir_err:?}"
+        );
+
+        let _ = std::fs::remove_file(windows_extended_path(&deep_secret));
+        let _ = std::fs::remove_dir(windows_extended_path(
+            deep_secret.parent().unwrap(),
+        ));
+        let _ = std::fs::remove_file(windows_extended_path(&deep_file));
+        let mut cur = deep_dir.as_path();
+        while cur != dir.0.as_path() {
+            let _ = std::fs::remove_dir(windows_extended_path(cur));
+            let Some(parent) = cur.parent() else { break };
+            cur = parent;
+        }
     }
 }
