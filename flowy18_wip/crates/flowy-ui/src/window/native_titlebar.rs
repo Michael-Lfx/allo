@@ -87,6 +87,7 @@ mod platform {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(clippy::missing_const_for_fn)]
 mod platform {
     use crate::ResolvedTheme;
     use gpui::Window;

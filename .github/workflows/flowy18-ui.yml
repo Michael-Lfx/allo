@@ -752,7 +752,10 @@ jobs:
           }
           if ($crates -contains 'flowy-studio') {
             # Covers 100% of audited #[cfg(windows)] tests in flowy-studio while linux-ui-headless runs the full suite.
-            Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely') 1
+            Invoke-FilteredCargoTest 'flowy-studio' @(
+              'office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely',
+              'drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_failed_preview'
+            ) 2
           }
           if ($crates -contains 'flowy-app') {
             # Covers 100% of audited #[cfg(windows)] tests & Windows custom caption bar layout tests in flowy-app (10 navigation + 4 explicit = 14).
