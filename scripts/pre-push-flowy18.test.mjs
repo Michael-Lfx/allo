@@ -31,26 +31,60 @@ describe("pre-push flowy18 trigger logic", () => {
     ).toBe(false);
   });
 
-  test("respects FLOWY_SKIP_PREPUSH_CHECK=1 only for the flowy18 fast check", () => {
+  test("invokes runner and propagates exit code unless FLOWY_SKIP_PREPUSH_CHECK=1", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "pre-push-flowy18-"));
     try {
       const fastPath = join(sandbox, "flowy18_wip", "scripts", "check-fast.mjs");
       mkdirSync(join(sandbox, "flowy18_wip", "scripts"), { recursive: true });
       writeFileSync(fastPath, "console.log('ok')\n");
 
-      let called = false;
-      const code = runPrePushCheck({
+      const pushLine = `refs/heads/feat ${"a".repeat(40)} refs/heads/feat ${"1".repeat(40)}\n`;
+      const flowy18Files = () => ["flowy18_wip/crates/flowy-app/src/lib.rs"];
+
+      let invokedScript = null;
+      const failCode = runPrePushCheck({
         repoRoot: sandbox,
         remoteName: "origin",
-        stdinText: "refs/heads/x 0000000000000000000000000000000000000000 refs/heads/x 1111111111111111111111111111111111111111\n",
-        env: { FLOWY_SKIP_PREPUSH_CHECK: "1" },
-        runner: () => {
-          called = true;
-          return 0;
+        stdinText: pushLine,
+        env: {},
+        listChangedFiles: flowy18Files,
+        runner: (scriptPath) => {
+          invokedScript = scriptPath;
+          return 2;
         },
       });
-      expect(code).toBe(0);
-      expect(called).toBe(false);
+      expect(invokedScript).toBe(fastPath);
+      expect(failCode).toBe(2);
+
+      let skippedCalled = false;
+      const skipCode = runPrePushCheck({
+        repoRoot: sandbox,
+        remoteName: "origin",
+        stdinText: pushLine,
+        env: { FLOWY_SKIP_PREPUSH_CHECK: "1" },
+        listChangedFiles: flowy18Files,
+        runner: () => {
+          skippedCalled = true;
+          return 1;
+        },
+      });
+      expect(skipCode).toBe(0);
+      expect(skippedCalled).toBe(false);
+
+      let unrelatedCalled = false;
+      const unrelatedCode = runPrePushCheck({
+        repoRoot: sandbox,
+        remoteName: "origin",
+        stdinText: pushLine,
+        env: {},
+        listChangedFiles: () => ["README.md"],
+        runner: () => {
+          unrelatedCalled = true;
+          return 1;
+        },
+      });
+      expect(unrelatedCode).toBe(0);
+      expect(unrelatedCalled).toBe(false);
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }

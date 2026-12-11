@@ -6,11 +6,17 @@ on:
     paths:
       - "flowy18_wip/**"
       - ".github/workflows/flowy18-ui.yml"
+      - ".cargo/config.toml"
+      - "scripts/ci-apt-install.mjs"
+      - "scripts/ci-use-crates-io.mjs"
   push:
     branches: [main]
     paths:
       - "flowy18_wip/**"
       - ".github/workflows/flowy18-ui.yml"
+      - ".cargo/config.toml"
+      - "scripts/ci-apt-install.mjs"
+      - "scripts/ci-use-crates-io.mjs"
 
 permissions:
   contents: read
@@ -103,23 +109,7 @@ jobs:
           components: clippy
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python3 {0}
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
           FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
@@ -194,23 +184,7 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python3 {0}
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - name: Install Linux GPUI build dependencies
         working-directory: .
         run: |
@@ -286,23 +260,7 @@ jobs:
           toolchain: "1.100"
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python3 {0}
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
           FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
@@ -348,23 +306,7 @@ jobs:
           components: clippy
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python3 {0}
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
           FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
@@ -428,23 +370,7 @@ jobs:
         if: ${{ needs.dag-plan.outputs.windows_core_has_agent != 'false' }}
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
           FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
@@ -571,23 +497,7 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
           FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
@@ -679,23 +589,7 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Use crates.io from GitHub
         working-directory: .
-        shell: python
-        run: |
-          import re, sys
-          p = '.cargo/config.toml'
-          with open(p, 'r', encoding='utf-8', newline='') as f:
-              text = f.read()
-          pat = re.compile(
-              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
-              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
-              re.MULTILINE,
-          )
-          updated, count = pat.subn('', text)
-          if count != 1:
-              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
-          with open(p, 'w', encoding='utf-8', newline='') as f:
-              f.write(updated)
-          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+        run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
           FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}

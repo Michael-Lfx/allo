@@ -22,7 +22,7 @@ git-fetch-with-cli = true
 check-revoke = false
 
 # Use the toolchain-bundled LLD linker on Windows MSVC — linking dominates
-# incremental build time in this 27-crate workspace and LLD is several times
+# incremental build time in this 90-crate workspace and LLD is several times
 # faster than link.exe. rust-lld.exe ships with every rustup toolchain, so
 # this is safe across all dev machines. NOTE: changing the linker invalidates
 # cargo's fingerprints once (first build after pulling this does a full

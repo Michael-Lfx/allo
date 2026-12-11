@@ -9,7 +9,7 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 - **后端：** Rust（2024 edition，resolver 3）、axum、SQLite（sqlx）、Tauri 2
 - **前端：** React 19 + TypeScript + Vite 6 + Arco Design + UnoCSS
 - **包管理器：** Bun（>= 1.3.13）——严禁使用 pnpm 或 npm
-- **工作区架构：** 一个 Bun 工作区（`ui/`），一个 Cargo 工作区（`crates/`）
+- **工作区架构：** 一个 Bun 工作区（`ui/`），一个 Cargo 工作区（`apps/` + `crates/`，共 90 个 crate）
 
 ## 目录路由与职责划分
 
@@ -17,10 +17,12 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 | --- | --- |
 | `apps/web/` | 独立 `nomifun-web` 服务器（包含 API + SPA）。 |
 | `apps/desktop/` | 内嵌后端的 Tauri 桌面端外壳。 |
+| `apps/agent-store/` | 独立无头 `agent-store` 宿主（App Server + 资源商店）。 |
 | `apps/voice-companion/` | 独立的语音伴侣守护进程（负责音频采集、唤醒词、VAD、ASR 离线识别与 TTS 回放）。 |
-| `crates/agent/` | 独立的 AI Agent 引擎（包含 24 个 crate：23 个 `nomi-*` + `flowy-web`；包含用于会话日志的 `nomi-agent-trace`）。高度内聚自洽；对后端基础工具 crate 仅有少量明确文档记录的依赖。 |
-| `crates/backend/` | 45 个 `nomifun-*` crate：负责 HTTP/WS 服务、数据存储、鉴权与各项业务特性。 |
-| `crates/shared/` | 5 个跨层通用工具 crate（`flowy-ssh`、`nomi-process-runtime`、`nomi-redact`、`nomifun-models-dev`、`nomifun-net`）。新增 shared crate 须极为审慎。 |
+| `crates/agent/` | 独立的 AI Agent 引擎（包含 25 个 crate：24 个 `nomi-*` + `flowy-web`；包含用于会话日志的 `nomi-agent-trace`）。高度内聚自洽；对后端基础工具 crate 仅有少量明确文档记录的依赖。 |
+| `crates/backend/` | 53 个 `nomifun-*` crate：负责 HTTP/WS 服务、数据存储、鉴权与各项业务特性。 |
+| `crates/shared/` | 6 个跨层通用工具 crate（`flowy-link-kernel`、`flowy-ssh`、`nomi-process-runtime`、`nomi-redact`、`nomifun-models-dev`、`nomifun-net`）。新增 shared crate 须极为审慎。 |
+| `crates/vendor/` | 2 个内置本地绑定 crate（`sherpa-onnx`、`sherpa-onnx-sys`）。 |
 | `ui/src/common/` | 跨宿主共享代码：API 客户端、公共类型、适配器与通用工具。 |
 | `ui/src/platform/` | 宿主桥接层：运行时桥接与主题设计变量（tokens）。严禁在渲染层直接引入 Tauri。 |
 | `ui/src/renderer/` | 页面视图、业务组件、React Hooks、服务与样式。 |
@@ -42,9 +44,9 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 | `bun run build:ui` | 构建 React SPA 前端产物到 `ui/dist/`。 |
 | `bun run test` | 运行 Rust 全量测试套件（`cargo test`）。 |
 | `bun run test:fast` | 运行快速测试套件（`cargo nextest`）。 |
-| `bun run check` | 全量质量门禁：前端检查（类型检查 · i18n · 主题 · 按钮布局 · 图标 · 废弃CSS · CodeMirror）+ 仓库级门禁（错误暴露契约 · 支持面契约 · 进程运行时边界 · 浏览器平台边界 · Windows控制台隐藏）+ Agent Store 门禁（市场清单 · 协议指纹 · 跨仓库发版同步）+ 脚本注册表校验。 |
+| `bun run check` | 全量质量门禁：`ui/` 前端检查（typecheck · i18n · theme · motion · button-layout-contract · icons · css-scope · dead-css · codemirror-runtime · tauri-renderer-boundary）+ 仓库级门禁（error-surface-contract · support-surface-contract · process-runtime-boundary · browser-platform-boundary · windows-console-hide · release-product-profiles · release-voice-preparation）+ Agent Store 门禁（market · fingerprint）+ 脚本注册表校验（`help --check`）。 |
 | `bun run typecheck` | 针对 `ui/` 前端执行 TypeScript 类型检查。 |
-| `bun run fmt` | 格式化 Rust 代码（`cargo fmt`）。 |
+| `cargo fmt` | 格式化 Rust 代码。 |
 | `bun run clean` | 深度清理构建缓存与磁盘空间。 |
 | `cargo check --workspace` | 校验整个 Cargo 工作区中所有 Rust crate 是否正常编译。 |
 | `cargo test -p <crate>` | 针对指定 crate 执行针对性的 Rust 单元测试。 |
@@ -58,7 +60,6 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 | 变更类型 | 最小必要检查 |
 | --- | --- |
 | 前端 TypeScript（`ui/`） | `bun run typecheck` |
-| Agent Store 前端（`web/`） | `cd web && bun run typecheck && bun run test` |
 | 前端各专项检查（`ui/`） | 包含在 `bun run check` 中（`check:i18n` / `check:theme` / `check:icons` / …） |
 | Rust 编译正确性 | `cargo check -p <crate>` |
 | Rust 行为与功能逻辑 | `cargo test -p <crate>` |
@@ -67,7 +68,9 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 
 发起 PR 前的通用检查：`cargo check --workspace && bun run check`
 
-> `bun run check` 是全量聚合门禁。它包含了 `ui/` 前端校验（typecheck · i18n · theme · button-layout · icons · dead-css · codemirror）、仓库级门禁（error-surface contract · support-surface contract · process runtime boundary · browser platform boundary · windows-console-hide）、Agent Store 门禁（market manifest · protocol fingerprint · cross-repo release sync），最后校验脚本注册表。注意：Agent Store 前端（`web/`）**不**在该检查链路内——涉及 `web/` 的变更请手动执行 `cd web && bun run typecheck && bun run test`。
+> `bun run check` 是全量聚合门禁。它包含 `ui/` 前端校验（typecheck · i18n · theme · motion · button-layout-contract · icons · css-scope · dead-css · codemirror-runtime · tauri-renderer-boundary）、仓库级门禁（error-surface-contract · support-surface-contract · process-runtime-boundary · browser-platform-boundary · windows-console-hide · release-product-profiles · release-voice-preparation）、Agent Store 门禁（market · fingerprint），最后校验脚本注册表（`help --check`）。
+>
+> Agent Store SDK 与文档站是**独立仓库**（`agent-store-sdk`、`agent-store-site`），本仓库不依赖外部同级目录或跨仓门禁；`check:fingerprint` 仅校验本仓内各落点与本仓 `lib.rs` 一致。
 
 ## 高风险敏感区域
 
@@ -156,4 +159,4 @@ Issue 均托管于 GitHub Issues，使用 `gh` 命令行工具操作。详见 `d
 五种标准规范标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。详见 `docs/agents/triage-labels.md`。
 
 ### 业务领域文档布局
-采用单一上下文结构：仓库根目录维护一个 `CONTEXT.md`，架构决策记录集中存放在 `docs/adr/`。详见 `docs/agents/domain.md`。
+仓库根目录 `CONTEXT.md` 聚焦学习模块（配合根目录 `docs/adr/`）；其他子域各自维护独立文档（Agent Store 见 [`docs/architecture/agent-store-CONTEXT.md`](docs/architecture/agent-store-CONTEXT.md)，Flowy 1.8 GPUI 见 [`flowy18_wip/AGENTS.md`](flowy18_wip/AGENTS.md)）。详见 `docs/agents/domain.md`。
