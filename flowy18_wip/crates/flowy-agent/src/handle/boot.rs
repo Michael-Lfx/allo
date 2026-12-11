@@ -817,6 +817,7 @@ impl AgentHandle {
             let _ = state
                 .work_pool
                 .reconcile_orphaned_running_rows(&queued_acceptance_ids);
+            super::work::run_boot_recovery(&state, &engine);
             // Reconcile receipt-level origin/dispatch lineage into Router
             // `dispatch_requests` and Worker `receipt_attributions` so crash
             // interruption between receipt acceptance and ledger persistence is

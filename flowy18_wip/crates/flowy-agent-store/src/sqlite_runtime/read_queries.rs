@@ -1,5 +1,7 @@
 //! Read-only query helpers on [`RuntimeStore`] over persisted runtime tables.
 
+use std::path::PathBuf;
+
 use rusqlite::{OptionalExtension, params};
 
 use super::RuntimeStore;
@@ -388,6 +390,79 @@ impl RuntimeStore {
         drop(conn);
         best.map(|(_, _, tuple)| decode_verify_report_tuple(tuple))
             .transpose()
+    }
+
+    /// Lists distinct `task_id` values that have an incomplete (`planned` or
+    /// `in_progress`) row in `rollback_plans`.
+    pub fn list_incomplete_rollback_task_ids(
+        &self,
+    ) -> StoreResult<Vec<TaskId>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT task_id
+                 FROM rollback_plans
+                 WHERE state IN ('planned', 'in_progress')
+                 ORDER BY updated_at_ms ASC, task_id ASC",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+        let mut raw_ids = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            raw_ids.push(
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+            );
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        raw_ids.into_iter().map(TaskId::new).collect()
+    }
+
+    /// Lists distinct local filesystem `root_locator` paths recorded in `task_scopes`.
+    pub fn list_fs_task_scope_roots(&self) -> StoreResult<Vec<PathBuf>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT root_locator
+                 FROM task_scopes
+                 WHERE resource_kind = 'fs' AND trim(root_locator) != ''",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+        let mut roots = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            roots.push(PathBuf::from(
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(roots)
+    }
+
+    /// Lists distinct `target_path` values present in `mutation_wal`.
+    pub fn list_distinct_wal_target_paths(&self) -> StoreResult<Vec<PathBuf>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT target_path
+                 FROM mutation_wal
+                 WHERE trim(target_path) != ''",
+            )
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+        let mut paths = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            paths.push(PathBuf::from(
+                row.get::<_, String>(0).map_err(StoreError::from_sqlite)?,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        Ok(paths)
     }
 }
 

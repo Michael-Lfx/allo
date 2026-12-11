@@ -1664,31 +1664,40 @@ impl AgentHandle {
             task_id,
             target_wal_seq,
         )?;
-        if let Ok(Some(verify_rec)) =
-            rt_store.latest_verify_report_for_task(&tid)
-        {
-            let hinted_path = hints
-                .iter()
-                .find(|h| {
-                    h.run_id == verify_rec.run_id
-                        || h.task_id == verify_rec.task_id
-                })
-                .map(|h| h.artifact_path.clone());
-            if let Some(artifact_path) = work::resolve_report_artifact_path(
-                &rt_store,
-                &verify_rec,
-                Some(&workspace_root),
-                hinted_path.as_deref(),
-            ) {
-                let _ = work::evaluate_live_freshness(
+        if let Ok(verify_recs) = rt_store.list_verify_reports_for_task(&tid) {
+            for verify_rec in verify_recs {
+                let hinted_path = hints
+                    .iter()
+                    .find(|h| h.run_id == verify_rec.run_id)
+                    .map(|h| h.artifact_path.clone());
+                if let Some(artifact_path) = work::resolve_report_artifact_path(
                     &rt_store,
-                    Some(&workspace_root),
                     &verify_rec,
-                    &artifact_path,
-                );
+                    Some(&workspace_root),
+                    hinted_path.as_deref(),
+                ) {
+                    let _ = work::evaluate_live_freshness(
+                        &rt_store,
+                        Some(&workspace_root),
+                        &verify_rec,
+                        &artifact_path,
+                    );
+                }
             }
         }
         drop(write_lease);
+        let extra_roots = {
+            let eng = lock(&self.inner.engine).clone();
+            work::collect_host_workspace_roots(
+                &self.inner.state,
+                eng.as_deref(),
+            )
+        };
+        work::run_post_undo_housekeeping(
+            &rt_store,
+            &workspace_root,
+            &extra_roots,
+        );
         self.inner.state.stream_changed(session_id);
         let root_id = self.root_session_id(session_id);
         if root_id != session_id {

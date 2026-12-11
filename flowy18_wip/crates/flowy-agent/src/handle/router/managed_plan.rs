@@ -630,12 +630,44 @@ pub(super) fn router_inspect_file_tool(
                             );
                         let managed_root =
                             h.state.root.join("managed_plans").join(&rid);
-                        read_file_fast_lane(
+                        let mut val = read_file_fast_lane(
                             ws.as_deref(),
                             &managed_root,
                             &path,
                             max_lines,
-                        )
+                        )?;
+                        if let Some(ws_root) = ws.as_deref()
+                            && let Some(safe_path) =
+                                val.get("path").and_then(Value::as_str)
+                            && let Ok(candidate) =
+                                crate::handle::target_scope::verify_workspace_regular_file(
+                                    ws_root,
+                                    safe_path,
+                                    None,
+                                )
+                            && !crate::scope::TaskScopeGuard::is_reserved_host_metadata_path(
+                                Path::new(&candidate.rel_path),
+                            )
+                        {
+                            let object_id = candidate.candidate_id.clone();
+                            let engine = lock(&h.engine).clone();
+                            let recorded = engine.as_ref().is_some_and(|eng| {
+                                eng.record_target_candidates(
+                                    &rid,
+                                    vec![candidate],
+                                )
+                                .is_ok()
+                            });
+                            if recorded
+                                && let Some(obj) = val.as_object_mut()
+                            {
+                                obj.insert(
+                                    "object_id".to_owned(),
+                                    Value::String(object_id),
+                                );
+                            }
+                        }
+                        Ok(val)
                     })
                     .await
                     {

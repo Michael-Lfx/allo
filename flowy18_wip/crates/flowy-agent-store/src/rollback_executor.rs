@@ -22,8 +22,8 @@ use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
     copy_stream_with_sha256, create_private_tmp_file, current_epoch_ms,
     ensure_no_reparse_ancestors, from_db_u64, is_unsafe_link_metadata,
-    open_regular_reader, probe_symlink_metadata, remove_readonly_file,
-    sql_exec, stream_hash_regular_file, to_db_u64,
+    lexical_path_is_under_root, open_regular_reader, probe_symlink_metadata,
+    remove_readonly_file, sql_exec, stream_hash_regular_file, to_db_u64,
     validate_absolute_lexical_path,
 };
 use crate::sqlite_runtime::{
@@ -360,10 +360,68 @@ impl RollbackExecutor {
     }
 
     pub fn resume_incomplete_plans(&self) -> RbRes<Vec<RollbackReport>> {
-        self.list_incomplete_plans()?
-            .into_iter()
-            .map(|p| self.execute_plan(&p.plan_id))
-            .collect()
+        let ws_root = self.cas.workspace_root();
+        let mut reports = Vec::new();
+        for plan in self.list_incomplete_plans()? {
+            if let Some(root) = ws_root {
+                match self.plan_belongs_to_workspace(&plan.task_id, root) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(err) => {
+                        tracing::warn!(
+                            target: "flowy.storage",
+                            plan_id = %plan.plan_id,
+                            task_id = %plan.task_id,
+                            error = %err,
+                            "skipping rollback plan whose workspace ownership check failed"
+                        );
+                        continue;
+                    }
+                }
+            }
+            match self.execute_plan(&plan.plan_id) {
+                Ok(report) => reports.push(report),
+                Err(err) => {
+                    tracing::warn!(
+                        target: "flowy.storage",
+                        plan_id = %plan.plan_id,
+                        task_id = %plan.task_id,
+                        error = %err,
+                        "isolated rollback plan failure while resuming incomplete plans"
+                    );
+                }
+            }
+        }
+        Ok(reports)
+    }
+
+    fn plan_belongs_to_workspace(
+        &self,
+        task_id: &TaskId,
+        workspace_root: &Path,
+    ) -> RbRes<bool> {
+        let entries = self.store().list_mutation_wal(task_id)?;
+        if entries.is_empty() {
+            return Ok(false);
+        }
+        if validate_absolute_lexical_path(workspace_root).is_err()
+            || ensure_no_symlink_components(workspace_root).is_err()
+            || ensure_no_reparse_ancestors(workspace_root).is_err()
+        {
+            return Ok(false);
+        }
+        let root_str = workspace_root.to_string_lossy();
+        for entry in &entries {
+            let target = Path::new(&entry.target_path);
+            if validate_absolute_lexical_path(target).is_err()
+                || !lexical_path_is_under_root(&entry.target_path, &root_str)
+                || ensure_no_symlink_components(target).is_err()
+                || ensure_no_reparse_ancestors(target).is_err()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn prepare_step(&self, plan_id: &str) -> RbRes<StepPrep> {

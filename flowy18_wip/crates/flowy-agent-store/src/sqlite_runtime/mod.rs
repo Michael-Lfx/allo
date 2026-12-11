@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -68,6 +68,7 @@ pub struct RuntimeStore {
     schema: SchemaMetadata,
     tx_since_checkpoint: AtomicU32,
     last_checkpointed_wal_bytes: AtomicU64,
+    checkpoint_in_flight: AtomicBool,
 }
 
 impl fmt::Debug for RuntimeStore {
@@ -142,6 +143,7 @@ impl RuntimeStore {
             schema,
             tx_since_checkpoint: AtomicU32::new(0),
             last_checkpointed_wal_bytes: AtomicU64::new(0),
+            checkpoint_in_flight: AtomicBool::new(false),
         };
 
         // Closure required for HRTB lifetime generalization over `ShortWriteTx<'_>`.
@@ -225,12 +227,44 @@ impl RuntimeStore {
         let value = f(&mut short_tx)?;
         short_tx.commit()?;
         drop(conn);
-        let _ = self.tx_since_checkpoint.try_update(
+        let prev = self.tx_since_checkpoint.try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             |count| Some(count.saturating_add(1)),
         );
+        let next_count = prev.map_or(0, |count| count.saturating_add(1));
+        if self.db_path.is_some()
+            && next_count > 0
+            && next_count % DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES == 0
+        {
+            self.try_auto_checkpoint_passive();
+        }
         Ok(value)
+    }
+
+    fn try_auto_checkpoint_passive(&self) {
+        if self
+            .checkpoint_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        struct ResetFlag<'a>(&'a AtomicBool);
+        impl Drop for ResetFlag<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetFlag(&self.checkpoint_in_flight);
+        if let Err(err) = self.checkpoint_passive_if_needed(
+            DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
+        ) {
+            warn!(
+                error = %err,
+                "post-commit passive SQLite WAL checkpoint skipped"
+            );
+        }
     }
 
     /// Atomically consumes a pending approval ticket and commits terminal states

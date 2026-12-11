@@ -155,8 +155,8 @@ pub fn paths_match_normalized(a: &Path, b: &Path) -> bool {
     };
     #[cfg(windows)]
     {
-        na.to_string_lossy()
-            .eq_ignore_ascii_case(&nb.to_string_lossy())
+        na.to_string_lossy().to_lowercase()
+            == nb.to_string_lossy().to_lowercase()
     }
     #[cfg(not(windows))]
     {
@@ -316,7 +316,19 @@ pub fn bind_and_persist_report(
     let last_committed = wal_entries
         .iter()
         .rev()
-        .find(|entry| entry.intent_state == WalIntentState::Committed)
+        .find(|entry| {
+            entry.intent_state == WalIntentState::Committed
+                && paths_match_normalized(
+                    Path::new(&entry.target_path),
+                    artifact_path,
+                )
+        })
+        .or_else(|| {
+            wal_entries
+                .iter()
+                .rev()
+                .find(|entry| entry.intent_state == WalIntentState::Committed)
+        })
         .ok_or_else(|| ReportBindingError::NoCommittedWalEntry {
             task_id: report.task_id.as_str().to_owned(),
         })?;
@@ -355,8 +367,14 @@ pub fn bind_and_persist_report(
         });
     }
 
-    let persisted = store
-        .with_short_write_tx(|tx| tx.save_verify_report(report, now_ms))?;
+    let artifact_path_str = artifact_path.to_string_lossy();
+    let persisted = store.with_short_write_tx(|tx| {
+        tx.save_verify_report_for_path(
+            report,
+            Some(artifact_path_str.as_ref()),
+            now_ms,
+        )
+    })?;
     let slot_path = reserved_report_slot_path(
         report_root,
         &persisted.task_id,
@@ -393,16 +411,15 @@ pub fn persist_live_verify_report(
 ) -> Result<(VerifyReportRecord, PathBuf), ReportBindingError> {
     let live_digest = compute_host_verified_digest(artifact_path)?;
     let wal_entries = store.list_mutation_wal(task_id)?;
-    let last_committed = wal_entries
-        .iter()
-        .rev()
-        .find(|entry| entry.intent_state == WalIntentState::Committed);
+    let last_committed = wal_entries.iter().rev().find(|entry| {
+        entry.intent_state == WalIntentState::Committed
+            && paths_match_normalized(
+                Path::new(&entry.target_path),
+                artifact_path,
+            )
+    });
     if let Some(committed) = last_committed
         && committed.after_sha256 == Some(live_digest)
-        && paths_match_normalized(
-            Path::new(&committed.target_path),
-            artifact_path,
-        )
     {
         let record = VerifyReportRecord {
             run_id: run_id.clone(),
@@ -421,21 +438,39 @@ pub fn persist_live_verify_report(
         );
     }
 
-    let current_wal_seq = wal_entries
+    // Non-WAL / externally updated artifact fallback: bind ONLY to the latest
+    // active (`Committed`/`Prepared`) WAL sequence targeting `artifact_path`
+    // itself, or `WalSeq::ZERO` when `artifact_path` has no WAL entry. NEVER
+    // bind to an unrelated sibling file's `wal_seq`.
+    let own_wal_seq = wal_entries
         .iter()
         .rev()
-        .find(|entry| entry.intent_state != WalIntentState::Failed)
+        .find(|entry| {
+            matches!(
+                entry.intent_state,
+                WalIntentState::Committed | WalIntentState::Prepared
+            ) && paths_match_normalized(
+                Path::new(&entry.target_path),
+                artifact_path,
+            )
+        })
         .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
     let record = VerifyReportRecord {
         run_id: run_id.clone(),
         task_id: task_id.clone(),
         artifact_sha256: live_digest,
-        wal_seq: current_wal_seq,
+        wal_seq: own_wal_seq,
         outcomes,
         stale_reason: None,
     };
-    let persisted = store
-        .with_short_write_tx(|tx| tx.save_verify_report(&record, now_ms))?;
+    let artifact_path_str = artifact_path.to_string_lossy();
+    let persisted = store.with_short_write_tx(|tx| {
+        tx.save_verify_report_for_path(
+            &record,
+            Some(artifact_path_str.as_ref()),
+            now_ms,
+        )
+    })?;
     let slot_path = reserved_report_slot_path(
         report_root,
         &persisted.task_id,
@@ -481,11 +516,35 @@ pub fn verify_report_freshness(
     let current_wal_seq = wal_entries
         .iter()
         .rev()
-        .find(|entry| entry.intent_state != WalIntentState::Failed)
+        .find(|entry| {
+            entry.intent_state != WalIntentState::Failed
+                && paths_match_normalized(
+                    Path::new(&entry.target_path),
+                    artifact_path,
+                )
+        })
         .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
     let observed_digest = compute_host_verified_digest(artifact_path)?;
-    let became_stale =
+    let mut became_stale =
         record.invalidate_if_mutated(&observed_digest, current_wal_seq);
+    if !became_stale
+        && record.wal_seq > WalSeq::ZERO
+        && wal_entries.iter().any(|entry| {
+            entry.wal_seq == record.wal_seq
+                && entry.intent_state == WalIntentState::RolledBack
+                && paths_match_normalized(
+                    Path::new(&entry.target_path),
+                    artifact_path,
+                )
+        })
+    {
+        record.stale_reason =
+            Some(ReportStaleReason::ArtifactModifiedAfterVerify {
+                expected: record.artifact_sha256,
+                observed: observed_digest,
+            });
+        became_stale = true;
+    }
 
     if became_stale && let Some(reason) = record.stale_reason.clone() {
         store.with_short_write_tx(|tx| {

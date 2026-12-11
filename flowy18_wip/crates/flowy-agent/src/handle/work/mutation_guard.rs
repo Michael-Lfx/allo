@@ -274,11 +274,13 @@ pub(in crate::handle) fn build_live_write_hooks(
             ));
         }
         let tid = TaskId::new(&pre_task_id).map_err(|e| e.to_string())?;
+        let file_identity = crate::scope::probe_existing_file_identity(&target)
+            .map_err(|e| e.to_string())?;
         let cas = CasStore::for_workspace(&pre_root, Arc::clone(&pre_store))
             .map_err(|e| e.to_string())?;
         let executor = RollbackExecutor::new(cas);
         let entry = executor
-            .record_prepared_mutation(&tid, &target, None)
+            .record_prepared_mutation(&tid, &target, file_identity)
             .map_err(|e| e.to_string())?;
         lock(&pre_seqs)
             .entry(target)

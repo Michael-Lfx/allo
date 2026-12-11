@@ -10,10 +10,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use flowy_agent_store::{
-    BootId, DEFAULT_MAX_QUEUED_WORK, HostImmutableConfig, MAX_WORK_SLOTS,
-    RuntimeStore, ScopedBusinessWrite, StoreError, StoreResult, TaskId,
-    TaskScopeId, VerificationPolicyTable, WorkQueueStatus, WorkSlotId,
+    BootId, DEFAULT_MAX_QUEUED_WORK, DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
+    HostImmutableConfig, MAX_WORK_SLOTS, RuntimeStore, ScopedBusinessWrite,
+    StoreError, StoreResult, TaskId, TaskScopeId, VerificationPolicyTable,
+    WorkQueueStatus, WorkSlotId,
 };
+
+use super::memory_probe::HostMemoryPressureProbe;
+pub(in crate::handle) use super::memory_probe::MemoryPressureProbe;
+#[cfg(test)]
+pub(super) use super::memory_probe::parse_linux_meminfo_available_percent;
 
 use crate::handle::guards::resolve_deepest_ancestor;
 use crate::handle::{HostState, lock, now_ms};
@@ -27,55 +33,6 @@ pub(in crate::handle) const MEMORY_PRESSURE_THRESHOLD_PERCENT: u8 = 15;
 
 /// Severe physical memory threshold below which Work concurrency serializes to 1.
 const SEVERE_MEMORY_PRESSURE_PERCENT: u8 = 8;
-
-/// Read-only probe returning available physical memory percentage (`0..=100`).
-pub(in crate::handle) trait MemoryPressureProbe:
-    Send + Sync
-{
-    fn available_memory_percent(&self) -> Option<u8>;
-}
-
-/// Safe default host memory probe (zero `unsafe`, zero subprocesses).
-#[derive(Debug, Default)]
-struct HostMemoryPressureProbe;
-
-impl MemoryPressureProbe for HostMemoryPressureProbe {
-    fn available_memory_percent(&self) -> Option<u8> {
-        #[cfg(target_os = "linux")]
-        {
-            let content =
-                flowy_core::fs::read_to_string("/proc/meminfo").ok()?;
-            parse_linux_meminfo_available_percent(&content)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            // shortcut: Windows/macOS live OS memory telemetry requires unsafe FFI or an external crate; upgrade when OS probe dependency is approved.
-            None
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn parse_linux_meminfo_available_percent(
-    content: &str,
-) -> Option<u8> {
-    let (mut total_kb, mut avail_kb) = (None, None);
-    for line in content.lines() {
-        let parse_kb =
-            |rest: &str| rest.split_whitespace().next()?.parse::<u64>().ok();
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            total_kb = parse_kb(rest);
-        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            avail_kb = parse_kb(rest);
-        }
-        if total_kb.is_some() && avail_kb.is_some() {
-            break;
-        }
-    }
-    let total = total_kb.filter(|&v| v > 0)?;
-    let pct = avail_kb?.saturating_mul(100) / total;
-    Some(u8::try_from(pct.min(100)).unwrap_or(100))
-}
 
 /// Computes effective background Work concurrency after clamping to
 /// `MAX_WORK_SLOTS` (`4`) and applying `< 15%` memory pressure throttling.
@@ -596,6 +553,9 @@ impl WorkPoolCoordinator {
                 &tid,
                 status,
                 current_timestamp_i64(),
+            );
+            let _ = store.checkpoint_passive_if_needed(
+                DEFAULT_WAL_CHECKPOINT_THRESHOLD_FRAMES,
             );
         }
     }

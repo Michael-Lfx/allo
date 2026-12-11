@@ -9,10 +9,12 @@ mod card_actions;
 mod card_resolution;
 mod dependency_gate;
 mod lifecycle_runner;
+mod memory_probe;
 mod mutation_guard;
 mod pool_scheduler;
 mod resume_planner;
 mod revision_reconcile;
+mod runtime_maintenance;
 mod shutdown_controls;
 mod work_pool;
 #[cfg(test)]
@@ -38,6 +40,9 @@ pub use self::mutation_guard::{VerifiedSummaryContext, VerifiedUndoTarget};
 pub(super) use self::revision_reconcile::{
     latest_session_submission_id, reconcile_partial_work_after_override,
     reconcile_partial_work_for_revision, submission_committed_in_session,
+};
+pub(super) use self::runtime_maintenance::{
+    collect_host_workspace_roots, run_boot_recovery, run_post_undo_housekeeping,
 };
 #[cfg(test)]
 pub(super) use self::work_pool::MemoryPressureProbe;

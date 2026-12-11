@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Highest `min_reader_version` supported by this binary.
 pub const READER_SCHEMA_VERSION: u32 = 1;
@@ -17,6 +17,8 @@ pub const INITIAL_MIN_READER_VERSION: u32 = 1;
 pub const DEFAULT_TOTAL_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
 
 const V1_INITIAL_SQL: &str = include_str!("v1_initial.sql");
+const V2_VERIFY_REPORT_TARGET_PATH_SQL: &str =
+    "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;";
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +82,28 @@ pub(crate) fn apply_migrations(
         .map_err(StoreError::from_sqlite)?;
     }
 
+    if !table_has_column(&tx, "verify_reports", "target_path")? {
+        tx.execute_batch(V2_VERIFY_REPORT_TARGET_PATH_SQL)
+            .map_err(StoreError::from_sqlite)?;
+    }
+
+    let v2_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 2",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if v2_applied.is_none() {
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![2_i64, "v2_verify_report_target_path", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
     tx.execute(
         "INSERT OR IGNORE INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
          VALUES (1, ?1, ?2, ?3)",
@@ -88,6 +112,14 @@ pub(crate) fn apply_migrations(
             i64::from(INITIAL_MIN_READER_VERSION),
             now_ms
         ],
+    )
+    .map_err(StoreError::from_sqlite)?;
+
+    tx.execute(
+        "UPDATE schema_meta
+         SET current_version = MAX(current_version, ?1), updated_at_ms = ?2
+         WHERE id = 1",
+        params![i64::from(CURRENT_SCHEMA_VERSION), now_ms],
     )
     .map_err(StoreError::from_sqlite)?;
 
@@ -166,6 +198,24 @@ fn read_existing_schema_meta(
         })
     })
     .transpose()
+}
+
+fn table_has_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> StoreResult<bool> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(StoreError::from_sqlite)?;
+    let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+    while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+        let name: String = row.get(1).map_err(StoreError::from_sqlite)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn decode_positive_u32(raw: i64) -> Option<u32> {
