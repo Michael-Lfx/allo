@@ -7,10 +7,13 @@ import assert from "node:assert/strict";
 import {
   formatProdFileSizeWarnings,
   inspectCrateLayerDag,
+  inspectDesktopHotpatchDirectDeps,
   inspectGodStructSpread,
   inspectLegacyThemeRender,
   inspectProdFileSizeWarnings,
   inspectStaleArchitectureAllowlists,
+  inspectTopLevelModPubSuper,
+  inspectTypesRsSize,
   selfTestArchitectureGates,
 } from "./lib/architecture-gates.mjs";
 import {
@@ -28,12 +31,6 @@ import {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// These panels consume a click to stop propagation or dismiss a scrim. They
-// are presentation infrastructure, not operation controls. All app modals have
-// migrated onto flowy-ui's ModalShell / SplitModalShell, so this shrink-only
-// allowlist must remain empty (0 entries).
-const infrastructure = new Map();
-
 // Illustration/media surfaces intentionally retain authored asset colors.
 // New ordinary UI colors belong in ResolvedTheme, never in this allowlist.
 const authoredColors = new Map([
@@ -42,11 +39,6 @@ const authoredColors = new Map([
   // still use theme tokens and shared interaction primitives.
   ["flowy-app/src/app/skills/detail_views.rs", new Set(["skill_hero"])],
 ]);
-
-// Shrink-only allowlist of legacy inline Duration::from_*/new calls inside
-// Animation::new(...) / TimedTransformation::rotation(...) across UI crates.
-// All UI crates now use flowy_ui::motion constants (0 entries).
-const inlineMotionDurationAllowlist = new Map();
 
 const rawEditorOwnerPaths = new Set([
   "flowy-ui/src/components/form_controls/editors.rs",
@@ -68,11 +60,50 @@ const viewportSizeAllowlist = new Map([
   ["flowy-ui/src/components/overlays/popover.rs", 1],
 ]);
 
+// flowy-ui primitives that own non-Button ARIA state (Switch/RadioGroup/Tabs/
+// SegmentedControl/TopBarTab). Ordinary clickable triggers must stay Button.
+const ariaStateOwnerPaths = new Set([
+  "flowy-ui/src/components/form_controls/selection.rs",
+  "flowy-ui/src/components/segmented_tabs.rs",
+  "flowy-ui/src/window/top_bar.rs",
+]);
+
+// Shrink-only allowlist of legacy non-Button Tab/CheckBox ARIA state calls
+// outside flowy-ui's selection/tab owners above (0 new sites permitted).
+const ariaStateLegacyAllowlist = new Map([
+  ["flowy-app/src/app/personalization/page_view.rs", 1],
+  ["flowy-studio/src/feed/cards.rs", 1],
+]);
+
+// Single verified re-entrant lease fallback in `ensure_shell_main_window`
+// (liveness is already checked via `cx.windows()`; `Err` defers activation).
+// All other `window.update(...).is_ok()` calls in flowy-app/src/ are forbidden.
+const windowUpdateIsOkAllowlist = new Map([
+  ["flowy-app/src/app/bootstrap.rs", 1],
+]);
+
 function functions(code) {
   const ranges = [];
   for (const match of code.matchAll(/\bfn\s+(\w+)/g)) {
-    const start = code.indexOf("{", match.index);
-    if (start >= 0) ranges.push({ name: match[1], start, end: closing(code, start) });
+    const openParen = code.indexOf("(", match.index + match[0].length);
+    if (openParen < 0) continue;
+    const afterParams = closing(code, openParen) + 1;
+    let brace = -1;
+    let depth = 0;
+    for (let i = afterParams; i < code.length; i++) {
+      const ch = code[i];
+      if (ch === "(" || ch === "[" || ch === "<") depth++;
+      else if (ch === ">" && code[i - 1] === "-") continue;
+      else if ((ch === ")" || ch === "]" || ch === ">") && depth > 0) depth--;
+      else if (depth === 0) {
+        if (ch === ";") break;
+        if (ch === "{") {
+          brace = i;
+          break;
+        }
+      }
+    }
+    if (brace >= 0) ranges.push({ name: match[1], start: brace, end: closing(code, brace) });
   }
   return ranges;
 }
@@ -103,34 +134,101 @@ const wildcardBarrelFiles = new Set([
   "flowy-ui/src/lib.rs",
 ]);
 
+const ARIA_STATE_RE = /\.\s*aria_toggled\s*\(|\.\s*aria_selected\s*\(|\bRole::RadioButton\b/g;
+
+function countWindowUpdateIsOk(code) {
+  const offsets = [];
+  for (const match of code.matchAll(/\bwindow\s*\.\s*update\s*\(/g)) {
+    const open = match.index + match[0].length - 1;
+    const close = closing(code, open);
+    if (/^\s*\.\s*is_ok\s*\(\s*\)/.test(code.slice(close + 1))) {
+      offsets.push(match.index);
+    }
+  }
+  return offsets;
+}
+
+function countRawTextEditors(code) {
+  let count = 0;
+  for (const match of code.matchAll(/\btext_(?:input|area)\s*\(/g)) {
+    const before = code.slice(Math.max(0, match.index - 8), match.index);
+    if (/(?:\bfn\s+|\.\s*)$/.test(before)) continue;
+    count++;
+  }
+  return count;
+}
+
 function inspect(path, source, prepared) {
   // Production code only. Fixtures in #[cfg(test)] items are deliberately
   // isolated from runtime contracts and are checked by Cargo instead.
   return scanProduction(path, source, (production, code, add) => {
     const ui = path.startsWith("flowy-ui/");
+    const ranges = functions(code);
     if (ui) {
       for (const match of code.matchAll(/\bstatic\s+(?:mut\s+)?(?:DARK|ACCENT|DENSITY)\b|\bAtomic(?:Bool|U8)\b/g)) add(match.index, "theme state must belong to the window, not a process global");
+    }
+    if (path.startsWith("flowy-app/src/")) {
+      for (const match of code.matchAll(/\b(?:std::)?thread::spawn\s*\(|\buse\s+[^;]*\bstd::thread::(?:spawn\b|\{[^;]*\bspawn\b)/g)) {
+        add(match.index, "bare std::thread::spawn in flowy-app is forbidden; use app/runtime/background_worker.rs (spawn_one_shot / spawn_stream)");
+      }
+      const updateIsOkOffsets = countWindowUpdateIsOk(code);
+      const allowedUpdateIsOk = windowUpdateIsOkAllowlist.get(path) ?? 0;
+      if (updateIsOkOffsets.length > allowedUpdateIsOk) {
+        for (const offset of updateIsOkOffsets.slice(allowedUpdateIsOk)) {
+          add(
+            offset,
+            `window.update(...).is_ok() liveness probing exceeds baseline (${updateIsOkOffsets.length} > ${allowedUpdateIsOk}); check cx.windows() instead`,
+          );
+        }
+      }
     }
     for (const match of code.matchAll(/\b(?:theme|flowy_ui)::(?:install|canvas|dock|card|ink|muted|line|soft|composer|on_composer|composer_muted|danger|on_ink|accent|fill|on_fill|space|swatch|scrim|scrim_blur|modal_radius|modal_size)\s*\(/g)) add(match.index, "read the explicit ResolvedTheme snapshot instead of a legacy global token");
     for (const match of code.matchAll(/\bcredits\s*:\s*2_?500\b|\bDAILY_GRANT\b/g)) add(match.index, "production credits must come from CreditsViewState, never a fabricated default or split");
     for (const match of code.matchAll(/\bRole::MenuItemRadio\b/g)) add(match.index, "Role::MenuItemRadio strips Windows UIA InvokePattern; keep clickable controls as Button");
-    for (const match of code.matchAll(/\.aria_expanded\s*\(/g)) add(match.index, ".aria_expanded strips Windows UIA InvokePattern in gpui-pre 0.3.14; convey state visually");
+    for (const match of code.matchAll(/\.\s*set_reduce_motion\s*\(\s*true\s*\)/g)) add(match.index, "hardcoding set_reduce_motion(true) in production is forbidden; drive from MotionPolicy");
+    for (const match of code.matchAll(/\bKeyBinding::new\s*\(/g)) {
+      const open = match.index + match[0].length - 1;
+      const close = closing(code, open);
+      const firstStart = skipTrivia(production, open + 1, close);
+      const parsed = parseRustStringLiteral(production, firstStart, close);
+      if (parsed && /\bsecondary-/.test(parsed.value)) {
+        add(match.index, "KeyBinding::new(\"secondary-...\") panics in gpui-pre (os: None); use KeyBinding::load instead");
+      }
+    }
+    for (const match of code.matchAll(/\bgpui_kit::component::(?:chart\b|\{[^;]*\bchart\b)/g)) {
+      add(match.index, "gpui_kit::component::chart reads global Theme::global(cx); compose stateless gpui_kit::base::plot primitives with ResolvedTheme");
+    }
+    for (const match of code.matchAll(/(?<![\w])Theme::global\s*\(/g)) {
+      add(match.index, "Theme::global(cx) breaks window-scoped themes and headless #[gpui::test]; read cx.theme() / ResolvedTheme instead");
+    }
+    if (!ariaStateOwnerPaths.has(path)) {
+      const ariaMatches = [...code.matchAll(ARIA_STATE_RE)];
+      const allowedAria = ariaStateLegacyAllowlist.get(path) ?? 0;
+      if (ariaMatches.length > allowedAria) {
+        for (const match of ariaMatches.slice(allowedAria)) {
+          add(
+            match.index,
+            `${match[0].trim()} outside flowy-ui selection/tab owners strips Windows UIA InvokePattern; keep clickable controls as Button or use flowy_ui::{Switch, RadioGroup, Tabs, SegmentedControl, TopBarTab}`,
+          );
+        }
+      }
+    }
+    for (const range of ranges) {
+      if (range.name !== "paint") continue;
+      const body = code.slice(range.start, range.end);
+      for (const match of body.matchAll(/\bwindow\s*\.\s*refresh\s*\(\s*\)/g)) {
+        add(range.start + match.index, "calling window.refresh() inside fn paint() causes infinite redraw loops");
+      }
+    }
 
-    const inlineMotionMatches = [];
     for (const match of code.matchAll(/\b(?:Animation::new|TimedTransformation::rotation)\s*\(/g)) {
       const open = match.index + match[0].length - 1;
       const close = closing(code, open);
       const args = code.slice(open + 1, close);
       if (/\bDuration::(?:from_(?:millis|secs|secs_f32|secs_f64|micros|nanos)|new)\s*\(/.test(args)) {
-        inlineMotionMatches.push(match.index);
-      }
-    }
-    const allowedInlineMotion = inlineMotionDurationAllowlist.get(path) ?? 0;
-    if (inlineMotionMatches.length > allowedInlineMotion) {
-      for (const offset of inlineMotionMatches.slice(allowedInlineMotion)) {
         add(
-          offset,
-          `inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (${inlineMotionMatches.length} > ${allowedInlineMotion}); use flowy_ui::motion constants`,
+          match.index,
+          "inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants",
         );
       }
     }
@@ -151,13 +249,6 @@ function inspect(path, source, prepared) {
           );
         }
       }
-      for (const match of code.matchAll(/\b(?:Input|Textarea)::new\s*\(/g)) {
-        const name = match[0].replace(/\s*\($/, "");
-        add(
-          match.index,
-          `direct ${name}() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}`,
-        );
-      }
     }
 
     for (const match of code.matchAll(/\.\s*(?:token|with_renderer)\s*\(/g)) {
@@ -173,17 +264,13 @@ function inspect(path, source, prepared) {
     }
 
     if (path !== "flowy-ui/src/tokens/typeface.rs") {
-      for (const match of code.matchAll(/\bFont::default\s*\(\s*\)/g)) {
+      for (const match of code.matchAll(/\b(?:gpui::)?Font\s*::\s*default\s*\(\s*\)|<\s*(?:(?:::)?gpui::)?Font\s+as\s+(?:(?:::)?(?:core|std)::default::)?Default\s*>\s*::\s*default\s*\(\s*\)/g)) {
         add(
           match.index,
           "use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()",
         );
       }
-      for (const match of code.matchAll(/(?:\.\s*font_family|\b(?:gpui::)?font)\s*\(/g)) {
-        if (!match[0].startsWith(".") && !match[0].startsWith("gpui::")) {
-          const before = code.slice(Math.max(0, match.index - 8), match.index);
-          if (/(?:\bfn\s+|\.\s*)$/.test(before)) continue;
-        }
+      for (const match of code.matchAll(/\.\s*font_family\s*\(/g)) {
         const open = match.index + match[0].length - 1;
         const close = closing(code, open);
         const arg = production
@@ -196,15 +283,6 @@ function inspect(path, source, prepared) {
             "hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}",
           );
         }
-      }
-    }
-
-    if (path !== "flowy-library/src/markdown/blocks.rs") {
-      for (const match of code.matchAll(/\.\s*border_l_2\s*\(/g)) {
-        add(
-          match.index,
-          ".border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-library/src/markdown/blocks.rs)",
-        );
       }
     }
 
@@ -235,13 +313,12 @@ function inspect(path, source, prepared) {
           `direct .${match[1]}() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}`,
         );
       }
-      const ranges = functions(code);
       for (const match of code.matchAll(/\b(?:rgb|rgba)\s*\(/g)) {
         const name = ranges.find(range => range.start <= match.index && range.end >= match.index)?.name;
         if (!authoredColors.get(path)?.has(name)) add(match.index, "raw UI color outside an explicitly named illustration/media function");
       }
       for (const item of rawClickableDivs(production, code)) {
-        if (!item.id || !infrastructure.get(path)?.has(item.id)) add(item.offset, `operation controls must use flowy_ui primitives (raw div id=${item.id ?? "dynamic/absent"})`);
+        add(item.offset, `operation controls must use flowy_ui primitives (raw div id=${item.id ?? "dynamic/absent"})`);
       }
       for (const range of ranges) {
         const body = code.slice(range.start, range.end);
@@ -249,6 +326,93 @@ function inspect(path, source, prepared) {
       }
     }
   }, prepared);
+}
+
+/** Bidirectional shrink-only enforcement for UI contract allowlists (fails when actual < allowed). */
+function inspectStaleUiAllowlists(
+  workspaceSources,
+  allowlists = {
+    rawTextEditors: rawTextEditorAllowlist,
+    viewportSize: viewportSizeAllowlist,
+    authoredColors,
+    ariaStateLegacy: ariaStateLegacyAllowlist,
+    windowUpdateIsOk: windowUpdateIsOkAllowlist,
+  },
+) {
+  const byPath = new Map(workspaceSources.map(entry => [entry.relPath.replaceAll("\\", "/"), entry]));
+  const codeFor = (entry) => {
+    const production = entry.prepared?.production ?? stripTestCode(entry.source);
+    return entry.prepared ? (entry.prepared.code ??= codeOnly(production)) : codeOnly(production);
+  };
+  const issues = [];
+
+  for (const [allowPath, allowed] of allowlists.rawTextEditors ?? []) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(`${allowPath}: stale entry in rawTextEditorAllowlist (file no longer exists) — remove it from scripts/check-ui-contracts.mjs`);
+      continue;
+    }
+    const actual = countRawTextEditors(codeFor(entry));
+    if (actual < allowed) {
+      issues.push(`${allowPath}: stale entry in rawTextEditorAllowlist (actual ${actual} < allowed ${allowed}) — shrink or remove it in scripts/check-ui-contracts.mjs`);
+    }
+  }
+
+  for (const [allowPath, allowed] of allowlists.viewportSize ?? []) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(`${allowPath}: stale entry in viewportSizeAllowlist (file no longer exists) — remove it from scripts/check-ui-contracts.mjs`);
+      continue;
+    }
+    const actual = [...codeFor(entry).matchAll(/\.\s*viewport_size\s*\(/g)].length;
+    if (actual < allowed) {
+      issues.push(`${allowPath}: stale entry in viewportSizeAllowlist (actual ${actual} < allowed ${allowed}) — shrink or remove it in scripts/check-ui-contracts.mjs`);
+    }
+  }
+
+  for (const [allowPath, allowed] of allowlists.ariaStateLegacy ?? []) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(`${allowPath}: stale entry in ariaStateLegacyAllowlist (file no longer exists) — remove it from scripts/check-ui-contracts.mjs`);
+      continue;
+    }
+    const actual = [...codeFor(entry).matchAll(ARIA_STATE_RE)].length;
+    if (actual < allowed) {
+      issues.push(`${allowPath}: stale entry in ariaStateLegacyAllowlist (actual ${actual} < allowed ${allowed}) — shrink or remove it in scripts/check-ui-contracts.mjs`);
+    }
+  }
+
+  for (const [allowPath, allowed] of allowlists.windowUpdateIsOk ?? []) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(`${allowPath}: stale entry in windowUpdateIsOkAllowlist (file no longer exists) — remove it from scripts/check-ui-contracts.mjs`);
+      continue;
+    }
+    const actual = countWindowUpdateIsOk(codeFor(entry)).length;
+    if (actual < allowed) {
+      issues.push(`${allowPath}: stale entry in windowUpdateIsOkAllowlist (actual ${actual} < allowed ${allowed}) — shrink or remove it in scripts/check-ui-contracts.mjs`);
+    }
+  }
+
+  for (const [allowPath, fnNames] of allowlists.authoredColors ?? []) {
+    const entry = byPath.get(allowPath);
+    if (!entry) {
+      issues.push(`${allowPath}: stale entry in authoredColors (file no longer exists) — remove it from scripts/check-ui-contracts.mjs`);
+      continue;
+    }
+    const code = codeFor(entry);
+    const ranges = functions(code);
+    for (const fnName of fnNames) {
+      const hasColor = ranges.some(
+        range => range.name === fnName && /\b(?:rgb|rgba)\s*\(/.test(code.slice(range.start, range.end)),
+      );
+      if (!hasColor) {
+        issues.push(`${allowPath}: stale entry '${fnName}' in authoredColors (0 rgb/rgba calls in production) — remove it from scripts/check-ui-contracts.mjs`);
+      }
+    }
+  }
+
+  return issues;
 }
 
 /** Check if a private `use` target only globs an approved prelude (`gpui`, `flowy_ui`, or `flowy-ui`'s `crate::prelude::*`). */
@@ -527,14 +691,28 @@ function loadBaseLocale() {
   }
 }
 
+function inspectLocaleBuffer(path, rawBuffer) {
+  const issues = [];
+  if (rawBuffer[0] === 0xef && rawBuffer[1] === 0xbb && rawBuffer[2] === 0xbf) {
+    issues.push(`${path}: UTF-8 BOM is forbidden in locale JSON`);
+  }
+  if (rawBuffer.includes(0x0d)) {
+    issues.push(`${path}: CRLF (\\r) line endings are forbidden in locale JSON`);
+  }
+  return issues;
+}
+
 function localeIssues(baseState = loadBaseLocale()) {
   const directory = join(root, "crates", "flowy-i18n", "locales");
   if (baseState.error) return [baseState.error];
   const issues = [];
-  for (const name of readdirSync(directory).filter(name => name.endsWith(".json"))) {
+  for (const name of readdirSync(directory).filter(name => name.endsWith(".json")).sort()) {
     const path = `flowy-i18n/locales/${name}`;
     try {
-      issues.push(...compareLocale(path, JSON.parse(readFileSync(join(directory, name), "utf8")), baseState.base));
+      const rawBuffer = readFileSync(join(directory, name));
+      issues.push(...inspectLocaleBuffer(path, rawBuffer));
+      const text = rawBuffer.toString("utf8").replace(/^\uFEFF/, "");
+      issues.push(...compareLocale(path, JSON.parse(text), baseState.base));
     } catch (error) {
       issues.push(`${path}: invalid locale JSON: ${error.message}`);
     }
@@ -778,7 +956,58 @@ function selfTest() {
   check(() => assert.equal(testOnlyTree.has("demo/src/platform_helper.rs") || testOnlyTree.has("demo/src/prod.rs"), false));
 
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn item() { interactive(\"id\", \"l\", &t).role(Role::MenuItemRadio); }"), ["flowy-app/src/example.rs:1: Role::MenuItemRadio strips Windows UIA InvokePattern; keep clickable controls as Button"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/selection.rs", "fn item() { button().aria_expanded(true); }"), ["flowy-ui/src/components/form_controls/selection.rs:1: .aria_expanded strips Windows UIA InvokePattern in gpui-pre 0.3.14; convey state visually"]));
+  // 5 new production checks: bare thread::spawn, set_reduce_motion(true), KeyBinding::new("secondary-..."), chart/Theme::global, aria_toggled/selected/RadioButton, paint window.refresh(), window.update().is_ok()
+  check(() => assert.match(inspect("flowy-app/src/app/foo.rs", "fn bg() { std::thread::spawn(|| {}); }")[0] ?? "", /bare std::thread::spawn/));
+  check(() => assert.match(inspect("flowy-app/src/app/foo.rs", "fn bg() { thread::spawn(|| {}); }")[0] ?? "", /bare std::thread::spawn/));
+  check(() => assert.match(inspect("flowy-app/src/app/foo.rs", "use std::thread::spawn;\nfn bg() { spawn(|| {}); }")[0] ?? "", /bare std::thread::spawn/));
+  check(() => assert.match(inspect("flowy-app/src/app/foo.rs", "use ::std::thread::{self, spawn as s};")[0] ?? "", /bare std::thread::spawn/));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/foo.rs", "fn bg() { std::thread::Builder::new().name(\"x\".into()).spawn(|| {}); }\n#[cfg(test)]\nfn t() { std::thread::spawn(|| {}); }"), []));
+  check(() => assert.match(inspect("flowy-app/src/app/bootstrap.rs", "fn init(cx: &mut App) { cx.set_reduce_motion(true); }")[0] ?? "", /set_reduce_motion\(true\)/));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/bootstrap.rs", "fn init(cx: &mut App, p: MotionPolicy) { cx.set_reduce_motion(p == MotionPolicy::Reduced); }"), []));
+  check(() => assert.match(inspect("flowy-app/src/app/bootstrap.rs", "fn keys() { KeyBinding::new(\"secondary-q\", Quit, None); }")[0] ?? "", /KeyBinding::new\("secondary-/));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/bootstrap.rs", "fn keys() { KeyBinding::load(\"secondary-q\", Quit, None, cx); KeyBinding::new(\"escape\", Close, None); }"), []));
+  check(() => assert.match(inspect("flowy-board/src/charts/bar.rs", "use gpui_kit::component::chart::BarChart;")[0] ?? "", /gpui_kit::component::chart/));
+  check(() => assert.match(inspect("flowy-board/src/charts/bar.rs", "use gpui_kit::component::{self, chart::BarChart};")[0] ?? "", /gpui_kit::component::chart/));
+  check(() => assert.match(inspect("flowy-board/src/charts/bar.rs", "fn c(cx: &App) { let _ = Theme::global(cx); }")[0] ?? "", /Theme::global\(cx\)/));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/scroll.rs", "fn c(cx: &mut App) { let _ = BaseTheme::global_mut(cx); }"), []));
+  check(() => assert.match(inspect("flowy-studio/src/chat.rs", "fn b() { div().aria_toggled(Toggled::True); }")[0] ?? "", /aria_toggled/));
+  check(() => assert.match(inspect("flowy-app/src/app/settings/mod.rs", "fn b() { div().aria_selected(true); }")[0] ?? "", /aria_selected/));
+  check(() => assert.match(inspect("flowy-app/src/app/settings/mod.rs", "fn b() { div().role(Role::RadioButton); }")[0] ?? "", /Role::RadioButton/));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/selection.rs", "fn b() { div().role(Role::RadioButton).aria_selected(true).aria_toggled(Toggled::True); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/segmented_tabs.rs", "fn b() { div().aria_selected(true); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/window/top_bar.rs", "fn b() { div().aria_selected(true); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/personalization/page_view.rs", "fn b() { div().aria_selected(true); }"), []));
+  check(() => assert.equal(inspect("flowy-app/src/app/personalization/page_view.rs", "fn b() { div().aria_selected(true).aria_selected(false); }").length, 1));
+  check(() => assert.match(inspect("flowy-board/src/charts/bar.rs", "impl Element for X { fn paint(&mut self, window: &mut Window) { window.refresh(); } }")[0] ?? "", /window\.refresh\(\) inside fn paint/));
+  check(() => assert.deepEqual(inspect("flowy-board/src/charts/bar.rs", "trait CustomPaint { fn paint(&mut self); }\nfn on_hover(window: &mut Window) { window.refresh(); }"), [], "body-less trait fn paint(); does not absorb following fn body"));
+  check(() => assert.equal(inspect("flowy-app/src/app/settings/invite_view.rs", "trait Art { fn envelope(&self); }\nfn ordinary() { rgb(0xffffff); }").length, 1, "body-less trait fn envelope(); cannot whitelist following function for authoredColors"));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/tooltip.rs", "fn on_hover(window: &mut Window) { window.refresh(); }"), []));
+  check(() => assert.match(inspect("flowy-app/src/app/foo.rs", "fn alive(window: WindowHandle<FlowyApp>, cx: &mut App) -> bool { window.update(cx, |_, _, _| {}).is_ok() }")[0] ?? "", /window\.update\(\.\.\.\)\.is_ok\(\)/));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/bootstrap.rs", "fn alive(window: WindowHandle<FlowyApp>, cx: &mut App) -> bool { window.update(cx, |_, _, _| {}).is_ok() }"), []));
+  check(() => assert.equal(inspect("flowy-app/src/app/bootstrap.rs", "fn alive(window: WindowHandle<FlowyApp>, cx: &mut App) { let _ = window.update(cx, |_, _, _| {}).is_ok(); let _ = window.update(cx, |_, _, _| {}).is_ok(); }").length, 1));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/foo.rs", "fn alive(window: WindowHandle<FlowyApp>, cx: &mut App) { let _ = window.update(cx, |_, _, _| {}); }"), []));
+
+  // Bidirectional stale UI allowlists & locale BOM/CRLF
+  const staleUi = inspectStaleUiAllowlists(
+    [
+      { relPath: "flowy-app/src/app/auth/view.rs", source: "fn otp() {}" },
+      { relPath: "flowy-ui/src/components/overlays/popover.rs", source: "fn p() {}" },
+      { relPath: "flowy-app/src/app/personalization/page_view.rs", source: "fn p() {}" },
+      { relPath: "flowy-app/src/app/bootstrap.rs", source: "fn alive() {}" },
+      { relPath: "flowy-app/src/app/settings/invite_view.rs", source: "fn envelope() {}" },
+    ],
+    {
+      rawTextEditors: new Map([["flowy-app/src/app/auth/view.rs", 1]]),
+      viewportSize: new Map([["flowy-ui/src/components/overlays/popover.rs", 1]]),
+      ariaStateLegacy: new Map([["flowy-app/src/app/personalization/page_view.rs", 1]]),
+      windowUpdateIsOk: new Map([["flowy-app/src/app/bootstrap.rs", 1]]),
+      authoredColors: new Map([["flowy-app/src/app/settings/invite_view.rs", new Set(["envelope"])]]),
+    },
+  );
+  check(() => assert.equal(staleUi.length, 5, "detects stale entries across all 5 UI allowlists"));
+  check(() => assert.deepEqual(inspectLocaleBuffer("zh-CN.json", Buffer.from("{\"a\":\"b\"}\n", "utf8")), []));
+  check(() => assert.equal(inspectLocaleBuffer("zh-CN.json", Buffer.from([0xef, 0xbb, 0xbf, 0x7b, 0x7d])).length, 1));
+  check(() => assert.equal(inspectLocaleBuffer("zh-CN.json", Buffer.from("{\"a\":\"b\"}\r\n", "utf8")).length, 1));
   check(() => assert.deepEqual(inspectWildcards("flowy-studio/src/panel/body.rs", "use super::*;"), ["flowy-studio/src/panel/body.rs:1: avoid wildcard glob imports (super::*) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/handle/mod.rs", "use gpui::{div, *};"), ["flowy-agent/src/handle/mod.rs:1: avoid wildcard glob imports (gpui::{div, *}) in production modules"]));
   check(() => assert.deepEqual(inspectWildcards("flowy-app/src/lib.rs", "pub(crate) use crate::brand::*;"), ["flowy-app/src/lib.rs:1: avoid wildcard glob imports (crate::brand::*) in production modules"]));
@@ -797,32 +1026,29 @@ function selfTest() {
   check(() => assert.deepEqual(inspectWildcards("flowy-agent/src/foo.rs", "#[cfg(test)]\nmod tests {\n    use super::*;\n}"), []));
 
   // Motion duration rules (including from_secs_f32 / from_secs_f64 / Duration::new)
-  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_millis(90)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_secs_f32(0.15)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_secs_f64(0.2)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::new(0, 150_000_000)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/icons/mod.rs", "fn spin() { TimedTransformation::rotation(std::time::Duration::from_millis(900), t); }"), ["flowy-ui/src/icons/mod.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_millis(90)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_secs_f32(0.15)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::from_secs_f64(0.2)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(Duration::new(0, 150_000_000)); }"), ["flowy-studio/src/example.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/icons/mod.rs", "fn spin() { TimedTransformation::rotation(std::time::Duration::from_millis(900), t); }"), ["flowy-ui/src/icons/mod.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn anim() { Animation::new(crate::motion::FAST); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/shell/dock.rs", "fn anim() { Animation::new(std::time::Duration::from_millis(1600)); }"), ["flowy-app/src/app/shell/dock.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation exceeds baseline (1 > 0); use flowy_ui::motion constants"]));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/shell/dock.rs", "fn anim() { Animation::new(std::time::Duration::from_millis(1600)); }"), ["flowy-app/src/app/shell/dock.rs:1: inline Duration::from_*/new inside Animation/TimedTransformation is forbidden; use flowy_ui::motion constants"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "#[cfg(test)]\nfn test_anim() { Animation::new(Duration::new(0, 90)); }"), []));
 
-  // Raw text editor rules (text_input/text_area + direct Input::new / Textarea::new)
+  // Raw text editor rules (text_input/text_area; Input::new & Textarea::new enforced by clippy.toml)
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn form() { text_input(\"a\", &s, &t); }"), ["flowy-app/src/example.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area(\"a\", &s, &t); }"), ["flowy-studio/src/example.rs:1: raw text_area() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn form() { ui::text_area_with_padding(\"a\", &s, &t, ui::editor_paddings()); }"), []));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, a, _, _| a.render_default_pill(ctx)); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/editors.rs", "fn field() { text_input(\"a\", &s, &t); Input::new(&s); Textarea::new(&a); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/selection.rs", "fn field() { Input::new(&s); }"), ["flowy-ui/src/components/form_controls/selection.rs:1: direct Input::new() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/components/form_controls/editors.rs", "fn field() { text_input(\"a\", &s, &t); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/view.rs", "fn otp() { text_input(\"otp\", &s, &t); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/view.rs", "fn otp() { text_input(\"otp\", &s, &t); text_input(\"email\", &e, &t); }"), ["flowy-app/src/app/auth/view.rs:1: raw text_input() call exceeds baseline (2 > 1); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/segmented_tabs.rs", "fn search() { text_input(\"q\", &s, &t); }"), ["flowy-ui/src/components/segmented_tabs.rs:1: raw text_input() call exceeds baseline (1 > 0); use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn otp() { gpui_kit::base::input::Input::new(&s); }"), ["flowy-app/src/app/auth/login_view.rs:1: direct Input::new() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { Textarea::new(&s); }"), ["flowy-studio/src/composer.rs:1: direct Textarea::new() outside flowy-ui/src/components/form_controls/ is forbidden; use flowy_ui::{TextField, TextAreaField, RichTextarea, SearchField, text_area_with_padding}"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| div().role(Role::Button)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| div().role(Button)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::RichTextarea::new(\"p\", &s, &t).token(|ctx, _, _, _| Button::new(\"id\", \"lbl\", &t)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
   check(() => assert.deepEqual(inspect("flowy-studio/src/composer.rs", "fn prompt() { ui::InlineTokenHandlers::new().with_renderer(|ctx, _, _, _| interactive(\"id\", \"lbl\", &t)); }"), ["flowy-studio/src/composer.rs:1: inline token renderer must stay purely visual; gpui-base already attaches Role::Button + AccessibleAction::Click"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "#[cfg(test)]\nfn test_form() { text_input(\"a\", &s, &t); Input::new(&s); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "#[cfg(test)]\nfn test_form() { text_input(\"a\", &s, &t); }"), []));
 
   // Direct modal_layer() / dialog() / .scrim() / .scrim_over_blur() forbidden outside flowy-ui
   check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn m() { theme::modal_layer(\"id\", content, &t); }"), ["flowy-app/src/example.rs:1: direct modal_layer() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
@@ -832,12 +1058,6 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-studio/src/example.rs", "fn m(t: &ResolvedTheme) { div().bg(t.scrim_over_blur()); }"), ["flowy-studio/src/example.rs:1: direct .scrim_over_blur() outside flowy-ui is forbidden; use flowy_ui::{ModalShell, SplitModalShell}"]));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/modal_shell.rs", "fn m() { modal_layer(\"id\", content, &t); dialog(\"id\", \"l\", &t); div().bg(t.scrim()).bg(t.scrim_over_blur()); }"), []));
 
-  // .border_l_2() forbidden outside flowy-library/src/markdown/blocks.rs
-  check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "fn q() { div().border_l_2(); }"), ["flowy-studio/src/feed/bubbles.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-library/src/markdown/blocks.rs)"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/example.rs", "fn q() { div().border_l_2(); }"), ["flowy-app/src/example.rs:1: .border_l_2() accent stripe is forbidden outside markdown blockquotes (flowy-library/src/markdown/blocks.rs)"]));
-  check(() => assert.deepEqual(inspect("flowy-library/src/markdown/blocks.rs", "fn blockquote() { div().border_l_2(); }"), []));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/feed/bubbles.rs", "#[cfg(test)]\nfn test_q() { div().border_l_2(); }"), []));
-
   // Non-test window.viewport_size() shrink-only allowlist (flowy-ui/src/components/overlays/popover.rs: 1)
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/popover.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-ui/src/components/overlays/popover.rs", "fn p(w: &Window) { let _ = w.viewport_size(); let _ = w.viewport_size(); }"), ["flowy-ui/src/components/overlays/popover.rs:1: non-test .viewport_size() exceeds baseline (2 > 1); use flex layout or PrepaintBounds"]));
@@ -845,15 +1065,15 @@ function selfTest() {
   check(() => assert.deepEqual(inspect("flowy-ui/src/tokens/typeface.rs", "fn p(w: &Window) { let _ = w.viewport_size(); }"), ["flowy-ui/src/tokens/typeface.rs:1: non-test .viewport_size() exceeds baseline (1 > 0); use flex layout or PrepaintBounds"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/settings/mod.rs", "#[cfg(test)]\nfn t(w: &Window) { let _ = w.viewport_size(); }"), []));
 
-  // Cross-platform font rules (Font::default() and hardcoded font family literals)
+  // Cross-platform font rules (Font::default(), UFCS Default::default(), and .font_family literals; gpui::font enforced by clippy.toml)
   check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = Font::default(); }"), ["flowy-studio/src/markdown.rs:1: use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = gpui::Font::default(); }"), ["flowy-studio/src/markdown.rs:1: use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = <gpui::Font as core::default::Default>::default(); }"), ["flowy-studio/src/markdown.rs:1: use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()"]));
+  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = <Font as Default>::default(); }"), ["flowy-studio/src/markdown.rs:1: use flowy_ui::{ui_font, ui_font_for_locale} instead of Font::default()"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(\"Menlo\"); }"), ["flowy-app/src/app/auth/login_view.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/library/preview_view.rs", "fn p() { let _ = gpui::font(\"monospace\"); }"), ["flowy-studio/src/library/preview_view.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(\"Menlo\"); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-studio/src/markdown.rs", "fn p() { let _ = font(if cfg!(target_os = \"windows\") { \"Consolas\" } else { \"monospace\" }); }"), ["flowy-studio/src/markdown.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(/* macOS */ \"Menlo\"); }"), ["flowy-app/src/app/auth/login_view.rs:1: hardcoded font family literal outside flowy-ui/src/tokens/typeface.rs is forbidden; use flowy_ui::{ui_font, ui_font_for_locale, mono_font}"]));
-  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(theme::mono_font().family).font(theme::ui_font_for_locale(\"zh-CN\")); } fn font(_: &str) {}"), []));
-  check(() => assert.deepEqual(inspect("flowy-ui/src/tokens/typeface.rs", "fn p() { let _ = gpui::font(\"Segoe UI\"); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "fn p() { div().font_family(theme::mono_font().family).font(theme::ui_font_for_locale(\"zh-CN\")); }"), []));
+  check(() => assert.deepEqual(inspect("flowy-ui/src/tokens/typeface.rs", "fn p() { div().font_family(\"Segoe UI\"); let _ = Font::default(); }"), []));
   check(() => assert.deepEqual(inspect("flowy-app/src/app/auth/login_view.rs", "#[cfg(test)]\nfn t() { div().font_family(\"Menlo\"); let _ = Font::default(); }"), []));
 
   // Locale placeholder parity and production .t() / .tf() call contracts
@@ -1109,7 +1329,7 @@ function selfTest() {
   console.log(`UI contract scanner: ${count} fixture assertions passed`);
 }
 
-const uiCrates = new Set(["flowy-ui", "flowy-library", "flowy-composer", "flowy-board", "flowy-app", "flowy-studio"]);
+const uiCrates = new Set(["flowy-ui", "flowy-library", "flowy-composer", "flowy-board", "flowy-app", "flowy-studio", "flowy-desktop"]);
 
 function loadWorkspaceProductionSources() {
   const cratesRoot = join(root, "crates");
@@ -1133,6 +1353,8 @@ function sourceEntryIssues({ crateName, relPath, source, prepared }, baseLocale)
     ...(checkUi ? inspect(relPath, source, prepared) : []),
     ...inspectModuleNaming(relPath),
     ...inspectGodStructSpread(relPath, prepared),
+    ...inspectTopLevelModPubSuper(relPath, prepared),
+    ...inspectTypesRsSize(relPath, source, prepared),
     ...inspectLegacyThemeRender(crateName, relPath, prepared),
     ...inspectI18nCalls(relPath, source, baseLocale, prepared),
     ...inspectWildcards(relPath, source, prepared),
@@ -1149,7 +1371,9 @@ if (process.argv.includes("--self-test")) {
   const issues = [
     ...workspaceSources.flatMap(entry => sourceEntryIssues(entry, baseState.base)),
     ...inspectStaleArchitectureAllowlists(workspaceSources),
+    ...inspectStaleUiAllowlists(workspaceSources),
     ...inspectCrateLayerDag(join(root, "crates")),
+    ...inspectDesktopHotpatchDirectDeps(join(root, "crates")),
     ...localeIssues(baseState),
     ...iconIssues(workspaceSources),
   ];

@@ -273,7 +273,7 @@ Business code in UI crates (`flowy-library`, `flowy-composer`, `flowy-board`, `f
 
 ### 3-Tier Stroke Tokens and Divider Builders
 
-All borders and separators converge to three semantic tokens in [`crates/flowy-ui/src/tokens/theme.rs`](crates/flowy-ui/src/tokens/theme.rs) plus two shared divider helpers, retiring scattered `line()`, `chrome_line()`, and `quiet_field_border()` ad-hoc splits:
+All borders and separators converge to three semantic tokens in [`crates/flowy-ui/src/tokens/theme.rs`](crates/flowy-ui/src/tokens/theme.rs) plus two shared divider helpers (`quiet_field_border()` is retired; `line()` and `chrome_line()` remain active aliases in `ResolvedTheme` for existing hairline/chrome surfaces):
 
 | Token / Helper | Visual Strength | Sole Applicable Surfaces |
 | --- | --- | --- |
@@ -293,7 +293,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 
 [`crates/flowy-ui/src/tokens/motion.rs`](crates/flowy-ui/src/tokens/motion.rs) is the single code owner for all durations, easing curves, spring configs, and motion wrappers ([`crates/flowy-studio/src/motion.rs`](crates/flowy-studio/src/motion.rs) only re-exports `flowy_ui::motion::*`).
 
-- **Zero Inline `Duration::from_millis`**: Writing `Duration::from_millis(...)` inline inside UI crates (`flowy-ui`, `flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`) is forbidden and blocked by static contract checks. Move every UI timing constant (including popover fade and toast auto-dismiss timeouts) into `flowy-ui/src/tokens/motion.rs`.
+- **Zero Inline `Duration` Inside Animation Builders**: Writing `Duration::from_*/new(...)` inline inside `Animation::new(...)` or `TimedTransformation::rotation(...)` in UI crates (`flowy-ui`, `flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`, `flowy-desktop`) is forbidden and blocked by [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs). Keep all UI motion/feedback constants in `flowy-ui/src/tokens/motion.rs`.
 - **Duration Ladder (Carbon-Aligned)**:
 
 | Token | Duration | Role |
@@ -301,13 +301,14 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 | `FAST_FADE` | `90ms` | Tooltip / hover popover subtle opacity reveal |
 | `FAST` | `150ms` | High-frequency state swaps (chips, toggles, scrim fade) |
 | `COUNTER_ROLL` | `180ms` | Rolling pill counter transitions |
+| `TOKEN_SETTLE` | `190ms` | Inline token pill paper-settle reveal in composer |
 | `AUTO_HEIGHT` | `220ms` | Pre-measured collapsible height reveals |
-| `MODERATE` | `240ms` | Medium content swaps, settled card collapse |
-| `FLIP` | `280ms` | Sidebar FLIP vertical row glide |
-| `SLOW` | `320ms` | Large travel such as deliverables drawer open/close (routine UI stays `<= 400ms`; `800ms` is the full-screen ceiling) |
-| `SPIN_ICON` | `900ms` | Continuous GPU rotation for loading spinner (`loader_circle`) |
-| `FLOW_EDGE` / `RING_PULSE` / `PULSE` | `1200ms` / `1600ms` / `2400ms` | Conditional active-branch & live-dot cycles only |
+| `MODERATE` | `240ms` | Medium content swaps, settled card collapse, token revive border fade |
+| `FLIP` | `280ms` | Sidebar & attachment-tray FLIP glide |
 | `SEARCH_DEBOUNCE` | `300ms` | Debounce window for remote market / library search inputs |
+| `SLOW` / `SPARKLE_NOD` | `320ms` | Large drawer travel (`SLOW`) / composer sparkle nod gesture (`SPARKLE_NOD`; routine UI stays `<= 400ms`, `800ms` full-screen ceiling) |
+| `STOP_AFTER_SEND_GUARD` | `400ms` | Post-send guard window before showing Stop to prevent accidental double-click cancellation |
+| `SPIN_ICON` | `900ms` | Continuous GPU rotation (`TimedTransformation::rotation`) for loading spinner (`loader_circle`), gated on `MotionPolicy::Reduced` |
 | `COPY_FEEDBACK` / `DRAWER_COPY_FEEDBACK` | `1200ms` / `1500ms` | Transient checkmark feedback after copying chat or drawer content |
 | `ARCHIVE_UNDO_TIMEOUT` | `5s` | Auto-dismiss window for conversation archive undo notices |
 
@@ -317,6 +318,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
     - `spring_snappy()` (`420.0, 34.0, 1.0`, light underdamping ~0.83) for compact floating popovers, menus, and icon flips (`rotating_icon` / `rotating_chevron`).
     - `spring_sheet()` (`320.0, 30.0, 1.0`, light underdamping ~0.84) for modal sheets and side drawers.
     - `spring_crit()` (`400.0, 40.0, 1.0`, strict critical damping ratio `1.0`, exact zero overshoot) for geometric bounds, `SegmentedControl` sliding indicators, category progress bars, sliders, and bidirectional `collapsible_reveal` height interpolation.
+    - `spring_composer_height()` (`2025.0, 90.0, 1.0`, critically damped `~135–160ms`, zero overshoot) for `soft_wrap_spring` composer editor height transitions (`48..=168px`).
   - **Removed overshoot**: `damped_pop` (`1.08` overshoot) has been removed from `motion.rs` and replaced by monotonic `out_quint()` / `entrance()` and `spring_crit()`.
 - **GPUI 120fps Native Motion Primitives (`flowy-ui/src/tokens/motion.rs` and `components/segmented_tabs.rs`)**:
   - **Persistent-ID `with_spring` interruptible physics**: Bind animations to stable `ElementId`s so mid-flight reversals (collapse while expanding, tab re-selection, chevron flip reversal) preserve instantaneous position and velocity instead of snapping back to start.
@@ -334,7 +336,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
   - **Leaf-level attachment**: Attach `.with_spring(...)` / `.with_animation(...)` only on leaf content nodes, never wrapping outer layout frames or rounded-clipping containers. Never animate unmeasured layout bounds (`auto_height_reveal` pre-measures height with `PrepaintBounds`).
 - **Linger-Aligned Micro-Motion & Ambient Ceiling**:
   - **Cadence parity**: Routine hover, chip, and segmented-control swaps run at `FAST` (`150ms`); collapsible height and column adjustments run at `AUTO_HEIGHT` (`220ms`) / `MODERATE` (`240ms`); list reordering uses `FLIP` (`280ms`) with `flip_glide()`; tooltip and chart crosshair reveals use `FAST_FADE` (`90ms`); inline status/counter transitions favor short vertical roll (`COUNTER_ROLL` `180ms` scaled by `travel_scale(policy)`).
-  - **Ambient loop ceiling (`<= 2px` / `>= 1.5s`)**: Any continuous liveness animation (working dot pulse, active topology edge flow, loading ring) MUST stay within `<= 2px` displacement and `>= 1500ms` period (`RING_PULSE` `1600ms`, `PULSE` `2400ms`), running ONLY while work is actively executing or awaiting decision (zero decorative idle loops).
+  - **Zero Infinite CPU Loops & Static `live_dot`**: `live_dot` renders as a static 6px indicator with a soft 10px halo ring (`0` CPU animation frames) so long-running tasks never flood Windows UIA at 90Hz. `gpui::Animation::repeat()` is denied at compile time by [`clippy.toml`](clippy.toml); continuous motion is restricted to GPU `TimedTransformation::rotation(motion::SPIN_ICON, ...)` on active loading icons, gated on `MotionPolicy::Reduced` (zero decorative idle loops).
   - **Explicit non-adoptions**: Do not import CSS overshoot springs (`scale(1.1)` pill pops or `1.08` bounce curves) or CSS `mask-image` sweep effects (`town-response-arrive`); Flowy 1.8 preserves strict monotonic `Zero Bounce / Zero Overshoot` curves and GPUI-native transforms.
 
 ## Components
@@ -428,7 +430,7 @@ Defined in [`crates/flowy-ui/src/components/form_controls/selection.rs`](crates/
 
 ### Scroll Areas, Page Columns, and Icons
 
-- **Scrollable Viewports**: Wrap every scrollable container in `flowy_ui::scroll_area` or `flowy_ui::scroll_list_host` ([`crates/flowy-ui/src/components/scroll.rs`](crates/flowy-ui/src/components/scroll.rs)) with localized `a11y.scroll_*` labels (distinguished as `"滚动区"` / `"scroll area"`). Raw `.overflow_*_scroll()` or `.scrollbar_width(...)` outside `components/scroll.rs` is forbidden by [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs).
+- **Scrollable Viewports**: Wrap every scrollable container in `flowy_ui::scroll_area` or `flowy_ui::scroll_list_host` ([`crates/flowy-ui/src/components/scroll.rs`](crates/flowy-ui/src/components/scroll.rs)) with localized `a11y.scroll_*` labels (distinguished as `"滚动区"` / `"scroll area"`). Raw `.overflow_*_scroll()` and `.scrollbar_width(...)` outside `scroll.rs` (and `popover.rs` `#[expect]`) are denied by [`clippy.toml`](clippy.toml).
 - **Unified Overlay Hover Scrollbar Contract**:
   - **Default visibility (`ScrollbarMode::Hover`, viewport-level)**: Content that fits within the viewport never paints a scrollbar. When content overflows, the `4px` pill thumb stays hidden at rest, reveals on pointer hover over the viewport or on wheel/programmatic scroll, smoothly expands (`4px -> 6px`) when hovering or dragging the thumb, and smoothly fades out over `motion::FAST` (`150ms`) after pointer leave and scroll idle.
   - **Motion registration**: Application startup and appearance updates call `flowy_ui::install_scrollbar_motion(cx, policy)` to project `motion::FAST` into `gpui_kit::base::Theme::scrollbar` under `MotionPolicy::Full` and `Duration::ZERO` under `MotionPolicy::Reduced`.
@@ -437,41 +439,11 @@ Defined in [`crates/flowy-ui/src/components/form_controls/selection.rs`](crates/
 - **Page Columns & Drawers**: Main stage uses `flex_1().min_w_0()` alongside fixed rails/drawers (`dock` `248px`, deliverables drawer `320-360px`); inner page content uses `w_full().max_w(PAGE_MAX_WIDTH).min_w_0()` inside horizontal `PAGE_INSET` (`24px`).
 - **Icons**: Vendored local Lucide SVGs in [`crates/flowy-ui/src/icons/mod.rs`](crates/flowy-ui/src/icons/mod.rs) on a `12 / 14 / 16 / 20px` grid. Continuous spin and angle transitions use GPU `with_transformation` / `with_timed_transformation` with zero layout jitter.
 
-### GPUI layout traps
+### Design-Specific GPUI Traps & Enforcement
 
-Every rule below was discovered and verified on running builds (`gpui-pre =0.3.14` + `gpui-kit =0.11.0`); read [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md) before modifying GPUI views:
+Runtime GPUI API / layout / keymap / font / lifecycle traps live in [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md); all statically enforced UI/Clippy/architecture rules live in the [`AGENTS.md` Rule -> Enforcer table](AGENTS.md). Keep these visual-surface invariants top of mind:
 
 1. **Corner clipping (`overflow_hidden` clips to a rectangle only)**: GPUI `overflow_hidden` does **not** clip opaque child backgrounds to the parent corner radius. Any opaque child touching a rounded modal or card edge must carry the matching radius itself (`.rounded_t(r)` header, `.rounded_b(r)` footer, `.rounded_l(r)` left rail, `.rounded_r(r)` right pane, `.rounded_t(theme.radius_card())` card media), and scroll hosts must keep lists out of the corner band via `.scrollbar_inset(r)` / `pb(r)`.
-2. **`w_full` vs `flex_1` inside `justify_center` rows**: Inside a centered flex row, `w_full()` collapses to content width, causing the stage to shift whenever label text changes. Use `flex_1().min_w_0()`, or center via an inner `w_full().flex().justify_center()` wrapper instead of `items_center` on the column.
-3. **`scrollbar_width(px(0.))` disables scrolling**: GPUI lays out a zero-width scroll container like `Hidden`, pinning `max_offset()` to `0` and clamping away programmatic scrolls. Always use `flowy_ui::scroll_area` / `scroll_list_host` (never drop thumb/track below `1px`).
-4. **`window.viewport_size()` and `window.bounds()` go stale**: After window resizing they can report the launch dimensions. Never compute sidebar, drawer, modal, or card-column counts from `viewport_size()`; use `flex_1().min_w_0()`, `max_w`, `flex_wrap`, or `PrepaintBounds` measurement.
-5. **Absolute positioning (`absolute().left().bottom()`) is unreliable**: It compiles, yet children land in normal flow order. Compose overlays/hints with `flex_col` + padding, or `OverlayHost` + `anchored()` + `PrepaintBounds` for popovers.
-6. **`ScrollHandle` reads `0` on frame 0**: `offset()` and `max_offset()` return `0` until laid out (`on_children_prepainted`). Derive first-frame arrow visibility from geometry, not handle offsets.
-7. **`TextAreaField` / `Textarea` requires definite `.h(px(..))`**: The underlying GPUI multiline editor root uses `h_full()`; giving only `min_h` resolves percentage height to auto and collapses the editor to one line.
-8. **`justify_center` on a scroll host clips upward overflow**: When content exceeds viewport height, centering pushes the heading above the top scroll edge. Use fixed top padding instead.
-9. **Input construction, queued `set_value`, and key context depth**:
-   - `InputState::new(window, cx)` and `TextareaState::new(window, cx)` require `&mut Window` (no `Default`).
-   - `set_value` emits **no** `InputEvent`; compute the final value, enqueue the UI write for frame-top drain, and submit the final value directly. Never queue updates onto a field the user is actively typing in because frame-top drain unconditionally replaces text and resets selection.
-   - `gpui-base` binds `"Input"` directly on the focused editor, which sits deeper in the keymap tree than any ancestor `.key_context("...")`. Override keys (e.g. multiline `Tab` indent) on `Some("Input")` registered after defaults, or handle bubbled actions (`Enter`) via `on_action`.
-10. **Windows UIA `InvokePattern` ban (`accesskit_consumer 0.38`)**: `gpui-pre 0.3.14` only wires `Click`/`Focus`/`Blur`. Adding `.aria_expanded(...)`, `.aria_toggled(...)`, `.aria_selected(...)`, `Role::MenuItemRadio`, or `Role::RadioButton` to clickable triggers causes `accesskit_consumer::Node::is_invocable()` to return false and breaks Windows UIA invocation. Keep clickable triggers, disclosure buttons, menu items, and nav rows on `interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard `Switch` / `Tabs` / `RadioGroup` live in `flowy-ui/src/components/form_controls/selection.rs` and `TopBarTabStrip` lives in `flowy-ui/src/window/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
-11. **Custom interactive GPUI plots & composited status pills**: Snap pointer coordinates to a discrete item index inside `MouseMoveEvent` using a local `Cell<Option<usize>>` and call `cx.notify()` only when the discrete index changes; always clear hover on `MouseExitEvent`, respect `hitbox.is_hovered(window)` so popovers/scrims are not pierced, filter click triggers to `MouseButton::Left`, and guard all chart geometry against non-finite (`NaN`/`Inf`) inputs and non-positive steps. Give stretched custom columns (such as topology edge layers) `.items_stretch()` on their parent row (never `.items_center()`, which collapses Taffy height to `0px`) and assert non-zero layout bounds in headless `#[gpui::test]`; assert WCAG AA (`>= 4.5:1`) composited luminance for translucent status pills over both `card()` and `canvas()` in Light and Dark themes.
-
-## Do's and Don'ts
-
-**Do**
-
-- Use `ResolvedTheme` tokens via `cx.theme()` (`flowy_ui::prelude::*`), semantic surfaces (`canvas`, `dock`, `card`, `soft`, `ink`, `muted`, `accent`, `focus_ring`, `hairline`, `control_border`, `modal_border`), and `flowy-ui` `RenderOnce` components & shells (`TopBar`, `TopBarTabStrip`, `top_bar_badge`, `shell_nav_controls`, `ModalShell`, `SplitModalShell`, `Button`, `IconButton`, `SegmentedControl`, `PanelCard`, `Notice`, `StatusPill`, `EmptyState`, `ProgressRing`, `TextField`, `TextAreaField`, `RichTextarea`, `SearchField`, `SelectField`, `SettingSection`, `SettingRow`, `ObjectCard`, `h_divider`, `v_divider`, `scroll_area`).
-- Keep `ActiveDialog` in the app layer as business owner and `OverlayHost` as presentation/focus owner.
-- Use `scripts/dev-hotpatch.ps1` (Windows) or `scripts/dev-hotpatch.sh` (macOS) for live layout iteration, and verify tests with `window.draw(cx).clear(cx)` before reading `debug_bounds()` in `#[gpui::test]`.
-- Keep all user-visible labels and `a11y.*` keys localized symmetrically in `crates/flowy-i18n/locales/`.
-- Run `bun scripts/check-fast.mjs` (UI contracts, architecture gates, Docs/ScrollArea/living-doc path gates, and `rustfmt`), `cargo test -p flowy-ui` (without `--lib`, covering all integration tests under `tests/`) plus affected feature crates (`flowy-library`, `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`), and dual-theme visual verification (`Light` and `Dark`, `900x640` and `1280x820`) before finalizing UI work.
-- Use `ResolvedTheme` botanical visualization tokens and `viz_neutral_ramp` for charts, heatmaps, and multi-Work views, obeying the No Glow rule and the `<= 2px` / `>= 1.5s` ambient loop ceiling.
-
-**Don't**
-
-- Don't reference or copy tokens from root `DESIGN.md` or root `PRODUCT.md`.
-- Don't use pure `#000000`, pure `#ffffff`, default saturated cyan/blue accents (`#174bb8` / `#a4c2ff` / `#0f766e` / `#2dd4bf`; `Accent::Blue|Green|Orange|Red|Purple` are explicit user preference swatches only), or `.border_l_2()` colored side-stripes.
-- Don't wrap every setting row or list item in equal gray cards, and don't hand-build `modal_layer` + `dialog` or raw `text_input` / `text_area` outside `flowy-ui`.
-- Don't add `.aria_expanded(...)` or `Role::MenuItemRadio` to clickable UI controls, and don't call `.unwrap()` or unapproved wildcard `use ...::*;` in production Rust code.
-- Don't hardcode `cx.set_reduce_motion(true)`, inline `Duration::from_millis(...)` in UI crates, bounce/overshoot curves (`damped_pop`), or fake `scrim_blur()` comments.
-- Don't paint single-metric ranked bars with rainbow colors, add glowing halos around status dots, or call global `Theme::global(cx)`-backed `gpui_kit::component::chart::*` widgets directly.
+2. **Windows UIA `InvokePattern` ownership**: Keep clickable triggers, disclosure buttons, menu items, and nav rows on `flowy_ui::interactive` / `Button` / `menu_item` (`Role::Button` / `Role::MenuItem`) and convey state visually; standard non-Button ARIA state belongs exclusively in `flowy-ui/src/components/form_controls/selection.rs`, `flowy-ui/src/components/segmented_tabs.rs`, and `flowy-ui/src/window/top_bar.rs`. Keep element IDs stable across frames (never key focus identity on translated strings).
+3. **Custom interactive GPUI plots & composited status pills**: Snap pointer coordinates to a discrete item index inside `MouseMoveEvent` using a local `Cell<Option<usize>>` and call `cx.notify()` only when the discrete index changes; always clear hover on `MouseExitEvent`, respect `hitbox.is_hovered(window)` so popovers/scrims are not pierced, filter click triggers to `MouseButton::Left`, and guard all chart geometry against non-finite (`NaN`/`Inf`) inputs and non-positive steps. Give stretched custom columns (such as topology edge layers) `.items_stretch()` on their parent row (never `.items_center()`, which collapses Taffy height to `0px`) and assert non-zero layout bounds in headless `#[gpui::test]`; assert WCAG AA (`>= 4.5:1`) composited luminance for translucent status pills over both `card()` and `canvas()` in Light and Dark themes.
+4. **Judgmental Posture (Non-Staticable)**: Never reference root Tauri/React `DESIGN.md` or `PRODUCT.md`, never wrap every setting row in equal gray cards, never paint single-metric ranked bars with rainbow hues or glowing dot halos, keep `ActiveDialog` as business owner and `OverlayHost` as focus/presentation owner, and visually verify UI changes across both `Light` and `Dark` themes at `900x640` and `1280x820` after `bun flowy18_wip/scripts/verify-touched.mjs`.

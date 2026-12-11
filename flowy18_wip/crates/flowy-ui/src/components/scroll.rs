@@ -895,6 +895,10 @@ impl RenderOnce for ScrollArea {
             viewport_inner = modify(viewport_inner);
         }
 
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ScrollArea owns raw GPUI scrollbar_width and overflow_*_scroll wiring"
+        )]
         let mut viewport = viewport_inner
             .id(self.id.clone())
             .track_scroll(&handle)
@@ -904,11 +908,17 @@ impl RenderOnce for ScrollArea {
             viewport = viewport.debug_selector(selector);
         }
 
-        viewport = match self.axis {
-            ScrollbarAxis::Vertical => viewport.overflow_y_scroll(),
-            ScrollbarAxis::Horizontal => viewport.overflow_x_scroll(),
-            ScrollbarAxis::Both => viewport.overflow_scroll(),
-        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ScrollArea owns raw GPUI scrollbar_width and overflow_*_scroll wiring"
+        )]
+        {
+            viewport = match self.axis {
+                ScrollbarAxis::Vertical => viewport.overflow_y_scroll(),
+                ScrollbarAxis::Horizontal => viewport.overflow_x_scroll(),
+                ScrollbarAxis::Both => viewport.overflow_scroll(),
+            };
+        }
 
         let mut shell = div().id((self.id.clone(), "shell"));
         *shell.style() = self.shell_style;

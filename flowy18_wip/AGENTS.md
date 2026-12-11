@@ -1,19 +1,19 @@
 UI / 弹窗 / 圆角裁切规则见 [`DESIGN.md`](DESIGN.md)。写 GPUI 代码前先读 [`docs/gpui-pre-and-kit.md`](docs/gpui-pre-and-kit.md)（依赖用 `gpui-pre` + `gpui-kit`，非 `gpui-ce`）。
 
-Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`](docs/plans/windows-build-rebase-pitfalls.md)；模块职责与命名规范见 [`docs/conventions.md`](docs/conventions.md)；架构实现入口见 [`docs/architecture/README.md`](docs/architecture/README.md)；总索引见 [`docs/README.md`](docs/README.md)。改界面或核心行为前先扫一眼平台缺口 [`BLOCKED.md`](BLOCKED.md) 与冻结裁决 [`docs/architecture/flowy-v0/BLOCKED.md`](docs/architecture/flowy-v0/BLOCKED.md)（如 `persona.rs` 暂缓、V6 外发通道不做）。
+Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`](docs/plans/windows-build-rebase-pitfalls.md)；模块职责与命名规范见 [`docs/conventions.md`](docs/conventions.md)；架构实现入口见 [`docs/architecture/README.md`](docs/architecture/README.md)；总索引见 [`docs/README.md`](docs/README.md)。改界面或核心行为前先扫一眼平台缺口 [`BLOCKED.md`](BLOCKED.md) 与冻结裁决 [`docs/architecture/flowy-v0/BLOCKED.md`](docs/architecture/flowy-v0/BLOCKED.md)（`persona.rs` UI 与 `@knowledge` 已上线，仅 `Profile` 注入 system prompt 暂缓；V6 外发通道明确不做）。
 
 | Crate | 职责与关键约束 |
 | --- | --- |
 | `flowy-net` | 代理与 HTTP Client 工厂 |
 | `flowy-ota` | 更新镜像、清单、rollout、验签、缓存槽与各平台安装 |
 | `flowy-obs` | 日志、Sentry 崩溃上报、遥测 allowlist/outbox |
-| `flowy-core` | 原子/持久化落盘（`atomic_write*`）与单调时钟 |
+| `flowy-core` | 原子/持久化落盘（`atomic_write*`、`windows_extended_path`）与单调时钟 |
 | `flowy-agent-store` | 零 GPUI/HTTP/LLM 持久化契约、SQLite WAL 短事务、CAS 配额、可续回滚与会话 JSONL |
-| `flowy-auth` | 云登录 Email OTP + JWT 落盘（env：`FLOWY_API_BASE_URL` / `FLOWY_AUTH_CHANNEL` / `FLOWY_AUTH_APP`） |
+| `flowy-auth` | 云登录 Email OTP + JWT 落盘（env：`FLOWY_API_BASE_URL` / `FLOWY_AUTH_CHANNEL` / `FLOWY_AUTH_APP` / `FLOWY_INVITE_CODE`） |
 | `flowy-skills` | 本地/远程技能注册表、安全边界、预算裁剪与提示注入 |
 | `flowy-ui` | 窗口主题、语义令牌、`ActiveTheme`、`RenderOnce` 基础/分子组件与弹窗/滚动原语 |
-| `flowy-shell` | deep link / notify / autostart / 托盘（托盘可用时关窗最小化、`ctrl-q` 始终退出；低完整性沙箱目录运行会被 Windows 拒托盘） |
-| `flowy-agent` | UI↔core 端口、Router+Work 调度、活体 CAS+WAL 写前备份、能力作用域、4 态确定性验核与交付门禁（env：`FLOWY_LLM_API_KEY` / `FLOWY_LLM_BASE_URL` / `FLOWY_LLM_MODEL`；Flex BYOK 未接线） |
+| `flowy-shell` | deep link / notify / autostart / 托盘（托盘可用时关窗最小化、`secondary-q`（Win/Linux `Ctrl+Q`、macOS `Cmd+Q`）始终退出；低完整性沙箱目录运行会被 Windows 拒托盘） |
+| `flowy-agent` | UI↔core 端口、Router+Work 调度、活体 CAS+WAL 写前备份、能力作用域、4 态确定性验核与交付门禁（env：`FLOWY_LLM_API_KEY` / `FLOWY_LLM_BASE_URL` / `FLOWY_LLM_MODEL` / `FLOWY_LLM_SUPPORTS_VISION` / `FLOWY_L3_VERIFY`；Flex BYOK 未接线） |
 | `flowy-agent-core` | 自有 Agent 内核、工具注册、结构化会话、循环守卫/重试/缓存围栏与 `ModelProvider` 契约 |
 | `flowy-automation` | 本地定时/条件自动化存储、调度与后台执行 |
 | `flowy-mcp` | 内置联网工具使用的精简远程 MCP 客户端（无用户自配 stdio MCP） |
@@ -23,26 +23,41 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | `flowy-composer` | 统一首页/对话输入器、补全弹层、行内芯片、草稿持久化与媒体缩略图 |
 | `flowy-board` | 全局/单会话进度看板、零全局交互图表、上下文报告与共享调用时间线 |
 | `flowy-studio` | Home/Chat/Board 宿主面板、独立 `WorkbenchDrawer`、可复用 `AutomationManagerView`、核验横幅与范围确认卡 |
-| `flowy-app` | 域状态与壳装配、导航/鉴权/设置/技能/云同步/OTA 与后台撤销线程（`persona.rs` 按 `BLOCKED.md` 暂缓） |
+| `flowy-app` | 域状态与壳装配、导航/鉴权/设置/技能/云同步/OTA 与后台撤销线程（`persona.rs` UI 与 `@knowledge` 已上线，仅 `Profile` 注入 system prompt 暂缓） |
 | `flowy-desktop` | 二进制入口（bin 名 `flowy-app`）与 `dx serve --hot-patch` 宿主 |
+
+### 规则 → 强制器总表（Rule -> Enforcer）
+
+凡可静态化的红线均由编译器、Clippy 或脚本实时硬拦，文档不再复读细则：
+
+| 规则类别 | 强制执行器 |
+| --- | --- |
+| 禁 `unsafe` / 生产禁 `.unwrap()` / 严格 `pedantic` + `rust_2018_idioms` | [`Cargo.toml`](Cargo.toml) `[workspace.lints]` + [`clippy.toml`](clippy.toml)（`allow-unwrap-in-tests`） |
+| 禁 `Animation::repeat` / `Animation::repeat_synced` / `.aria_expanded` / `Input::new` / `Textarea::new` / `scrollbar_width` / `overflow_*_scroll` / `gpui::font` / `.border_l_2` / 占位变量名 | [`clippy.toml`](clippy.toml) `disallowed-methods` & `disallowed-names` |
+| UI 契约（主题令牌、禁裸色/裸可点 `div`/裸弹窗/裸 `text_input`、`Role::MenuItemRadio`、非 owner `.aria_toggled`/`.aria_selected`/`Role::RadioButton`、`set_reduce_motion(true)`、`KeyBinding::new("secondary-...")`、`gpui_kit::component::chart`、`Theme::global`、`fn paint` `window.refresh()`、`flowy-app` 裸 `std::thread::spawn` 与 `window.update().is_ok()`、内联 `Duration`、`Font::default()`、`.font_family` 字面量、`.viewport_size`、23 locale 键/占位符/BOM/CRLF、SVG 图标对称、i18n 调用、通配符、ports 纯度、双向过期白名单） | [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs) |
+| 架构防膨胀（God Struct 扩散、层级 DAG、`flowy-desktop` 6 个热补丁直连 UI 依赖、顶层 `src/<mod>/mod.rs` `pub(super)`、`types.rs` `<=300` 行、`flowy-ui` 遗留 `pub fn render`、800 行非阻断 `[WARN]`） | [`scripts/lib/architecture-gates.mjs`](scripts/lib/architecture-gates.mjs) |
+| 模块/文件泛名拦截（`utils`/`helpers`/`misc`/`common`/`manager`/`data`/`part<N>`） | [`scripts/lib/module-naming.mjs`](scripts/lib/module-naming.mjs) |
+| 活文档路径 / `#L` 行号锚点 / BOM & CRLF / `a11y.*` 键命名 / 21-crate 三方账本 / DAG 分片 / `nextest.toml` 与 CI 过滤名防漂移 | [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs) |
+| 并发测试分组串行化（`flowy-automation`、`flowy-agent` 高争用/Router 集成测试） | [`.config/nextest.toml`](.config/nextest.toml) |
+| 本地 2s 快速门禁（全量 self-test + 契约 + `cargo fmt --check`）与提 PR 前 DAG 收口验证（含防假绿 `passed > 0`） | [`scripts/check-fast.mjs`](scripts/check-fast.mjs) · [`scripts/verify-touched.mjs`](scripts/verify-touched.mjs) |
 
 ### 热补丁启动（`gpui-pre` `hot-reload` + `dx 0.7.10`）
 
-先关闭已有 `flowy-app.exe` 进程，在 `flowy18_wip/` 根目录运行（无需进 VS 开发者终端；脚本细节与排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`](docs/plans/windows-build-rebase-pitfalls.md)）：
+先关闭已有 `flowy-app.exe` 进程，在 `flowy18_wip/` 根目录运行（无需进 VS 开发者终端；排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`](docs/plans/windows-build-rebase-pitfalls.md)）：
 
 - Windows PowerShell：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\dev-hotpatch.ps1`
 - macOS：`bash scripts/dev-hotpatch.sh`
 
-首次启动打包 fat archive 较慢，后续在同会话保存 UI 源码约 15–18s 原位生效（保留窗口状态与 PID）；改 struct 字段、静态初始化或状态布局时按 `r` 重建或重启。
+首次启动打包 fat archive 较慢，后续同会话保存 UI 源码约 15–18s 原位生效（保留窗口状态与 PID）；改 struct 字段、静态初始化或依赖时按 `r` 重建或重启。
 
 ### 开发与三层验证速查
 
 - **前置安装**：Rust `1.100`（`rust-toolchain.toml` 已锁）、MSVC x64 + Windows SDK、`cargo install dioxus-cli --version 0.7.10 --locked`，Windows 推荐 `winget install --id nextest.cargo-nextest -e --source winget`。
 - **三层作用域验证（禁止每次小改动盲跑全仓 21-crate 回归）**：
-  1. **本地内循环**：UI 走 `.\scripts\dev-hotpatch.ps1`；逻辑只对改动 crate 跑 `cargo check -p <crate> --lib`、`cargo clippy -p <crate> --lib --tests --no-deps --locked -- -D warnings`、定向 `cargo test -p <crate> --lib <关键词> --locked`（**必核 `running N > 0`**）或 `--test <target>` / `cargo nextest run -p <crate>`（[`.config/nextest.toml`](.config/nextest.toml) 已串行化 `flowy-agent`/`flowy-automation`）；跨 crate 签名核验用 `cargo check -p flowy-desktop --locked`；静态门禁统一跑 `bun scripts/check-fast.mjs`（约 2s）。保持 `~/.cargo/config.toml` 的 `sccache` 生效（见仓根 `.cargo/config.local.toml.example`），并将仓目录、`~/.cargo`、构建目录与 `sccache` 缓存加入本机杀软白名单防 `incremental` `os error 5`。
-  2. **主动真机 E2E**：涉及 UI、交互、状态持久化、Agent 工具链或 Windows 路径改动时，用 `pwsh`（PowerShell 7，防 PS 5.1 误解码 UTF-8 中文选择器）调 `flowy-gpui-e2e`（`-DataMode IsolatedDir`）跑 Mock/受权真云端/长路径场景，截图视觉巡检交轻量多模态子代理，跑完立刻清零临时目录与复制的 `auth/`。
-  3. **异步 PR CI**：提 PR 前本地跑一次改动范围收口——`bun scripts/check-fast.mjs`、改动 crate 完整单测与集成测试（`flowy-ui`/`flowy-agent-core`/`flowy-agent` 禁只带 `--lib`；`flowy-automation` 固定 `-- --test-threads=1`）、`cargo clippy -p <touched...> --all-targets --locked -- -D warnings`（改公开结构体同步覆下游 UI crate，改 feature/`test-support` 加跑 `--workspace --lib`）与 `cargo check -p flowy-desktop --locked`；跨 crate/跨 OS 全量回归交异步 PR CI。
-- **静态门禁与缓存维护**：命名规范、零 `.unwrap(`、零未授权通配符、防膨胀架构红线与 UI/UIA/文档契约均由 [`scripts/check-fast.mjs`](scripts/check-fast.mjs) 与 [`clippy.toml`](clippy.toml) 自动拦截（职责决策树见 [`docs/conventions.md`](docs/conventions.md)）；缓存与 worktree 维护在仓根跑 `bun run build:inspect:all` / `bun run build:gc:all` / `bun run worktree:inspect`。
+  1. **本地内循环**：UI 走 `.\scripts\dev-hotpatch.ps1`；逻辑只对改动 crate 跑定向 `cargo test -p <crate> <关键词> --locked`（**必核 `running N > 0`**）与 `bun scripts/check-fast.mjs`（约 2s，Bun/Node 均支持）。保持 `~/.cargo/config.toml` 的 `sccache` 生效（见仓根 `.cargo/config.local.toml.example`），并将仓目录、`~/.cargo`、构建目录与 `sccache` 缓存加入杀软白名单防 `incremental` `os error 5`。
+  2. **主动真机 E2E**：涉及 UI、交互、状态持久化、Agent 工具链或 Windows 路径改动时，用 `pwsh`（防 PS 5.1 误解码 UTF-8 中文选择器）调 `flowy-gpui-e2e`（`-DataMode IsolatedDir`）跑 Mock/受权真云端/长路径场景，跑完立刻清零临时目录与复制的 `auth/`。
+  3. **提 PR 前一键收口**：在仓根运行 `bun flowy18_wip/scripts/verify-touched.mjs`（或在 `flowy18_wip/` 内运行 `bun scripts/verify-touched.mjs`；按 Cargo DAG 自动对受影响 crate 跑 `check-fast --diff`、完整测试并核 `passed > 0`、`--all-targets` Clippy 与 `flowy-desktop` check；支持 `--crates a,b` 与 `--dry-run`）；跨 OS 全量回归交异步 PR CI。
+- **缓存与 worktree 维护**：仓根跑 `bun run build:inspect:all` / `bun run build:gc:all` / `bun run worktree:inspect`。
 
 ### Windows Agent 避坑红线
 
@@ -50,4 +65,3 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 - 同一 worktree 内**严禁并发运行多个 `cargo`**；避免在同一次调试中交替跑 `-p flowy-studio -p flowy-agent` 与单独 `-p flowy-agent`（feature 统一哈希不同会触发额外重编）。
 - 若工作区带 Windows `Low Mandatory Level`（残留沙箱 ACL），默认 `build.noindex` 会触发 `0xc0000142`、托盘被拒；须将 `$env:CARGO_BUILD_BUILD_DIR` 指向干净独立目录并从正常权限目录启动实测副本。
 - 不要删除 `scripts/dx-capture-wrapper/target/`（重编 wrapper 会改变 `RUSTC_WRAPPER` 指纹并触发依赖重编）。
-- 不要删掉 [`crates/flowy-desktop/Cargo.toml`](crates/flowy-desktop/Cargo.toml) 中对 6 个 UI crate（`flowy-board`/`flowy-composer`/`flowy-i18n`/`flowy-library`/`flowy-studio`/`flowy-ui`）的直接依赖（用于 `dx 0.7.10` 1-hop 热补丁监听）。

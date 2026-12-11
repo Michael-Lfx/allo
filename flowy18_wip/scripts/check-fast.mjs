@@ -8,12 +8,13 @@ const flowyRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(flowyRoot, "..");
 
 const steps = [
-  { label: "UI contracts self-test", cmd: "bun", args: ["flowy18_wip/scripts/check-ui-contracts.mjs", "--self-test"], cwd: repoRoot },
-  { label: "UI contracts", cmd: "bun", args: ["flowy18_wip/scripts/check-ui-contracts.mjs"], cwd: repoRoot },
-  { label: "Docs & ScrollArea self-test", cmd: "bun", args: ["flowy18_wip/scripts/check-docs-and-scroll.mjs", "--self-test"], cwd: repoRoot },
-  { label: "Docs & ScrollArea contracts", cmd: "bun", args: ["flowy18_wip/scripts/check-docs-and-scroll.mjs"], cwd: repoRoot },
-  { label: "CI DAG planner self-test", cmd: "bun", args: ["flowy18_wip/scripts/ci-dag-plan.mjs", "--self-test"], cwd: repoRoot },
-  { label: "CI cache GC self-test", cmd: "bun", args: ["flowy18_wip/scripts/ci-cache-gc.mjs", "--self-test"], cwd: repoRoot },
+  { label: "UI contracts self-test", cmd: process.execPath, args: ["flowy18_wip/scripts/check-ui-contracts.mjs", "--self-test"], cwd: repoRoot },
+  { label: "UI contracts", cmd: process.execPath, args: ["flowy18_wip/scripts/check-ui-contracts.mjs"], cwd: repoRoot },
+  { label: "Docs & contract ledgers self-test", cmd: process.execPath, args: ["flowy18_wip/scripts/check-docs-and-scroll.mjs", "--self-test"], cwd: repoRoot },
+  { label: "Docs & contract ledgers", cmd: process.execPath, args: ["flowy18_wip/scripts/check-docs-and-scroll.mjs"], cwd: repoRoot },
+  { label: "CI DAG planner self-test", cmd: process.execPath, args: ["flowy18_wip/scripts/ci-dag-plan.mjs", "--self-test"], cwd: repoRoot },
+  { label: "CI cache GC self-test", cmd: process.execPath, args: ["flowy18_wip/scripts/ci-cache-gc.mjs", "--self-test"], cwd: repoRoot },
+  { label: "verify-touched self-test", cmd: process.execPath, args: ["flowy18_wip/scripts/verify-touched.mjs", "--self-test"], cwd: repoRoot },
   { label: "Rustfmt check", cmd: "cargo", args: ["fmt", "--manifest-path", join(flowyRoot, "Cargo.toml"), "--all", "--", "--check"], cwd: repoRoot },
 ];
 

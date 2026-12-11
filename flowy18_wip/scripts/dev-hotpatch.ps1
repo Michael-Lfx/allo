@@ -245,6 +245,9 @@ $fingerprintRoots = @(
     (Join-Path $root "target\$triple\desktop-dev"),
     (Join-Path $root "build.noindex\$triple\desktop-dev")
 )
+if (-not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_BUILD_DIR)) {
+    $fingerprintRoots += (Join-Path $env:CARGO_BUILD_BUILD_DIR "$triple\desktop-dev")
+}
 foreach ($fingerprintRoot in $fingerprintRoots) {
     $buildRoot = Join-Path $fingerprintRoot "build"
     $legacyRoot = Join-Path $fingerprintRoot ".fingerprint"

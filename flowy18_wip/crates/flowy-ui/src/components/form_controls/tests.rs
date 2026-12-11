@@ -263,6 +263,10 @@ fn token_a11y_validator_accepts_visual_div_and_rejects_nested_button_or_expanded
         Err(TokenA11yViolation::NestedButton)
     );
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "regression test verifies token a11y validator rejects .aria_expanded()"
+    )]
     let expanded = div()
         .id("bad-expanded")
         .role(Role::Group)
@@ -308,6 +312,10 @@ fn token_a11y_validator_accepts_visual_div_and_rejects_nested_button_or_expanded
         Err(TokenA11yViolation::NestedButton)
     );
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "regression test verifies AnyElement token a11y validator rejects .aria_expanded()"
+    )]
     let mut any_expanded = div()
         .id("any-expanded")
         .role(Role::Group)

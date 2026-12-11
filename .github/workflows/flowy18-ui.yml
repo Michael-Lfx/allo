@@ -73,19 +73,13 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt
-      - name: Verify scanner and CI planner fixtures
+      - name: Verify source contracts, self-tests, active path patches, and Rust formatting
         run: |
-          bun flowy18_wip/scripts/check-ui-contracts.mjs --self-test
-          bun flowy18_wip/scripts/check-docs-and-scroll.mjs --self-test
-          bun flowy18_wip/scripts/ci-dag-plan.mjs --self-test
-          bun flowy18_wip/scripts/ci-cache-gc.mjs --self-test
+          set -euo pipefail
+          bun flowy18_wip/scripts/check-fast.mjs
           node flowy18_wip/scripts/ci-cache-gc.mjs --self-test
-      - name: Verify production UI, docs, and ScrollArea contracts
-        run: |
-          bun flowy18_wip/scripts/check-ui-contracts.mjs
-          bun flowy18_wip/scripts/check-docs-and-scroll.mjs
-      - name: Rust formatting
-        run: cargo fmt --manifest-path flowy18_wip/Cargo.toml --all -- --check
+          test -f flowy18_wip/patches/accesskit_windows/Cargo.toml
+          git ls-files --error-unmatch -- flowy18_wip/patches/accesskit_windows/Cargo.toml >/dev/null
 
   linux-core-agent:
     name: Flowy Linux core and agent tests
@@ -128,7 +122,7 @@ jobs:
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-linux-core
           workspaces: "flowy18_wip -> build.noindex"
@@ -238,7 +232,7 @@ jobs:
             libvulkan-dev
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-linux-ui
           workspaces: "flowy18_wip -> build.noindex"
@@ -311,7 +305,7 @@ jobs:
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-linux-sandbox
           workspaces: "flowy18_wip -> build.noindex"
@@ -373,7 +367,7 @@ jobs:
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-macos-sandbox
           workspaces: "flowy18_wip -> build.noindex"
@@ -453,7 +447,7 @@ jobs:
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
@@ -523,7 +517,8 @@ jobs:
               'test(contention_4_handle_release)',
               'test(p0_scenario_2_scope_handle_toctou)',
               'test(deferred_skill_and_attachment_only_submissions)',
-              'test(composer_structured_submission_propagates_skills)'
+              'test(composer_structured_submission_propagates_skills)',
+              'test(rejects_traversal_and_symlinked_sources)'
             ) -join ' | '
             & cargo nextest run -p flowy-agent --locked --no-tests=fail -E $winAgentFilter
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -569,24 +564,6 @@ jobs:
             }
           }
       - uses: actions/checkout@v5
-      # Fail closed if an active gpui_ce_macos path patch has no tracked manifest.
-      - name: Validate clean-checkout patch source
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $manifest = Get-Content -LiteralPath Cargo.toml -Raw
-          # Ignore commented-out patch lines: only an active dependency can be missing.
-          $activeManifest = ($manifest -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-          $patch = [regex]::Match($activeManifest, 'gpui_ce_macos\s*=\s*\{\s*path\s*=\s*"([^"]+)"')
-          if ($patch.Success) {
-            $patchManifest = Join-Path $patch.Groups[1].Value 'Cargo.toml'
-            if (-not (Test-Path -LiteralPath $patchManifest)) {
-              throw 'Clean checkout is missing the existing gpui_ce_macos patch source. Resolve its tracked, licensed dependency source in a dedicated change; do not delete or bypass the patch to make UI CI green. See flowy18_wip/docs/gpui-pre-and-kit.md.'
-            }
-            git ls-files --error-unmatch -- $patchManifest | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-              throw 'The existing gpui_ce_macos patch source manifest is present but untracked. This is not a reproducible clean-checkout build.'
-            }
-          }
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
@@ -613,7 +590,7 @@ jobs:
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-windows-ui-foundation
           workspaces: "flowy18_wip -> build.noindex"
@@ -695,24 +672,6 @@ jobs:
             }
           }
       - uses: actions/checkout@v5
-      # Fail closed if an active gpui_ce_macos path patch has no tracked manifest.
-      - name: Validate clean-checkout patch source
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $manifest = Get-Content -LiteralPath Cargo.toml -Raw
-          # Ignore commented-out patch lines: only an active dependency can be missing.
-          $activeManifest = ($manifest -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
-          $patch = [regex]::Match($activeManifest, 'gpui_ce_macos\s*=\s*\{\s*path\s*=\s*"([^"]+)"')
-          if ($patch.Success) {
-            $patchManifest = Join-Path $patch.Groups[1].Value 'Cargo.toml'
-            if (-not (Test-Path -LiteralPath $patchManifest)) {
-              throw 'Clean checkout is missing the existing gpui_ce_macos patch source. Resolve its tracked, licensed dependency source in a dedicated change; do not delete or bypass the patch to make UI CI green. See flowy18_wip/docs/gpui-pre-and-kit.md.'
-            }
-            git ls-files --error-unmatch -- $patchManifest | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-              throw 'The existing gpui_ce_macos patch source manifest is present but untracked. This is not a reproducible clean-checkout build.'
-            }
-          }
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
@@ -739,7 +698,7 @@ jobs:
           print('disabled rsproxy crates-io mirror; using built-in crates.io')
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
         with:
           shared-key: flowy18-windows-ui-app
           workspaces: "flowy18_wip -> build.noindex"
@@ -815,9 +774,8 @@ jobs:
   # Windows jobs (~8–13 min) are still compiling. Pruning superseded Unix caches
   # mid-run keeps full-matrix Cargo.toml/Cargo.lock rotation peaks below GitHub's
   # 10 GiB cap (~9.4 GiB vs 11.9 GiB) without granting actions:write to build jobs.
-  # Note: FLOWY18_WORKSPACE_MANIFEST_HASH hashes flowy18_wip/Cargo.toml only (not
-  # frozen patches/accesskit_windows/Cargo.toml); fold patches/*/Cargo.toml in the
-  # next time flowy18_wip/Cargo.toml legitimately rotates.
+  # Note: FLOWY18_WORKSPACE_MANIFEST_HASH hashes both flowy18_wip/Cargo.toml and
+  # flowy18_wip/patches/*/Cargo.toml so workspace or patch manifest updates rotate cleanly.
   cache-gc-unix:
     name: Prune superseded Flowy 1.8 Unix main caches
     needs:

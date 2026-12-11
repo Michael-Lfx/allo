@@ -448,6 +448,10 @@ impl RenderOnce for RichTextarea {
         });
         let appearance = self.token_appearance;
         let custom_renderer = self.token_handlers.render;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "RichTextarea is a flowy_ui owner of gpui_base::input::Textarea construction"
+        )]
         let mut textarea =
             Textarea::new(&self.state).token(move |ctx, window, cx| {
                 if let Some(render) = &custom_renderer {
