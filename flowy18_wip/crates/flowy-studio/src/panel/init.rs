@@ -247,16 +247,13 @@ impl StudioPanel {
                         run_id,
                         task_id,
                         target_wal_seq,
-                    } => {
-                        if let Some(sid) = panel.agent.active_session_id() {
-                            cx.emit(StudioEvent::UndoVerifiedMutation {
-                                session_id: sid,
-                                run_id: run_id.clone(),
-                                task_id: task_id.clone(),
-                                target_wal_seq: *target_wal_seq,
-                            });
-                        }
-                    }
+                    } => VerifySummaryRefreshSlot::emit_undo_event(
+                        &panel.agent,
+                        run_id.clone(),
+                        task_id.clone(),
+                        *target_wal_seq,
+                        cx,
+                    ),
                 }
             });
         let bubble_chip_sub = cx.subscribe(

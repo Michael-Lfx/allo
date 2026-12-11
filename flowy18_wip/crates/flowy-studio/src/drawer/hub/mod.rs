@@ -4,6 +4,7 @@
 //! actions and `FileIndexStatus`, published artifacts, and multi-Work list.
 
 mod deliverables;
+mod undo_matching;
 mod works;
 
 use flowy_agent::ChildWorkSummary;
@@ -202,23 +203,59 @@ impl WorkbenchDrawer {
             ));
         }
 
+        let session_undo_targets: &[flowy_studio_ports::UndoTargetSummary] =
+            if active_session.is_some()
+                && self.undo_targets_loaded
+                && self.undo_targets_session_id.as_deref()
+                    == active_session.as_deref()
+            {
+                &self.session_undo_targets
+            } else {
+                &[]
+            };
+        let matched_undo = undo_matching::match_drawer_undo_targets(
+            &filtered_files,
+            &filtered_published,
+            session_undo_targets,
+        );
+        let filtered_unmatched_undo: Vec<
+            &flowy_studio_ports::UndoTargetSummary,
+        > = matched_undo
+            .unmatched
+            .into_iter()
+            .filter(|target| {
+                deliverable_matches_query(
+                    &target.display_path,
+                    "",
+                    &query_lower,
+                )
+            })
+            .collect();
+
         let show_files = !filtered_files.is_empty()
+            || !filtered_unmatched_undo.is_empty()
             || (!searching && (is_snapshot || all_count > 0));
         if show_files {
             root = root.child(self.hub_deliverables_section(
-                &filtered_files,
-                latest_count,
-                all_count,
-                is_snapshot,
-                searching,
+                deliverables::HubDeliverablesInput {
+                    items: &filtered_files,
+                    matched_undo: &matched_undo.by_deliverable,
+                    unmatched_undo: &filtered_unmatched_undo,
+                    latest_count,
+                    all_count,
+                    is_snapshot,
+                    searching,
+                },
                 cx,
             ));
         }
 
         if !filtered_published.is_empty() {
-            root = root.child(
-                self.published_artifacts_section(&filtered_published, cx),
-            );
+            root = root.child(self.published_artifacts_section(
+                &filtered_published,
+                &matched_undo.by_published,
+                cx,
+            ));
         }
 
         if !filtered_works.is_empty() {
@@ -233,6 +270,7 @@ impl WorkbenchDrawer {
             && filtered_files.is_empty()
             && filtered_published.is_empty()
             && filtered_works.is_empty()
+            && filtered_unmatched_undo.is_empty()
         {
             root = root.child(
                 div()

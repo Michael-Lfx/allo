@@ -11,8 +11,9 @@ use super::ast::{
     parse_cached, parse_events,
 };
 use super::inline::{
-    Inline, Style, close_unclosed_fence, inline, leading_task_marker,
-    plain_text, table_col_widths,
+    Inline, Style, close_unclosed_fence, inline,
+    insert_url_break_opportunities, leading_task_marker, plain_text,
+    table_col_widths,
 };
 use super::{render, render_streaming};
 
@@ -387,4 +388,88 @@ fn markdown_table_scroll_area_preserves_height_and_bounds_in_narrow_container(
         "horizontal ScrollArea table viewport must preserve height: {:?}",
         scroll_bounds.size
     );
+    let body_bounds = cx
+        .debug_bounds("markdown-table-body")
+        .expect("markdown-table-body must render");
+    let nodes = parse(wide_table).expect("parse wide_table");
+    let OwnedNode::Element(OwnedTag::Table(alignments), rows) = &nodes[0]
+    else {
+        panic!("expected table");
+    };
+    let expected_total_width: f32 =
+        table_col_widths(rows, alignments.len()).iter().sum();
+    assert!(
+        body_bounds.size.width >= gpui::px(expected_total_width - 1.0),
+        "table_body width {:?} must span explicit sum of column widths ({expected_total_width}px)",
+        body_bounds.size.width
+    );
+}
+
+#[test]
+fn table_url_break_opportunities_wrap_long_urls_without_mutating_link_targets()
+{
+    let raw_url =
+        "https://docs.example.com/api/v2/releases?sort=desc&filter=wave-29";
+    let broken = insert_url_break_opportunities(raw_url);
+    assert!(matches!(broken, Cow::Owned(_)));
+    assert_eq!(
+        broken.as_ref(),
+        "https://docs.example.com/\u{200B}api/\u{200B}v2/\u{200B}releases?\u{200B}sort=desc&\u{200B}filter=wave-\u{200B}29"
+    );
+    assert_eq!(broken.replace('\u{200B}', ""), raw_url);
+    assert!(
+        broken.starts_with("https://"),
+        "scheme delimiter must stay intact: {broken:?}"
+    );
+
+    // Inline prose around http:// URLs keeps non-URL punctuation untouched.
+    let mixed = "来源：http://intranet.local/a/b?k=1&v=2-3 (2026-12-12)";
+    let mixed_broken = insert_url_break_opportunities(mixed);
+    assert_eq!(
+        mixed_broken.as_ref(),
+        "来源：http://intranet.local/\u{200B}a/\u{200B}b?\u{200B}k=1&\u{200B}v=2-\u{200B}3 (2026-12-12)"
+    );
+
+    // Non-URL text and bare scheme-only / trailing-slash URLs stay zero-copy.
+    for untouched in [
+        "2026-12-12",
+        "team_a/report.md",
+        "alpha?beta&gamma-delta",
+        "https://a.io/",
+    ] {
+        let res = insert_url_break_opportunities(untouched);
+        assert!(
+            matches!(res, Cow::Borrowed(_)),
+            "expected Borrowed for {untouched:?}, got {res:?}"
+        );
+        assert!(!res.contains('\u{200B}'));
+    }
+
+    // Consecutive slashes in a URL path do not split `//`.
+    let double_slash = insert_url_break_opportunities("https://a.io/x//y");
+    assert_eq!(double_slash.as_ref(), "https://a.io/\u{200B}x//\u{200B}y");
+
+    // Table AST link target URL retains 100% fidelity (zero `\u{200B}`), while
+    // total column width sums cleanly across all columns.
+    let md = format!(
+        "| ID | Source | Link |\n| --- | --- | --- |\n| 1 | 官网 | [{raw_url}]({raw_url}) |"
+    );
+    let nodes = parse(&md).expect("parse table with long URL");
+    let OwnedNode::Element(OwnedTag::Table(alignments), rows) = &nodes[0]
+    else {
+        panic!("expected table");
+    };
+    let widths = table_col_widths(rows, alignments.len());
+    let total_width: f32 = widths.iter().sum();
+    assert_eq!(widths.len(), 3);
+    assert_eq!(widths[2], 280.0);
+    assert!(total_width >= 72.0 + 72.0 + 280.0);
+
+    let mut parts = Vec::new();
+    inline(&nodes, Style::default(), true, &mut parts);
+    let link_url = parts.iter().find_map(|p| match p {
+        Inline::Link { url, .. } => Some(url.as_str()),
+        _ => None,
+    });
+    assert_eq!(link_url, Some(raw_url));
 }

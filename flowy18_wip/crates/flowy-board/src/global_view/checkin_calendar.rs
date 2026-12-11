@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{Datelike, Local, NaiveDate};
 use flowy_studio_ports::credits::{
-    AutoCheckinState, BillingMode, CheckinDayEntry, grouped,
+    AutoCheckinState, BillingMode, CheckinDayEntry, RemoteLoadState, grouped,
 };
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
@@ -52,6 +52,92 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 fn month_first_weekday_monday0(year: i32, month: u32) -> usize {
     NaiveDate::from_ymd_opt(year, month, 1)
         .map_or(0, |d| d.weekday().num_days_from_monday() as usize)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckinDayStatus {
+    /// Confirmed by server monthly check-in history with its recorded grant.
+    Recorded(i64),
+    /// Synthesized for today from `AutoCheckinState::Completed` while monthly
+    /// history is still loading or has not yet returned today's entry.
+    CompletedToday { credits_granted: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EffectiveCheckinMonth {
+    day_records: HashMap<u32, CheckinDayStatus>,
+    checked_in_month: usize,
+    total_checkin_days: Option<i64>,
+}
+
+fn resolve_effective_checkin_month(
+    checkin_days: &RemoteLoadState<Vec<CheckinDayEntry>>,
+    checkin_state: &AutoCheckinState,
+    total_checkin_days: Option<i64>,
+    is_current_month: bool,
+    today: NaiveDate,
+) -> EffectiveCheckinMonth {
+    let today_num = today.day();
+    let mut day_records = HashMap::new();
+    let entries = checkin_days.data().map_or_default(Vec::as_slice);
+    for entry in entries {
+        if entry.day > 0 {
+            day_records.insert(
+                entry.day,
+                CheckinDayStatus::Recorded(entry.granted_points.max(0)),
+            );
+        }
+    }
+    if is_current_month
+        && today_num > 0
+        && let AutoCheckinState::Completed {
+            credits_granted,
+            checked_at,
+            ..
+        } = checkin_state
+    {
+        let checked_at_trimmed = checked_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        // Reject stale yesterday completions after local midnight rollover.
+        let stale_day = checked_at_trimmed
+            .and_then(parse_cloud_timestamp_to_local)
+            .is_some_and(|dt| dt.date_naive() != today);
+        // Reject synthesis if server history already records this check-in
+        // (matching timestamp or mapping to local `today`, e.g., negative UTC
+        // offset where UTC date is tomorrow -> `entry.day == today + 1`).
+        let already_in_history = entries.iter().any(|entry| {
+            let entry_ts = entry
+                .check_in_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let same_timestamp =
+                checked_at_trimmed.is_some_and(|ts| entry_ts == Some(ts));
+            let same_local_date = entry_ts
+                .and_then(parse_cloud_timestamp_to_local)
+                .is_some_and(|dt| dt.date_naive() == today);
+            same_timestamp || same_local_date
+        });
+        if !stale_day && !already_in_history {
+            day_records.entry(today_num).or_insert_with(|| {
+                CheckinDayStatus::CompletedToday {
+                    credits_granted: (*credits_granted).max(0),
+                }
+            });
+        }
+    }
+    let checked_in_month = day_records.len();
+    let checked_in_month_i64 =
+        i64::try_from(checked_in_month).unwrap_or(i64::MAX);
+    let adjusted_total =
+        total_checkin_days.map(|total| total.max(checked_in_month_i64));
+    EffectiveCheckinMonth {
+        day_records,
+        checked_in_month,
+        total_checkin_days: adjusted_total,
+    }
 }
 
 impl BoardView {
@@ -103,42 +189,50 @@ impl BoardView {
         }
 
         let now = Local::now();
-        let cur_y = now.year();
-        let cur_m = now.month();
-        let today_num = now.day();
+        let today = now.date_naive();
+        let cur_y = today.year();
+        let cur_m = today.month();
+        let today_num = today.day();
         let cal_y = self.board_state.cal_year;
         let cal_m = self.board_state.cal_month;
         let is_current_month = cal_y == cur_y && cal_m == cur_m;
 
-        let mut day_records: HashMap<u32, &CheckinDayEntry> = HashMap::new();
-        if let Some(entries) = self.board_credits().checkin_days.data() {
-            for entry in entries {
-                if entry.day > 0 {
-                    day_records.insert(entry.day, entry);
+        let effective = resolve_effective_checkin_month(
+            &self.board_credits().checkin_days,
+            &self.board_credits().checkin_state,
+            self.board_credits().total_checkin_days,
+            is_current_month,
+            today,
+        );
+        let day_records = effective.day_records;
+        let checked_in_month = effective.checked_in_month;
+        let total_days_label = if checked_in_month == 0
+            && matches!(
+                self.board_credits().checkin_days,
+                RemoteLoadState::Loading | RemoteLoadState::Idle
+            ) {
+            self.t("credits.loading")
+        } else {
+            match effective.total_checkin_days {
+                Some(total) if checked_in_month == 1 => self.tf(
+                    "board.checkin_month_and_total_one",
+                    &[("total", &total.max(0).to_string())],
+                ),
+                Some(total) => self.tf(
+                    "board.checkin_month_and_total",
+                    &[
+                        ("month", &checked_in_month.to_string()),
+                        ("total", &total.max(0).to_string()),
+                    ],
+                ),
+                None if checked_in_month == 1 => {
+                    self.t("board.checkin_month_only_one")
                 }
+                None => self.tf(
+                    "board.checkin_month_only",
+                    &[("month", &checked_in_month.to_string())],
+                ),
             }
-        }
-
-        let checked_in_month = day_records.len();
-        let total_days_label = match self.board_credits().total_checkin_days {
-            Some(total) if checked_in_month == 1 => self.tf(
-                "board.checkin_month_and_total_one",
-                &[("total", &total.max(0).to_string())],
-            ),
-            Some(total) => self.tf(
-                "board.checkin_month_and_total",
-                &[
-                    ("month", &checked_in_month.to_string()),
-                    ("total", &total.max(0).to_string()),
-                ],
-            ),
-            None if checked_in_month == 1 => {
-                self.t("board.checkin_month_only_one")
-            }
-            None => self.tf(
-                "board.checkin_month_only",
-                &[("month", &checked_in_month.to_string())],
-            ),
         };
 
         let banner: AnyElement = match &self.board_credits().checkin_state {
@@ -386,32 +480,47 @@ impl BoardView {
             .board_state
             .cal_selected_day
             .unwrap_or(if is_current_month { today_num } else { 1 });
-        let detail_text = if let Some(rec) = day_records.get(&selected_day) {
-            let pts = grouped(rec.granted_points.max(0) as u64);
-            self.tf(
-                "board.checkin_day_detail_ok",
-                &[
-                    ("month", &cal_m.to_string()),
-                    ("day", &selected_day.to_string()),
-                    ("points", &pts),
-                ],
-            )
-        } else if is_current_month && selected_day > today_num {
-            self.tf(
+        let detail_text = match day_records.get(&selected_day) {
+            Some(&CheckinDayStatus::Recorded(points)) => {
+                let pts = grouped(points as u64);
+                self.tf(
+                    "board.checkin_day_detail_ok",
+                    &[
+                        ("month", &cal_m.to_string()),
+                        ("day", &selected_day.to_string()),
+                        ("points", &pts),
+                    ],
+                )
+            }
+            Some(&CheckinDayStatus::CompletedToday { credits_granted }) => {
+                if credits_granted > 0 {
+                    let pts = grouped(credits_granted as u64);
+                    self.tf(
+                        "board.checkin_day_detail_ok",
+                        &[
+                            ("month", &cal_m.to_string()),
+                            ("day", &selected_day.to_string()),
+                            ("points", &pts),
+                        ],
+                    )
+                } else {
+                    self.t("board.checkin_auto_done")
+                }
+            }
+            None if is_current_month && selected_day > today_num => self.tf(
                 "board.checkin_day_detail_future",
                 &[
                     ("month", &cal_m.to_string()),
                     ("day", &selected_day.to_string()),
                 ],
-            )
-        } else {
-            self.tf(
+            ),
+            None => self.tf(
                 "board.checkin_day_detail_none",
                 &[
                     ("month", &cal_m.to_string()),
                     ("day", &selected_day.to_string()),
                 ],
-            )
+            ),
         };
 
         let header_leading = div()
@@ -540,5 +649,213 @@ impl BoardView {
                     .child(selectable::label(detail_text)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod checkin_calendar_tests {
+    use chrono::{Datelike, NaiveDate};
+    use flowy_studio_ports::credits::{
+        AutoCheckinState, CheckinDayEntry, RemoteLoadState,
+    };
+
+    use super::{
+        CheckinDayStatus, parse_cloud_timestamp_to_local,
+        resolve_effective_checkin_month,
+    };
+
+    #[test]
+    fn completed_auto_checkin_syncs_today_while_history_loading_or_stale() {
+        let ts = "2026-12-12T12:00:00Z";
+        let today = parse_cloud_timestamp_to_local(ts)
+            .expect("valid rfc3339 timestamp")
+            .date_naive();
+        let today_num = today.day();
+        let completed = AutoCheckinState::Completed {
+            credits_granted: 50,
+            checked_at: Some(ts.into()),
+            already_checked: false,
+        };
+
+        // While monthly checkin_days is still Loading, today is counted and highlighted.
+        let while_loading = resolve_effective_checkin_month(
+            &RemoteLoadState::Loading,
+            &completed,
+            Some(0),
+            true,
+            today,
+        );
+        assert_eq!(while_loading.checked_in_month, 1);
+        assert_eq!(while_loading.total_checkin_days, Some(1));
+        assert_eq!(
+            while_loading.day_records.get(&today_num),
+            Some(&CheckinDayStatus::CompletedToday {
+                credits_granted: 50
+            })
+        );
+
+        // When monthly history is Ready without today yet, today is merged cleanly.
+        let stale_ready = resolve_effective_checkin_month(
+            &RemoteLoadState::Ready(vec![CheckinDayEntry {
+                day: 3,
+                granted_points: 100,
+                ..CheckinDayEntry::default()
+            }]),
+            &AutoCheckinState::Completed {
+                credits_granted: 0,
+                checked_at: None,
+                already_checked: true,
+            },
+            Some(1),
+            true,
+            today,
+        );
+        assert_eq!(stale_ready.checked_in_month, 2);
+        assert_eq!(stale_ready.total_checkin_days, Some(2));
+        assert_eq!(
+            stale_ready.day_records.get(&3),
+            Some(&CheckinDayStatus::Recorded(100))
+        );
+        assert_eq!(
+            stale_ready.day_records.get(&today_num),
+            Some(&CheckinDayStatus::CompletedToday { credits_granted: 0 })
+        );
+
+        // When server history already includes today, authoritative server grant wins with zero double-count.
+        let caught_up = resolve_effective_checkin_month(
+            &RemoteLoadState::Ready(vec![CheckinDayEntry {
+                day: today_num,
+                granted_points: 200,
+                ..CheckinDayEntry::default()
+            }]),
+            &AutoCheckinState::Completed {
+                credits_granted: 0,
+                checked_at: None,
+                already_checked: true,
+            },
+            Some(5),
+            true,
+            today,
+        );
+        assert_eq!(caught_up.checked_in_month, 1);
+        assert_eq!(caught_up.total_checkin_days, Some(5));
+        assert_eq!(
+            caught_up.day_records.get(&today_num),
+            Some(&CheckinDayStatus::Recorded(200))
+        );
+    }
+
+    #[test]
+    fn completed_auto_checkin_does_not_leak_to_other_months_or_incomplete_states()
+     {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 12).expect("valid date");
+        let completed = AutoCheckinState::Completed {
+            credits_granted: 50,
+            checked_at: None,
+            already_checked: false,
+        };
+        let previous_month = resolve_effective_checkin_month(
+            &RemoteLoadState::Loading,
+            &completed,
+            Some(4),
+            false,
+            today,
+        );
+        assert_eq!(previous_month.checked_in_month, 0);
+        assert!(!previous_month.day_records.contains_key(&12));
+
+        for state in [
+            AutoCheckinState::Idle,
+            AutoCheckinState::InFlight,
+            AutoCheckinState::Failed,
+        ] {
+            let not_done = resolve_effective_checkin_month(
+                &RemoteLoadState::Loading,
+                &state,
+                None,
+                true,
+                today,
+            );
+            assert_eq!(not_done.checked_in_month, 0);
+            assert!(!not_done.day_records.contains_key(&12));
+        }
+    }
+
+    #[test]
+    fn stale_midnight_rollover_and_cross_timezone_server_day_do_not_double_count()
+     {
+        // 1. Yesterday's `checked_at` after midnight rollover MUST NOT fabricate today.
+        let yesterday_ts = "2026-12-11T12:00:00Z";
+        let local_yesterday = parse_cloud_timestamp_to_local(yesterday_ts)
+            .expect("valid timestamp")
+            .date_naive();
+        let local_today = local_yesterday.succ_opt().expect("next day");
+        let after_midnight = resolve_effective_checkin_month(
+            &RemoteLoadState::Loading,
+            &AutoCheckinState::Completed {
+                credits_granted: 50,
+                checked_at: Some(yesterday_ts.into()),
+                already_checked: false,
+            },
+            Some(1),
+            true,
+            local_today,
+        );
+        assert_eq!(after_midnight.checked_in_month, 0);
+        assert_eq!(after_midnight.total_checkin_days, Some(1));
+        assert!(!after_midnight.day_records.contains_key(&local_today.day()));
+
+        // 2. Cross-timezone UTC-next-day server entry (`entry.day == today + 1`)
+        //    whose `check_in_at` maps to local `today` MUST NOT double-count.
+        let ts = "2026-12-11T12:00:00Z";
+        let tz_today = parse_cloud_timestamp_to_local(ts)
+            .expect("valid timestamp")
+            .date_naive();
+        let utc_next_day = tz_today.day() + 1;
+        let tz_dedup_by_local_date = resolve_effective_checkin_month(
+            &RemoteLoadState::Ready(vec![CheckinDayEntry {
+                day: utc_next_day,
+                check_in_at: Some(ts.into()),
+                granted_points: 50,
+                ..CheckinDayEntry::default()
+            }]),
+            &AutoCheckinState::Completed {
+                credits_granted: 50,
+                checked_at: None,
+                already_checked: false,
+            },
+            Some(1),
+            true,
+            tz_today,
+        );
+        assert_eq!(tz_dedup_by_local_date.checked_in_month, 1);
+        assert_eq!(tz_dedup_by_local_date.total_checkin_days, Some(1));
+        assert!(
+            !tz_dedup_by_local_date
+                .day_records
+                .contains_key(&tz_today.day()),
+            "must not synthesize local day when server entry already covers today"
+        );
+
+        // 3. Matching raw `checked_at` timestamp string also deduplicates even if
+        //    server `day` differs from local `today.day()`.
+        let tz_dedup_by_raw_ts = resolve_effective_checkin_month(
+            &RemoteLoadState::Ready(vec![CheckinDayEntry {
+                day: utc_next_day,
+                check_in_at: Some(ts.into()),
+                granted_points: 50,
+                ..CheckinDayEntry::default()
+            }]),
+            &AutoCheckinState::Completed {
+                credits_granted: 50,
+                checked_at: Some(ts.into()),
+                already_checked: false,
+            },
+            Some(1),
+            true,
+            tz_today,
+        );
+        assert_eq!(tz_dedup_by_raw_ts.checked_in_month, 1);
+        assert_eq!(tz_dedup_by_raw_ts.total_checkin_days, Some(1));
     }
 }

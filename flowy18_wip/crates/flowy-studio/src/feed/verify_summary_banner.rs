@@ -39,10 +39,11 @@ impl VerifySummaryRefreshSlot {
         }
     }
 
-    /// Cancels any in-flight refresh and synchronously clears the banner + undo state.
+    /// Cancels any in-flight refresh and synchronously clears the banner + drawer undo state.
     pub fn clear<E: 'static>(
         &mut self,
         feed: &Entity<ChatFeed>,
+        drawer: &Entity<crate::drawer::WorkbenchDrawer>,
         cx: &mut Context<'_, E>,
     ) {
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -51,35 +52,53 @@ impl VerifySummaryRefreshSlot {
             feed.set_verify_summary(None, cx);
             feed.set_verify_undo_in_flight(false, cx);
         });
+        drawer.update(cx, |drawer, cx| {
+            drawer.set_session_undo_targets(None, Vec::new(), cx);
+            drawer.set_undo_in_flight(false, cx);
+        });
     }
 
     /// Schedules an off-UI-thread projection refresh for `session` (clearing
-    /// synchronously when `session` is `None`) and applies the result only if
-    /// both generation and active session still match upon completion.
+    /// synchronously when `session` is `None` or changes) and applies both the
+    /// feed verification banner and drawer WAL undo targets only if both
+    /// generation and active session still match upon completion.
     pub fn schedule<E: 'static>(
         &mut self,
         agent: &flowy_agent::AgentHandle,
         session: Option<&str>,
         feed: &Entity<ChatFeed>,
+        drawer: &Entity<crate::drawer::WorkbenchDrawer>,
         cx: &mut Context<'_, E>,
     ) {
         let gen_id = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.task = None;
         let Some(sid) = session.filter(|s| !s.trim().is_empty()) else {
             feed.update(cx, |feed, cx| feed.set_verify_summary(None, cx));
+            drawer.update(cx, |drawer, cx| {
+                drawer.set_session_undo_targets(None, Vec::new(), cx);
+                drawer.set_undo_in_flight(false, cx);
+            });
             return;
         };
+        drawer.update(cx, |drawer, cx| {
+            drawer.clear_undo_targets_if_session_changed(Some(sid), cx);
+        });
         let agent_bg = agent.clone();
         let sid_bg = sid.to_owned();
         let bg = cx.background_executor().spawn(async move {
-            project_session_verify_summary(&agent_bg, Some(&sid_bg))
+            let summary =
+                project_session_verify_summary(&agent_bg, Some(&sid_bg));
+            let undo_targets =
+                project_session_undo_targets(&agent_bg, Some(&sid_bg));
+            (summary, undo_targets)
         });
         let gen_shared = Arc::clone(&self.generation);
         let agent_check = agent.clone();
         let expected_sid = sid.to_owned();
         let feed_target = feed.clone();
+        let drawer_target = drawer.clone();
         self.task = Some(cx.spawn(async move |weak, cx| {
-            let projected = bg.await;
+            let (projected, undo_targets) = bg.await;
             let _ = weak.update(cx, |_, cx| {
                 if gen_shared.load(Ordering::Acquire) != gen_id {
                     return;
@@ -92,8 +111,71 @@ impl VerifySummaryRefreshSlot {
                 feed_target.update(cx, |feed, cx| {
                     feed.set_verify_summary(projected, cx);
                 });
+                drawer_target.update(cx, |drawer, cx| {
+                    drawer.set_session_undo_targets(
+                        Some(expected_sid.clone()),
+                        undo_targets,
+                        cx,
+                    );
+                });
             });
         }));
+    }
+    /// Propagates rollback in-flight state to both feed banner and drawer Undo buttons.
+    pub fn set_undo_in_flight<E: 'static>(
+        in_flight: bool,
+        feed: &Entity<ChatFeed>,
+        drawer: &Entity<crate::drawer::WorkbenchDrawer>,
+        cx: &mut Context<'_, E>,
+    ) {
+        feed.update(cx, |feed, cx| {
+            feed.set_verify_undo_in_flight(in_flight, cx);
+        });
+        drawer.update(cx, |drawer, cx| {
+            drawer.set_undo_in_flight(in_flight, cx);
+        });
+    }
+
+    /// Schedules a refresh only if the active session has not yet finished
+    /// loading drawer undo targets (avoids clobbering already-loaded session
+    /// targets when toggling the drawer on the same conversation).
+    pub fn schedule_if_drawer_stale<E: 'static>(
+        &mut self,
+        agent: &flowy_agent::AgentHandle,
+        feed: &Entity<ChatFeed>,
+        drawer: &Entity<crate::drawer::WorkbenchDrawer>,
+        cx: &mut Context<'_, E>,
+    ) {
+        let active = agent.active_session_id();
+        let stale = {
+            let drawer_ref = drawer.read(cx);
+            !drawer_ref.undo_targets_loaded
+                || drawer_ref.undo_targets_session_id != active
+        };
+        if active.is_some() && stale {
+            self.schedule(agent, active.as_deref(), feed, drawer, cx);
+        }
+    }
+
+    /// Emits a host-only `StudioEvent::UndoVerifiedMutation` bound to the
+    /// currently active session (shared by feed banner and workbench drawer).
+    pub fn emit_undo_event<
+        E: gpui::EventEmitter<crate::StudioEvent> + 'static,
+    >(
+        agent: &flowy_agent::AgentHandle,
+        run_id: String,
+        task_id: String,
+        target_wal_seq: u64,
+        cx: &mut Context<'_, E>,
+    ) {
+        if let Some(session_id) = agent.active_session_id() {
+            cx.emit(crate::StudioEvent::UndoVerifiedMutation {
+                session_id,
+                run_id,
+                task_id,
+                target_wal_seq,
+            });
+        }
     }
 }
 
@@ -128,6 +210,29 @@ pub fn project_session_verify_summary(
         &ctx.artifact_path.to_string_lossy(),
         undo_targets,
     ))
+}
+
+/// Projects active host-side WAL rollback anchors (`mutation_wal` `Committed`,
+/// including non-Office `.md`/`.txt`/code files) for `session_id`.
+#[must_use]
+pub fn project_session_undo_targets(
+    agent: &flowy_agent::AgentHandle,
+    session_id: Option<&str>,
+) -> Vec<UndoTargetSummary> {
+    let Some(sid) = session_id else {
+        return Vec::new();
+    };
+    agent
+        .latest_session_undo_targets(sid)
+        .into_iter()
+        .map(|target| {
+            UndoTargetSummary::new(
+                target.task_id,
+                &target.path.to_string_lossy(),
+                target.target_wal_seq,
+            )
+        })
+        .collect()
 }
 
 /// User-side callback invoked when clicking "Undo" on [`VerifySummaryBanner`].

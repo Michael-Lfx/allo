@@ -18,6 +18,7 @@ pub use snapshot::{clean_public_task_title, resolve_receipt_owners};
 use flowy_agent::{
     AcceptedMessage, ChildWorkState, ChildWorkSummary, ReceiptState,
 };
+use flowy_i18n::I18n;
 
 /// Visual tone for the compact `bg-tasks-slot` and Home resume pills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,45 @@ pub const fn work_row_badge_key(work: &ChildWorkSummary) -> &'static str {
     }
 }
 
+/// Formats the secondary status line for a child-work row.
+///
+/// Settled / terminal works never display stale in-flight heartbeat subtitles
+/// (such as "Searching workspace files"); delivered/completed works summarize
+/// their deliverable count when files were produced, while active states keep
+/// live localized heartbeat telemetry.
+#[must_use]
+pub fn work_row_progress_subtitle(
+    work: &ChildWorkSummary,
+    i18n: &I18n,
+) -> Option<String> {
+    match work.state {
+        ChildWorkState::Delivered | ChildWorkState::Completed => {
+            let delivered = work.delivered_artifact_ids.len();
+            (delivered > 0).then(|| {
+                i18n.tf(
+                    "notifications.delivered_files",
+                    &[("count", &delivered.to_string())],
+                )
+            })
+        }
+        ChildWorkState::Stopped
+        | ChildWorkState::Failed
+        | ChildWorkState::Partial
+        | ChildWorkState::NeedsVerification
+        | ChildWorkState::Idle => None,
+        ChildWorkState::Running
+        | ChildWorkState::Verifying
+        | ChildWorkState::Stopping
+        | ChildWorkState::AwaitingApproval
+        | ChildWorkState::Retrying
+        | ChildWorkState::Queued => work.heartbeat.as_ref().and_then(|hb| {
+            crate::pending_card::format_heartbeat_line_localized(hb, &|key| {
+                i18n.t(key)
+            })
+        }),
+    }
+}
+
 const fn work_priority_rank(state: ChildWorkState) -> u8 {
     match state {
         ChildWorkState::AwaitingApproval => 0,
@@ -164,5 +204,105 @@ const fn receipt_priority_rank(state: ReceiptState) -> u8 {
         ReceiptState::Dead | ReceiptState::Quarantined => 2,
         ReceiptState::Queued => 3,
         ReceiptState::Completed | ReceiptState::Cancelled => 4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flowy_agent::{
+        BranchHeartbeat, ChildWorkState, ChildWorkSummary, SessionOrigin,
+        TurnStatus, WorkAccessMode,
+    };
+    use flowy_i18n::{I18n, Locale};
+
+    use super::work_row_progress_subtitle;
+
+    fn sample_work(
+        state: ChildWorkState,
+        delivered_artifact_ids: Vec<String>,
+    ) -> ChildWorkSummary {
+        ChildWorkSummary {
+            work_id: "w-1".into(),
+            root_session_id: "r-1".into(),
+            title: "Summarize sales".into(),
+            access_mode: WorkAccessMode::ReadWrite,
+            origin: SessionOrigin::Home,
+            workspace_root: None,
+            state,
+            turn_status: TurnStatus::Completed,
+            contract_revision: Some(1),
+            heartbeat: Some(BranchHeartbeat {
+                current_action: "grep: report.md".into(),
+                ..BranchHeartbeat::default()
+            }),
+            pending_cards: Vec::new(),
+            delivered_artifact_ids,
+            verified_passed: false,
+            missing_items: Vec::new(),
+            objects: Vec::new(),
+            last_stop_handoff: None,
+            updated_at: 1_760_000_000_000,
+        }
+    }
+
+    #[test]
+    fn settled_work_row_subtitle_never_leaks_stale_in_flight_heartbeat() {
+        for locale in [Locale::ZhCn, Locale::En] {
+            let mut i18n = I18n::embedded("Flowy");
+            i18n.set_locale(locale);
+            let searching_text = i18n.t("chat.progress_searching_workspace");
+
+            for settled in
+                [ChildWorkState::Delivered, ChildWorkState::Completed]
+            {
+                let with_file = sample_work(settled, vec!["art-1".into()]);
+                let sub = work_row_progress_subtitle(&with_file, &i18n).expect(
+                    "delivered work with artifacts should summarize count",
+                );
+                assert!(
+                    !sub.contains(&searching_text),
+                    "stale heartbeat leaked for {settled:?}: {sub}"
+                );
+                assert_eq!(
+                    sub,
+                    i18n.tf("notifications.delivered_files", &[("count", "1")])
+                );
+
+                let no_file = sample_work(settled, Vec::new());
+                assert_eq!(work_row_progress_subtitle(&no_file, &i18n), None);
+            }
+
+            for terminal in [
+                ChildWorkState::Stopped,
+                ChildWorkState::Failed,
+                ChildWorkState::Partial,
+                ChildWorkState::NeedsVerification,
+                ChildWorkState::Idle,
+            ] {
+                let work = sample_work(terminal, vec!["art-1".into()]);
+                assert_eq!(
+                    work_row_progress_subtitle(&work, &i18n),
+                    None,
+                    "terminal state {terminal:?} must not show stale heartbeat"
+                );
+            }
+
+            for active in [
+                ChildWorkState::Running,
+                ChildWorkState::Verifying,
+                ChildWorkState::Stopping,
+                ChildWorkState::AwaitingApproval,
+                ChildWorkState::Retrying,
+                ChildWorkState::Queued,
+            ] {
+                let work = sample_work(active, Vec::new());
+                let sub = work_row_progress_subtitle(&work, &i18n)
+                    .expect("active state must preserve live heartbeat");
+                assert!(
+                    sub.contains(&searching_text),
+                    "active state {active:?} expected live heartbeat, got {sub}"
+                );
+            }
+        }
     }
 }

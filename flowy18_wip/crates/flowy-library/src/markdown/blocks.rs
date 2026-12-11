@@ -1,5 +1,6 @@
 //! Markdown block, prose, list, code-block, blockquote, and table GPUI rendering.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use flowy_i18n::I18n;
@@ -13,8 +14,8 @@ use pulldown_cmark::Alignment;
 
 use super::ast::{OwnedCodeBlockKind, OwnedNode, OwnedTag};
 use super::inline::{
-    Inline, Style, append_text, inline_inner, leading_task_marker, plain_text,
-    table_col_widths,
+    Inline, Style, append_text, inline_inner, insert_url_break_opportunities,
+    leading_task_marker, plain_text, table_col_widths,
 };
 
 pub(super) struct Renderer<'a> {
@@ -93,7 +94,17 @@ impl Renderer<'_> {
 
     fn prose(&self, nodes: &[OwnedNode], body_font: &Font, color: Rgba) -> Div {
         let mut skip_task = false;
-        self.prose_inner(nodes, body_font, color, &mut skip_task)
+        self.prose_inner(nodes, body_font, color, &mut skip_task, false)
+    }
+
+    fn table_cell_prose(
+        &self,
+        nodes: &[OwnedNode],
+        body_font: &Font,
+        color: Rgba,
+    ) -> Div {
+        let mut skip_task = false;
+        self.prose_inner(nodes, body_font, color, &mut skip_task, true)
     }
 
     fn prose_inner(
@@ -102,6 +113,7 @@ impl Renderer<'_> {
         body_font: &Font,
         color: Rgba,
         skip_task: &mut bool,
+        break_long_urls: bool,
     ) -> Div {
         let mut parts = Vec::new();
         inline_inner(nodes, Style::default(), true, skip_task, &mut parts);
@@ -111,6 +123,11 @@ impl Renderer<'_> {
         for part in parts {
             match part {
                 Inline::Text(content, style) => {
+                    let display = if break_long_urls {
+                        insert_url_break_opportunities(content)
+                    } else {
+                        Cow::Borrowed(content)
+                    };
                     let mut face = if style.code {
                         let mut mono = theme::mono_font();
                         mono.fallbacks.clone_from(&body_font.fallbacks);
@@ -125,7 +142,7 @@ impl Renderer<'_> {
                         face = face.italic();
                     }
                     runs.push(TextRun {
-                        len: content.len(),
+                        len: display.len(),
                         font: face,
                         color: Hsla::from(color),
                         background_color: style
@@ -139,18 +156,23 @@ impl Renderer<'_> {
                         }),
                         ..Default::default()
                     });
-                    text.push_str(content);
+                    text.push_str(&display);
                 }
                 Inline::Link { label, url } => {
+                    let display_label = if break_long_urls {
+                        insert_url_break_opportunities(&label)
+                    } else {
+                        Cow::Borrowed(label.as_str())
+                    };
                     if !self.interactive {
                         runs.push(TextRun {
-                            len: label.len(),
+                            len: display_label.len(),
                             font: body_font.clone(),
                             color: Hsla::from(self.theme.accent()),
                             underline: Some(UnderlineStyle::default()),
                             ..Default::default()
                         });
-                        text.push_str(&label);
+                        text.push_str(&display_label);
                         continue;
                     }
                     result = append_text(
@@ -160,16 +182,15 @@ impl Renderer<'_> {
                         self.control(),
                         self.interactive,
                     );
-                    let styled =
-                        StyledText::new(label.clone()).with_runs(vec![
-                            TextRun {
-                                len: label.len(),
-                                font: body_font.clone(),
-                                color: Hsla::from(self.theme.accent()),
-                                underline: Some(UnderlineStyle::default()),
-                                ..Default::default()
-                            },
-                        ]);
+                    let display_len = display_label.len();
+                    let styled = StyledText::new(display_label.into_owned())
+                        .with_runs(vec![TextRun {
+                            len: display_len,
+                            font: body_font.clone(),
+                            color: Hsla::from(self.theme.accent()),
+                            underline: Some(UnderlineStyle::default()),
+                            ..Default::default()
+                        }]);
                     result = result.child(
                         theme::interactive(
                             ("markdown-link", self.control()),
@@ -177,6 +198,7 @@ impl Renderer<'_> {
                             self.theme,
                         )
                         .role(gpui::Role::Link)
+                        .min_w_0()
                         .max_w_full()
                         .cursor_pointer()
                         .child(styled)
@@ -242,6 +264,7 @@ impl Renderer<'_> {
                     &body_font,
                     self.theme.ink(),
                     &mut skip_task,
+                    false,
                 ));
             }
             result = result.child(self.block_inner(node, &mut skip_task));
@@ -253,6 +276,7 @@ impl Renderer<'_> {
                 &body_font,
                 self.theme.ink(),
                 &mut skip_task,
+                false,
             ));
         }
         result
@@ -274,6 +298,7 @@ impl Renderer<'_> {
                     &body_font,
                     self.theme.ink(),
                     skip_task,
+                    false,
                 )
                 .into_any_element()
             }
@@ -430,6 +455,7 @@ impl Renderer<'_> {
             }
             OwnedTag::Table(alignments) => {
                 let col_widths = table_col_widths(children, alignments.len());
+                let total_width: f32 = col_widths.iter().sum();
                 let rows: Vec<_> = children
                     .iter()
                     .filter_map(|row| {
@@ -445,8 +471,12 @@ impl Renderer<'_> {
                     })
                     .collect();
                 let row_count = rows.len();
-                let table_body = div().flex().flex_col().children(
-                    rows.into_iter().enumerate().map(
+                let table_body = div()
+                    .debug_selector(|| "markdown-table-body".to_owned())
+                    .flex()
+                    .flex_col()
+                    .min_w(px(total_width))
+                    .children(rows.into_iter().enumerate().map(
                         |(row_idx, (header, cells))| {
                             let face = if header {
                                 self.body_font().bold()
@@ -478,12 +508,14 @@ impl Renderer<'_> {
                                             .copied()
                                             .unwrap_or(Alignment::None);
                                         let el = self
-                                            .prose(
+                                            .table_cell_prose(
                                                 cell,
                                                 &face,
                                                 self.theme.ink(),
                                             )
                                             .w(px(width))
+                                            .min_w_0()
+                                            .overflow_hidden()
                                             .flex_none()
                                             .px(self.theme.space(8.))
                                             .py(self.theme.space(4.))
@@ -510,8 +542,7 @@ impl Renderer<'_> {
                                     }),
                             )
                         },
-                    ),
-                );
+                    ));
                 let inner = if self.interactive {
                     theme::scroll_area(
                         ("markdown-table", self.control()),

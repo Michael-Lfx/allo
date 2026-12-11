@@ -24,6 +24,29 @@ struct KpiCard {
     sparkline: Option<AnyElement>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TaskKpiCounts {
+    running: usize,
+    decision: usize,
+    error: usize,
+}
+
+/// Buckets sessions into strictly mutually exclusive KPI states
+/// (`error` > `decision` > `running`) so `running + decision + error <= sessions.len()`.
+fn count_task_kpi_buckets(sessions: &[&SessionBoardGroup]) -> TaskKpiCounts {
+    let mut counts = TaskKpiCounts::default();
+    for session in sessions {
+        if session.has_error {
+            counts.error += 1;
+        } else if session.has_blocker {
+            counts.decision += 1;
+        } else if session.is_running {
+            counts.running += 1;
+        }
+    }
+    counts
+}
+
 impl BoardView {
     // -----------------------------------------------------------------------
     // Band 1: 4 Causal Icon-Free KPI Cards with Interactive X/Y Sparklines
@@ -41,12 +64,10 @@ impl BoardView {
             BoardGranularity::Month => self.t("board.period_tag_month"),
         };
 
-        let running_tasks = sessions.iter().filter(|s| s.is_running).count();
-        let error_tasks = sessions.iter().filter(|s| s.has_error).count();
-        let decision_tasks = sessions
-            .iter()
-            .filter(|s| s.has_blocker && !s.has_error)
-            .count();
+        let task_counts = count_task_kpi_buckets(sessions);
+        let running_tasks = task_counts.running;
+        let error_tasks = task_counts.error;
+        let decision_tasks = task_counts.decision;
 
         let total_works: usize =
             sessions.iter().map(|s| s.child_workers.len()).sum();
@@ -703,8 +724,9 @@ const fn kpi_tasks_sub_key(count: usize) -> &'static str {
 
 #[cfg(test)]
 mod kpi_sub_tests {
-    use super::kpi_tasks_sub_key;
+    use super::{TaskKpiCounts, count_task_kpi_buckets, kpi_tasks_sub_key};
     use flowy_i18n::{I18n, Locale};
+    use flowy_studio_ports::SessionBoardGroup;
 
     #[test]
     fn kpi_tasks_sub_key_switches_singular_and_plural_across_locales() {
@@ -725,5 +747,58 @@ mod kpi_sub_tests {
                 "missing board.kpi_tasks_sub_one for {locale:?}"
             );
         }
+    }
+
+    #[test]
+    fn task_kpi_buckets_are_strictly_mutually_exclusive() {
+        let running_with_blocker = SessionBoardGroup {
+            session_id: "s-run-blocker".into(),
+            is_running: true,
+            has_blocker: true,
+            has_error: false,
+            ..SessionBoardGroup::default()
+        };
+        assert_eq!(
+            count_task_kpi_buckets(&[&running_with_blocker]),
+            TaskKpiCounts {
+                running: 0,
+                decision: 1,
+                error: 0,
+            }
+        );
+
+        let running_with_error = SessionBoardGroup {
+            session_id: "s-run-err".into(),
+            is_running: true,
+            has_blocker: true,
+            has_error: true,
+            ..SessionBoardGroup::default()
+        };
+        let pure_running = SessionBoardGroup {
+            session_id: "s-run".into(),
+            is_running: true,
+            ..SessionBoardGroup::default()
+        };
+        let idle = SessionBoardGroup {
+            session_id: "s-done".into(),
+            has_delivered: true,
+            ..SessionBoardGroup::default()
+        };
+        let batch = [
+            &running_with_blocker,
+            &running_with_error,
+            &pure_running,
+            &idle,
+        ];
+        let counts = count_task_kpi_buckets(&batch);
+        assert_eq!(
+            counts,
+            TaskKpiCounts {
+                running: 1,
+                decision: 1,
+                error: 1,
+            }
+        );
+        assert!(counts.running + counts.decision + counts.error <= batch.len());
     }
 }

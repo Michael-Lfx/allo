@@ -109,6 +109,59 @@ pub(super) fn table_col_widths(
         .collect()
 }
 
+/// Inserts zero-width break opportunities (`\u{200B}`) after `/`, `?`, `&`, and
+/// `-` inside `http://` / `https://` URLs so narrow table cells can wrap long
+/// unspaced links without clipping or mutating the click/copy target URL.
+pub(super) fn insert_url_break_opportunities(text: &str) -> Cow<'_, str> {
+    if !text.contains("http://") && !text.contains("https://") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut cursor = 0;
+    let mut inserted = false;
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let next_url = [
+            rest.find("http://").map(|i| (i, "http://".len())),
+            rest.find("https://").map(|i| (i, "https://".len())),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|&(idx, _)| idx);
+        let Some((rel_start, scheme_len)) = next_url else {
+            out.push_str(rest);
+            break;
+        };
+        let url_start = cursor + rel_start;
+        out.push_str(&text[cursor..url_start]);
+        let after_scheme_start = url_start + scheme_len;
+        let url_tail = &text[after_scheme_start..];
+        let tail_len =
+            url_tail.find(char::is_whitespace).unwrap_or(url_tail.len());
+        let url_end = after_scheme_start + tail_len;
+        out.push_str(&text[url_start..after_scheme_start]);
+        let body = &text[after_scheme_start..url_end];
+        let mut chars = body.chars().peekable();
+        while let Some(ch) = chars.next() {
+            out.push(ch);
+            if matches!(ch, '/' | '?' | '&' | '-')
+                && let Some(&next_ch) = chars.peek()
+                && next_ch != '\u{200B}'
+                && !(ch == '/' && next_ch == '/')
+            {
+                out.push('\u{200B}');
+                inserted = true;
+            }
+        }
+        cursor = url_end;
+    }
+    if inserted {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 pub(super) fn leading_task_marker(nodes: &[OwnedNode]) -> Option<bool> {
     match nodes.first()? {
         OwnedNode::TaskMarker(checked) => Some(*checked),
@@ -262,11 +315,16 @@ pub(super) fn append_text(
     let selectable = SelectableText::new(("markdown-text", id), text.clone())
         .highlights(highlights);
     if interactive {
+        let aria_label = if text.contains('\u{200B}') {
+            text.replace('\u{200B}', "")
+        } else {
+            text
+        };
         parent.child(
             div()
                 .id(("markdown-text-wrap", id))
                 .role(gpui::Role::Label)
-                .aria_label(text)
+                .aria_label(aria_label)
                 .max_w_full()
                 .min_w_0()
                 .child(selectable),

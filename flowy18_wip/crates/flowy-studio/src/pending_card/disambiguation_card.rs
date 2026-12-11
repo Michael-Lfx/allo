@@ -23,6 +23,51 @@ pub(super) struct DisambiguationCardInput<'a> {
     pub(super) allow_multi: bool,
 }
 
+fn eq_display_text_ignoring_ascii_case_and_slashes(a: &str, b: &str) -> bool {
+    let mut chars_a = a.chars();
+    let mut chars_b = b.chars();
+    loop {
+        match (chars_a.next(), chars_b.next()) {
+            (None, None) => return true,
+            (Some(ca), Some(cb)) => {
+                let na = if ca == '\\' {
+                    '/'
+                } else {
+                    ca.to_ascii_lowercase()
+                };
+                let nb = if cb == '\\' {
+                    '/'
+                } else {
+                    cb.to_ascii_lowercase()
+                };
+                if na != nb {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Returns the secondary anchor line only when it adds distinct context beyond
+/// `label` (suppressing duplicate path lines like `team_a/report.md` twice).
+pub(super) fn disambiguation_option_subtitle<'a>(
+    label: &str,
+    anchor: &'a str,
+) -> Option<&'a str> {
+    let trimmed = anchor.trim();
+    if trimmed.is_empty()
+        || eq_display_text_ignoring_ascii_case_and_slashes(
+            trimmed,
+            label.trim(),
+        )
+    {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub(super) fn render_disambiguation_card(
     input: DisambiguationCardInput<'_>,
     props: &PendingCardsSlotProps,
@@ -73,6 +118,8 @@ pub(super) fn render_disambiguation_card(
         let label = crate::ports::redact_trace_text(option.label.trim());
         let anchor =
             crate::ports::redact_trace_text(option.anchor_summary.trim());
+        let subtitle =
+            disambiguation_option_subtitle(&label, &anchor).map(str::to_owned);
         let hover_border = if is_selected {
             theme.status_active()
         } else {
@@ -128,7 +175,7 @@ pub(super) fn render_disambiguation_card(
                             .truncate()
                             .child(crate::selectable::label(label)),
                     )
-                    .when(!anchor.is_empty(), |col| {
+                    .when_some(subtitle, |col, sub| {
                         col.child(
                             div()
                                 .text_xs()
@@ -136,7 +183,7 @@ pub(super) fn render_disambiguation_card(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(crate::selectable::label(anchor)),
+                                .child(crate::selectable::label(sub)),
                         )
                     }),
             )
