@@ -1,12 +1,13 @@
 # cargo-nextest 配置（flowy18_wip 独立工作区）。
 #
 # Windows NTFS 下仅有少数时序/租约/fsync 压测与 flowy-automation 需要严格单线程
-# （serial-storage = 1），RouterMockServer 集成测试收口为有界并发（router-bounded = 4），
+# （serial-storage = 1），RouterMockServer 集成测试收口为低争用并发（router-bounded = 2，
+# 匹配 4-vCPU Windows CI runner 以避免 Tokio/SQLite WAL fsync 争抢触发 5s/10s 超时），
 # 其余纯单测保持默认高并发运行。
 
 [test-groups]
 serial-storage = { max-threads = 1 }
-router-bounded = { max-threads = 4 }
+router-bounded = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = 'package(flowy-automation) | (package(flowy-agent) & (test(contention_2_) | test(long_running_accepted_turn_renews_lease_past_initial_expiry) | test(queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_after_deny) | test(slow_worker_provider_registration_does_not_block_concurrent_router_submit) | test(backoff_receipt_in_free_workspace_wakes_while_long_task_holds_other_slot) | test(stage_b_gate2_bounded_16_queue_rejects_21st_and_memory_pressure_throttles_slots) | test(stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_delivery_retry)))'
