@@ -13,6 +13,7 @@ import { scanTomlUnquoted, stripTomlComment } from "./lib/architecture-gates.mjs
 import {
   closing,
   codeOnly,
+  parseModDecls,
   resolveTestOnlyPaths,
   rustFiles,
   stripTestCode,
@@ -719,6 +720,17 @@ function buildCrateTestSymbolIndex(cratesRoot, crateName) {
     source: readFileSync(file, "utf8"),
   }));
   const testOnlySrc = resolveTestOnlyPaths(crateName, allSrcEntries);
+  const pathAliasedFiles = new Set();
+  for (const entry of allSrcEntries) {
+    for (const decl of parseModDecls(entry.relPath, entry.source)) {
+      if (!decl.hasExplicitPath) continue;
+      for (const target of decl.targets) {
+        if (basename(target, ".rs") !== decl.modName) {
+          pathAliasedFiles.add(target);
+        }
+      }
+    }
+  }
 
   for (const entry of allSrcEntries) {
     if (entry.file === buildRs) continue;
@@ -729,7 +741,9 @@ function buildCrateTestSymbolIndex(cratesRoot, crateName) {
     if (isTestOnlyFile || extracted.hasTests) {
       const rel = relative(srcDir, entry.file).replaceAll("\\", "/");
       const stem = basename(entry.file, ".rs");
-      if (stem !== "mod" && stem !== "lib" && stem !== "main") modNames.add(stem);
+      if (stem !== "mod" && stem !== "lib" && stem !== "main" && !pathAliasedFiles.has(entry.relPath)) {
+        modNames.add(stem);
+      }
       for (const seg of rel.split("/").slice(0, -1)) {
         if (seg) modNames.add(seg);
       }
@@ -1162,7 +1176,7 @@ export function selfTest() {
       },
     ],
     ["flowy-studio", { fnNames: new Set(["office_loader_test"]), modNames: new Set(["drawer"]), binaries: new Set() }],
-    ["flowy-app", { fnNames: new Set(["save_picker_test"]), modNames: new Set(["navigation_tests"]), binaries: new Set() }],
+    ["flowy-app", { fnNames: new Set(["save_picker_test"]), modNames: new Set(["app", "navigation", "tests"]), binaries: new Set() }],
   ]);
   const sampleNextest = [
     "[[profile.default.overrides]]",
@@ -1175,7 +1189,7 @@ export function selfTest() {
     "  'test(rejects_traversal_and_symlinked_sources)'",
     ") -join ' | '",
     "Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_test') 1",
-    "Invoke-FilteredCargoTest 'flowy-app' @('navigation_tests', 'save_picker_test') 2",
+    "Invoke-FilteredCargoTest 'flowy-app' @('app::navigation::tests::', 'save_picker_test') 2",
   ].join("\n");
   check(() => assert.deepEqual(inspectTestFiltersForSources({ nextestTomlText: sampleNextest, workflowYmlText: sampleWfFilters, crateIndex: sampleCrateIndex }), []));
   check(() =>
@@ -1255,7 +1269,7 @@ export function selfTest() {
     assert.match(
       inspectTestFiltersForSources({
         nextestTomlText: sampleNextest,
-        workflowYmlText: "Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_test') 1\nInvoke-FilteredCargoTest 'flowy-app' @('navigation_tests') 1",
+        workflowYmlText: "Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_test') 1\nInvoke-FilteredCargoTest 'flowy-app' @('app::navigation::tests::') 1",
         crateIndex: sampleCrateIndex,
       })[0] ?? "",
       /missing \$winAgentFilter block/,
@@ -1282,6 +1296,17 @@ export function selfTest() {
     assert.equal(prodOnly.fnNames.has("real_async_test"), true);
     assert.equal(prodOnly.modNames.has("unit_tests"), true);
   });
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest,
+        workflowYmlText: sampleWfFilters.replace("app::navigation::tests::", "navigation_tests"),
+        crateIndex: sampleCrateIndex,
+      })[0] ?? "",
+      /Invoke-FilteredCargoTest 'flowy-app' filter 'navigation_tests'/,
+      "file stem of #[path = \"navigation_tests.rs\"] mod tests; must not satisfy filter check",
+    ),
+  );
   check(() => assert.match(mdCheck("docs/architecture/flowy-v0/BLOCKED.md", "[bad](../../../crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/));
 
   console.log(`Flowy 1.8 docs & contract ledger scanner: ${count} fixture assertions passed`);

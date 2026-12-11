@@ -652,7 +652,7 @@ jobs:
           if ($crates -contains 'flowy-app') {
             # Covers 100% of audited #[cfg(windows)] tests & Windows custom caption bar layout tests in flowy-app (10 navigation + 4 explicit = 14).
             Invoke-FilteredCargoTest 'flowy-app' @(
-              'navigation_tests',
+              'app::navigation::tests::',
               'save_picker_reports_a_locked_destination_without_truncating_it',
               'turn_usage_store_refuses_billing_dir_symlink_or_windows_junction',
               'read_local_preview_bytes_revalidates_paths_and_rejects_swaps',
