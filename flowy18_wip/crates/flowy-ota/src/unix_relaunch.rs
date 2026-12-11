@@ -2,7 +2,7 @@
 //!
 //! Waits until `parent_pid` has completely exited (releasing `instance.lock`
 //! and finishing graceful shutdown) before launching the updated bundle or
-//! AppImage. All dynamic values pass via positional parameters (`$1..$4`) with
+//! `AppImage`. All dynamic values pass via positional parameters (`$1..$4`) with
 //! zero shell interpolation, and the wait fails closed after a bounded timeout.
 
 use crate::error::UpdateError;

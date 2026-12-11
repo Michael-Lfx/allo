@@ -4,11 +4,11 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-/// Replace the running AppImage with the verified package and return its path.
+/// Replace the running `AppImage` with the verified package and return its path.
 ///
 /// The caller is responsible for spawning the detached post-exit relauncher and
 /// shutting down gracefully on the main thread so `instance.lock` is released
-/// before the new AppImage starts.
+/// before the new `AppImage` starts.
 pub fn replace_appimage(package: &Path) -> Result<PathBuf, UpdateError> {
     let target = current_appimage()?;
     let parent = target.parent().ok_or_else(|| {
