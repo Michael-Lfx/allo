@@ -55,11 +55,19 @@ const MERMAID_RUST_PATH_RE =
 // workspace crates are covered by both full cargo test and --all-targets clippy.
 export const CI_CRATE_EXEMPTIONS = new Set();
 
-const CI_FULL_COVERAGE_JOBS = new Set(["windows-core-agent", "windows-ui"]);
+const CI_FULL_COVERAGE_JOBS = new Set(["windows-core-agent", "windows-ui-foundation", "windows-ui-app"]);
 const YAML_BLOCK_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?$/;
 const CARGO_VALUE_FLAGS = new Set(["--manifest-path", "--target", "--target-dir", "--profile", "--features", "-F", "--color", "--jobs", "-j", "--message-format", "--config"]);
 const CARGO_TEST_SINGLE_TARGET_FLAGS = new Set(["--lib", "--bins", "--bin", "--tests", "--test", "--examples", "--example", "--benches", "--bench", "--doc", "--no-run", "--ignored"]);
 const CARGO_TEST_SINGLE_TARGET_PREFIXES = ["--bin=", "--test=", "--example=", "--bench="];
+const NEXTEST_VALUE_FLAGS = new Set([
+  "--config-file", "--user-config-file", "--tool-config-file", "--cargo-profile",
+  "--retries", "--test-threads", "--status-level", "--final-status-level",
+  "--failure-output", "--success-output", "--workspace-remap", "--target-dir-remap",
+  "--archive-file", "-P",
+]);
+const NEXTEST_FORBIDDEN_VALUE_FLAGS = new Set(["-E", "--filterset", "--run-ignored", "--partition", "--no-tests"]);
+const NEXTEST_FORBIDDEN_PREFIXES = ["-E=", "--filterset=", "--run-ignored=", "--partition=", "--no-tests="];
 const TEST_HARNESS_VALUE_FLAGS = new Set(["--test-threads", "--color", "--format", "--logfile", "--report-time", "--shuffle-seed"]);
 const TEST_HARNESS_FORBIDDEN_FLAGS = new Set(["--ignored", "--exact", "--skip", "--list"]);
 
@@ -392,10 +400,11 @@ function recordCargoCoverage({ tokens, tainted }, testedCrates, clippyCrates) {
   let idx = 0;
   while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
   if (tokens[idx] !== "cargo") return;
-  const subcmd = tokens[idx + 1];
-  if (subcmd !== "test" && subcmd !== "clippy") return;
+  const isNextestRun = tokens[idx + 1] === "nextest" && tokens[idx + 2] === "run";
+  const subcmd = isNextestRun ? "nextest-run" : tokens[idx + 1];
+  if (subcmd !== "test" && subcmd !== "nextest-run" && subcmd !== "clippy") return;
 
-  const rest = tokens.slice(idx + 2);
+  const rest = tokens.slice(idx + (isNextestRun ? 3 : 2));
   const sepIdx = rest.indexOf("--");
   const cargoArgs = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
   const extraArgs = sepIdx >= 0 ? rest.slice(sepIdx + 1) : [];
@@ -412,11 +421,24 @@ function recordCargoCoverage({ tokens, tainted }, testedCrates, clippyCrates) {
       if (tok === "--bin" || tok === "--test" || tok === "--example" || tok === "--bench") i++;
       continue;
     }
+    if (subcmd === "nextest-run") {
+      if (NEXTEST_FORBIDDEN_VALUE_FLAGS.has(tok)) { hasSingleTargetOrIgnored = true; i++; continue; }
+      if (
+        NEXTEST_FORBIDDEN_PREFIXES.some((p) => tok.startsWith(p))
+        || (tok.startsWith("-E") && tok.length > 2)
+        || TEST_HARNESS_FORBIDDEN_FLAGS.has(tok)
+        || tok.startsWith("--skip=")
+      ) {
+        hasSingleTargetOrIgnored = true;
+        continue;
+      }
+      if (NEXTEST_VALUE_FLAGS.has(tok)) { i++; continue; }
+    }
     if (CARGO_VALUE_FLAGS.has(tok)) { i++; continue; }
     if (!tok.startsWith("-")) hasPositionalArg = true;
   }
 
-  if (subcmd === "test") {
+  if (subcmd === "test" || subcmd === "nextest-run") {
     if (hasSingleTargetOrIgnored || hasPositionalArg) return;
     for (let i = 0; i < extraArgs.length; i++) {
       const tok = extraArgs[i];
@@ -434,8 +456,8 @@ function recordCargoCoverage({ tokens, tainted }, testedCrates, clippyCrates) {
 
 /**
  * Verify 3-way consistency across `flowy18_wip/Cargo.toml` [workspace].members,
- * `flowy18_wip/AGENTS.md` crate table, and full-coverage CI jobs (`windows-core-agent`
- * and `windows-ui`) in `.github/workflows/flowy18-ui.yml`.
+ * `flowy18_wip/AGENTS.md` crate table, and full-coverage CI jobs (`windows-core-agent`,
+ * `windows-ui-foundation`, and `windows-ui-app`) in `.github/workflows/flowy18-ui.yml`.
  */
 export function inspectCrateLedger(cargoTomlText, agentsMdText, workflowYmlText, ciExemptions = CI_CRATE_EXEMPTIONS) {
   const issues = [];
@@ -464,8 +486,8 @@ export function inspectCrateLedger(cargoTomlText, agentsMdText, workflowYmlText,
   }
   for (const name of [...workspaceCrates].sort()) {
     if (ciExemptions.has(name)) continue;
-    if (!testedCrates.has(name)) issues.push(`.github/workflows/flowy18-ui.yml: workspace crate '${name}' is missing full cargo test coverage in windows-core-agent / windows-ui`);
-    if (!clippyCrates.has(name)) issues.push(`.github/workflows/flowy18-ui.yml: workspace crate '${name}' is missing --all-targets cargo clippy coverage in windows-core-agent / windows-ui`);
+    if (!testedCrates.has(name)) issues.push(`.github/workflows/flowy18-ui.yml: workspace crate '${name}' is missing full cargo test coverage in windows-core-agent / windows-ui-foundation / windows-ui-app`);
+    if (!clippyCrates.has(name)) issues.push(`.github/workflows/flowy18-ui.yml: workspace crate '${name}' is missing --all-targets cargo clippy coverage in windows-core-agent / windows-ui-foundation / windows-ui-app`);
   }
   return issues;
 }
@@ -584,8 +606,8 @@ export function selfTest() {
   check(() => assert.deepEqual(mdCheck("docs/plans/historical.md", "```mermaid\nflowchart TD\n    A[\"flowy-ui/src/deleted.rs\"]\n```\n"), []));
 
   // Crate ledger 3-way consistency & anti-fake-green CI fixtures
-  const sampleCargo = `[workspace]\nresolver = "3"\nmembers = [\n  "crates/flowy-core",\n  "crates/flowy-agent",\n  "crates/flowy-ui",\n  "crates/flowy-mcp",\n  # "crates/flowy-commented",\n]\n[workspace.dependencies]\nmembers = ["crates/flowy-ghost"]`;
-  const sampleAgents = `| Crate | Role | API |\n| --- | --- | --- |\n| \`flowy-core\` | core | atomic |\n| \`flowy-agent\` | agent | handle |\n| \`flowy-ui\` | ui | theme |\n| \`flowy-mcp\` | mcp | client |`;
+  const sampleCargo = `[workspace]\nresolver = "3"\nmembers = [\n  "crates/flowy-core",\n  "crates/flowy-agent",\n  "crates/flowy-ui",\n  "crates/flowy-studio",\n  "crates/flowy-mcp",\n  # "crates/flowy-commented",\n]\n[workspace.dependencies]\nmembers = ["crates/flowy-ghost"]`;
+  const sampleAgents = `| Crate | Role | API |\n| --- | --- | --- |\n| \`flowy-core\` | core | atomic |\n| \`flowy-agent\` | agent | handle |\n| \`flowy-ui\` | ui | theme |\n| \`flowy-studio\` | studio | panel |\n| \`flowy-mcp\` | mcp | client |`;
   const sampleWorkflow = [
     "jobs:",
     "  linux-core-agent:",
@@ -610,30 +632,43 @@ export function selfTest() {
     "        run: |",
     "          # cargo clippy -p flowy-mcp --all-targets --locked -- -D warnings",
     "          cargo clippy -p flowy-core --package=flowy-agent --all-targets --locked -- -D warnings",
-    "  windows-ui:",
+    "  windows-ui-foundation:",
     "    steps:",
-    "      - name: UI folded scalar test and clippy",
+    "      - name: UI folded scalar nextest and clippy",
     "        run: >",
-    "          cargo test",
-    "          -p=flowy-ui --locked",
+    "          cargo nextest run",
+    "          -p=flowy-ui --locked --test-threads=1",
     "",
     "          cargo clippy",
     "          -p flowy-ui --all-targets --locked -- -D warnings",
+    "  windows-ui-app:",
+    "    steps:",
+    "      - name: Studio nextest and clippy",
+    "        run: |",
+    "          cargo nextest run -p flowy-studio --locked",
+    "          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
   ].join("\n");
   const ledger = (wf = sampleWorkflow, agents = sampleAgents, exempt = new Set(["flowy-mcp"])) =>
     inspectCrateLedger(sampleCargo, agents, wf, exempt);
 
-  check(() => assert.deepEqual(ledger(), [], "aligned ledger with |2-, folded >, \\ continuation, --package=/-p=, comments passes"));
+  check(() => assert.deepEqual(ledger(), [], "aligned ledger with |2-, folded >, \\ continuation, cargo nextest run, --package=/-p=, comments passes"));
   check(() => assert.match(ledger(sampleWorkflow, sampleAgents.replace("| `flowy-ui` | ui | theme |\n", ""))[0] ?? "", /AGENTS\.md: workspace crate 'flowy-ui'.*missing/));
   check(() => assert.match(ledger(sampleWorkflow, `${sampleAgents}\n| \`flowy-ghost\` | g | n |`)[0] ?? "", /AGENTS\.md: ghost crate 'flowy-ghost'/));
   check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-core \\", "")).join("\n"), /'flowy-core' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("cargo test \\\n            --package=flowy-core \\\n            --package flowy-agent \\\n            --locked -- --test-threads=1", "cargo test -p flowy-core --locked --lib linux_bwrap_ -- --ignored --test-threads=1\n          cargo test -p flowy-agent --locked -- --test-threads=1")).join("\n"), /'flowy-core' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-agent ", "")).join("\n"), /'flowy-agent' is missing --all-targets cargo clippy/));
   check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-agent --all-targets", "--all-targets").replace("      - name: Core and agent clippy", "      - run: cargo clippy -p flowy-agent --lib --locked -- -D warnings\n      - name: Core and agent clippy")).join("\n"), /'flowy-agent' is missing --all-targets cargo clippy/));
-  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked", "-p flowy-ui --test smoke --locked && cargo test -p flowy-ui --locked -- only_one")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --test smoke --locked && cargo test -p flowy-ui --locked -- only_one")).join("\n"), /'flowy-ui' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("cargo clippy -p flowy-core --package=flowy-agent --all-targets --locked -- -D warnings", "cargo clippy -p flowy-core --package=flowy-agent --all-targets --locked -- -D warnings || true")).join("\n"), /'flowy-core' is missing --all-targets cargo clippy/));
-  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked", "-p=flowy-ui --locked | tee out.log")).join("\n"), /'flowy-ui' is missing full cargo test/));
-  check(() => assert.match(ledger(sampleWorkflow.replace("      - name: UI folded scalar test and clippy\n        run: >\n          cargo test\n          -p=flowy-ui --locked\n\n          cargo clippy\n          -p flowy-ui --all-targets --locked -- -D warnings", "      - uses: actions/demo@v1\n        with:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n      - name: Env decoy\n        env:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n        run: echo ok")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p=flowy-ui --locked | tee out.log")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked -E 'test(foo)'")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked --filterset=default")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked --run-ignored all")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked --lib")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked smoke_filter")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked --list")).join("\n"), /'flowy-ui' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("cargo nextest run -p flowy-studio --locked", "cargo nextest run -p flowy-studio --locked || true")).join("\n"), /'flowy-studio' is missing full cargo test/));
+  check(() => assert.match(ledger(sampleWorkflow.replace("      - name: UI folded scalar nextest and clippy\n        run: >\n          cargo nextest run\n          -p=flowy-ui --locked --test-threads=1\n\n          cargo clippy\n          -p flowy-ui --all-targets --locked -- -D warnings", "      - uses: actions/demo@v1\n        with:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n      - name: Env decoy\n        env:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n        run: echo ok")).join("\n"), /'flowy-ui' is missing full cargo test/));
   check(() => assert.equal(ledger(sampleWorkflow, sampleAgents, new Set()).length, 2, "commented-out commands cannot satisfy coverage"));
   check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-ui"]))[0] ?? "", /stale exemption 'flowy-ui'/));
   check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-nonexistent"]))[0] ?? "", /'flowy-nonexistent' does not exist/));

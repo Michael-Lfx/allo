@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { isFlowy18TempBuildName } from './lib/build-fs.mjs';
 import { inspectWorktrees, pruneWorktrees } from './worktree-gc.mjs';
 
 const tempDirs = [];
@@ -168,5 +169,35 @@ describe('worktree-gc fail-closed guarantees', () => {
     expect(existsSync(repo)).toBe(true);
     expect(existsSync(linkedWt)).toBe(true);
     expect(existsSync(mergedWt)).toBe(false);
+  }, 15_000);
+
+  test('discovers flowy18-build-w1* temp build caches via shared isFlowy18TempBuildName without matching previews', () => {
+    expect(isFlowy18TempBuildName('flowy18-build-w1a')).toBe(true);
+    expect(isFlowy18TempBuildName('flowy18-build-w1a-work')).toBe(true);
+    expect(isFlowy18TempBuildName('flowy18-main-build')).toBe(true);
+    expect(isFlowy18TempBuildName('flowy18-topbar-preview')).toBe(false);
+    expect(isFlowy18TempBuildName('nomi-empty-123')).toBe(false);
+
+    const { repo } = createSandboxRepo();
+    const fakeTempRoot = mkdtempSync(join(tmpdir(), 'flowy-temp-root-'));
+    tempDirs.push(fakeTempRoot);
+    for (const dirName of [
+      'flowy18-build-w1a',
+      'flowy18-build-w1a-work',
+      'flowy18-main-build',
+      'flowy18-topbar-preview',
+      'nomi-empty-123',
+    ]) {
+      mkdirSync(join(fakeTempRoot, dirName), { recursive: true });
+    }
+
+    const report = inspectWorktrees(repo, {
+      baseRef: 'main',
+      includeTemp: true,
+      tempRoots: [fakeTempRoot],
+      procSnapshot: [],
+    });
+    const names = report.tempCaches.map((c) => c.name).sort();
+    expect(names).toEqual(['flowy18-build-w1a', 'flowy18-build-w1a-work', 'flowy18-main-build']);
   }, 15_000);
 });

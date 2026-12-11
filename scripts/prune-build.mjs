@@ -80,10 +80,13 @@ import {
   dirSizeGB,
   dirStats,
   fmtGB,
+  isFlowy18TempBuildName,
   isProtectedBuildPath,
   isWin,
   rmDirSafe,
 } from './lib/build-fs.mjs';
+
+export { isFlowy18TempBuildName };
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BUILD_DIR = join(ROOT, 'build.noindex');
@@ -174,10 +177,6 @@ function log(msg) {
 function normalizeGuardPath(target) {
   const resolved = resolve(target);
   return isWin ? resolved.toLowerCase() : resolved;
-}
-
-export function isFlowy18TempBuildName(name) {
-  return /^flowy18(?:[-_.].*)?build/i.test(name);
 }
 
 export function hasMatchingEnvBuildDir(dirs, env = process.env) {

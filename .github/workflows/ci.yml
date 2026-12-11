@@ -10,11 +10,12 @@ name: CI
 # Known-red gates are deliberately NOT wired in yet — see
 # .github/workflows/README.md § "PR CI" for the list and the reason.
 #
-# Documentation-only changes skip both Rust jobs; `changes` decides. The
-# allowlist, and why it is narrow rather than "every *.md" (markdown reaches the
-# compiled binary through `include_str!`), live in scripts/ci-changed-paths.mjs
-# and .github/workflows/README.md § "Docs-only changes". `repo-gates` is never
-# skipped — it reads the docs and the docs site.
+# Documentation-only and Flowy 1.8 UI-only changes skip both root Rust jobs;
+# `changes` decides. The allowlists, and why they are narrow rather than "every
+# *.md" (markdown reaches the compiled binary through `include_str!`), live in
+# scripts/ci-changed-paths.mjs and .github/workflows/README.md § "Docs-only changes".
+# `repo-gates` runs on every change except Flowy 1.8 UI-only (`flowy18_only == 'true'`),
+# since `flowy18_wip/**` is independently gated by .github/workflows/flowy18-ui.yml.
 
 on:
   pull_request:
@@ -26,7 +27,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -49,6 +50,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.decide.outputs.docs_only }}
+      flowy18_only: ${{ steps.decide.outputs.flowy18_only }}
+      rust_needed: ${{ steps.decide.outputs.rust_needed }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -86,9 +89,9 @@ jobs:
     #      the exact silent skip this arrangement must not introduce. `always()`
     #      would also work, but would resurrect jobs in a run that concurrency
     #      already cancelled.
-    #   3. A missing or empty output is not the string 'true', so every failure
-    #      mode runs the Rust jobs rather than skipping them.
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    #   3. A missing or empty output is not the string 'false', so every failure
+    #      mode runs the Rust jobs rather than skipping them (fail-closed).
+    if: ${{ !cancelled() && needs.changes.outputs.rust_needed != 'false' }}
     runs-on: ubuntu-24.04
     # A cold run compiles every crate in the workspace (including the vendored
     # sherpa/onnx build scripts); rust-cache makes every later run incremental.
@@ -141,6 +144,8 @@ jobs:
 
   repo-gates:
     name: Repo gates
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.flowy18_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -195,7 +200,7 @@ jobs:
     name: Cargo test (agent + conversation)
     needs: changes
     # Same gate as `rust-compile`; the reasoning is in the comment there.
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.rust_needed != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

@@ -28,6 +28,7 @@ import {
   dirSizeGB,
   findLiveProcessesUnder,
   fmtGB,
+  isFlowy18TempBuildName,
   rmDirSafe,
   snapshotRunningProcesses,
   tempSearchRoots,
@@ -136,7 +137,7 @@ function isDirBlockedByProcessOrLock(wtPath, procSnapshot) {
  */
 export function inspectWorktrees(
   repoRoot = DEFAULT_ROOT,
-  { baseRef, includeTemp = true, procSnapshot = snapshotRunningProcesses() } = {},
+  { baseRef, includeTemp = true, tempRoots = null, procSnapshot = snapshotRunningProcesses() } = {},
 ) {
   const invokerRoot = resolve(repoRoot);
   const resolvedBase = resolveBaseRef(invokerRoot, baseRef);
@@ -227,7 +228,7 @@ export function inspectWorktrees(
 
   const tempCaches = [];
   if (includeTemp) {
-    for (const tRoot of tempSearchRoots()) {
+    for (const tRoot of tempRoots ?? tempSearchRoots()) {
       let ents = [];
       try {
         ents = readdirSync(tRoot, { withFileTypes: true });
@@ -235,7 +236,7 @@ export function inspectWorktrees(
         continue;
       }
       for (const ent of ents) {
-        if (!ent.isDirectory() || !/^flowy18-.*-build$/i.test(ent.name)) continue;
+        if (!ent.isDirectory() || !isFlowy18TempBuildName(ent.name)) continue;
         const p = join(tRoot, ent.name);
         tempCaches.push({ name: ent.name, path: p, sizeGB: dirSizeGB(p) });
       }
