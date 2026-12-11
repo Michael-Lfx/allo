@@ -811,6 +811,36 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+  # Two-wave main cache GC: fast Unix jobs (~2–7 min) finish saving ~2.5 GiB while
+  # Windows jobs (~8–13 min) are still compiling. Pruning superseded Unix caches
+  # mid-run keeps full-matrix Cargo.toml/Cargo.lock rotation peaks below GitHub's
+  # 10 GiB cap (~9.4 GiB vs 11.9 GiB) without granting actions:write to build jobs.
+  # Note: FLOWY18_WORKSPACE_MANIFEST_HASH hashes flowy18_wip/Cargo.toml only (not
+  # frozen patches/accesskit_windows/Cargo.toml); fold patches/*/Cargo.toml in the
+  # next time flowy18_wip/Cargo.toml legitimately rotates.
+  cache-gc-unix:
+    name: Prune superseded Flowy 1.8 Unix main caches
+    needs:
+      - linux-core-agent
+      - linux-ui-headless
+      - linux-sandbox
+      - macos-sandbox
+    if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: flowy18_wip/scripts/ci-cache-gc.mjs
+          sparse-checkout-cone-mode: false
+      - name: Prune superseded Flowy 1.8 Unix caches (keep newest 1 per prefix)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node flowy18_wip/scripts/ci-cache-gc.mjs --apply
+
   cache-gc:
     name: Prune superseded Flowy 1.8 main caches
     needs:
@@ -818,6 +848,7 @@ jobs:
       - linux-ui-headless
       - linux-sandbox
       - macos-sandbox
+      - cache-gc-unix
       - windows-core-agent
       - windows-ui-foundation
       - windows-ui-app

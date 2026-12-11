@@ -294,6 +294,7 @@ impl AgentRuntime {
         }
         let still_reaping =
             engine.as_ref().is_some_and(|eng| eng.is_active(id));
+        let mut transitioned_to_stopped = false;
         {
             let mut live = lock(&self.state.live);
             if let Some(session) = live.get_mut(id) {
@@ -317,6 +318,8 @@ impl AgentRuntime {
                             text: session.status.key().into(),
                         });
                         session.turn_started_at = None;
+                        clear_live_heartbeat(session);
+                        transitioned_to_stopped = true;
                     }
                 }
                 session.updated_at = now_ms();
@@ -331,6 +334,44 @@ impl AgentRuntime {
                 )
             ) {
                 deferred.remove(id);
+            }
+            drop(deferred);
+            if transitioned_to_stopped && let Some(eng) = &engine {
+                let latest_sub = eng
+                    .session(id)
+                    .filter(|rec| matches!(rec.status, TurnState::Error { .. }))
+                    .and_then(|rec| latest_session_submission_id(&rec));
+                match eng
+                    .settle_deferred_error_cancel(id, latest_sub.as_deref())
+                {
+                    Ok(Some(TurnState::WaitingForUser)) => {
+                        if let Some(session) =
+                            lock(&self.state.live).get_mut(id)
+                        {
+                            session.status = TurnStatus::WaitingForUser;
+                            if matches!(
+                                session.projection.lines.last(),
+                                Some(ChatLine::Status { text })
+                                    if text == TurnStatus::Stopped.key()
+                            ) {
+                                session.projection.lines.pop();
+                            }
+                            session.updated_at = now_ms();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log_storage_io_error(
+                            "persist cancelled deferred error status",
+                            &flowy_agent_core::SessionIndex::path(
+                                &self.state.root,
+                            ),
+                            &error,
+                        );
+                        self.state.report_storage_error();
+                        storage_err = Some("notice.session_storage_failed");
+                    }
+                }
             }
         }
         let matching_claims =
@@ -387,6 +428,71 @@ impl AgentRuntime {
                     id: receipt_id.to_owned(),
                     state: ReceiptState::Cancelled,
                 });
+                // If `finish_accepted_if_owned` already released `active_claims`
+                // into `Retrying` while `DeferredTerminalGuard` is still holding
+                // the session in `Running` with a staged `Error`/`Stopped`, settle
+                // the session only when this receipt explicitly owns that failed
+                // turn (bound `target_session_id` + matching dispatch receipt or
+                // submission id, with no other active claim or running engine).
+                if let Some(receipt) = queue
+                    .get(receipt_id)
+                    .ok()
+                    .flatten()
+                    .filter(|receipt| receipt.attempts > 0)
+                    && let Some(session_id) = receipt.target_session_id
+                {
+                    let has_other_claim = lock(&self.state.active_claims)
+                        .values()
+                        .any(|claim| claim.session_id == session_id);
+                    let engine = lock(&self.engine).clone();
+                    let engine_active = engine
+                        .as_ref()
+                        .is_some_and(|eng| eng.is_active(&session_id));
+                    let in_deferred_error_window = matches!(
+                        lock(&self.state.deferred_terminal_statuses)
+                            .get(&session_id),
+                        Some(
+                            None | Some(
+                                TurnStatus::Error { .. } | TurnStatus::Stopped
+                            )
+                        )
+                    );
+                    if !has_other_claim
+                        && !engine_active
+                        && in_deferred_error_window
+                    {
+                        let active_dispatch_matches = lock(&self.state.live)
+                            .get(&session_id)
+                            .is_some_and(|live| {
+                                live.active_dispatch_receipt_id.as_deref()
+                                    == Some(receipt_id)
+                            });
+                        let latest_sub = engine
+                            .as_ref()
+                            .and_then(|eng| eng.session(&session_id))
+                            .and_then(|rec| latest_session_submission_id(&rec));
+                        let submission_conflicts = receipt
+                            .submission_id
+                            .as_deref()
+                            .zip(latest_sub.as_deref())
+                            .is_some_and(|(rcpt_sub, cur_sub)| {
+                                rcpt_sub != cur_sub
+                            });
+                        let submission_matches = receipt
+                            .submission_id
+                            .as_deref()
+                            .is_some_and(|rcpt_sub| {
+                                latest_sub.as_deref() == Some(rcpt_sub)
+                            });
+                        if !submission_conflicts
+                            && (active_dispatch_matches || submission_matches)
+                        {
+                            let (_outcome, reap_wait) =
+                                self.cancel_session_locked(&session_id)?;
+                            return Ok((CancelOutcome::Cancelled, reap_wait));
+                        }
+                    }
+                }
                 Ok((CancelOutcome::Cancelled, None))
             }
             Ok(false) => Ok((CancelOutcome::AlreadySettled, None)),

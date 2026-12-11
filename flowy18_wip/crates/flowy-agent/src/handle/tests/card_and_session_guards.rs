@@ -1468,6 +1468,37 @@ fn cancel_work_during_deferred_error_flush_stays_stopped_not_failed() {
 
     drop(eng);
     drop(reopened);
+
+    // Cold restart must preserve durable `Stopped` + `Aborted` without
+    // bouncing back to `TurnState::Error` / `ChildWorkState::Failed`.
+    let after_restart = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        after_restart.session_status(wid),
+        super::TurnStatus::Stopped
+    );
+    let restarted_eng =
+        lock(&after_restart.inner.engine).clone().expect("engine");
+    let restarted_rec = restarted_eng.session(wid).expect("worker");
+    assert_eq!(restarted_rec.status, TurnState::Stopped);
+    assert_eq!(
+        restarted_rec.submission_outcomes.get(sub_id),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+    let restarted_works = after_restart.child_works(&router_id);
+    let restarted_worker = restarted_works
+        .iter()
+        .find(|w| w.work_id == wid)
+        .expect("restarted child work");
+    assert_eq!(restarted_worker.state, super::ChildWorkState::Stopped);
+
+    drop(restarted_eng);
+    drop(after_restart);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1573,5 +1604,650 @@ fn cancel_work_during_deferred_completed_flush_stays_completed() {
 
     drop(eng);
     drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn persist_failed_session_fixture(
+    root: &std::path::Path,
+    session_id: &str,
+    sub_id: &str,
+    prompt: &str,
+) {
+    let mut index =
+        flowy_agent_core::SessionIndex::load(root).expect("load history");
+    let mut rec = index.get(session_id).expect("session").clone();
+    rec.status = TurnState::Error {
+        message: "chat.status_error".into(),
+    };
+    rec.messages.push(Message {
+        id: sub_id.into(),
+        role: Role::User,
+        content: vec![ContentBlock::text(prompt)],
+        source: MessageSource::User,
+        display_text: None,
+        dispatch_receipt_id: None,
+        turn_id: None,
+        submission: None,
+    });
+    rec.submission_outcomes.insert(
+        sub_id.into(),
+        flowy_agent_core::SubmissionOutcome::Failed {
+            message: "503".into(),
+        },
+    );
+    index.upsert(rec);
+    index.save(root).expect("save history");
+}
+
+#[test]
+fn cancel_task_session_during_deferred_error_persists_stopped_across_restart() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-cancel-session-deferred-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let sid = handle.create_home_session().unwrap();
+    let sub_id = "submission-session-deferred-1";
+    drop(handle);
+
+    persist_failed_session_fixture(&root, &sid, sub_id, "排查日志");
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    lock(&reopened.inner.state.live)
+        .get_mut(&sid)
+        .expect("hydrated session")
+        .status = super::TurnStatus::Running;
+    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
+        sid.clone(),
+        Some(super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        }),
+    );
+
+    let outcome = reopened
+        .cancel_task(super::TaskTarget::Session(sid.clone()))
+        .unwrap();
+    assert_eq!(outcome, super::CancelOutcome::Cancelled);
+
+    reopened.inner.state.flush_deferred_terminal_status(&sid);
+    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
+        sid.clone(),
+        Some(super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        }),
+    );
+    reopened.inner.state.flush_deferred_terminal_status(&sid);
+
+    assert_eq!(reopened.session_status(&sid), super::TurnStatus::Stopped);
+    {
+        let eng = lock(&reopened.inner.engine).clone().expect("engine");
+        let rec = eng.session(&sid).expect("session");
+        assert_eq!(rec.status, TurnState::Stopped);
+        assert_eq!(
+            rec.submission_outcomes.get(sub_id),
+            Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+        );
+    }
+    drop(reopened);
+
+    let after_restart = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        after_restart.session_status(&sid),
+        super::TurnStatus::Stopped
+    );
+    let eng = lock(&after_restart.inner.engine).clone().expect("engine");
+    let rec = eng.session(&sid).expect("restarted session");
+    assert_eq!(rec.status, TurnState::Stopped);
+    assert_eq!(
+        rec.submission_outcomes.get(sub_id),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+
+    drop(eng);
+    drop(after_restart);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cancel_work_during_deferred_error_with_dead_receipt_persists_stopped() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-cancel-work-dead-rcpt-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let router_id = handle.create_router_session().unwrap();
+    let wid = "w-deferred-dead-rcpt";
+    let sub_id = "submission-dead-rcpt-1";
+    let now = super::now_ms();
+    {
+        let engine = lock(&handle.inner.engine).clone().expect("engine");
+        engine
+            .create_session_with_role(
+                wid.into(),
+                now,
+                SessionOrigin::Home,
+                None,
+                flowy_agent_core::SessionRole::Worker,
+                Some(router_id.clone()),
+                flowy_agent_core::WorkAccessMode::ReadOnly,
+            )
+            .unwrap();
+    }
+    drop(handle);
+
+    persist_failed_session_fixture(&root, wid, sub_id, "抓取财报");
+    // Bury a real Dead receipt on disk so `cancel_receipts_for_sessions` skips
+    // it (`cancelled_receipt_ids` stays empty) while `cancel_session_locked`
+    // must still persist `TurnState::Stopped` + `SubmissionOutcome::Aborted`.
+    let queue = AcceptanceQueue::new(root.clone());
+    let dead_rcpt = queue.accept(Some(wid), "抓取财报", now).unwrap();
+    queue
+        .take(&dead_rcpt.id, "att-dead", now, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .bind(&dead_rcpt.id, "att-dead", wid, sub_id, now)
+            .unwrap()
+    );
+    assert!(queue.give_up(&dead_rcpt.id, "att-dead", now).unwrap());
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        reopened.receipt_state(&dead_rcpt.id),
+        Some(ReceiptState::Dead)
+    );
+    lock(&reopened.inner.state.live)
+        .get_mut(wid)
+        .expect("hydrated worker")
+        .status = super::TurnStatus::Running;
+    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
+        wid.into(),
+        Some(super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        }),
+    );
+
+    let stop = reopened.cancel_work(&router_id, wid).unwrap();
+    assert_eq!(stop.outcome, "cancelled");
+    assert_eq!(stop.status, super::TurnStatus::Stopped.key());
+    assert_eq!(stop.cancelled_receipt_ids, Vec::<String>::new());
+
+    reopened.inner.state.flush_deferred_terminal_status(wid);
+    drop(reopened);
+
+    let after_restart = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        after_restart.session_status(wid),
+        super::TurnStatus::Stopped
+    );
+    let eng = lock(&after_restart.inner.engine).clone().expect("engine");
+    let rec = eng.session(wid).expect("restarted worker");
+    assert_eq!(rec.status, TurnState::Stopped);
+    assert_eq!(
+        rec.submission_outcomes.get(sub_id),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+    let works = after_restart.child_works(&router_id);
+    let worker = works.iter().find(|w| w.work_id == wid).expect("child work");
+    assert_eq!(worker.state, super::ChildWorkState::Stopped);
+
+    drop(eng);
+    drop(after_restart);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cancel_task_receipt_during_deferred_error_stops_session_without_touching_active_sibling()
+ {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-cancel-rcpt-deferred-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let sid_err = handle.create_home_session().unwrap();
+    let sid_done = handle.create_home_session().unwrap();
+    let sub_err = "submission-rcpt-err-1";
+    let sub_done = "submission-rcpt-done-1";
+    let now = super::now_ms();
+    drop(handle);
+
+    persist_failed_session_fixture(&root, &sid_err, sub_err, "整理简报");
+    {
+        let mut index =
+            flowy_agent_core::SessionIndex::load(&root).expect("load history");
+        let mut rec = index.get(&sid_done).expect("done session").clone();
+        rec.status = TurnState::Completed;
+        rec.messages.push(Message {
+            id: sub_done.into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("汇总天气")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        rec.submission_outcomes.insert(
+            sub_done.into(),
+            flowy_agent_core::SubmissionOutcome::Completed,
+        );
+        index.upsert(rec);
+        index.save(&root).expect("save history");
+    }
+
+    let queue = AcceptanceQueue::new(root.clone());
+    let retrying_rcpt = queue.accept(Some(&sid_err), "整理简报", now).unwrap();
+    queue
+        .take(&retrying_rcpt.id, "att-1", now, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .bind(&retrying_rcpt.id, "att-1", &sid_err, sub_err, now)
+            .unwrap()
+    );
+    assert!(
+        queue
+            .release(&retrying_rcpt.id, "att-1", now, 60_000)
+            .unwrap()
+    );
+    let queued_sibling = queue
+        .accept(Some(&sid_err), "后续追加问题", now + 1)
+        .unwrap();
+    let bounced_unbound_sibling = queue
+        .accept(Some(&sid_err), "忙时退回的未绑定回执", now + 2)
+        .unwrap();
+    queue
+        .take(&bounced_unbound_sibling.id, "att-bounce", now + 2, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .release(&bounced_unbound_sibling.id, "att-bounce", now + 2, 60_000)
+            .unwrap()
+    );
+    let older_other_sub_rcpt = queue
+        .accept(Some(&sid_err), "更早一轮的重试回执", now + 3)
+        .unwrap();
+    queue
+        .take(&older_other_sub_rcpt.id, "att-old", now + 3, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .bind(
+                &older_other_sub_rcpt.id,
+                "att-old",
+                &sid_err,
+                "submission-older-other",
+                now + 3
+            )
+            .unwrap()
+    );
+    assert!(
+        queue
+            .release(&older_other_sub_rcpt.id, "att-old", now + 3, 60_000)
+            .unwrap()
+    );
+    let active_guard_rcpt = queue
+        .accept(Some(&sid_err), "模拟活跃 claim 保护窗口", now + 4)
+        .unwrap();
+    queue
+        .take(&active_guard_rcpt.id, "att-guard", now + 4, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .bind(
+                &active_guard_rcpt.id,
+                "att-guard",
+                &sid_err,
+                sub_err,
+                now + 4
+            )
+            .unwrap()
+    );
+    assert!(
+        queue
+            .release(&active_guard_rcpt.id, "att-guard", now + 4, 60_000)
+            .unwrap()
+    );
+    let done_rcpt = queue.accept(Some(&sid_done), "汇总天气", now).unwrap();
+    queue
+        .take(&done_rcpt.id, "att-1", now, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        queue
+            .bind(&done_rcpt.id, "att-1", &sid_done, sub_done, now)
+            .unwrap()
+    );
+    assert!(queue.release(&done_rcpt.id, "att-1", now, 60_000).unwrap());
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    {
+        let mut live = lock(&reopened.inner.state.live);
+        live.get_mut(&sid_err).expect("err session").status =
+            super::TurnStatus::Running;
+        live.get_mut(&sid_done).expect("done session").status =
+            super::TurnStatus::Running;
+    }
+    {
+        let mut deferred =
+            lock(&reopened.inner.state.deferred_terminal_statuses);
+        deferred.insert(
+            sid_err.clone(),
+            Some(super::TurnStatus::Error {
+                message: "chat.status_error".into(),
+            }),
+        );
+        deferred.insert(sid_done.clone(), Some(super::TurnStatus::Completed));
+    }
+
+    // 1. Cancelling an unattempted queued sibling receipt must NOT disturb the
+    //    earlier turn's deferred window.
+    let cancel_sibling = reopened
+        .cancel_task(super::TaskTarget::Receipt(queued_sibling.id.clone()))
+        .unwrap();
+    assert_eq!(cancel_sibling, super::CancelOutcome::Cancelled);
+    assert_eq!(
+        reopened.receipt_state(&queued_sibling.id),
+        Some(ReceiptState::Cancelled)
+    );
+    assert_eq!(
+        reopened.session_status(&sid_err),
+        super::TurnStatus::Running
+    );
+    assert!(
+        lock(&reopened.inner.state.deferred_terminal_statuses)
+            .contains_key(&sid_err)
+    );
+
+    // 2. Cancelling a busy-bounced unbound sibling (`attempts == 1`, no bind)
+    //    or an older retrying receipt bound to a different submission must NOT
+    //    hijack `sid_err`'s deferred error window.
+    assert_eq!(
+        reopened
+            .cancel_task(super::TaskTarget::Receipt(
+                bounced_unbound_sibling.id.clone()
+            ))
+            .unwrap(),
+        super::CancelOutcome::Cancelled
+    );
+    assert_eq!(
+        reopened.receipt_state(&bounced_unbound_sibling.id),
+        Some(ReceiptState::Cancelled)
+    );
+    assert_eq!(
+        reopened
+            .cancel_task(super::TaskTarget::Receipt(
+                older_other_sub_rcpt.id.clone()
+            ))
+            .unwrap(),
+        super::CancelOutcome::Cancelled
+    );
+    assert_eq!(
+        reopened.receipt_state(&older_other_sub_rcpt.id),
+        Some(ReceiptState::Cancelled)
+    );
+    assert_eq!(
+        reopened.session_status(&sid_err),
+        super::TurnStatus::Running
+    );
+    assert!(
+        lock(&reopened.inner.state.deferred_terminal_statuses)
+            .contains_key(&sid_err)
+    );
+
+    // 3. When `active_claims` holds another active claim for `sid_err`,
+    //    cancelling an unrelated receipt must NOT settle `sid_err`.
+    lock(&reopened.inner.state.active_claims).insert(
+        "rcpt-sibling-active".into(),
+        super::AcceptedClaim {
+            receipt_id: "rcpt-sibling-active".into(),
+            attempt_id: "att-sibling-active".into(),
+            session_id: sid_err.clone(),
+            submission_id: sub_err.into(),
+            attempts: 1,
+            expected_task_version: None,
+            expected_deliverables: Vec::new(),
+            dependency_context: None,
+            attribution: flowy_agent_core::SubmissionAttribution::default(),
+            structured_submission: None,
+            heartbeat_cancel: CancelToken::new(),
+        },
+    );
+    assert_eq!(
+        reopened
+            .cancel_task(super::TaskTarget::Receipt(
+                active_guard_rcpt.id.clone()
+            ))
+            .unwrap(),
+        super::CancelOutcome::Cancelled
+    );
+    assert_eq!(
+        reopened.receipt_state(&active_guard_rcpt.id),
+        Some(ReceiptState::Cancelled)
+    );
+    assert_eq!(
+        reopened.session_status(&sid_err),
+        super::TurnStatus::Running
+    );
+    assert!(
+        lock(&reopened.inner.state.deferred_terminal_statuses)
+            .contains_key(&sid_err)
+    );
+    lock(&reopened.inner.state.active_claims).remove("rcpt-sibling-active");
+
+    // 4. Cancelling a Retrying receipt whose session has a deferred Completed
+    //    status must never clobber Completed.
+    let cancel_done_rcpt = reopened
+        .cancel_task(super::TaskTarget::Receipt(done_rcpt.id))
+        .unwrap();
+    assert_eq!(cancel_done_rcpt, super::CancelOutcome::Cancelled);
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status(&sid_done);
+    assert_eq!(
+        reopened.session_status(&sid_done),
+        super::TurnStatus::Completed
+    );
+
+    // 5. Cancelling the owning bound Retrying receipt in the post-`finish_accepted`
+    //    / pre-`DeferredTerminalGuard::drop` window must settle the session to
+    //    `Stopped` + durable `TurnState::Stopped` / `SubmissionOutcome::Aborted`.
+    let cancel_retrying = reopened
+        .cancel_task(super::TaskTarget::Receipt(retrying_rcpt.id.clone()))
+        .unwrap();
+    assert_eq!(cancel_retrying, super::CancelOutcome::Cancelled);
+    assert_eq!(
+        reopened.receipt_state(&retrying_rcpt.id),
+        Some(ReceiptState::Cancelled)
+    );
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status(&sid_err);
+    assert_eq!(
+        reopened.session_status(&sid_err),
+        super::TurnStatus::Stopped
+    );
+    drop(reopened);
+
+    let after_restart = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        after_restart.session_status(&sid_err),
+        super::TurnStatus::Stopped
+    );
+    let eng = lock(&after_restart.inner.engine).clone().expect("engine");
+    let rec_err = eng.session(&sid_err).expect("restarted err session");
+    assert_eq!(rec_err.status, TurnState::Stopped);
+    assert_eq!(
+        rec_err.submission_outcomes.get(sub_err),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+    let rec_done = eng.session(&sid_done).expect("restarted done session");
+    assert_eq!(rec_done.status, TurnState::Completed);
+
+    drop(eng);
+    drop(after_restart);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cancel_task_session_during_deferred_error_preserves_router_pending_cards() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-cancel-router-cards-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let router_id = handle.create_router_session().unwrap();
+    let sub_id = "submission-router-card-1";
+    {
+        let eng = lock(&handle.inner.engine).clone().expect("engine");
+        let card = super::PendingCard::ToolApproval {
+            card_id: "router-parked-card-1".into(),
+            created_at_ms: 100,
+            tool_name: "bash".into(),
+            target_summary: "bash".into(),
+            args_hash: "b".repeat(64),
+            risk_reason: "destructive".into(),
+            command_preview: "rm -rf ./tmp".into(),
+        };
+        eng.park_pending_card(&router_id, card, None).unwrap();
+    }
+    drop(handle);
+
+    persist_failed_session_fixture(&root, &router_id, sub_id, "继续执行");
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    lock(&reopened.inner.state.live)
+        .get_mut(&router_id)
+        .expect("hydrated router")
+        .status = super::TurnStatus::Running;
+    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
+        router_id.clone(),
+        Some(super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        }),
+    );
+
+    let outcome = reopened
+        .cancel_task(super::TaskTarget::Session(router_id.clone()))
+        .unwrap();
+    assert_eq!(outcome, super::CancelOutcome::Cancelled);
+
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status(&router_id);
+    assert_eq!(
+        reopened.session_status(&router_id),
+        super::TurnStatus::WaitingForUser
+    );
+    {
+        let eng = lock(&reopened.inner.engine).clone().expect("engine");
+        let rec = eng.session(&router_id).expect("router");
+        assert_eq!(rec.status, TurnState::WaitingForUser);
+        assert_eq!(rec.pending_cards.len(), 1);
+        assert_eq!(rec.pending_cards[0].card_id(), "router-parked-card-1");
+        assert_eq!(
+            rec.submission_outcomes.get(sub_id),
+            Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+        );
+    }
+    drop(reopened);
+
+    let after_restart = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        after_restart.session_status(&router_id),
+        super::TurnStatus::WaitingForUser
+    );
+    let eng = lock(&after_restart.inner.engine).clone().expect("engine");
+    let rec = eng.session(&router_id).expect("restarted router");
+    assert_eq!(rec.status, TurnState::WaitingForUser);
+    assert_eq!(rec.pending_cards.len(), 1);
+    assert_eq!(rec.pending_cards[0].card_id(), "router-parked-card-1");
+    assert_eq!(
+        rec.submission_outcomes.get(sub_id),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+
+    drop(eng);
+    drop(after_restart);
     let _ = std::fs::remove_dir_all(&root);
 }
