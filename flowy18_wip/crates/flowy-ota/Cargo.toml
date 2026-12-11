@@ -12,6 +12,7 @@ publish = false
 test-support = []
 
 [dependencies]
+flowy-core = { workspace = true }
 flowy-net = { workspace = true }
 minisign-verify = "0.2"
 reqwest = { workspace = true }

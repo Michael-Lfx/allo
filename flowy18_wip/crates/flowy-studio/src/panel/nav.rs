@@ -215,7 +215,7 @@ impl StudioPanel {
         cx: &mut Context<'_, Self>,
     ) {
         let safe_dir = crate::ports::resolve_safe_local_dir(root)
-            .filter(|dir| std::fs::read_dir(dir).is_ok());
+            .filter(|dir| flowy_core::fs::read_dir(dir).is_ok());
         self.workspace_availability
             .set_active_status(root, safe_dir.is_some());
         let Some(safe_dir) = safe_dir else {

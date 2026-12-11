@@ -2,8 +2,8 @@
 //! `<store_root>/composer_staged/`, plus 7-day orphan garbage collection with
 //! fail-closed symlink / NTFS reparse-point safety.
 
+use flowy_core::fs;
 use std::collections::HashSet;
-use std::fs;
 use std::io::{self, Cursor, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

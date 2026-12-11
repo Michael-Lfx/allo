@@ -1,4 +1,4 @@
-use std::fs;
+use flowy_core::fs;
 use std::path::PathBuf;
 
 pub fn is_enabled() -> bool {

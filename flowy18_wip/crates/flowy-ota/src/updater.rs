@@ -8,10 +8,10 @@ use crate::mirrors;
 use crate::package::PackageKind;
 use crate::rollout;
 use crate::verify;
+use flowy_core::fs;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderValue, RANGE};
 use serde_json::Value;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -498,17 +498,8 @@ fn ensure_allowed_host(host: Option<&str>) -> Result<(), UpdateError> {
 }
 
 fn crate_disk_commit(path: &Path, bytes: &[u8]) -> Result<(), UpdateError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| UpdateError::Install(error.to_string()))?;
-    }
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes)
-        .map_err(|error| UpdateError::Install(error.to_string()))?;
-    fs::rename(&temporary, path).map_err(|error| {
-        let _ = fs::remove_file(&temporary);
-        UpdateError::Install(error.to_string())
-    })
+    flowy_core::persistence::atomic_write_durable(path, bytes)
+        .map_err(|error| UpdateError::Install(error.to_string()))
 }
 
 #[cfg(test)]

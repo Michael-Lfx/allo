@@ -1,6 +1,6 @@
 //! Invite modal presentation and local invite-record persistence.
 
-use std::fs;
+use flowy_core::fs;
 use std::io;
 use std::path::Path;
 

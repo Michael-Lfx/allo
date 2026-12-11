@@ -2,8 +2,8 @@ use crate::{
     IdError, InstallOrigin, InstallRecord, InstallStep, SkillId, Store,
     StoreError, install_dir, parse_skill_id, sha256_hex,
 };
+use flowy_core::fs;
 use serde::Deserialize;
-use std::fs;
 use std::path::Path;
 use thiserror::Error;
 
@@ -129,38 +129,25 @@ fn seed_official_catalog(
         let dir = install_dir(root, &skill.id);
         let resources = bundled_resources(&skill.id.slug);
         let skill_md = dir.join("SKILL.md");
-        let should_write = fs::read_to_string(
-            flowy_core::persistence::windows_extended_path(&skill_md),
-        )
-        .map_or(true, |existing| {
-            sha256_hex(existing.as_bytes()) != content_hash
-        }) || resources.iter().any(|(relative, body)| {
-            fs::read_to_string(flowy_core::persistence::windows_extended_path(
-                &dir.join(relative),
-            ))
-            .map_or(true, |existing| existing != *body)
-        });
+        let should_write =
+            fs::read_to_string(&skill_md).map_or(true, |existing| {
+                sha256_hex(existing.as_bytes()) != content_hash
+            }) || resources.iter().any(|(relative, body)| {
+                fs::read_to_string(dir.join(relative))
+                    .map_or(true, |existing| existing != *body)
+            });
         if should_write {
-            let dir_os = flowy_core::persistence::windows_extended_path(&dir);
-            if dir_os.exists() {
-                fs::remove_dir_all(&dir_os)?;
+            if fs::symlink_metadata(&dir).is_ok() {
+                fs::remove_dir_all(&dir)?;
             }
-            fs::create_dir_all(&dir_os)?;
-            fs::write(
-                flowy_core::persistence::windows_extended_path(&skill_md),
-                markdown,
-            )?;
+            fs::create_dir_all(&dir)?;
+            fs::write(&skill_md, markdown)?;
             for (relative, body) in resources {
                 let target = dir.join(relative);
                 if let Some(parent) = target.parent() {
-                    fs::create_dir_all(
-                        flowy_core::persistence::windows_extended_path(parent),
-                    )?;
+                    fs::create_dir_all(parent)?;
                 }
-                fs::write(
-                    flowy_core::persistence::windows_extended_path(&target),
-                    body,
-                )?;
+                fs::write(&target, body)?;
             }
         }
         let existing =

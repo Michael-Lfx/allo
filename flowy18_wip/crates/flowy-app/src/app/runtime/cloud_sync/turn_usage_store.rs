@@ -14,8 +14,8 @@
 //! - Compact JSON (`serde_json::to_vec`) capped at [`MAX_PERSISTED_TURNS`]
 //!   newest entries (evicting oldest `UUIDv7` keys first).
 
+use flowy_core::fs;
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -182,7 +182,7 @@ impl TurnUsageStore {
             return LoadedTurnUsage::empty(partition_key, true);
         }
 
-        match fs::read(flowy_core::persistence::windows_extended_path(&path)) {
+        match fs::read(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<PersistedTurnUsageFile>(&bytes) {
                     Ok(mut file)
@@ -329,10 +329,7 @@ impl TurnUsageStore {
         else {
             return false;
         };
-        if let Err(error) = fs::rename(
-            flowy_core::persistence::windows_extended_path(path),
-            flowy_core::persistence::windows_extended_path(&quarantine),
-        ) {
+        if let Err(error) = fs::rename(path, &quarantine) {
             tracing::warn!(
                 target: "flowy.billing",
                 %error,

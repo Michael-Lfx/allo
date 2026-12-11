@@ -6,9 +6,9 @@ use crate::{
     extract_skill_zip, parse_skill_id, percent_encode, project_installed,
     retry_delay, scan_tree, sha256_hex,
 };
+use flowy_core::fs;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

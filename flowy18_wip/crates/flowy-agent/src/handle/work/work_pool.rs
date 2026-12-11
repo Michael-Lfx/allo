@@ -43,7 +43,8 @@ impl MemoryPressureProbe for HostMemoryPressureProbe {
     fn available_memory_percent(&self) -> Option<u8> {
         #[cfg(target_os = "linux")]
         {
-            let content = std::fs::read_to_string("/proc/meminfo").ok()?;
+            let content =
+                flowy_core::fs::read_to_string("/proc/meminfo").ok()?;
             parse_linux_meminfo_available_percent(&content)
         }
         #[cfg(not(target_os = "linux"))]
@@ -712,10 +713,8 @@ pub(in crate::handle) fn issue_task_business_write(
 }
 
 fn canonicalize_capability_root(path: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(
-        flowy_core::persistence::windows_extended_path(path),
-    )
-    .unwrap_or_else(|_| resolve_deepest_ancestor(path));
+    let resolved = flowy_core::fs::canonicalize(path)
+        .unwrap_or_else(|_| resolve_deepest_ancestor(path));
     let stripped = crate::strip_verbatim_prefix(&resolved);
     if stripped.is_absolute() && !stripped.as_os_str().is_empty() {
         stripped

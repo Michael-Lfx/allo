@@ -1,6 +1,6 @@
 use crate::error::UpdateError;
 use crate::install_gate::InstallContext;
-use std::fs;
+use flowy_core::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

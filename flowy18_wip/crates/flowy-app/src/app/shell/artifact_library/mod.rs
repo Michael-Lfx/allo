@@ -418,7 +418,7 @@ impl ArtifactLibraryCoordinator {
                     || coord.agent.active_session_id() != origin_session
                 {
                     if let Ok((path, _)) = result {
-                        let _ = std::fs::remove_file(&path);
+                        let _ = flowy_core::fs::remove_file(&path);
                     }
                     return;
                 }
@@ -445,7 +445,7 @@ impl ArtifactLibraryCoordinator {
             if updated.is_err()
                 && let Some(path) = staged_path
             {
-                let _ = std::fs::remove_file(path);
+                let _ = flowy_core::fs::remove_file(path);
             }
         })
         .detach();
@@ -604,7 +604,7 @@ fn apply_one_artifact_event(
                     != *origin_session;
             if stale {
                 if let Ok(attachment) = result {
-                    let _ = std::fs::remove_file(&attachment.path);
+                    let _ = flowy_core::fs::remove_file(&attachment.path);
                 }
                 return;
             }

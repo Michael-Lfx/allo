@@ -1,13 +1,13 @@
 //! Stateless file I/O, hashing, atomic persistence, and path/name validation.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flowy_agent_core::SessionOrigin;
 pub(super) use flowy_agent_core::tools::is_windows_reparse_point;
-use flowy_core::persistence::windows_extended_path;
+use flowy_core::fs;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -103,8 +103,7 @@ pub(super) fn validate_relative_path(raw: &str) -> io::Result<PathBuf> {
 }
 
 pub(super) fn reject_link(path: &Path) -> io::Result<()> {
-    let os_path = windows_extended_path(path);
-    let metadata = fs::symlink_metadata(&os_path)?;
+    let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata)
     {
         return Err(invalid(
@@ -239,8 +238,7 @@ pub(super) fn validate_known_header(
 }
 
 pub(super) fn remove_file_if_exists(path: &Path) -> io::Result<()> {
-    let os_path = windows_extended_path(path);
-    match fs::remove_file(&os_path) {
+    match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -262,8 +260,7 @@ pub(super) fn read_limited_json<T: for<'de> Deserialize<'de>>(
     path: &Path,
     limit: u64,
 ) -> io::Result<T> {
-    let os_path = windows_extended_path(path);
-    let metadata = fs::symlink_metadata(&os_path)?;
+    let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
         || is_windows_reparse_point(&metadata)
@@ -271,7 +268,7 @@ pub(super) fn read_limited_json<T: for<'de> Deserialize<'de>>(
     {
         return Err(invalid("managed metadata file is invalid or too large"));
     }
-    let file = File::open(&os_path)?;
+    let file = fs::open(path)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -282,11 +279,9 @@ pub(super) fn read_limited_json<T: for<'de> Deserialize<'de>>(
 }
 
 pub(super) fn write_new_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let os_path = windows_extended_path(path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&os_path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut file = fs::open_with(path, &options)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -296,18 +291,14 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("metadata path has no parent"))?;
-    let parent_os = windows_extended_path(parent);
-    fs::create_dir_all(&parent_os)?;
+    fs::create_dir_all(parent)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
     let (temporary, mut output) = loop {
         let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let temporary =
             parent.join(format!(".art.{:x}.{id:x}.tmp", std::process::id()));
-        let temp_os = windows_extended_path(&temporary);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_os)
-        {
+        match fs::open_with(&temporary, &options) {
             Ok(output) => break (temporary, output),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -320,16 +311,13 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         replace_file(&temporary, path)
     })();
     if result.is_err() {
-        let temp_os = windows_extended_path(&temporary);
-        let _ = fs::remove_file(&temp_os);
+        let _ = fs::remove_file(&temporary);
     }
     result
 }
 
 fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    let source_os = windows_extended_path(source);
-    let destination_os = windows_extended_path(destination);
-    fs::rename(&source_os, &destination_os)
+    fs::rename(source, destination)
 }
 
 pub(super) fn random_id() -> io::Result<String> {

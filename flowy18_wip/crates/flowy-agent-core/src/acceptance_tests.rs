@@ -168,7 +168,7 @@ fn tail_cache_hits_unchanged_and_incrementally_parses_appends_including_torn_tai
     // tolerate it cleanly.
     let raw_before_torn = fs::read(&path).expect("read before torn");
     {
-        let mut handle = fs::OpenOptions::new()
+        let mut handle = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .expect("open append");
@@ -709,7 +709,7 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
     // Append a legacy journal line lacking `submission` directly to disk.
     let journal_path = AcceptanceQueue::path(&root);
     {
-        let mut handle = fs::OpenOptions::new()
+        let mut handle = std::fs::OpenOptions::new()
             .append(true)
             .open(&journal_path)
             .expect("open journal");

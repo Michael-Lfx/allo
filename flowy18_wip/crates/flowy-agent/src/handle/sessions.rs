@@ -941,7 +941,7 @@ pub(super) fn validate_bound_workspace_dir(
 ) -> Result<PathBuf, &'static str> {
     let safe = crate::resolve_safe_local_dir(root)
         .ok_or("project.folder_unavailable")?;
-    std::fs::read_dir(flowy_core::persistence::windows_extended_path(&safe))
+    flowy_core::fs::read_dir(&safe)
         .map_err(|_| "project.folder_unavailable")?;
     Ok(safe)
 }

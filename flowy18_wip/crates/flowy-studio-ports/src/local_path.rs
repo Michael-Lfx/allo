@@ -92,7 +92,7 @@ pub fn open_safe_local_regular_file(
     };
     let safe_path = resolve_safe_local_file(&path.to_string_lossy())
         .ok_or_else(not_found)?;
-    let pre_meta = std::fs::symlink_metadata(&safe_path)?;
+    let pre_meta = flowy_core::fs::symlink_metadata(&safe_path)?;
     let kind = flowy_agent::classify_local_reparse(&safe_path, &pre_meta);
     if !pre_meta.is_file()
         || matches!(
@@ -115,7 +115,7 @@ pub fn open_safe_local_regular_file(
         if matches!(kind, flowy_agent::LocalReparseKind::Regular) {
             opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file = opts.open(&safe_path)?;
+        let file = flowy_core::fs::open_with(&safe_path, &opts)?;
         let handle_meta = file.metadata()?;
         if !handle_meta.is_file()
             || (matches!(kind, flowy_agent::LocalReparseKind::Regular)
@@ -130,7 +130,7 @@ pub fn open_safe_local_regular_file(
     let (file, handle_meta) = {
         use std::os::unix::fs::MetadataExt;
 
-        let file = std::fs::File::open(&safe_path)?;
+        let file = flowy_core::fs::open(&safe_path)?;
         let handle_meta = file.metadata()?;
         if !handle_meta.is_file()
             || (pre_meta.dev(), pre_meta.ino())
@@ -143,7 +143,7 @@ pub fn open_safe_local_regular_file(
 
     #[cfg(not(any(windows, unix)))]
     let (file, handle_meta) = {
-        let file = std::fs::File::open(&safe_path)?;
+        let file = flowy_core::fs::open(&safe_path)?;
         let handle_meta = file.metadata()?;
         if !handle_meta.is_file() {
             return Err(not_found());
@@ -151,7 +151,7 @@ pub fn open_safe_local_regular_file(
         (file, handle_meta)
     };
 
-    let post_meta = std::fs::symlink_metadata(&safe_path)?;
+    let post_meta = flowy_core::fs::symlink_metadata(&safe_path)?;
     if !post_meta.is_file() || is_link_or_unsafe_reparse(&safe_path, &post_meta)
     {
         return Err(not_found());

@@ -135,7 +135,7 @@ pub(super) fn resolve_candidate_path<'a>(
             std::path::Component::RootDir => {
                 current.push(component.as_os_str());
                 if missing_depth == 0
-                    && let Ok(canon) = std::fs::canonicalize(&current)
+                    && let Ok(canon) = flowy_core::fs::canonicalize(&current)
                 {
                     current = crate::local_path::strip_verbatim_prefix(&canon);
                 }
@@ -150,7 +150,7 @@ pub(super) fn resolve_candidate_path<'a>(
                     Some(std::path::Component::Normal(_))
                 ) {
                     current.pop();
-                    if let Ok(canon) = std::fs::canonicalize(&current) {
+                    if let Ok(canon) = flowy_core::fs::canonicalize(&current) {
                         current =
                             crate::local_path::strip_verbatim_prefix(&canon);
                     }
@@ -159,9 +159,11 @@ pub(super) fn resolve_candidate_path<'a>(
             std::path::Component::Normal(part) => {
                 current.push(part);
                 if missing_depth == 0 {
-                    match std::fs::symlink_metadata(&current) {
+                    match flowy_core::fs::symlink_metadata(&current) {
                         Ok(meta) => {
-                            if let Ok(canon) = std::fs::canonicalize(&current) {
+                            if let Ok(canon) =
+                                flowy_core::fs::canonicalize(&current)
+                            {
                                 current =
                                     crate::local_path::strip_verbatim_prefix(
                                         &canon,

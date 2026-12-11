@@ -4,8 +4,9 @@
 //! whole-turn `DeliveryCommit`. The independent marker is written last and is
 //! the only source of list visibility.
 
+use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -205,10 +206,9 @@ impl std::fmt::Debug for ArtifactStore {
 impl ArtifactStore {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        let root_os = flowy_core::persistence::windows_extended_path(&root);
-        fs::create_dir_all(&root_os)?;
+        fs::create_dir_all(&root)?;
         reject_link(&root)?;
-        let root = fs::canonicalize(&root_os)?;
+        let root = fs::canonicalize(&root)?;
         for name in [
             "staging",
             "items",
@@ -624,10 +624,9 @@ impl ArtifactStore {
         );
         fs::create_dir_all(&staging)?;
         let payload = staging.join("payload");
-        let mut staged = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&payload)?;
+        let mut staged_options = OpenOptions::new();
+        staged_options.write(true).create_new(true);
+        let mut staged = fs::open_with(&payload, &staged_options)?;
         let copied = copy_and_hash(input, &mut staged)?;
         let after_copy = input.metadata()?;
         if copied.digest != receipt.sha256 || copied.size != receipt.size_bytes
@@ -1027,7 +1026,7 @@ impl ArtifactStore {
         }
         let payload = self.payload_path(artifact_id);
         reject_link(&payload)?;
-        let file = File::open(payload)?;
+        let file = fs::open(payload)?;
         let mut bytes = Vec::with_capacity(
             usize::try_from(manifest.receipt.size_bytes).unwrap_or(0),
         );
@@ -1153,16 +1152,13 @@ impl ArtifactStore {
         let parent = destination
             .parent()
             .ok_or_else(|| invalid("destination has no parent directory"))?;
-        let parent_os = flowy_core::persistence::windows_extended_path(parent);
-        let canonical_parent = fs::canonicalize(&parent_os)?;
+        let canonical_parent = fs::canonicalize(parent)?;
         if canonical_parent.starts_with(&self.inner.root) {
             return Err(invalid("cannot save over managed artifact storage"));
         }
-        let dest_os =
-            flowy_core::persistence::windows_extended_path(destination);
-        if fs::symlink_metadata(&dest_os).is_ok() {
+        if fs::symlink_metadata(destination).is_ok() {
             reject_link(destination)?;
-            let canonical_destination = fs::canonicalize(&dest_os)?;
+            let canonical_destination = fs::canonicalize(destination)?;
             if canonical_destination.starts_with(&self.inner.root) {
                 return Err(invalid(
                     "cannot save over managed artifact storage",
@@ -1417,7 +1413,7 @@ impl ArtifactStore {
         path: &Path,
         receipt: &ArtifactReceipt,
     ) -> io::Result<()> {
-        let mut file = File::open(path)?;
+        let mut file = fs::open(path)?;
         let snapshot = snapshot_file(&mut file)?;
         if snapshot.size != receipt.size_bytes
             || snapshot.digest != receipt.sha256

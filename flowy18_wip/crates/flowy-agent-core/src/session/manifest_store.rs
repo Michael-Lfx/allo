@@ -1,14 +1,14 @@
 //! Session manifest anchor I/O, filename safety, and storage error mapping.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowy_agent_store::{SessionJsonlLog, StoreError};
+use flowy_core::fs;
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
+    atomic_write_durable, ensure_no_symlink_components,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -117,7 +117,7 @@ pub(super) fn ensure_anchor_healthy_or_init(
 ) -> io::Result<()> {
     let manifest_path = SessionIndex::path(root);
     ensure_no_symlink_components(&manifest_path)?;
-    match fs::symlink_metadata(windows_extended_path(&manifest_path)) {
+    match fs::symlink_metadata(&manifest_path) {
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(_) => Err(io::Error::other(format!(
             "session manifest path '{}' is not a regular file",
@@ -139,7 +139,7 @@ pub(super) fn load_manifest(
     path: &Path,
 ) -> io::Result<Option<SessionManifest>> {
     ensure_no_symlink_components(path)?;
-    let bytes = match fs::read(windows_extended_path(path)) {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(None);
@@ -178,7 +178,7 @@ fn quarantine_path_as(path: &Path, backup_name: String) -> io::Result<()> {
         ensure_no_symlink_components(parent)?;
     }
     let backup = path.with_file_name(backup_name);
-    fs::rename(windows_extended_path(path), windows_extended_path(&backup))
+    fs::rename(path, &backup)
 }
 
 fn quarantine_path(path: &Path, stamp: u128) -> io::Result<()> {
@@ -198,7 +198,7 @@ fn is_quarantinable_error(err: &io::Error) -> bool {
 
 fn quarantine_corrupt_jsonl_in_dir(dir: &Path, stamp: u128) -> io::Result<()> {
     ensure_no_symlink_components(dir)?;
-    let entries = match fs::read_dir(windows_extended_path(dir)) {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
@@ -208,7 +208,7 @@ fn quarantine_corrupt_jsonl_in_dir(dir: &Path, stamp: u128) -> io::Result<()> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
             continue;
         }
-        let meta = match fs::symlink_metadata(windows_extended_path(&path)) {
+        let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err),
@@ -233,7 +233,7 @@ pub(super) fn quarantine_corrupt_storage(root: &Path) -> io::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let manifest_path = SessionIndex::path(root);
-    if fs::symlink_metadata(windows_extended_path(&manifest_path)).is_ok()
+    if fs::symlink_metadata(&manifest_path).is_ok()
         && load_manifest(&manifest_path)
             .err()
             .is_some_and(|ref err| is_quarantinable_error(err))
@@ -244,7 +244,7 @@ pub(super) fn quarantine_corrupt_storage(root: &Path) -> io::Result<()> {
         )?;
     }
     let legacy_path = SessionIndex::legacy_history_path(root);
-    if fs::symlink_metadata(windows_extended_path(&legacy_path)).is_ok()
+    if fs::symlink_metadata(&legacy_path).is_ok()
         && is_legacy_history_corrupt(&legacy_path)
     {
         quarantine_path_as(
@@ -266,12 +266,12 @@ pub(super) fn resolve_log_path(
         return SessionIndex::archived_session_log_path(root, session_id);
     }
     let active_path = SessionIndex::session_log_path(root, session_id);
-    if fs::symlink_metadata(windows_extended_path(&active_path)).is_ok() {
+    if fs::symlink_metadata(&active_path).is_ok() {
         return active_path;
     }
     let archived_path =
         SessionIndex::archived_session_log_path(root, session_id);
-    if fs::symlink_metadata(windows_extended_path(&archived_path)).is_ok() {
+    if fs::symlink_metadata(&archived_path).is_ok() {
         return archived_path;
     }
     active_path
@@ -280,7 +280,7 @@ pub(super) fn resolve_log_path(
 pub(super) fn collect_session_log_paths(
     sessions_dir: &Path,
 ) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(windows_extended_path(sessions_dir)) {
+    let entries = match fs::read_dir(sessions_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(Vec::new());
@@ -296,7 +296,7 @@ pub(super) fn collect_session_log_paths(
         if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
             continue;
         }
-        let meta = match fs::symlink_metadata(windows_extended_path(&path)) {
+        let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err),
@@ -325,7 +325,7 @@ pub(super) fn remove_file_if_present(
     operation: &'static str,
 ) -> io::Result<()> {
     ensure_no_symlink_components(path)?;
-    match fs::remove_file(windows_extended_path(path)) {
+    match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => {
@@ -340,8 +340,7 @@ pub(super) fn move_log_file(
     dest: &Path,
 ) -> io::Result<Option<PathBuf>> {
     ensure_no_symlink_components(source)?;
-    let source_os = windows_extended_path(source);
-    match fs::symlink_metadata(&source_os) {
+    match fs::symlink_metadata(source) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -363,10 +362,10 @@ pub(super) fn move_log_file(
     }
     if let Some(parent) = dest.parent() {
         ensure_no_symlink_components(parent)?;
-        fs::create_dir_all(windows_extended_path(parent))?;
+        fs::create_dir_all(parent)?;
     }
     ensure_no_symlink_components(dest)?;
-    fs::rename(&source_os, windows_extended_path(dest))?;
+    fs::rename(source, dest)?;
     Ok(Some(dest.to_path_buf()))
 }
 

@@ -454,7 +454,7 @@ fn data_body(
             .size(theme::ControlSize::Small)
             .min_width(px(72.))
             .on_click(move |_e, _w, cx| {
-                let _ = std::fs::create_dir_all(&store_root);
+                let _ = flowy_core::fs::create_dir_all(&store_root);
                 cx.open_with_system(&store_root);
             });
     let folder_row =

@@ -131,10 +131,9 @@ pub(in crate::verify) fn has_unsafe_reparse_ancestor(path: &Path) -> bool {
         if matches!(cur.to_str(), Some("/var" | "/tmp" | "/etc")) {
             continue;
         }
-        let os_cur = flowy_core::persistence::windows_extended_path(&cur);
-        match std::fs::symlink_metadata(&os_cur) {
+        match flowy_core::fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if is_link_or_unsafe_reparse(&os_cur, &meta) {
+                if is_link_or_unsafe_reparse(&cur, &meta) {
                     return true;
                 }
             }
@@ -149,9 +148,7 @@ fn normalize_for_scope_check(path: &Path) -> Option<PathBuf> {
     if is_lexical_unsafe_path(path) || has_unsafe_reparse_ancestor(path) {
         return None;
     }
-    if let Ok(canon) = std::fs::canonicalize(
-        flowy_core::persistence::windows_extended_path(path),
-    ) {
+    if let Ok(canon) = flowy_core::fs::canonicalize(path) {
         let stripped = strip_verbatim_prefix(&canon);
         if has_unsafe_reparse_ancestor(&stripped) {
             return None;

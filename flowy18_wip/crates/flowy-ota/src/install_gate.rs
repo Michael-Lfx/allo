@@ -106,7 +106,9 @@ fn app_bundle_from_executable(executable: &Path) -> Option<PathBuf> {
 fn device_id(path: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
 
-    std::fs::metadata(path).ok().map(|metadata| metadata.dev())
+    flowy_core::fs::metadata(path)
+        .ok()
+        .map(|metadata| metadata.dev())
 }
 
 /// Inspect whether the running install can be replaced in place.

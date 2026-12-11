@@ -2,7 +2,8 @@
 
 mod records;
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use flowy_core::fs;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -131,7 +132,7 @@ pub fn prepare(
         resolved.aliases.iter().map(PathBuf::as_path).collect();
     records::relocate_and_validate(&stage.data, &old_roots, target)?;
 
-    let mut stage_marker = File::create_new(stage.data.join(MARKER))?;
+    let mut stage_marker = fs::create_new(stage.data.join(MARKER))?;
     stage_marker.write_all(VERSION)?;
     stage_marker.sync_all()?;
     drop(stage_marker);
@@ -272,7 +273,7 @@ fn create_stage(parent: &Path) -> io::Result<StagedData<'_>> {
     remove_stage(parent)?;
     let dir = parent.join(STAGING);
     fs::create_dir(&dir)?;
-    let mut owner = File::create_new(dir.join(STAGE_OWNER))?;
+    let mut owner = fs::create_new(dir.join(STAGE_OWNER))?;
     owner.write_all(VERSION)?;
     owner.sync_all()?;
     let data = dir.join("data");
@@ -646,12 +647,11 @@ fn open_reparse_probe(
         // applies while this object is pinned.
         (FILE_READ_ATTRIBUTES | FILE_READ_DATA, FILE_SHARE_READ)
     };
-    match OpenOptions::new()
-        .access_mode(access)
-        .share_mode(share)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    {
+    let mut options = OpenOptions::new();
+    options.access_mode(access).share_mode(share).custom_flags(
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    match fs::open_with(path, &options) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -1086,25 +1086,25 @@ fn open_legacy(path: &Path) -> io::Result<File> {
     let lock_path = path.join("instance.lock");
     let sealed = metadata(&lock_path)?
         .is_some_and(|file| file.is_file() && file.permissions().readonly());
-    OpenOptions::new()
+    let mut options = OpenOptions::new();
+    options
         .read(true)
         .write(!sealed)
         .create(!sealed)
-        .share_mode(0)
-        .open(lock_path)
-        .map_err(|error| {
-            if error.raw_os_error() == Some(32) {
-                io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "Close the previous Flowy instance using {} and retry.",
-                        path.display()
-                    ),
-                )
-            } else {
-                error
-            }
-        })
+        .share_mode(0);
+    fs::open_with(lock_path, &options).map_err(|error| {
+        if error.raw_os_error() == Some(32) {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "Close the previous Flowy instance using {} and retry.",
+                    path.display()
+                ),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn retire_legacy(lock: &File) -> io::Result<()> {
@@ -1268,7 +1268,7 @@ fn copy_file(
     if kind == ReparseKind::None {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let mut reader = options.open(from)?;
+    let mut reader = fs::open_with(from, &options)?;
     let (is_dir, opened_kind) = inspect_handle(&reader)?;
     if is_dir
         || matches!(
@@ -1280,7 +1280,7 @@ fn copy_file(
     {
         return Err(reparse_error(from));
     }
-    let mut writer = File::create_new(to)?;
+    let mut writer = fs::create_new(to)?;
     io::copy(&mut reader, &mut writer)?;
     writer.sync_all()
 }

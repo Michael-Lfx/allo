@@ -83,7 +83,7 @@ fn init_sentry() -> sentry::ClientInitGuard {
 
 /// Install console + JSON rolling file + Sentry layers. Idempotent via `try_init`.
 pub fn init_tracing(log_dir: &Path, log_level: Option<&str>) -> LogGuards {
-    let _ = std::fs::create_dir_all(log_dir);
+    let _ = flowy_core::fs::create_dir_all(log_dir);
     let sentry_guard = init_sentry();
 
     let console_layer = fmt::layer()

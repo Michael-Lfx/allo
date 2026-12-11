@@ -1,7 +1,7 @@
 //! Extension-preserving view copies and uncommitted staging / stale-view garbage collection.
 
+use flowy_core::fs;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -433,7 +433,7 @@ impl ArtifactStore {
             {
                 continue;
             }
-            let mut file = match File::open(&candidate.file_path) {
+            let mut file = match fs::open(&candidate.file_path) {
                 Ok(file) => file,
                 Err(error) => {
                     tracing::warn!(

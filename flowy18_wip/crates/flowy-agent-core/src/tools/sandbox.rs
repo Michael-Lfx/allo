@@ -223,7 +223,7 @@ fn escape_sbpl_literal(path: &Path) -> Option<String> {
 
 fn expand_canonical_variants(path: &Path) -> Vec<PathBuf> {
     let mut out = vec![path.to_path_buf()];
-    if let Ok(canonical) = std::fs::canonicalize(path)
+    if let Ok(canonical) = flowy_core::fs::canonicalize(path)
         && canonical != path
     {
         out.push(canonical);
@@ -301,7 +301,7 @@ fn linux_bwrap_args_with_auth(
     ];
     // systemd-resolved may keep the resolver file behind the private /run mount.
     if policy.allow_network
-        && let Ok(resolver) = std::fs::canonicalize("/etc/resolv.conf")
+        && let Ok(resolver) = flowy_core::fs::canonicalize("/etc/resolv.conf")
         && resolver.starts_with("/run")
         && resolver.is_file()
         && let Some(path) = resolver.to_str()
@@ -316,15 +316,15 @@ fn linux_bwrap_args_with_auth(
         args.push(rendered);
     }
     for protected in &policy.protected_paths {
-        let Ok(meta) = std::fs::symlink_metadata(protected) else {
+        let Ok(meta) = flowy_core::fs::symlink_metadata(protected) else {
             continue;
         };
         if meta.file_type().is_symlink() {
             // Symlinked credential store (e.g. `~/.ssh -> /mnt/vault/.ssh`):
             // resolve and mask the canonical target so reads via either path
             // cannot expose secrets inside `bwrap`.
-            if let Ok(canon) = std::fs::canonicalize(protected)
-                && let Ok(target_meta) = std::fs::metadata(&canon)
+            if let Ok(canon) = flowy_core::fs::canonicalize(protected)
+                && let Ok(target_meta) = flowy_core::fs::metadata(&canon)
             {
                 let rendered = canon.to_string_lossy().into_owned();
                 if target_meta.is_dir() {

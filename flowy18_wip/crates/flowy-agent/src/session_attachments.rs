@@ -1,8 +1,9 @@
 //! Durable per-session storage for Composer-staged attachments.
 
+use flowy_core::fs;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,7 +148,9 @@ fn copy_staged(sroot: &Path, src: &Path, dest: &Path) -> io::Result<()> {
     }
     let (pid, n) = (std::process::id(), TMP.fetch_add(1, Ordering::Relaxed));
     let tmp = dest.with_file_name(format!(".promote-{pid}-{n}.tmp"));
-    let mut out = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut out = fs::open_with(&tmp, &options)?;
     let ok = match io::copy(&mut (&pin.file).take(MAX_BYTES + 1), &mut out) {
         Ok(k) if k > MAX_BYTES => Err(inv("grew past 128 MiB")),
         Ok(_) => out.sync_all(),

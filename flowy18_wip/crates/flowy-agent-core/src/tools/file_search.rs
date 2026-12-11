@@ -185,14 +185,15 @@ async fn execute_grep(
                 continue;
             }
         }
-        if let Ok(meta) = tokio::fs::symlink_metadata(&file).await
+        let file_os = flowy_core::persistence::windows_extended_path(&file);
+        if let Ok(meta) = tokio::fs::symlink_metadata(&file_os).await
             && (meta.len() > MAX_READ_FILE_BYTES
                 || meta.file_type().is_symlink()
                 || is_windows_reparse_point(&meta))
         {
             continue;
         }
-        let Ok(content) = tokio::fs::read_to_string(&file).await else {
+        let Ok(content) = tokio::fs::read_to_string(&file_os).await else {
             continue;
         };
         for (idx, line) in content.lines().enumerate() {
@@ -255,7 +256,8 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
     if flowy_core::persistence::ensure_no_symlink_components(base).is_err() {
         return Vec::new();
     }
-    if let Ok(meta) = tokio::fs::symlink_metadata(base).await {
+    let base_os = flowy_core::persistence::windows_extended_path(base);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&base_os).await {
         if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
             return Vec::new();
         }
@@ -270,7 +272,8 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
         if depth > MAX_WALK_DEPTH || visited >= MAX_WALK_ENTRIES {
             continue;
         }
-        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        let dir_os = flowy_core::persistence::windows_extended_path(&dir);
+        let Ok(mut entries) = tokio::fs::read_dir(&dir_os).await else {
             continue;
         };
         let mut collected = Vec::new();
@@ -284,7 +287,8 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
             }
             visited = visited.saturating_add(1);
             let path = entry.path();
-            let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+            let path_os = flowy_core::persistence::windows_extended_path(&path);
+            let Ok(meta) = tokio::fs::symlink_metadata(&path_os).await else {
                 continue;
             };
             if meta.file_type().is_symlink() || is_windows_reparse_point(&meta)

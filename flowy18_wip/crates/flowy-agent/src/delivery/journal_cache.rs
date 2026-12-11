@@ -103,7 +103,7 @@ pub(super) fn normalize_cache_path(path: &Path) -> PathBuf {
     let mut tail = Vec::new();
     let mut probe = clean.as_path();
     loop {
-        if let Ok(canon) = std::fs::canonicalize(probe) {
+        if let Ok(canon) = flowy_core::fs::canonicalize(probe) {
             let mut out = canon;
             for seg in tail.into_iter().rev() {
                 out.push(seg);

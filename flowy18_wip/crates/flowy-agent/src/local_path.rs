@@ -185,11 +185,10 @@ pub fn classify_local_reparse(
     if !is_reparse {
         return LocalReparseKind::Regular;
     }
-    let os_path = flowy_core::persistence::windows_extended_path(path);
     classify_reparse_result(
         is_symlink,
         true,
-        Some(std::fs::read_link(&os_path)),
+        Some(flowy_core::fs::read_link(path)),
     )
 }
 
@@ -309,11 +308,9 @@ fn resolve_safe_local(path: &Path, expect_dir: bool) -> Option<PathBuf> {
             }
         }
 
-        let os_resolved =
-            flowy_core::persistence::windows_extended_path(&resolved);
-        let meta = std::fs::symlink_metadata(&os_resolved).ok()?;
+        let meta = flowy_core::fs::symlink_metadata(&resolved).ok()?;
         let is_leaf = pending.is_empty();
-        match classify_local_reparse(&os_resolved, &meta) {
+        match classify_local_reparse(&resolved, &meta) {
             LocalReparseKind::Unsafe => return None,
             LocalReparseKind::Link(target) => {
                 if is_leaf {
@@ -352,14 +349,11 @@ fn resolve_safe_local(path: &Path, expect_dir: bool) -> Option<PathBuf> {
     if resolved.as_os_str().is_empty() {
         return None;
     }
-    let canon = std::fs::canonicalize(
-        flowy_core::persistence::windows_extended_path(&resolved),
-    )
-    .ok()?;
+    let canon = flowy_core::fs::canonicalize(&resolved).ok()?;
     let safe = strip_windows_verbatim_local(&canon)?;
     // Inspect `&canon` (extended-length safe on Windows >260 chars) to close
     // TOCTOU swaps between walk and canonicalize.
-    let canon_meta = std::fs::symlink_metadata(&canon).ok()?;
+    let canon_meta = flowy_core::fs::symlink_metadata(&canon).ok()?;
     if is_link_or_unsafe_reparse(&canon, &canon_meta) {
         return None;
     }

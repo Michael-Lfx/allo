@@ -1,6 +1,6 @@
 //! Per-session append-only `.jsonl` storage with truncated-tail recovery and archive GC.
 
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
+use flowy_core::fs;
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
+    atomic_write_durable, ensure_no_symlink_components,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -47,7 +48,7 @@ impl SessionJsonlLog {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(windows_extended_path(parent))?;
+            fs::create_dir_all(parent)?;
         }
 
         let mut encoded = serde_json::to_vec(record)?;
@@ -60,7 +61,7 @@ impl SessionJsonlLog {
             options.mode(0o600);
         }
 
-        let mut file = options.open(windows_extended_path(&self.path))?;
+        let mut file = fs::open_with(&self.path, &options)?;
         file.write_all(&encoded)?;
         file.sync_all()?;
         drop(file);
@@ -74,7 +75,7 @@ impl SessionJsonlLog {
         &self,
     ) -> StoreResult<JsonlRecoveryReport<T>> {
         ensure_no_symlink_components(&self.path)?;
-        let bytes = match fs::read(windows_extended_path(&self.path)) {
+        let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Ok(JsonlRecoveryReport {
@@ -159,7 +160,7 @@ impl SessionJsonlLog {
         now: SystemTime,
     ) -> StoreResult<usize> {
         ensure_no_symlink_components(archive_dir)?;
-        let entries = match fs::read_dir(windows_extended_path(archive_dir)) {
+        let entries = match fs::read_dir(archive_dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(err) => return Err(StoreError::Io(err)),
@@ -173,8 +174,7 @@ impl SessionJsonlLog {
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
-            let os_path = windows_extended_path(&path);
-            let meta = match fs::symlink_metadata(&os_path) {
+            let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => return Err(StoreError::Io(err)),
@@ -187,7 +187,7 @@ impl SessionJsonlLog {
             }
             let modified = meta.modified()?;
             if modified < cutoff {
-                match fs::remove_file(&os_path) {
+                match fs::remove_file(&path) {
                     Ok(()) => removed += 1,
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     Err(err) => return Err(StoreError::Io(err)),
@@ -242,6 +242,6 @@ mod deep_path_tests {
         assert!(!ckpt.busy);
         drop(store);
 
-        let _ = fs::remove_dir_all(windows_extended_path(&base));
+        let _ = fs::remove_dir_all(&base);
     }
 }

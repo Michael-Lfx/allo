@@ -854,7 +854,8 @@ impl StudioPanel {
                             &att.path.to_string_lossy(),
                         )
                         .and_then(|p| {
-                            let meta = std::fs::symlink_metadata(&p).ok()?;
+                            let meta =
+                                flowy_core::fs::symlink_metadata(&p).ok()?;
                             (meta.is_file()
                                 && !meta.file_type().is_symlink()
                                 && !crate::ports::is_link_or_unsafe_reparse(

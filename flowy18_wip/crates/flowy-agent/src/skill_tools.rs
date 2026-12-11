@@ -251,9 +251,9 @@ fn resolve_script(
     } else {
         skill.root.join("scripts").join(raw_path)
     };
-    let scripts_root = std::fs::canonicalize(skill.root.join("scripts"))
+    let scripts_root = flowy_core::fs::canonicalize(skill.root.join("scripts"))
         .map_err(|_| "Skill scripts directory is unavailable".to_owned())?;
-    let resolved = std::fs::canonicalize(&candidate)
+    let resolved = flowy_core::fs::canonicalize(&candidate)
         .map_err(|_| "Skill script does not exist".to_owned())?;
     if !resolved.starts_with(&scripts_root) || !resolved.is_file() {
         return Err(

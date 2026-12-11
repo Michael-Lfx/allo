@@ -18,7 +18,7 @@ use super::journal_cache::{ReplayStatKind, record_replay_stat};
 use super::{AuditEvent, Report, artifact_key};
 
 fn ensure_trailing_newline(path: &Path, cache_key: &Path) -> io::Result<()> {
-    let metadata = match std::fs::metadata(path) {
+    let metadata = match flowy_core::fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -26,7 +26,7 @@ fn ensure_trailing_newline(path: &Path, cache_key: &Path) -> io::Result<()> {
     if metadata.len() == 0 {
         return Ok(());
     }
-    let mut file = std::fs::File::open(path)?;
+    let mut file = flowy_core::fs::open(path)?;
     file.seek(SeekFrom::End(-1))?;
     let mut last = [0_u8; 1];
     file.read_exact(&mut last)?;
@@ -34,7 +34,10 @@ fn ensure_trailing_newline(path: &Path, cache_key: &Path) -> io::Result<()> {
         return Ok(());
     }
     drop(file);
-    let mut handle = std::fs::OpenOptions::new().append(true).open(path)?;
+    let mut handle = flowy_core::fs::open_with(
+        path,
+        std::fs::OpenOptions::new().append(true),
+    )?;
     handle.write_all(b"\n")?;
     handle.flush()?;
     handle.sync_all()?;
@@ -56,17 +59,16 @@ pub(super) fn append_json_locked<T: Serialize>(
     value: &T,
 ) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        flowy_core::fs::create_dir_all(parent)?;
     }
     let cache_key = normalize_cache_path(path);
     ensure_trailing_newline(path, &cache_key)?;
     let line = serde_json::to_string(value)
         .map_err(|error| io::Error::other(error.to_string()))?;
     let res = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        let mut file = flowy_core::fs::open_with(path, &options)?;
         writeln!(file, "{line}")?;
         file.flush()?;
         file.sync_all()
@@ -162,7 +164,7 @@ pub(super) fn latest_report_locked(
     key: &str,
 ) -> io::Result<Option<Report>> {
     let cache_key = normalize_cache_path(path);
-    let mut file = match std::fs::File::open(path) {
+    let mut file = match flowy_core::fs::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             cache_invalidate(&cache_key);
@@ -289,7 +291,7 @@ pub(super) fn read_events_from_locked(
     path: &Path,
 ) -> io::Result<Vec<AuditEvent>> {
     let cache_key = normalize_cache_path(path);
-    let mut file = match std::fs::File::open(path) {
+    let mut file = match flowy_core::fs::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             cache_invalidate(&cache_key);

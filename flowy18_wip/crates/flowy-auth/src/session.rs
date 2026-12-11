@@ -1,8 +1,8 @@
 //! Local persistence for cloud JWT + profile snapshot.
 
 use crate::error::AuthError;
+use flowy_core::fs;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 const FORMAT_VERSION: u32 = 2;
@@ -67,17 +67,9 @@ impl SessionStore {
     }
 
     pub fn clear(&self) {
-        let _ = fs::remove_file(
-            flowy_core::persistence::windows_extended_path(&self.path()),
-        );
-        let _ =
-            fs::remove_file(flowy_core::persistence::windows_extended_path(
-                &self.root.join("session.json"),
-            ));
-        let _ =
-            fs::remove_file(flowy_core::persistence::windows_extended_path(
-                &self.root.join("accounts.json"),
-            ));
+        let _ = fs::remove_file(self.path());
+        let _ = fs::remove_file(self.root.join("session.json"));
+        let _ = fs::remove_file(self.root.join("accounts.json"));
     }
 
     fn path(&self) -> PathBuf {
@@ -86,10 +78,7 @@ impl SessionStore {
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    let text = fs::read_to_string(
-        flowy_core::persistence::windows_extended_path(path),
-    )
-    .ok()?;
+    let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 

@@ -81,16 +81,12 @@ fn strip_strict_descendant_prefix(path: &Path, root: &Path) -> Option<String> {
 }
 
 fn canonicalize_existing_or_parent(path: &Path) -> Option<PathBuf> {
-    let os_path = flowy_core::persistence::windows_extended_path(path);
-    if let Ok(canon) = std::fs::canonicalize(&os_path) {
+    if let Ok(canon) = flowy_core::fs::canonicalize(path) {
         return Some(strip_verbatim_prefix(&canon));
     }
     let parent = path.parent()?;
     let file_name = path.file_name()?;
-    let canon_parent = std::fs::canonicalize(
-        flowy_core::persistence::windows_extended_path(parent),
-    )
-    .ok()?;
+    let canon_parent = flowy_core::fs::canonicalize(parent).ok()?;
     Some(strip_verbatim_prefix(&canon_parent).join(file_name))
 }
 
@@ -133,11 +129,9 @@ pub(crate) fn normalize_publish_relative_path(
     let candidate_path = Path::new(&unverbatim);
     let raw_rel = if candidate_path.is_absolute() {
         let clean_out = strip_verbatim_prefix(output_root);
-        let canon_out = std::fs::canonicalize(
-            flowy_core::persistence::windows_extended_path(output_root),
-        )
-        .ok()
-        .map(|p| strip_verbatim_prefix(&p));
+        let canon_out = flowy_core::fs::canonicalize(output_root)
+            .ok()
+            .map(|p| strip_verbatim_prefix(&p));
 
         let stripped =
             strip_strict_descendant_prefix(candidate_path, &clean_out)

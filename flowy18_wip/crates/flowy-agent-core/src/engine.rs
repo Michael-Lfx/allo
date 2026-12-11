@@ -268,13 +268,13 @@ impl Engine {
         {
             index.sessions.retain(|record| {
                 let keep = !record.archived
-                    || std::fs::symlink_metadata(
+                    || flowy_core::fs::symlink_metadata(
                         SessionIndex::archived_session_log_path(
                             &root, &record.id,
                         ),
                     )
                     .is_ok()
-                    || std::fs::symlink_metadata(
+                    || flowy_core::fs::symlink_metadata(
                         SessionIndex::session_log_path(&root, &record.id),
                     )
                     .is_ok();

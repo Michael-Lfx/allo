@@ -21,14 +21,14 @@
 //! boundaries.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flowy_core::persistence::windows_extended_path;
+use flowy_core::fs;
 
 const BOUNDARY_SLICE_BYTES: usize = 4096;
 const MAX_CACHE_ENTRIES: usize = 64;
@@ -431,7 +431,7 @@ impl AcceptanceQueue {
     ) -> io::Result<(Vec<AcceptedMessage>, usize)> {
         let raw_path = Self::path(&self.root);
         let cache_key = normalize_cache_path(&raw_path);
-        let mut file = match fs::File::open(windows_extended_path(&raw_path)) {
+        let mut file = match fs::open(&raw_path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 cache_invalidate(&cache_key);
@@ -1590,7 +1590,7 @@ impl AcceptanceQueue {
         let dir = path
             .parent()
             .ok_or_else(|| io::Error::other("missing acceptance directory"))?;
-        fs::create_dir_all(windows_extended_path(dir))?;
+        fs::create_dir_all(dir)?;
         let mut buf = Vec::new();
         for entry in entries {
             let line = serde_json::to_vec(entry).map_err(io::Error::other)?;
@@ -1601,13 +1601,11 @@ impl AcceptanceQueue {
         // partial bytes, or terminate a complete JSON record) so a torn tail
         // never gets promoted into an interior corrupt line on the next append.
         let repaired = repair_torn_tail_locked(&path, &cache_key)?;
-        let os_path = windows_extended_path(&path);
-        let pre_len = fs::metadata(&os_path).map_or(0, |m| m.len());
+        let pre_len = fs::metadata(&path).map_or(0, |m| m.len());
         let write_result = (|| {
-            let mut handle = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&os_path)?;
+            let mut options = OpenOptions::new();
+            options.create(true).append(true);
+            let mut handle = fs::open_with(&path, &options)?;
             handle.write_all(&buf)?;
             handle.flush()?;
             handle.sync_all()?;
@@ -1666,7 +1664,7 @@ impl AcceptanceQueue {
         static REPLACE: Mutex<()> = Mutex::new(());
 
         let path = Self::path(&self.root);
-        let bytes = match fs::read(windows_extended_path(&path)) {
+        let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(false);
@@ -1959,6 +1957,8 @@ impl AcceptanceQueue {
         let dir = path
             .parent()
             .ok_or_else(|| io::Error::other("missing acceptance directory"))?;
+        let mut tmp_options = OpenOptions::new();
+        tmp_options.write(true).create_new(true);
         let (tmp, mut tmp_file) = loop {
             let number = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let tmp = dir.join(format!(
@@ -1966,18 +1966,12 @@ impl AcceptanceQueue {
                 std::process::id(),
                 number
             ));
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(windows_extended_path(&tmp))
-            {
+            match fs::open_with(&tmp, &tmp_options) {
                 Ok(file) => break (tmp, file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         };
-        let tmp_os = windows_extended_path(&tmp);
-        let path_os = windows_extended_path(&path);
         let replace_result = (|| {
             tmp_file.write_all(&out_buf)?;
             tmp_file.flush()?;
@@ -1985,10 +1979,10 @@ impl AcceptanceQueue {
             drop(tmp_file);
             let _replace =
                 REPLACE.lock().unwrap_or_else(PoisonError::into_inner);
-            fs::rename(&tmp_os, &path_os)
+            fs::rename(&tmp, &path)
         })();
         if replace_result.is_err() {
-            let _ = fs::remove_file(&tmp_os);
+            let _ = fs::remove_file(&tmp);
             return replace_result.map(|()| false);
         }
         cache_invalidate(&normalize_cache_path(&path));
@@ -2108,7 +2102,7 @@ fn normalize_cache_path(path: &Path) -> PathBuf {
     let mut tail = Vec::new();
     let mut probe = clean.as_path();
     loop {
-        if let Ok(canon) = fs::canonicalize(windows_extended_path(probe)) {
+        if let Ok(canon) = fs::canonicalize(probe) {
             let mut out = canon;
             for seg in tail.into_iter().rev() {
                 out.push(seg);
@@ -2154,7 +2148,7 @@ fn advance_boundary_slices(
 }
 
 fn verify_boundary_slices(
-    file: &mut fs::File,
+    file: &mut File,
     parsed_len: u64,
     expected_head: &[u8],
     expected_tail: &[u8],
@@ -2593,8 +2587,7 @@ fn now_ms() -> u64 {
 ///   the torn bytes are never promoted into an interior corrupt line that would
 ///   quarantine earlier healthy receipts, invalidates cache, and returns `Ok(true)`.
 fn repair_torn_tail_locked(path: &Path, cache_key: &Path) -> io::Result<bool> {
-    let os_path = windows_extended_path(path);
-    let mut file = match fs::File::open(&os_path) {
+    let mut file = match fs::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(false);
@@ -2615,7 +2608,7 @@ fn repair_torn_tail_locked(path: &Path, cache_key: &Path) -> io::Result<bool> {
     }
     drop(file);
     // Rare crash-recovery path: the final line lacks a trailing newline.
-    let bytes = fs::read(&os_path)?;
+    let bytes = fs::read(path)?;
     if bytes.is_empty() || bytes.ends_with(b"\n") {
         return Ok(false);
     }
@@ -2628,12 +2621,12 @@ fn repair_torn_tail_locked(path: &Path, cache_key: &Path) -> io::Result<bool> {
     if !trimmed.is_empty()
         && serde_json::from_str::<JournalEntry>(trimmed).is_ok()
     {
-        let mut handle = fs::OpenOptions::new().append(true).open(&os_path)?;
+        let mut handle = fs::open_with(path, OpenOptions::new().append(true))?;
         handle.write_all(b"\n")?;
         handle.flush()?;
         handle.sync_all()?;
     } else {
-        let handle = fs::OpenOptions::new().write(true).open(&os_path)?;
+        let handle = fs::open_with(path, OpenOptions::new().write(true))?;
         handle.set_len(cut as u64)?;
         handle.sync_all()?;
     }

@@ -6,8 +6,8 @@
 //! `recent_workspaces.json` (leaving `projects.json` untouched) so existing
 //! users keep their frequent folders automatically.
 
+use flowy_core::fs;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
