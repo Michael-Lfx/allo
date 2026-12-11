@@ -24,23 +24,18 @@ pub(super) fn query_work_status_tool(
     router_id: String,
     is_announcement: bool,
 ) -> Arc<ToolDefinition> {
-    let schema = if is_announcement {
-        json!({
-            "type": "object",
-            "properties": {
-                "work_id": { "type": "string", "description": "Optional specific child Worker ID to inspect." }
-            }
-        })
-    } else {
-        json!({
-            "type": "object",
-            "properties": {
-                "work_id": { "type": "string", "description": "Optional specific child task ID to inspect or read from." },
-                "artifact_id": { "type": "string", "description": "Optional specific committed deliverable artifact ID from this conversation to inspect or display." },
-                "include_full_text": { "type": "boolean", "description": "When true on a user turn, host validates deliverable ownership/integrity and projects small readable text directly to chat (or preview cards for multiple/large/binary files). Tool returns metadata/status only." }
-            }
-        })
-    };
+    // Keep the tool JSON Schema 100% byte-identical between normal and
+    // `[WorkEventBatch]` announcement turns so L0 KV cache Breakpoint #1 never
+    // busts; announcement-turn full-text/artifact reads remain physically
+    // blocked below with `ARTIFACT_READ_DISALLOWED`.
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "work_id": { "type": "string", "description": "Optional specific child task ID to inspect or read from." },
+            "artifact_id": { "type": "string", "description": "Optional specific committed deliverable artifact ID from this conversation to inspect or display." },
+            "include_full_text": { "type": "boolean", "description": "When true on a user turn, host validates deliverable ownership/integrity and projects small readable text directly to chat (or preview cards for multiple/large/binary files). Tool returns metadata/status only." }
+        }
+    });
     Arc::new(ToolDefinition::new(
         "query_work_status",
         "Read authoritative host status of child Works (state, verification, deliverables, records, pending approvals/cards, and stop handoffs). `automations` lists this conversation's scheduled automations as saved by the host, each with `next_run_local` and its `last_run`.",

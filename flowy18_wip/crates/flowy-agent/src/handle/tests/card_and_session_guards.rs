@@ -955,6 +955,7 @@ fn unconsumed_tool_approval_expires_and_user_denied_blocks_all_non_readonly_tool
         mounted_provenance: std::collections::HashMap::new(),
         process_nonce: "test-nonce".into(),
         force_reconfirm_tools: std::collections::BTreeSet::new(),
+        allowed_write_targets: None,
     });
     for blocked_tool in [
         "publish_file",
@@ -1414,12 +1415,13 @@ fn cancel_work_during_deferred_error_flush_stays_stopped_not_failed() {
         .get_mut(wid)
         .expect("hydrated worker")
         .status = super::TurnStatus::Running;
-    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
-        wid.into(),
-        Some(super::TurnStatus::Error {
+    let gen1 = reopened.inner.state.arm_deferred_terminal_status(wid);
+    assert!(reopened.inner.state.stage_deferred_terminal_status(
+        wid,
+        super::TurnStatus::Error {
             message: "chat.status_error".into(),
-        }),
-    );
+        },
+    ));
 
     let stop = reopened.cancel_work(&router_id, wid).unwrap();
     assert_eq!(stop.outcome, "cancelled");
@@ -1433,17 +1435,30 @@ fn cancel_work_during_deferred_error_flush_stays_stopped_not_failed() {
     // superseded Completed status) must never clobber `TurnStatus::Stopped`
     // or emit a contradictory `SessionResultSettled`.
     let _ = reopened.drain_updates();
-    reopened.inner.state.flush_deferred_terminal_status(wid);
-    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
-        wid.into(),
-        Some(super::TurnStatus::Error {
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(wid, gen1);
+    let gen2 = reopened.inner.state.arm_deferred_terminal_status(wid);
+    reopened.inner.state.stage_deferred_terminal_status(
+        wid,
+        super::TurnStatus::Error {
             message: "chat.status_error".into(),
-        }),
+        },
     );
-    reopened.inner.state.flush_deferred_terminal_status(wid);
-    lock(&reopened.inner.state.deferred_terminal_statuses)
-        .insert(wid.into(), Some(super::TurnStatus::Completed));
-    reopened.inner.state.flush_deferred_terminal_status(wid);
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(wid, gen2);
+    let gen3 = reopened.inner.state.arm_deferred_terminal_status(wid);
+    reopened
+        .inner
+        .state
+        .stage_deferred_terminal_status(wid, super::TurnStatus::Completed);
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(wid, gen3);
     let updates = reopened.drain_updates();
     assert!(
         !updates.iter().any(|u| matches!(
@@ -1571,8 +1586,11 @@ fn cancel_work_during_deferred_completed_flush_stays_completed() {
         .get_mut(wid)
         .expect("hydrated worker")
         .status = super::TurnStatus::Running;
-    lock(&reopened.inner.state.deferred_terminal_statuses)
-        .insert(wid.into(), Some(super::TurnStatus::Completed));
+    let gen_done = reopened.inner.state.arm_deferred_terminal_status(wid);
+    reopened
+        .inner
+        .state
+        .stage_deferred_terminal_status(wid, super::TurnStatus::Completed);
     let _ = reopened.drain_updates();
 
     let stop = reopened.cancel_work(&router_id, wid).unwrap();
@@ -1584,7 +1602,10 @@ fn cancel_work_during_deferred_completed_flush_stays_completed() {
         Some(ReceiptState::Cancelled)
     );
 
-    reopened.inner.state.flush_deferred_terminal_status(wid);
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(wid, gen_done);
     assert_eq!(reopened.session_status(wid), super::TurnStatus::Completed);
     let updates = reopened.drain_updates();
     assert!(
@@ -1669,11 +1690,12 @@ fn cancel_task_session_during_deferred_error_persists_stopped_across_restart() {
         .get_mut(&sid)
         .expect("hydrated session")
         .status = super::TurnStatus::Running;
-    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
-        sid.clone(),
-        Some(super::TurnStatus::Error {
+    let gen1 = reopened.inner.state.arm_deferred_terminal_status(&sid);
+    reopened.inner.state.stage_deferred_terminal_status(
+        &sid,
+        super::TurnStatus::Error {
             message: "chat.status_error".into(),
-        }),
+        },
     );
 
     let outcome = reopened
@@ -1681,14 +1703,21 @@ fn cancel_task_session_during_deferred_error_persists_stopped_across_restart() {
         .unwrap();
     assert_eq!(outcome, super::CancelOutcome::Cancelled);
 
-    reopened.inner.state.flush_deferred_terminal_status(&sid);
-    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
-        sid.clone(),
-        Some(super::TurnStatus::Error {
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(&sid, gen1);
+    let gen2 = reopened.inner.state.arm_deferred_terminal_status(&sid);
+    reopened.inner.state.stage_deferred_terminal_status(
+        &sid,
+        super::TurnStatus::Error {
             message: "chat.status_error".into(),
-        }),
+        },
     );
-    reopened.inner.state.flush_deferred_terminal_status(&sid);
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(&sid, gen2);
 
     assert_eq!(reopened.session_status(&sid), super::TurnStatus::Stopped);
     {
@@ -1791,11 +1820,12 @@ fn cancel_work_during_deferred_error_with_dead_receipt_persists_stopped() {
         .get_mut(wid)
         .expect("hydrated worker")
         .status = super::TurnStatus::Running;
-    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
-        wid.into(),
-        Some(super::TurnStatus::Error {
+    let gen_dead = reopened.inner.state.arm_deferred_terminal_status(wid);
+    reopened.inner.state.stage_deferred_terminal_status(
+        wid,
+        super::TurnStatus::Error {
             message: "chat.status_error".into(),
-        }),
+        },
     );
 
     let stop = reopened.cancel_work(&router_id, wid).unwrap();
@@ -1803,7 +1833,10 @@ fn cancel_work_during_deferred_error_with_dead_receipt_persists_stopped() {
     assert_eq!(stop.status, super::TurnStatus::Stopped.key());
     assert_eq!(stop.cancelled_receipt_ids, Vec::<String>::new());
 
-    reopened.inner.state.flush_deferred_terminal_status(wid);
+    reopened
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(wid, gen_dead);
     drop(reopened);
 
     let after_restart = AgentHandle::with_config(
@@ -1981,17 +2014,18 @@ fn cancel_task_receipt_during_deferred_error_stops_session_without_touching_acti
         live.get_mut(&sid_done).expect("done session").status =
             super::TurnStatus::Running;
     }
-    {
-        let mut deferred =
-            lock(&reopened.inner.state.deferred_terminal_statuses);
-        deferred.insert(
-            sid_err.clone(),
-            Some(super::TurnStatus::Error {
-                message: "chat.status_error".into(),
-            }),
-        );
-        deferred.insert(sid_done.clone(), Some(super::TurnStatus::Completed));
-    }
+    let gen_err = reopened.inner.state.arm_deferred_terminal_status(&sid_err);
+    reopened.inner.state.stage_deferred_terminal_status(
+        &sid_err,
+        super::TurnStatus::Error {
+            message: "chat.status_error".into(),
+        },
+    );
+    let gen_done = reopened.inner.state.arm_deferred_terminal_status(&sid_done);
+    reopened.inner.state.stage_deferred_terminal_status(
+        &sid_done,
+        super::TurnStatus::Completed,
+    );
 
     // 1. Cancelling an unattempted queued sibling receipt must NOT disturb the
     //    earlier turn's deferred window.
@@ -2060,6 +2094,7 @@ fn cancel_task_receipt_during_deferred_error_stops_session_without_touching_acti
             attempts: 1,
             expected_task_version: None,
             expected_deliverables: Vec::new(),
+            expected_write_paths: Vec::new(),
             dependency_context: None,
             attribution: flowy_agent_core::SubmissionAttribution::default(),
             structured_submission: None,
@@ -2097,7 +2132,7 @@ fn cancel_task_receipt_during_deferred_error_stops_session_without_touching_acti
     reopened
         .inner
         .state
-        .flush_deferred_terminal_status(&sid_done);
+        .flush_deferred_terminal_status_for_generation(&sid_done, gen_done);
     assert_eq!(
         reopened.session_status(&sid_done),
         super::TurnStatus::Completed
@@ -2117,7 +2152,7 @@ fn cancel_task_receipt_during_deferred_error_stops_session_without_touching_acti
     reopened
         .inner
         .state
-        .flush_deferred_terminal_status(&sid_err);
+        .flush_deferred_terminal_status_for_generation(&sid_err, gen_err);
     assert_eq!(
         reopened.session_status(&sid_err),
         super::TurnStatus::Stopped
@@ -2193,11 +2228,15 @@ fn cancel_task_session_during_deferred_error_preserves_router_pending_cards() {
         .get_mut(&router_id)
         .expect("hydrated router")
         .status = super::TurnStatus::Running;
-    lock(&reopened.inner.state.deferred_terminal_statuses).insert(
-        router_id.clone(),
-        Some(super::TurnStatus::Error {
+    let gen_router = reopened
+        .inner
+        .state
+        .arm_deferred_terminal_status(&router_id);
+    reopened.inner.state.stage_deferred_terminal_status(
+        &router_id,
+        super::TurnStatus::Error {
             message: "chat.status_error".into(),
-        }),
+        },
     );
 
     let outcome = reopened
@@ -2208,7 +2247,7 @@ fn cancel_task_session_during_deferred_error_preserves_router_pending_cards() {
     reopened
         .inner
         .state
-        .flush_deferred_terminal_status(&router_id);
+        .flush_deferred_terminal_status_for_generation(&router_id, gen_router);
     assert_eq!(
         reopened.session_status(&router_id),
         super::TurnStatus::WaitingForUser
@@ -2249,5 +2288,186 @@ fn cancel_task_session_during_deferred_error_preserves_router_pending_cards() {
 
     drop(eng);
     drop(after_restart);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w29a_cold_restart_preserves_durable_error_status_with_parked_cards() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-w29a-cold-err-card-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let router_id = handle.create_router_session().unwrap();
+    let sub_id = "submission-w29a-err-card-1";
+    {
+        let eng = lock(&handle.inner.engine).clone().expect("engine");
+        let card = super::PendingCard::ToolApproval {
+            card_id: "router-parked-card-err".into(),
+            created_at_ms: 100,
+            tool_name: "bash".into(),
+            target_summary: "bash".into(),
+            args_hash: "c".repeat(64),
+            risk_reason: "destructive".into(),
+            command_preview: "rm -rf ./tmp".into(),
+        };
+        eng.park_pending_card(&router_id, card, None).unwrap();
+    }
+    drop(handle);
+
+    persist_failed_session_fixture(&root, &router_id, sub_id, "继续执行");
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let eng = lock(&reopened.inner.engine).clone().expect("engine");
+    let rec = eng.session(&router_id).expect("router record");
+    assert!(
+        matches!(rec.status, TurnState::Error { .. }),
+        "durable status must remain Error: {:?}",
+        rec.status
+    );
+    assert!(
+        matches!(
+            reopened.session_status(&router_id),
+            super::TurnStatus::Error { .. }
+        ),
+        "live status after cold restart must agree with durable Error rather than flipping to WaitingForUser: {:?}",
+        reopened.session_status(&router_id)
+    );
+
+    drop(eng);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w29a_deferred_terminal_guard_generation_isolates_turn1_drop_from_turn2() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-w29a-gen-guard-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let sid = handle.create_home_session().unwrap();
+    lock(&handle.inner.state.live)
+        .get_mut(&sid)
+        .expect("session")
+        .status = super::TurnStatus::Running;
+
+    // Turn 1 arms generation 1, then Turn 2 starts and arms generation 2
+    // before Turn 1's async task drops its DeferredTerminalGuard.
+    let gen1 = handle.inner.state.arm_deferred_terminal_status(&sid);
+    let gen2 = handle.inner.state.arm_deferred_terminal_status(&sid);
+    assert!(gen2 > gen1, "turn generation must be strictly monotonic");
+    assert!(handle.inner.state.stage_deferred_terminal_status(
+        &sid,
+        super::TurnStatus::Completed,
+    ));
+
+    // Late Turn 1 drop MUST NOT pop or flush Turn 2's deferred status slot.
+    handle
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(&sid, gen1);
+    assert_eq!(
+        handle.session_status(&sid),
+        super::TurnStatus::Running,
+        "late Turn 1 drop must not flush Turn 2 early"
+    );
+    assert!(
+        handle.inner.state.is_deferred_completed(&sid),
+        "Turn 2 deferred slot must remain intact after stale Turn 1 drop"
+    );
+
+    // Turn 2's matching generation flush settles cleanly to Completed.
+    handle
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(&sid, gen2);
+    assert_eq!(handle.session_status(&sid), super::TurnStatus::Completed);
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w29a_stop_settled_waiting_for_user_preserves_live_and_clears_deferred() {
+    use flowy_agent_core::TurnObserver as _;
+
+    let root = std::env::temp_dir()
+        .join(format!("flowy-w29a-stop-wait-{}", next_stamp()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let router_id = handle.create_router_session().unwrap();
+    lock(&handle.inner.state.live)
+        .get_mut(&router_id)
+        .expect("router live")
+        .status = super::TurnStatus::Stopping;
+    let turn_gen = handle.inner.state.arm_deferred_terminal_status(&router_id);
+
+    let observer = super::observer::UiObserver {
+        state: Arc::clone(&handle.inner.state),
+    };
+    observer.stop_settled_waiting_for_user(
+        &router_id,
+        &flowy_agent_core::StopHandoffManifest::default(),
+    );
+
+    assert_eq!(
+        handle.session_status(&router_id),
+        super::TurnStatus::WaitingForUser,
+        "stop_settled_waiting_for_user must settle live status directly to WaitingForUser"
+    );
+    // Subsequent DeferredTerminalGuard flush must NOT clobber WaitingForUser.
+    handle
+        .inner
+        .state
+        .flush_deferred_terminal_status_for_generation(&router_id, turn_gen);
+    assert_eq!(
+        handle.session_status(&router_id),
+        super::TurnStatus::WaitingForUser
+    );
+    let has_stopped_line = lock(&handle.inner.state.live)
+        .get(&router_id)
+        .expect("router live")
+        .projection
+        .lines
+        .iter()
+        .any(|line| {
+            matches!(
+                line,
+                super::ChatLine::Status { text }
+                    if text == super::TurnStatus::Stopped.key()
+            )
+        });
+    assert!(
+        !has_stopped_line,
+        "stop_settled_waiting_for_user must not append a bogus Stopped status banner"
+    );
+
+    drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }

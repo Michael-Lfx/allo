@@ -39,7 +39,14 @@ impl AgentRuntime {
         let Some(cwd) = self.session_workspace_path(sid) else {
             return false;
         };
-        self.state.workspace_locks.is_locked_for(&cwd, mode)
+        let scope = self.workspace_lock_scope_for_session(
+            sid,
+            &cwd,
+            &receipt.expected_write_paths,
+        );
+        self.state
+            .workspace_locks
+            .is_locked_for_scope(&cwd, mode, &scope)
     }
 
     fn strict_target_missing(&self, receipt: &AcceptedMessage) -> bool {
@@ -463,6 +470,7 @@ impl AgentRuntime {
             attempts: claimed.attempts,
             expected_task_version: claimed.expected_task_version,
             expected_deliverables: claimed.expected_deliverables.clone(),
+            expected_write_paths: claimed.expected_write_paths.clone(),
             dependency_context: claimed_dependency_context,
             attribution: claim_attribution,
             structured_submission: claimed.submission.clone(),

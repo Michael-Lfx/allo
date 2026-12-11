@@ -151,7 +151,7 @@ impl Engine {
                 let manifest =
                     CancelTrace::default().build_manifest(record, &prompt);
                 record.last_stop_handoff = Some(manifest);
-                record.status = TurnState::Stopped;
+                record.status = cancelled_terminal_status(record);
             }
             if let Some(sub_id) = record
                 .messages
@@ -183,7 +183,7 @@ impl Engine {
         // `observer.telemetry` callbacks never run under the engine mutex.
         ctx.telemetry.flush_in_flight_aborted();
         let pending_telemetry = ctx.telemetry.drain();
-        let (manifest, save_failed) = {
+        let (manifest, preserved_waiting_for_user, save_failed) = {
             let mut inner = self
                 .inner
                 .lock()
@@ -198,19 +198,27 @@ impl Engine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .build_manifest(record, ctx.prompt);
+            let next_status = cancelled_terminal_status(record);
+            let preserved_waiting_for_user =
+                matches!(next_status, TurnState::WaitingForUser);
             record.append_telemetry(pending_telemetry);
-            record.status = TurnState::Stopped;
+            record.status = next_status;
             record.last_stop_handoff = Some(manifest.clone());
             record.updated_at = now_ms();
             let save_failed =
                 self.persist_session_locked(&inner, ctx.session_id).is_err();
             drop(inner);
-            (manifest, save_failed)
+            (manifest, preserved_waiting_for_user, save_failed)
         };
         if save_failed {
             self.observer.storage_error(ctx.session_id);
         }
-        self.observer.stop_settled(ctx.session_id, &manifest);
+        if preserved_waiting_for_user {
+            self.observer
+                .stop_settled_waiting_for_user(ctx.session_id, &manifest);
+        } else {
+            self.observer.stop_settled(ctx.session_id, &manifest);
+        }
         let _ = ctx.ticket.finish();
     }
 
@@ -1326,6 +1334,14 @@ fn prepare_turn_tools(
         activated_tools: Some(activated),
         read_only_tools: turn_registry.read_only_tool_names(),
         system,
+    }
+}
+
+fn cancelled_terminal_status(record: &SessionRecord) -> TurnState {
+    if record.role == SessionRole::Router && !record.pending_cards.is_empty() {
+        TurnState::WaitingForUser
+    } else {
+        TurnState::Stopped
     }
 }
 

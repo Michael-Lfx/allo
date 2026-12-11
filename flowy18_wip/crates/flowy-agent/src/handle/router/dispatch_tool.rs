@@ -24,6 +24,7 @@ pub(in crate::handle) fn dispatch_work_tool(
         json!({
             "type": "object",
             "properties": {
+                "title": { "type": "string", "description": "Optional concise 4-16 char short task title summarizing this Worker's goal (e.g. \"汇总城市销售额\" or \"整理 Q4 待办清单\")." },
                 "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
                 "mode": { "type": "string", "enum": ["read_write", "read_only"], "description": "Homogeneous background Work mode (always executed as `read_write`; legacy `read_only` values are normalized to homogeneous `read_write`). Every background Worker shares the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
@@ -47,6 +48,7 @@ pub(in crate::handle) fn dispatch_work_tool(
                         "agent host is shutting down",
                     );
                 };
+                let title = arg_opt_str(&args.arguments, "title");
                 let brief = arg_str(&args.arguments, "brief").to_owned();
                 if brief.is_empty() {
                     return ToolExecutionResult::error(
@@ -195,6 +197,7 @@ pub(in crate::handle) fn dispatch_work_tool(
                         )
                     });
                 let req = DispatchWorkRequest {
+                    title,
                     brief,
                     requested_mode,
                     target_work_id,

@@ -292,13 +292,7 @@ impl AgentRuntime {
                         }
                         return Err("STORAGE_ERROR");
                     }
-                    let worker_title = crate::title::clamp_title(
-                        &crate::title::fallback_title(
-                            brief,
-                            crate::title::TITLE_MAX_CHARS,
-                        ),
-                        crate::title::TITLE_MAX_CHARS,
-                    );
+                    let worker_title = resolve_worker_title(&req, brief);
                     lock(&self.state.live).insert(
                         worker_id.clone(),
                         LiveSessionState {
@@ -402,6 +396,7 @@ impl AgentRuntime {
                 dispatch_fingerprint: Some(fingerprint.clone()),
                 expected_task_version: initial_task_version,
                 expected_deliverables,
+                expected_write_paths: req.expected_files.clone(),
                 dependency: req.dependency.clone(),
             };
             let worker_submission =
@@ -573,4 +568,50 @@ impl AgentRuntime {
         }
         Ok(result)
     }
+}
+
+fn resolve_worker_title(req: &DispatchWorkRequest, brief: &str) -> String {
+    if let Some(explicit) = req
+        .title
+        .as_deref()
+        .map(|raw| {
+            crate::title::clamp_title(raw, crate::title::TITLE_MAX_CHARS)
+        })
+        .filter(|s| !s.is_empty())
+    {
+        return explicit;
+    }
+    let mut basenames: Vec<String> = Vec::new();
+    for raw in &req.expected_files {
+        let trimmed =
+            raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        let Some(name) = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('.'))
+        else {
+            continue;
+        };
+        if !basenames
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            basenames.push(name.to_owned());
+        }
+    }
+    if !basenames.is_empty() {
+        let summary = basenames.join("、");
+        let clamped = crate::title::clamp_manual_title(
+            &summary,
+            crate::title::TITLE_MAX_CHARS,
+        );
+        if !clamped.is_empty() {
+            return clamped;
+        }
+    }
+    crate::title::clamp_title(
+        &crate::title::fallback_title(brief, crate::title::TITLE_MAX_CHARS),
+        crate::title::TITLE_MAX_CHARS,
+    )
 }

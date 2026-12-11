@@ -654,39 +654,15 @@ impl TurnObserver for UiObserver {
     }
 
     fn stop_settled(&self, session: &str, _manifest: &StopHandoffManifest) {
-        let should_mark_stopped = {
-            let mut live = lock(&self.state.live);
-            live.get_mut(session).is_some_and(|live| {
-                live.projection.flush();
-                let transition = matches!(
-                    live.status,
-                    TurnStatus::Running
-                        | TurnStatus::Stopping
-                        | TurnStatus::SavingFiles
-                );
-                if transition {
-                    let already_stopped_line = matches!(
-                        live.projection.lines.last(),
-                        Some(ChatLine::Status { text })
-                            if text == TurnStatus::Stopped.key()
-                    );
-                    if !already_stopped_line {
-                        live.projection.lines.push(ChatLine::Status {
-                            text: TurnStatus::Stopped.key().into(),
-                        });
-                    }
-                }
-                clear_live_heartbeat(live);
-                live.turn_started_at = None;
-                live.updated_at = now_ms();
-                transition
-            })
-        };
-        self.finish_session_settle(
-            session,
-            should_mark_stopped.then_some(TurnStatus::Stopped),
-            true,
-        );
+        self.settle_stop_transition(session, false);
+    }
+
+    fn stop_settled_waiting_for_user(
+        &self,
+        session: &str,
+        _manifest: &StopHandoffManifest,
+    ) {
+        self.settle_stop_transition(session, true);
     }
     fn turn_messages_committed(&self, session: &str, messages: &[Message]) {
         if messages.is_empty() {
@@ -763,6 +739,51 @@ impl UiObserver {
         }
     }
 
+    fn settle_stop_transition(
+        &self,
+        session: &str,
+        preserve_waiting_for_user: bool,
+    ) {
+        let should_transition = {
+            let mut live = lock(&self.state.live);
+            live.get_mut(session).is_some_and(|live| {
+                live.projection.flush();
+                let transition = matches!(
+                    live.status,
+                    TurnStatus::Running
+                        | TurnStatus::Stopping
+                        | TurnStatus::SavingFiles
+                );
+                if transition && !preserve_waiting_for_user {
+                    let already_stopped_line = matches!(
+                        live.projection.lines.last(),
+                        Some(ChatLine::Status { text })
+                            if text == TurnStatus::Stopped.key()
+                    );
+                    if !already_stopped_line {
+                        live.projection.lines.push(ChatLine::Status {
+                            text: TurnStatus::Stopped.key().into(),
+                        });
+                    }
+                }
+                clear_live_heartbeat(live);
+                live.turn_started_at = None;
+                live.updated_at = now_ms();
+                transition
+            })
+        };
+        let target_status = if preserve_waiting_for_user {
+            TurnStatus::WaitingForUser
+        } else {
+            TurnStatus::Stopped
+        };
+        self.finish_session_settle(
+            session,
+            should_transition.then_some(target_status),
+            !preserve_waiting_for_user,
+        );
+    }
+
     fn finish_session_settle(
         &self,
         session: &str,
@@ -792,20 +813,13 @@ impl UiObserver {
             let defer = !matches!(
                 status,
                 TurnStatus::WaitingForUser | TurnStatus::DeliveryFailed
-            ) && {
-                let mut deferred = lock(&self.state.deferred_terminal_statuses);
-                if let Some(slot) = deferred.get_mut(session) {
-                    *slot = Some(status.clone());
-                    true
-                } else {
-                    false
-                }
-            };
+            ) && self
+                .state
+                .stage_deferred_terminal_status(session, status.clone());
             if !defer {
                 let completed = matches!(status, TurnStatus::Completed);
                 if matches!(status, TurnStatus::WaitingForUser) {
-                    lock(&self.state.deferred_terminal_statuses)
-                        .remove(session);
+                    self.state.clear_deferred_terminal_status(session);
                 }
                 if let Some(entry) = lock(&self.state.live).get_mut(session) {
                     entry.status = status;
@@ -1223,6 +1237,7 @@ pub(super) fn capture_turn_artifacts(
     session_id: &str,
     submission: Option<u128>,
     pool_task_id: &str,
+    expected_write_paths: &[String],
 ) {
     let Some(submission) = submission else {
         return;
@@ -1246,14 +1261,6 @@ pub(super) fn capture_turn_artifacts(
             &session.messages,
             &turn_id,
         );
-    if writes.is_empty() {
-        return;
-    }
-    let Some(store) = state.artifact_store.get().cloned() else {
-        state.report_storage_error();
-        return;
-    };
-    let turn_revision = session.submission_revisions.get(&turn_id).copied();
     let gate = crate::delivery::DeliveryStore::new(state.root.join("delivery"));
     if let Some(workspace) = session.workspace.as_ref()
         && let Some(rt_store) = state.work_pool.existing_runtime_store()
@@ -1262,12 +1269,23 @@ pub(super) fn capture_turn_artifacts(
             &rt_store,
             &gate,
             state,
-            session_id,
-            &workspace.root,
-            pool_task_id,
-            &writes,
+            &TurnVerifyReconcileInput {
+                session: &session,
+                workspace_root: &workspace.root,
+                pool_task_id,
+                writes: &writes,
+                expected_write_paths,
+            },
         );
     }
+    if writes.is_empty() {
+        return;
+    }
+    let Some(store) = state.artifact_store.get().cloned() else {
+        state.report_storage_error();
+        return;
+    };
+    let turn_revision = session.submission_revisions.get(&turn_id).copied();
     let commits =
         crate::conversation_artifacts::prepare_conversation_artifacts_gated(
             &store,
@@ -1340,6 +1358,14 @@ pub(super) fn persist_conversation_commits(
     imported
 }
 
+struct TurnVerifyReconcileInput<'a> {
+    session: &'a SessionRecord,
+    workspace_root: &'a Path,
+    pool_task_id: &'a str,
+    writes: &'a [crate::conversation_artifacts::ConversationWrite],
+    expected_write_paths: &'a [String],
+}
+
 /// Ensures any Office artifact written during this turn has its bound
 /// `VerifyReportRecord` freshness synced (catching post-verify writes) and
 /// persists a four-state bound report into `RuntimeStore` + `.flowy/reports/`
@@ -1348,11 +1374,11 @@ fn reconcile_turn_bound_verify_reports(
     rt_store: &flowy_agent_store::RuntimeStore,
     gate: &crate::delivery::DeliveryStore,
     state: &HostState,
-    session_id: &str,
-    workspace_root: &Path,
-    pool_task_id: &str,
-    writes: &[crate::conversation_artifacts::ConversationWrite],
+    input: &TurnVerifyReconcileInput<'_>,
 ) {
+    let session_id = input.session.id.as_str();
+    let workspace_root = input.workspace_root;
+    let pool_task_id = input.pool_task_id;
     let hinted = lock(&state.latest_verify_refs)
         .get(session_id)
         .filter(|h| h.task_id.as_str() == pool_task_id)
@@ -1366,6 +1392,11 @@ fn reconcile_turn_bound_verify_reports(
             &record,
             &hint.artifact_path,
         );
+        if let Ok(task_id) = flowy_agent_store::TaskId::new(pool_task_id) {
+            audit_expected_office_deliverables_for_bypass(
+                rt_store, gate, state, input, &task_id,
+            );
+        }
         return;
     }
     let Ok(task_id) = flowy_agent_store::TaskId::new(pool_task_id) else {
@@ -1386,9 +1417,12 @@ fn reconcile_turn_bound_verify_reports(
                 &path,
             );
         }
+        audit_expected_office_deliverables_for_bypass(
+            rt_store, gate, state, input, &task_id,
+        );
         return;
     }
-    for write in writes.iter().rev() {
+    for write in input.writes.iter().rev() {
         let candidate = {
             let p = Path::new(&write.raw_path);
             if p.is_absolute() {
@@ -1445,6 +1479,159 @@ fn reconcile_turn_bound_verify_reports(
                 },
             );
             break;
+        }
+    }
+    audit_expected_office_deliverables_for_bypass(
+        rt_store, gate, state, input, &task_id,
+    );
+}
+
+/// Detects expected Office deliverables (`.pptx`/`.docx`/`.xlsx`) that exist
+/// on disk inside `workspace_root` (including subdirectory `expected_write_paths`)
+/// without a matching controlled `mutation_wal` entry and/or bound
+/// `VerifyReportRecord`, logging an audit warning and persisting a fail-closed
+/// `CheckOutcome::Fail` report when unverified so shell/script bypasses are
+/// never silently treated as verified.
+fn audit_expected_office_deliverables_for_bypass(
+    rt_store: &flowy_agent_store::RuntimeStore,
+    gate: &crate::delivery::DeliveryStore,
+    state: &HostState,
+    input: &TurnVerifyReconcileInput<'_>,
+    task_id: &flowy_agent_store::TaskId,
+) {
+    let session = input.session;
+    let workspace_root = input.workspace_root;
+    let mut candidate_rel_paths: Vec<&str> = Vec::new();
+    if let Some(contract) = session.work_contract.as_ref() {
+        for item in &contract.required_items {
+            if let Some(fname) = item
+                .filename
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                candidate_rel_paths.push(fname);
+            }
+        }
+    }
+    for raw in input.expected_write_paths {
+        let trimmed =
+            raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        if !trimmed.is_empty() {
+            candidate_rel_paths.push(trimmed);
+        }
+    }
+    if candidate_rel_paths.is_empty() {
+        return;
+    }
+    let wal_entries = rt_store.list_mutation_wal(task_id).unwrap_or_default();
+    let reports = rt_store
+        .list_verify_reports_for_task(task_id)
+        .unwrap_or_default();
+    let expected_rev = session
+        .work_contract
+        .as_ref()
+        .map(|contract| contract.revision.max(1));
+    let mut audited_paths: Vec<std::path::PathBuf> = Vec::new();
+    for fname in candidate_rel_paths {
+        if !super::guards::confined_to(workspace_root, fname) {
+            continue;
+        }
+        let candidate = workspace_root.join(fname);
+        if audited_paths.iter().any(|existing| {
+            crate::verify::report_binding::paths_match_normalized(
+                existing, &candidate,
+            ) || existing == &candidate
+        }) {
+            continue;
+        }
+        audited_paths.push(candidate.clone());
+        if !super::work::is_deterministic_office_extension(&candidate) {
+            continue;
+        }
+        let Ok(meta) = flowy_core::fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if !meta.file_type().is_file()
+            || meta.file_type().is_symlink()
+            || super::guards::is_windows_reparse_point(&meta)
+        {
+            continue;
+        }
+        let has_committed_wal = wal_entries.iter().any(|entry| {
+            entry.intent_state == flowy_agent_store::WalIntentState::Committed
+                && crate::verify::report_binding::paths_match_normalized(
+                    Path::new(&entry.target_path),
+                    &candidate,
+                )
+        });
+        let has_verify_report = reports.iter().any(|report| {
+            super::work::resolve_report_artifact_path(
+                rt_store,
+                report,
+                Some(workspace_root),
+                None,
+            )
+            .is_some_and(|rep_path| {
+                crate::verify::report_binding::paths_match_normalized(
+                    &rep_path, &candidate,
+                )
+            })
+        });
+        if has_committed_wal && has_verify_report {
+            continue;
+        }
+        let has_legacy_pass = matches!(
+            gate.check_for_revision(&candidate, expected_rev),
+            Ok(None)
+        );
+        tracing::warn!(
+            target: "flowy.verify",
+            event = "office_controlled_channel_bypass",
+            session_id = %session.id,
+            task_id = %task_id.as_str(),
+            path = %candidate.display(),
+            has_committed_wal,
+            has_verify_report,
+            "expected Office deliverable exists on disk without controlled WAL and/or bound verify report"
+        );
+        if !has_verify_report && !has_legacy_pass {
+            let code = if has_committed_wal {
+                "OFFICE_UNVERIFIED"
+            } else {
+                "CONTROLLED_WRITE_BYPASS"
+            };
+            let run_id_raw = format!("audit-bypass-{}", super::next_stamp());
+            if let Ok(run_id) = flowy_agent_store::RunId::new(&run_id_raw)
+                && let Ok((persisted, _)) =
+                    crate::verify::report_binding::persist_live_verify_report(
+                        rt_store,
+                        workspace_root,
+                        &candidate,
+                        &run_id,
+                        task_id,
+                        vec![flowy_agent_store::NamedCheckOutcome {
+                            check_name: "controlled_write_channel".to_owned(),
+                            outcome: flowy_agent_store::CheckOutcome::Fail {
+                                code: code.to_owned(),
+                                detail: format!(
+                                    "Office deliverable '{fname}' exists on disk without bound verification report (has_wal={has_committed_wal})"
+                                ),
+                            },
+                        }],
+                        super::work::now_ms_i64(),
+                    )
+            {
+                lock(&state.latest_verify_refs).insert(
+                    session.id.clone(),
+                    super::work::LatestVerifyRef {
+                        run_id: persisted.run_id,
+                        task_id: persisted.task_id,
+                        workspace_root: workspace_root.to_path_buf(),
+                        artifact_path: candidate,
+                    },
+                );
+            }
         }
     }
 }
@@ -1710,8 +1897,8 @@ pub(super) fn import_engine_sessions(
                         projected.active_dispatch_receipt_id;
                 }
             }
-            let waiting_for_user = record.status == TurnState::WaitingForUser
-                || !record.pending_cards.is_empty();
+            let durable_status = record.status.clone();
+            let durable_updated_at = record.updated_at;
             let pending_disambig = record.pending_cards.clone();
             let card_origins = record.card_origins.clone();
             let history_msgs = record.messages.clone();
@@ -1749,8 +1936,15 @@ pub(super) fn import_engine_sessions(
             );
             if pending_delivery {
                 mark_live_delivery_failed(existing);
-            } else if waiting_for_user {
+            } else if durable_status == TurnState::WaitingForUser {
                 existing.status = TurnStatus::WaitingForUser;
+            } else if matches!(durable_status, TurnState::Error { .. })
+                && existing.status != TurnStatus::DeliveryFailed
+                && !matches!(existing.status, TurnStatus::Error { .. })
+                && (existing.status == TurnStatus::WaitingForUser
+                    || durable_updated_at >= existing.updated_at)
+            {
+                existing.status = live_status(durable_status);
             }
             continue;
         }

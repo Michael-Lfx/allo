@@ -9,7 +9,7 @@ use flowy_agent_core::{
     tools::{ShellPolicyDecision, evaluate_shell_command},
 };
 
-use super::path_guard::confined_to;
+use super::path_guard::{check_target_files_write_scope, confined_to};
 use super::provider_staging::{
     MountedToolProvenance, canonical_tool_args_hash, normalize_cwd_key,
     provider_approval_hash,
@@ -95,6 +95,7 @@ pub(in crate::handle) struct PreToolHookSpec {
         HashMap<String, MountedToolProvenance>,
     pub(in crate::handle) process_nonce: String,
     pub(in crate::handle) force_reconfirm_tools: BTreeSet<String>,
+    pub(in crate::handle) allowed_write_targets: Option<BTreeSet<String>>,
 }
 
 #[expect(
@@ -162,6 +163,7 @@ pub(in crate::handle) fn build_pre_tool_hook(
         mounted_provenance,
         process_nonce,
         force_reconfirm_tools,
+        allowed_write_targets,
     } = spec;
     let cwd_key = normalize_cwd_key(&cwd);
     Arc::new(move |call_id: &str, tool_name: &str, args| {
@@ -261,6 +263,13 @@ pub(in crate::handle) fn build_pre_tool_hook(
                         ),
                     };
                 }
+            }
+            if let Some(ref allowed) = allowed_write_targets
+                && let Some(reason) = check_target_files_write_scope(
+                    &cwd, allowed, tool_name, args,
+                )
+            {
+                return flowy_agent_core::PreToolDecision::Deny { reason };
             }
             if !flowy_agent_core::is_host_orchestration_tool(tool_name)
                 && let Some(reason) =

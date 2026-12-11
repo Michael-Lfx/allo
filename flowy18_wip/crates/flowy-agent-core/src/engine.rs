@@ -66,6 +66,15 @@ pub trait TurnObserver: Send + Sync {
     /// A cancelled run finished unwinding and reaping child tools, persisted
     /// its 5-element [`StopHandoffManifest`], and transitioned to `Stopped`.
     fn stop_settled(&self, _session: &str, _manifest: &StopHandoffManifest) {}
+    /// A cancelled Router run finished reaping while retaining parked
+    /// `pending_cards` and preserving durable `TurnState::WaitingForUser`.
+    fn stop_settled_waiting_for_user(
+        &self,
+        session: &str,
+        manifest: &StopHandoffManifest,
+    ) {
+        self.stop_settled(session, manifest);
+    }
     /// A turn persisted new messages to `history.json` (user/assistant/tool).
     /// Emitted after the engine lock is released and before completion/wait
     /// notifications so live UI projections can bind committed message ids.

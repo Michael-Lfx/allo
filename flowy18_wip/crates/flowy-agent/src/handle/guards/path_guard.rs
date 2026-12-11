@@ -1,6 +1,6 @@
 //! Workspace path confinement, ancestor canonicalization, and read-only attachment whitelisting.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -362,4 +362,87 @@ pub(in crate::handle) fn resolve_deepest_ancestor(path: &Path) -> PathBuf {
 
 pub(super) fn within(root: &Path, candidate: &Path) -> bool {
     crate::local_path::is_within_local_dir(root, candidate)
+}
+
+/// Fail-closed write-scope enforcement for turns holding a fine-grained
+/// [`crate::handle::workspace_lock::WorkspaceLockScope::TargetFiles`] lease.
+///
+/// Blocks `write_file`, `edit_file`, and `create_deck` targeting any file
+/// outside `allowed_targets` (including missing/empty `path`), and enforces a
+/// fail-closed read-only fence on `powershell`/`bash` so concurrent Workers in
+/// the same bound workspace cannot bypass file locks via shell mutations.
+pub(in crate::handle) fn check_target_files_write_scope(
+    root: &Path,
+    allowed_targets: &BTreeSet<String>,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> Option<String> {
+    let declared_list = || {
+        allowed_targets
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if matches!(tool_name, "powershell" | "bash") {
+        let Some(command) = args
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Some(format!(
+                "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires a non-empty read-only command under scoped write targets [{}]; write ONLY via `write_file`, `edit_file`, or `create_deck`",
+                declared_list()
+            ));
+        };
+        if super::readonly_shell_fence::is_verified_readonly_shell_command(
+            command,
+            tool_name == "powershell",
+        ) {
+            return None;
+        }
+        return Some(format!(
+            "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; shell mutations, redirections, and script interpreters are forbidden under scoped locking — use read-only inspection or write ONLY via `write_file`/`edit_file`/`create_deck` on declared targets",
+            declared_list()
+        ));
+    }
+    if !matches!(tool_name, "write_file" | "edit_file" | "create_deck") {
+        return None;
+    }
+    let Some(raw) = args
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Some(format!(
+            "WRITE_SCOPE_RESTRICTED: `{tool_name}` requires an explicit `path` within declared write targets [{}]",
+            declared_list()
+        ));
+    };
+    if !confined_to(root, raw) {
+        return Some(format!(
+            "WRITE_SCOPE_RESTRICTED: path `{raw}` is outside the workspace or unsafe; declared write targets: [{}]",
+            declared_list()
+        ));
+    }
+    let joined = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    let resolved = resolve_deepest_ancestor(&joined);
+    let rel = crate::handle::work::relative_to_workspace(root, &resolved);
+    let key = rel
+        .as_deref()
+        .and_then(|p| p.to_str())
+        .and_then(crate::handle::workspace_lock::normalize_target_file_key);
+    if key.as_deref().is_some_and(|k| allowed_targets.contains(k)) {
+        return None;
+    }
+    Some(format!(
+        "WRITE_SCOPE_RESTRICTED: this task holds a scoped file write lease restricted to declared targets [{}]; writing `{raw}` is forbidden to prevent concurrent workspace races",
+        declared_list()
+    ))
 }

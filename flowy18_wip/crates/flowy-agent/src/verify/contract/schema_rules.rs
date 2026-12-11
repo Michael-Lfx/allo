@@ -6,7 +6,12 @@ use flowy_agent_core::RequiredDeliverable;
 
 use super::contains_deck_role_word;
 
-const INPUT_MARKERS: &str = "根据|基于|参考|读取|打开|上传了|上传|附件|已有|按照|按|依据|从|由|原有|原|based on|using|from|read|open|uploaded";
+const INPUT_MARKERS: &str = "根据|基于|参考|读取并整理|分析并整理|读取|只读|来源文件|源文件|不要修改|不要改动|禁止修改|勿改|阅读|查看|打开|上传了|上传|附件|已有|按照|按|依据|从|由|原有|原|read-only|read only|do not modify|don't modify|source file|based on|using|from|read|open|analyze|analyse|inspect|uploaded";
+
+/// Verbs that indicate an input source only when no output verb precedes them
+/// in the same clause (so noun-phrase deliverables like `生成一份财务分析 report.xlsx`
+/// are never dropped while `分析 raw.csv` still classifies `raw.csv` as input).
+const WEAK_INPUT_VERBS: &str = "分析|解析|检查";
 
 const OUTPUT_MARKERS: &str = "生成|输出|制作|整理|保存为|导出为|写入|保存|创建|命名为|改名为|重命名为|更名为|改为|改成|交付|做|写|叫|create|build|make|generate|deliver|publish|save as|write|rename to|to|output";
 
@@ -46,21 +51,79 @@ fn marker_positions(prefix: &str) -> (Option<usize>, Option<usize>) {
     let lower = prefix.to_ascii_lowercase();
     let last_input = INPUT_MARKERS
         .split('|')
-        .filter_map(|marker| rfind_marker(&lower, marker))
+        .filter_map(|marker| {
+            rfind_marker(&lower, marker).map(|pos| pos + marker.len())
+        })
         .max();
     let last_output = OUTPUT_MARKERS
         .split('|')
-        .filter_map(|marker| rfind_marker(&lower, marker))
+        .filter_map(|marker| {
+            rfind_marker(&lower, marker).map(|pos| pos + marker.len())
+        })
         .max();
     (last_input, last_output)
 }
 
 fn is_input_source_context(prefix: &str) -> bool {
     let (last_input, last_output) = marker_positions(prefix);
-    let Some(in_pos) = last_input else {
-        return false;
-    };
-    last_output.is_none_or(|out_pos| in_pos > out_pos)
+    if let Some(in_end) = last_input {
+        return last_output.is_none_or(|out_end| in_end >= out_end);
+    }
+    if last_output.is_none() {
+        let lower = prefix.to_ascii_lowercase();
+        return WEAK_INPUT_VERBS
+            .split('|')
+            .any(|marker| rfind_marker(&lower, marker).is_some());
+    }
+    false
+}
+
+fn is_readonly_input_suffix(after_clause: &str) -> bool {
+    let trimmed = after_clause
+        .trim_start()
+        .trim_start_matches(['`', '"', '\'', '”', '’']);
+    let lower = trimmed.to_ascii_lowercase();
+    let cues = [
+        "只读",
+        "不要修改",
+        "不要改动",
+        "禁止修改",
+        "勿改",
+        "来源文件",
+        "源文件",
+        "read-only",
+        "read only",
+        "do not modify",
+        "don't modify",
+        "source file",
+        "input file",
+    ];
+    if let Some(rest) = lower
+        .strip_prefix('(')
+        .or_else(|| lower.strip_prefix('（'))
+        .or_else(|| lower.strip_prefix('['))
+        .or_else(|| lower.strip_prefix('【'))
+    {
+        let close = rest.find([')', '）', ']', '】']).unwrap_or(rest.len());
+        let inside = &rest[..close];
+        if cues.iter().any(|cue| inside.contains(cue)) {
+            return true;
+        }
+    }
+    let head: String = lower.chars().take(18).collect();
+    [
+        "为来源文件",
+        "是来源文件",
+        "作为来源",
+        "为源文件",
+        "只读",
+        "不要修改",
+        "不要改动",
+        "禁止修改",
+        "勿改",
+    ]
+    .iter()
+    .any(|prefix| head.starts_with(prefix))
 }
 
 fn clause_requests_output(prefix: &str) -> bool {
@@ -356,13 +419,15 @@ pub fn extract_explicit_filenames(brief: &str) -> Vec<String> {
             .into_iter()
             .rev()
             .collect();
-        if is_input_source_context(&tail_chars) {
-            continue;
-        }
         let after_clause = brief[ext_end..]
             .split(['。', '\n', ';', '；', '，', ','])
             .next()
             .unwrap_or("");
+        if is_input_source_context(&tail_chars)
+            || is_readonly_input_suffix(after_clause)
+        {
+            continue;
+        }
         let clause = format!("{clause_prefix}{candidate}{after_clause}");
         if is_inventory_filename(&clause, &candidate)
             && !clause_requests_output(&clause)

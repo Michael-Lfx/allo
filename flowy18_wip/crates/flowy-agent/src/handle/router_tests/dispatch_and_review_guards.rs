@@ -242,6 +242,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             mounted_provenance: std::collections::HashMap::new(),
             process_nonce: "test-nonce".into(),
             force_reconfirm_tools: std::collections::BTreeSet::new(),
+            allowed_write_targets: None,
         });
     assert_eq!(
         hook(
@@ -262,6 +263,7 @@ fn round2_review_dependency_rebind_stops_when_a_write_may_have_applied() {
             attempts: 1,
             expected_task_version: None,
             expected_deliverables: Vec::new(),
+            expected_write_paths: Vec::new(),
             dependency_context: None,
             attribution: SubmissionAttribution::default(),
             structured_submission: None,

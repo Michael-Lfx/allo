@@ -2549,3 +2549,108 @@ fn engine_open_fails_closed_on_future_history_schema_without_modifying_file() {
         "Engine::open must not overwrite, wipe, or quarantine newer history.json"
     );
 }
+
+#[tokio::test]
+async fn w29a_cancel_router_with_parked_cards_preserves_waiting_for_user() {
+    use flowy_agent_core::session::{
+        PendingCard, SessionOrigin, SessionRole, TurnState, WorkAccessMode,
+    };
+
+    let scratch = Scratch::new("w29a-cancel-router-parked");
+    let engine = Arc::new(
+        Engine::open(
+            scratch.0.clone(),
+            config(),
+            Arc::new(Recorder::default()),
+        )
+        .unwrap(),
+    );
+    engine
+        .create_session_with_role(
+            "router-crash".into(),
+            1,
+            SessionOrigin::Home,
+            None,
+            SessionRole::Router,
+            None,
+            WorkAccessMode::ReadWrite,
+        )
+        .unwrap();
+    let card = PendingCard::ToolApproval {
+        card_id: "parked-1".into(),
+        created_at_ms: 10,
+        tool_name: "bash".into(),
+        target_summary: "bash".into(),
+        args_hash: "a".repeat(64),
+        risk_reason: "risk".into(),
+        command_preview: "rm -rf ./tmp".into(),
+    };
+    engine
+        .park_pending_card("router-crash", card.clone(), None)
+        .unwrap();
+    // Simulate post-crash durable record still stuck in Running (`!fence_active`).
+    let mut rec = engine.session("router-crash").unwrap();
+    rec.status = TurnState::Running;
+    engine.insert_session(rec).unwrap();
+
+    assert!(engine.request_cancel("router-crash").unwrap());
+    let after_crash_cancel = engine.session("router-crash").unwrap();
+    assert_eq!(
+        after_crash_cancel.status,
+        TurnState::WaitingForUser,
+        "!fence_active cancel on Router with parked cards must preserve WaitingForUser"
+    );
+    assert_eq!(after_crash_cancel.pending_cards.len(), 1);
+
+    // Now test mid-turn active RunFence cancel (`settle_cancelled_run`).
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered_s = Arc::clone(&entered);
+    let release_s = Arc::clone(&release);
+    let slow_stream = rpi_agent::stream_fn(move |model, _, _| {
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        let entered = Arc::clone(&entered_s);
+        let release = Arc::clone(&release_s);
+        let mut message = AssistantMessage::empty(
+            Api::OpenaiCompletions,
+            "flowy",
+            model.id.clone(),
+            0,
+        );
+        message.stop_reason = StopReason::Aborted;
+        tokio::spawn(async move {
+            entered.notify_one();
+            release.notified().await;
+            producer
+                .push(AssistantMessageEvent::Done {
+                    reason: DoneReason::Stop,
+                    message,
+                })
+                .await;
+        });
+        consumer
+    });
+    let run = engine
+        .start_with_config(
+            "router-crash".into(),
+            "unrelated question".into(),
+            config(),
+            Some(slow_stream),
+            Some(99),
+        )
+        .unwrap();
+    let task = tokio::spawn(run);
+    entered.notified().await;
+    assert!(engine.request_cancel("router-crash").unwrap());
+    release.notify_one();
+    assert_eq!(task.await.unwrap().unwrap(), LoopOutcome::Aborted);
+
+    let after_live_cancel = engine.session("router-crash").unwrap();
+    assert_eq!(
+        after_live_cancel.status,
+        TurnState::WaitingForUser,
+        "settle_cancelled_run on Router with parked cards must preserve WaitingForUser"
+    );
+    assert_eq!(after_live_cancel.pending_cards, vec![card]);
+}

@@ -730,13 +730,22 @@ impl AgentRuntime {
         let mut direct_business_write: Option<
             flowy_agent_store::ScopedBusinessWrite,
         > = None;
+        let workspace_lock_scope = self.workspace_lock_scope_for_session(
+            &id,
+            &cwd,
+            pending_claim
+                .as_ref()
+                .map_or(&[], |claim| claim.expected_write_paths.as_slice()),
+        );
         if core_session.role == SessionRole::Router {
             run_config.registry = router::router_tool_registry(
                 Arc::downgrade(self),
                 id.clone(),
                 is_router_announcement,
             );
-            run_config.pre_tool_hook = (!is_router_announcement).then(|| {
+            run_config.pre_tool_hook = Some(if is_router_announcement {
+                router::build_announcement_pre_tool_hook()
+            } else {
                 router::build_router_pre_tool_hook(
                     Arc::downgrade(self),
                     id.clone(),
@@ -929,6 +938,7 @@ impl AgentRuntime {
                 && let Some(session_workspace) = core_session.workspace.as_ref()
                 && let Some(store) = state.artifact_store.get().cloned()
             {
+                let had_pre_resolved_contract = pre_resolved_contract.is_some();
                 let mut contract = if let Some(resolved) = pre_resolved_contract
                 {
                     resolved
@@ -999,7 +1009,13 @@ impl AgentRuntime {
                 if !skip_contract_evolve
                     && !claim_expected_deliverables.is_empty()
                 {
-                    contract.merge_required(&claim_expected_deliverables);
+                    if core_session.work_contract.is_none()
+                        && !had_pre_resolved_contract
+                    {
+                        contract.replace_required(&claim_expected_deliverables);
+                    } else {
+                        contract.merge_required(&claim_expected_deliverables);
+                    }
                 }
                 let submission_id = format!("submission-{submission:032x}");
                 let output_root =
@@ -1036,60 +1052,17 @@ impl AgentRuntime {
                     .as_ref()
                     .map(|wc| wc.revision.max(1))
                     .or_else(|| pinned_task_version.map(|v| v.max(1)));
-                let prior_user_turns = core_session
-                    .messages
-                    .iter()
-                    .filter(|msg| {
-                        msg.role == Role::User
-                            && matches!(msg.source, MessageSource::User)
-                    })
-                    .count();
-                let semantic_turn_index =
-                    if matches!(prompt.source, MessageSource::User) {
-                        prior_user_turns
-                    } else {
-                        prior_user_turns.saturating_sub(1)
-                    };
-                let semantic_brief = compose_semantic_brief(
-                    &core_session.messages,
-                    if skip_contract_evolve { "" } else { text },
-                );
-                let semantic = state
-                    .semantic_verify_enabled
-                    .load(Ordering::Acquire)
-                    .then(|| {
-                        config.api_key.as_ref().map(|api_key| {
-                            let mut route = model_route(&config);
-                            route.turn_id = Some(turn_id.clone());
-                            route.session_id = Some(id.clone());
-                            let telemetry_engine = Arc::clone(&engine);
-                            let telemetry_state = Arc::clone(state);
-                            let telemetry_session_id = id.clone();
-                            let telemetry_sink: crate::semantic_verify::SemanticTelemetrySink =
-                                Arc::new(move |records| {
-                                    if !records.is_empty()
-                                        && telemetry_engine
-                                            .append_session_telemetry(
-                                                &telemetry_session_id,
-                                                records,
-                                            )
-                                            .is_ok()
-                                    {
-                                        telemetry_state
-                                            .telemetry_revision
-                                            .fetch_add(1, Ordering::Release);
-                                    }
-                                });
-                            crate::semantic_verify::SemanticContext {
-                                brief: semantic_brief.clone(),
-                                route,
-                                api_key: api_key.clone(),
-                                turn_index: semantic_turn_index,
-                                telemetry_sink: Some(telemetry_sink),
-                            }
-                        })
-                    })
-                    .flatten();
+                let semantic =
+                    build_semantic_verify_context(SemanticVerifyInput {
+                        state,
+                        engine: &engine,
+                        config: &config,
+                        session_id: &id,
+                        turn_id: &turn_id,
+                        messages: &core_session.messages,
+                        prompt_source: &prompt.source,
+                        text: if skip_contract_evolve { "" } else { text },
+                    });
                 let failures: crate::verify::VerifyFailureTracker =
                     Arc::new(Mutex::new(HashMap::new()));
                 run_config.registry.register(
@@ -1148,6 +1121,35 @@ impl AgentRuntime {
                 );
             } else {
                 if scoped_target_lock.is_none() {
+                    let project_contract = if let Some(resolved) =
+                        pre_resolved_contract
+                    {
+                        resolved
+                    } else if !claim_expected_deliverables.is_empty() {
+                        crate::verify::BriefContract::from_brief_with_required(
+                            text,
+                            &claim_expected_deliverables,
+                        )
+                    } else if skip_contract_evolve {
+                        core_session.work_contract.as_ref().map_or_default(
+                            crate::verify::BriefContract::from_work_contract,
+                        )
+                    } else {
+                        crate::verify::BriefContract::from_brief(text)
+                    };
+                    let semantic =
+                        build_semantic_verify_context(SemanticVerifyInput {
+                            state,
+                            engine: &engine,
+                            config: &config,
+                            session_id: &id,
+                            turn_id: &turn_id,
+                            messages: &core_session.messages,
+                            prompt_source: &prompt.source,
+                            text: if skip_contract_evolve { "" } else { text },
+                        });
+                    let contract_opt = (!project_contract.is_empty())
+                        .then_some(project_contract);
                     let delivery = crate::delivery::DeliveryStore::new(
                         state.root.join("delivery"),
                     );
@@ -1157,8 +1159,8 @@ impl AgentRuntime {
                         crate::verify::definition_with_bound_store(
                             Some(delivery.clone()),
                             bound_verify_store.clone(),
-                            None,
-                            None,
+                            semantic.clone(),
+                            contract_opt.clone(),
                             Some(Arc::clone(&failures)),
                         ),
                     );
@@ -1166,14 +1168,20 @@ impl AgentRuntime {
                         crate::verify::artifact_definition_with_bound_store(
                             Some(delivery),
                             bound_verify_store,
-                            None,
-                            None,
+                            semantic,
+                            contract_opt,
                             Some(failures),
                         ),
                     );
                 }
                 if run_config.system.trim().is_empty() {
-                    BASE_BEHAVIOR_PROMPT.clone_into(&mut run_config.system);
+                    if scoped_target_lock.is_none() {
+                        run_config.system = format!(
+                            "{BASE_BEHAVIOR_PROMPT} Use write_file/edit_file for workspace text files and built-in create_deck for .pptx presentations (do not write temporary Python build scripts such as _build_*.py that bypass controlled tools or pollute the workspace). Before claiming completion for any Office deliverable, verify every .pptx file with verify_deck and every .docx/.xlsx file with verify_artifact. If verification returns next_action=\"rerender_once\", fix and re-verify at most once; if verification still fails or returns next_action=\"clarify_or_rebuild\", stop and explain the issues instead of claiming completion."
+                        );
+                    } else {
+                        BASE_BEHAVIOR_PROMPT.clone_into(&mut run_config.system);
+                    }
                 }
             }
             run_config.system =
@@ -1332,6 +1340,9 @@ impl AgentRuntime {
                     mounted_provenance: mounted.provenance,
                     process_nonce: self.process_nonce.clone(),
                     force_reconfirm_tools,
+                    allowed_write_targets: workspace_lock_scope
+                        .target_files()
+                        .cloned(),
                 }));
         }
         if core_session.role == SessionRole::Worker
@@ -1349,19 +1360,28 @@ impl AgentRuntime {
                 &conversation,
             );
         }
-        let mut workspace_lease = if let Some(access_mode) =
-            self.session_access_mode(&id)
-        {
-            self.settle_finishing_workspace_lease(&engine, &cwd, access_mode);
-            Some(
-                state
-                    .workspace_locks
-                    .try_acquire(&cwd, access_mode, &id)
-                    .ok_or("notice.agent_busy")?,
-            )
-        } else {
-            None
-        };
+        let mut workspace_lease =
+            if let Some(access_mode) = self.session_access_mode(&id) {
+                self.settle_finishing_workspace_lease(
+                    &engine,
+                    &cwd,
+                    access_mode,
+                    &workspace_lock_scope,
+                );
+                Some(
+                    state
+                        .workspace_locks
+                        .try_acquire_with_scope(
+                            &cwd,
+                            access_mode,
+                            workspace_lock_scope,
+                            &id,
+                        )
+                        .ok_or("notice.agent_busy")?,
+                )
+            } else {
+                None
+            };
         tracing::debug!(
             target: "flowy.prompt",
             stage = "AgentHandle::submit_message",
@@ -1493,13 +1513,13 @@ impl AgentRuntime {
                 .and_modify(|cur| *cur = (*cur).max(ver))
                 .or_insert(ver);
         }
+        let turn_generation = state.arm_deferred_terminal_status(&id);
         let (fallback_title, title_signal) = {
             let mut live = lock(&state.live);
             let session = live.get_mut(&id).expect("active session exists");
             let now = now_ms();
             let prev_status =
                 std::mem::replace(&mut session.status, TurnStatus::Running);
-            lock(&state.deferred_terminal_statuses).insert(id.clone(), None);
             session.active_turn_is_internal = is_background_announcement;
             session.active_turn_prev_status =
                 is_background_announcement.then(|| {
@@ -1575,6 +1595,9 @@ impl AgentRuntime {
         if persist_index(state).is_err() {
             state.report_storage_error();
         }
+        let expected_write_paths_for_post = pending_claim
+            .as_ref()
+            .map_or_else(Vec::new, |claim| claim.expected_write_paths.clone());
         let turn_done_signal = if let Some(claim) = pending_claim {
             let hb = claim.heartbeat_cancel.clone();
             let receipt_id = claim.receipt_id.clone();
@@ -1603,15 +1626,20 @@ impl AgentRuntime {
             struct DeferredTerminalGuard {
                 state: Arc<super::HostState>,
                 id: String,
+                turn_generation: u64,
             }
             impl Drop for DeferredTerminalGuard {
                 fn drop(&mut self) {
-                    self.state.flush_deferred_terminal_status(&self.id);
+                    self.state.flush_deferred_terminal_status_for_generation(
+                        &self.id,
+                        self.turn_generation,
+                    );
                 }
             }
             let deferred_guard = DeferredTerminalGuard {
                 state: Arc::clone(&state),
                 id: id.clone(),
+                turn_generation,
             };
             let outcome = turn.await;
             if let Some(signal) = turn_done_signal {
@@ -1718,6 +1746,7 @@ impl AgentRuntime {
                     &id,
                     completed_submission,
                     &pool_task_id,
+                    &expected_write_paths_for_post,
                 );
                 if session_role == SessionRole::Worker {
                     let sub_id = completed_submission
@@ -1935,6 +1964,71 @@ impl AgentRuntime {
                                         }) {
                                             mutated.push(wal_path);
                                         }
+                                    }
+                                }
+                                // Include any expected Office deliverable present on
+                                // disk inside `cwd` (from both `work_contract` and
+                                // subdirectory `expected_write_paths`) so shell/script
+                                // writes bypassing `create_deck`/`write_file` cannot
+                                // slip past the host terminal verification gate.
+                                let mut expected_office_rel_paths: Vec<&str> =
+                                    Vec::new();
+                                if let Some(contract) = rec.work_contract.as_ref() {
+                                    for item in &contract.required_items {
+                                        if let Some(fname) = item
+                                            .filename
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            expected_office_rel_paths.push(fname);
+                                        }
+                                    }
+                                }
+                                for raw in &expected_write_paths_for_post {
+                                    let trimmed = raw.trim().trim_matches(|c| {
+                                        matches!(c, '"' | '\'' | '`')
+                                    });
+                                    if !trimmed.is_empty() {
+                                        expected_office_rel_paths.push(trimmed);
+                                    }
+                                }
+                                for fname in expected_office_rel_paths {
+                                    if !super::guards::confined_to(&cwd, fname) {
+                                        continue;
+                                    }
+                                    let candidate = cwd.join(fname);
+                                    if !super::work::is_deterministic_office_extension(
+                                        &candidate,
+                                    ) {
+                                        continue;
+                                    }
+                                    let Ok(meta) =
+                                        flowy_core::fs::symlink_metadata(&candidate)
+                                    else {
+                                        continue;
+                                    };
+                                    if !meta.file_type().is_file()
+                                        || meta.file_type().is_symlink()
+                                        || super::guards::is_windows_reparse_point(
+                                            &meta,
+                                        )
+                                    {
+                                        continue;
+                                    }
+                                    if !office_paths.iter().any(|existing| {
+                                        crate::verify::report_binding::paths_match_normalized(
+                                            existing, &candidate,
+                                        ) || existing == &candidate
+                                    }) {
+                                        office_paths.push(candidate.clone());
+                                    }
+                                    if !mutated.iter().any(|existing| {
+                                        crate::verify::report_binding::paths_match_normalized(
+                                            existing, &candidate,
+                                        ) || existing == &candidate
+                                    }) {
+                                        mutated.push(candidate);
                                     }
                                 }
                                 let has_office = !office_paths.is_empty();
@@ -2447,6 +2541,13 @@ impl AgentRuntime {
                     && !live.status.is_busy()
                 {
                     live.status = TurnStatus::WaitingForUser;
+                    if matches!(
+                        live.projection.lines.last(),
+                        Some(ChatLine::Status { text })
+                            if text == TurnStatus::Stopped.key()
+                    ) {
+                        live.projection.lines.pop();
+                    }
                 }
                 state.push_update(AgentUpdate::Session { id: id.clone() });
                 state.push_update(AgentUpdate::Sessions);
@@ -2613,6 +2714,64 @@ impl AgentRuntime {
         let origin = lock(&self.state.origin_for_new_sessions).clone();
         self.create_session_inner(origin, workspace, true)
     }
+}
+
+struct SemanticVerifyInput<'a> {
+    state: &'a Arc<HostState>,
+    engine: &'a Arc<Engine>,
+    config: &'a crate::LlmConfig,
+    session_id: &'a str,
+    turn_id: &'a str,
+    messages: &'a [flowy_agent_core::Message],
+    prompt_source: &'a MessageSource,
+    text: &'a str,
+}
+
+fn build_semantic_verify_context(
+    input: SemanticVerifyInput<'_>,
+) -> Option<crate::semantic_verify::SemanticContext> {
+    if !input.state.semantic_verify_enabled.load(Ordering::Acquire) {
+        return None;
+    }
+    let api_key = input.config.api_key.as_ref()?;
+    let prior_user_turns = input
+        .messages
+        .iter()
+        .filter(|msg| {
+            msg.role == Role::User && matches!(msg.source, MessageSource::User)
+        })
+        .count();
+    let turn_index = if matches!(input.prompt_source, MessageSource::User) {
+        prior_user_turns
+    } else {
+        prior_user_turns.saturating_sub(1)
+    };
+    let brief = compose_semantic_brief(input.messages, input.text);
+    let mut route = model_route(input.config);
+    route.turn_id = Some(input.turn_id.to_owned());
+    route.session_id = Some(input.session_id.to_owned());
+    let telemetry_engine = Arc::clone(input.engine);
+    let telemetry_state = Arc::clone(input.state);
+    let telemetry_session_id = input.session_id.to_owned();
+    let telemetry_sink: crate::semantic_verify::SemanticTelemetrySink =
+        Arc::new(move |records| {
+            if !records.is_empty()
+                && telemetry_engine
+                    .append_session_telemetry(&telemetry_session_id, records)
+                    .is_ok()
+            {
+                telemetry_state
+                    .telemetry_revision
+                    .fetch_add(1, Ordering::Release);
+            }
+        });
+    Some(crate::semantic_verify::SemanticContext {
+        brief,
+        route,
+        api_key: api_key.clone(),
+        turn_index,
+        telemetry_sink: Some(telemetry_sink),
+    })
 }
 
 pub(super) fn map_capability_workspace_err(

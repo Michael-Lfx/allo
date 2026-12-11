@@ -151,7 +151,7 @@ export function parseModDecls(filePath, source) {
     const targets = pathMatch
       ? [posix.normalize(posix.join(dir, pathMatch[1]))]
       : [posix.join(subDir, `${modName}.rs`), posix.join(subDir, modName, "mod.rs")];
-    decls.push({ isCfgTest, targets });
+    decls.push({ isCfgTest, modName, hasExplicitPath: Boolean(pathMatch), targets });
   }
   return decls;
 }

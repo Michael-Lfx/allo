@@ -18,8 +18,9 @@ use super::skill_path_resolver::{has_disk_prefix, is_rooted_without_prefix};
 use super::skill_shell_parser::{
     ShellWord, apply_directory_target, apply_directory_target_text,
     contains_nested_shell_boundary, directory_change_target,
-    extract_shell_words, has_shell_expansion, is_directory_change_command,
-    is_directory_option, is_directory_pop_command, is_drive_relative_path,
+    extract_shell_words, has_colon_outside_drive_root, has_shell_expansion,
+    is_directory_change_command, is_directory_option, is_directory_pop_command,
+    is_drive_relative_path, is_non_path_powershell_expression,
     starts_with_home_expansion, strip_matching_quotes,
 };
 use crate::handle::lock;
@@ -160,6 +161,7 @@ fn evaluate_shell_word(
 ) -> Option<String> {
     match check_candidate_fragment(
         &word.text,
+        is_powershell,
         word.has_expansion,
         word.unclosed_quote,
         bases,
@@ -177,6 +179,7 @@ fn evaluate_shell_word(
         let rhs_trimmed = strip_matching_quotes(rhs);
         match check_candidate_fragment(
             rhs_trimmed,
+            is_powershell,
             word.has_expansion || has_shell_expansion(rhs_trimmed),
             word.unclosed_quote,
             bases,
@@ -211,8 +214,23 @@ fn evaluate_shell_word(
     None
 }
 
+fn has_reserved_device_name_component(raw: &str) -> bool {
+    Path::new(raw)
+        .components()
+        .any(|component| match component {
+            std::path::Component::Normal(part) => {
+                part.to_str().is_none_or(|seg| {
+                    let stem = seg.split(':').next().unwrap_or(seg);
+                    has_reserved_device_component(Path::new(stem))
+                })
+            }
+            _ => false,
+        })
+}
+
 fn check_candidate_fragment(
     raw: &str,
+    is_powershell: bool,
     has_expansion: bool,
     unclosed_quote: bool,
     bases: &[PathBuf],
@@ -236,11 +254,18 @@ fn check_candidate_fragment(
         return FragmentDecision::Deny(home_relative_skill_path_error());
     }
 
+    let is_ps_expr =
+        is_powershell && is_non_path_powershell_expression(normalized_raw);
     let lexical_invalid = normalized_raw.contains('\0')
         || crate::local_path::has_unc_or_device_prefix(normalized_raw)
-        || has_reserved_device_component(Path::new(normalized_raw))
-        || is_drive_relative_path(normalized_raw);
-    if lexical_invalid || has_expansion || unclosed_quote {
+        || is_drive_relative_path(normalized_raw)
+        || if is_powershell {
+            has_reserved_device_name_component(normalized_raw)
+                || (has_colon_outside_drive_root(normalized_raw) && !is_ps_expr)
+        } else {
+            has_reserved_device_component(Path::new(normalized_raw))
+        };
+    if lexical_invalid || has_expansion || unclosed_quote || is_ps_expr {
         if let Some(skill) = find_suspicious_skill_reference(
             normalized_raw,
             bases,

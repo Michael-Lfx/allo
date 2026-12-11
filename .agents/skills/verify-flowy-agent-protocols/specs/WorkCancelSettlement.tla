@@ -271,20 +271,26 @@ EngineFinishError(s) ==
 (* Engine::settle_cancelled_run (turn_runner.rs:181-215) when RunFence was cancelled
  * mid-turn + UiObserver::stop_settled (observer.rs:656-690).
  *
- * Faithful to commit 401937cf0: turn_runner.rs:202 unconditionally writes
- * `record.status = TurnState::Stopped` (ignoring Router parked pending_cards),
- * and observer.rs:687 unconditionally stages `TurnStatus::Stopped`. *)
+ * Wave 2.9A fix: `cancelled_terminal_status(record)` preserves `WaitingForUser`
+ * when `record.role == Router && !record.pending_cards.is_empty()`, otherwise
+ * persists `TurnState::Stopped`. *)
 EngineSettleCancelled(s) ==
     /\ turnPhase[s] = "Executing"
     /\ engineActive[s]
     /\ engineCancelling[s]
-    /\ engineTurn' = [engineTurn EXCEPT ![s] = "Stopped"]
-    /\ subOutcome' = [subOutcome EXCEPT ![s] = IF @ = "None" THEN "Aborted" ELSE @]
-    /\ IF deferredTerminal[s] /= "None"
-       THEN /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "Stopped"]
-            /\ UNCHANGED liveStatus
-       ELSE /\ liveStatus' = [liveStatus EXCEPT ![s] = "Stopped"]
-            /\ UNCHANGED deferredTerminal
+    /\ LET durableNext == IF Role(s) = "Router" /\ parkedCard[s]
+                          THEN "WaitingForUser"
+                          ELSE "Stopped"
+       IN /\ engineTurn' = [engineTurn EXCEPT ![s] = durableNext]
+          /\ subOutcome' = [subOutcome EXCEPT ![s] = IF @ = "None" THEN "Aborted" ELSE @]
+          /\ IF durableNext = "WaitingForUser"
+             THEN /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "None"]
+                  /\ liveStatus' = [liveStatus EXCEPT ![s] = "WaitingForUser"]
+             ELSE IF deferredTerminal[s] /= "None"
+                  THEN /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "Stopped"]
+                       /\ UNCHANGED liveStatus
+                  ELSE /\ liveStatus' = [liveStatus EXCEPT ![s] = "Stopped"]
+                       /\ UNCHANGED deferredTerminal
     /\ engineActive' = [engineActive EXCEPT ![s] = FALSE]
     /\ engineCancelling' = [engineCancelling EXCEPT ![s] = FALSE]
     /\ turnPhase' = [turnPhase EXCEPT ![s] = "PostTurnClaim"]
@@ -297,11 +303,14 @@ EngineSettleCancelled(s) ==
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
-(* AgentRuntime::await_fast_cancel_settle (lifecycle_runner.rs:204-241) *)
+(* AgentRuntime::await_fast_cancel_settle (lifecycle_runner.rs:204-241)
+ * Wave 2.9A fix: syncs `liveStatus` to `WaitingForUser` when durable `engineTurn`
+ * settled to `WaitingForUser` for a Router holding parked pending_cards. *)
 AwaitFastCancelSettle(s) ==
     /\ ~engineActive[s]
     /\ liveStatus[s] = "Stopping"
-    /\ liveStatus' = [liveStatus EXCEPT ![s] = "Stopped"]
+    /\ liveStatus' = [liveStatus EXCEPT ![s] =
+            IF engineTurn[s] = "WaitingForUser" THEN "WaitingForUser" ELSE "Stopped"]
     /\ UNCHANGED <<
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         sqlStatus, sqlSlot, memSlot,
@@ -452,13 +461,13 @@ DoCancelSession(s, extraCancelRcpts) ==
             LET transitionedToStopped == liveBusy
                 removeDef == deferredTerminal[s] \in {"Armed", "Error", "Stopped"}
                 deferredErrorSettle == transitionedToStopped /\ engineTurn[s] = "Error"
+                nonFenceBusyCancel == IsBusyStatus(engineTurn[s])
                 settledStatus ==
-                    IF deferredErrorSettle
+                    IF deferredErrorSettle \/ nonFenceBusyCancel
                     THEN IF Role(s) = "Router" /\ parkedCard[s] THEN "WaitingForUser" ELSE "Stopped"
-                    ELSE IF IsBusyStatus(engineTurn[s]) THEN "Stopped"
                     ELSE engineTurn[s]
                 nextLive ==
-                    IF deferredErrorSettle /\ Role(s) = "Router" /\ parkedCard[s]
+                    IF settledStatus = "WaitingForUser"
                     THEN "WaitingForUser"
                     ELSE IF transitionedToStopped THEN "Stopped"
                     ELSE liveStatus[s]
@@ -577,11 +586,9 @@ ColdCrashAndRestart ==
                 THEN IF nextQueue[r] \in {"Queued", "Retrying", "Running"} THEN "Queued" ELSE "Failed"
                 ELSE sqlStatus[r]]
            (* import_engine_sessions existing branch (observer.rs:1713-1754):
-            * waiting_for_user = (record.status == WaitingForUser || !record.pending_cards.is_empty()) *)
-           nextLive == [s \in Sessions |->
-                IF engineTurn[s] = "WaitingForUser" \/ parkedCard[s]
-                THEN "WaitingForUser"
-                ELSE LiveStatusOf(engineTurn[s])]
+            * Wave 2.9A fix reconciles live status strictly against durable `record.status`
+            * rather than forcing `WaitingForUser` whenever `!record.pending_cards.is_empty()`. *)
+           nextLive == [s \in Sessions |-> LiveStatusOf(engineTurn[s])]
        IN /\ queueState' = nextQueue
           /\ sqlStatus' = nextSqlStatus
           /\ sqlSlot' = [r \in Receipts |-> IF sqlStatus[r] = "Running" THEN 0 ELSE sqlSlot[r]]

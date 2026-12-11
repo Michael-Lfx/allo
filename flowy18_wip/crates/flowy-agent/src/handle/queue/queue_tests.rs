@@ -108,6 +108,7 @@ fn run_accepted_once_skips_in_process_active_claim_even_when_lease_expired() {
             attempts: 1,
             expected_task_version: None,
             expected_deliverables: Vec::new(),
+            expected_write_paths: Vec::new(),
             dependency_context: None,
             attribution: SubmissionAttribution::default(),
             structured_submission: None,

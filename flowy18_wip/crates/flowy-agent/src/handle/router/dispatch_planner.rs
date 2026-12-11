@@ -165,6 +165,9 @@ pub(super) fn resolve_dispatch_expected_deliverables(
     req: &DispatchWorkRequest,
 ) -> Vec<flowy_agent_core::RequiredDeliverable> {
     let mut out = crate::verify::parse_deliverable_specs(&req.expected_files);
+    if !out.is_empty() {
+        return out;
+    }
     let brief = req.brief.trim();
     if text_promises_file(brief) {
         for item in

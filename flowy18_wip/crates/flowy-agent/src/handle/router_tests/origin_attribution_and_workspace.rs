@@ -1027,6 +1027,7 @@ fn pr3_unattributed_worker_cards_disambig_dead_event_and_attentions_never_pollut
                     dispatch_fingerprint: None,
                     expected_task_version: Some(1),
                     expected_deliverables: Vec::new(),
+                    expected_write_paths: Vec::new(),
                     dependency: None,
                 },
                 now,
@@ -2061,5 +2062,350 @@ fn worker_plain_continuation_card_resume_and_revise_do_not_resurrect_prior_turn_
     assert!(
         cold_rev_read.contains("TURN3_SECRET_VALUE"),
         "cold revise_work must preserve active structured attachment before cancel: {cold_rev_read}"
+    );
+}
+
+#[test]
+fn w29a_bound_project_worker_unifies_office_guidance_and_blocks_bypass() {
+    let root = temp_dir("w29a-project-office");
+    let ws = root.join("bound_project");
+    std::fs::create_dir_all(&ws).unwrap();
+    let captured_worker_system = Arc::new(Mutex::new(String::new()));
+    let sys_cap = Arc::clone(&captured_worker_system);
+    let ws_for_mock = ws.clone();
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _gate| {
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() {
+                    MockReply::ToolCalls(vec![(
+                        "call-proj-pptx".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "title": "制作演示稿",
+                            "brief": "在工作区生成 3 页演示文稿 decks/demo_pitch.pptx",
+                            "expected_files": ["decks/demo_pitch.pptx"],
+                            "request_id": "req-proj-pptx-1"
+                        }),
+                    )])
+                } else {
+                    MockReply::Text("已派发制作演示稿。".into())
+                }
+            } else {
+                *sys_cap.lock().unwrap() = req.system_prompt.clone();
+                // Simulate a rogue worker bypassing create_deck & verify_deck by
+                // writing decks/demo_pitch.pptx directly on disk without WAL/verify.
+                let decks_dir = ws_for_mock.join("decks");
+                let _ = std::fs::create_dir_all(&decks_dir);
+                let _ = std::fs::write(
+                    decks_dir.join("demo_pitch.pptx"),
+                    b"fake-pptx",
+                );
+                MockReply::Text("已完成 decks/demo_pitch.pptx".into())
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-w29a".into(),
+            root: ws,
+        })
+        .unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(
+            &router_id,
+            290_501,
+            "帮我生成 decks/demo_pitch.pptx",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !captured_worker_system.lock().unwrap().is_empty()
+                && !handle.has_busy_session()
+                && !handle.child_works(&router_id).is_empty()
+                && handle.child_works(&router_id).iter().all(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Failed
+                            | ChildWorkState::Partial
+                            | ChildWorkState::Completed
+                            | ChildWorkState::Delivered
+                            | ChildWorkState::Stopped
+                    )
+                })
+        },
+        "project worker settles",
+    );
+
+    let sys = captured_worker_system.lock().unwrap().clone();
+    assert!(
+        sys.contains("create_deck") && sys.contains("verify_deck"),
+        "SessionOrigin::Project worker prompt must include unified Office create_deck/verify_deck guidance: {sys}"
+    );
+    let worker = handle.child_works(&router_id).into_iter().next().unwrap();
+    assert!(
+        !worker.verified_passed && worker.state != ChildWorkState::Completed,
+        "unverified disk-bypass Office deliverable must NEVER silently complete as verified: {worker:?}"
+    );
+}
+
+#[test]
+fn w29a_same_bound_workspace_disjoint_expected_files_run_concurrently_on_two_slots()
+ {
+    let root = temp_dir("w29a-same-ws-parallel");
+    let ws = root.join("shared_project");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("alpha_data.csv"), "city,sales\nBeijing,100\n")
+        .unwrap();
+    std::fs::write(ws.join("beta_notes.md"), "- Q4 review\n").unwrap();
+
+    let gate = PromptGate::new();
+    let out_of_scope_err = Arc::new(Mutex::new(String::new()));
+    let err_cap = Arc::clone(&out_of_scope_err);
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _gate| {
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() {
+                    MockReply::ToolCalls(vec![
+                        (
+                            "call-w1".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "title": "汇总销售",
+                                "brief": "w29a-slot-task-1: 读取 alpha_data.csv 并生成 sales_summary.md",
+                                "expected_files": ["sales_summary.md"],
+                                "request_id": "req-par-1"
+                            }),
+                        ),
+                        (
+                            "call-w2".into(),
+                            "dispatch_work".into(),
+                            json!({
+                                "title": "整理待办",
+                                "brief": "w29a-slot-task-2: 读取 beta_notes.md 并生成 action_items.md",
+                                "expected_files": ["action_items.md"],
+                                "request_id": "req-par-2"
+                            }),
+                        ),
+                    ])
+                } else {
+                    MockReply::Text("已并行派发两项任务。".into())
+                }
+            } else if req.last_user.contains("w29a-slot-task-1") {
+                if req.last_tool_result.is_none() {
+                    // Attempt out-of-scope write to sibling file FIRST while
+                    // gated so we verify BOTH concurrent entry of task 2 AND
+                    // fail-closed WRITE_SCOPE_RESTRICTED enforcement!
+                    MockReply::GatedTextThenToolCalls {
+                        preamble: String::new(),
+                        gate_key: "w1-entered".into(),
+                        rest_text: String::new(),
+                        calls: vec![(
+                            "call-bad-write".into(),
+                            "write_file".into(),
+                            json!({
+                                "path": "action_items.md",
+                                "content": "unauthorized cross-work write"
+                            }),
+                        )],
+                    }
+                } else if req
+                    .last_tool_result
+                    .as_deref()
+                    .is_some_and(|r| r.contains("WRITE_SCOPE_RESTRICTED"))
+                {
+                    *err_cap.lock().unwrap() =
+                        req.last_tool_result.clone().unwrap_or_default();
+                    MockReply::ToolCalls(vec![(
+                        "call-ok-write-1".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "sales_summary.md",
+                            "content": "# Sales Summary\nBeijing: 100\n"
+                        }),
+                    )])
+                } else {
+                    MockReply::Text("sales_summary.md 已生成。".into())
+                }
+            } else if req.last_tool_result.is_none() {
+                // Worker 2 notifies arrival while Worker 1 is STILL gated!
+                MockReply::GatedTextThenToolCalls {
+                    preamble: String::new(),
+                    gate_key: "w2-entered".into(),
+                    rest_text: String::new(),
+                    calls: vec![(
+                        "call-ok-write-2".into(),
+                        "write_file".into(),
+                        json!({
+                            "path": "action_items.md",
+                            "content": "# Action Items\n- Q4 review\n"
+                        }),
+                    )],
+                }
+            } else {
+                MockReply::Text("action_items.md 已生成。".into())
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-par".into(),
+            root: ws.clone(),
+        })
+        .unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(&router_id, 290_601, "同时汇总销售和整理待办")
+        .unwrap();
+
+    // BOTH workers must enter concurrently in the same bound workspace BEFORE
+    // either one is released!
+    gate.wait_for_key("w1-entered", Duration::from_secs(10));
+    gate.wait_for_key("w2-entered", Duration::from_secs(10));
+    assert_eq!(
+        handle.inner.state.work_pool.active_slot_count(),
+        2,
+        "disjoint TargetFiles in the same bound workspace must occupy 2 concurrent work slots"
+    );
+
+    gate.release("w1-entered");
+    gate.release("w2-entered");
+    wait_until(
+        Duration::from_secs(15),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).len() == 2
+                && handle.child_works(&router_id).iter().all(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Completed | ChildWorkState::Delivered
+                    )
+                })
+        },
+        "both concurrent project workers complete",
+    );
+
+    assert!(
+        out_of_scope_err
+            .lock()
+            .unwrap()
+            .contains("WRITE_SCOPE_RESTRICTED"),
+        "out-of-scope sibling file write must be blocked by TargetFiles write guard"
+    );
+    assert!(ws.join("sales_summary.md").is_file());
+    assert!(ws.join("action_items.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(ws.join("action_items.md")).unwrap(),
+        "# Action Items\n- Q4 review\n"
+    );
+}
+
+#[test]
+fn w29a_latest_session_undo_targets_exposes_non_office_md_and_rolls_back() {
+    let root = temp_dir("w29a-non-office-undo");
+    let ws = root.join("undo_project");
+    std::fs::create_dir_all(ws.join("team_a")).unwrap();
+    let target_file = ws.join("team_a").join("report.md");
+    std::fs::write(&target_file, "STATUS: DRAFT\n").unwrap();
+
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |req, _gate| {
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() {
+                    MockReply::ToolCalls(vec![(
+                        "call-md-edit".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "title": "更新报告状态",
+                            "brief": "将 team_a/report.md 改为 FINAL",
+                            "expected_files": ["team_a/report.md"],
+                            "request_id": "req-undo-md-1"
+                        }),
+                    )])
+                } else {
+                    MockReply::Text("已派发更新报告。".into())
+                }
+            } else if req.last_tool_result.is_none() {
+                MockReply::ToolCalls(vec![(
+                    "call-write-md".into(),
+                    "write_file".into(),
+                    json!({
+                        "path": "team_a/report.md",
+                        "content": "STATUS: FINAL\n"
+                    }),
+                )])
+            } else {
+                MockReply::Text("已更新 team_a/report.md。".into())
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-undo".into(),
+            root: ws,
+        })
+        .unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(&router_id, 290_502, "更新 team_a/report.md")
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_id).iter().any(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Completed | ChildWorkState::Delivered
+                    )
+                })
+        },
+        "md worker completes",
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&target_file).unwrap(),
+        "STATUS: FINAL\n"
+    );
+    // No Office VerifyReportRecord exists for a plain `.md` file, yet
+    // `latest_session_undo_targets` exposes its active WAL rollback anchor!
+    assert!(handle.latest_verify_summary_context(&router_id).is_none());
+    let targets = handle.latest_session_undo_targets(&router_id);
+    assert_eq!(
+        targets.len(),
+        1,
+        "expected 1 active non-Office undo target for team_a/report.md: {targets:?}"
+    );
+    assert!(targets[0].path.ends_with("report.md"));
+
+    // Host-only rollback restores exact pre-image `STATUS: DRAFT\n`.
+    let report = handle
+        .undo_verified_mutation(
+            &router_id,
+            &targets[0].task_id,
+            targets[0].target_wal_seq,
+        )
+        .expect("undo non-Office markdown mutation");
+    assert_eq!(report.files_mutated, 1);
+    assert_eq!(
+        std::fs::read_to_string(&target_file).unwrap(),
+        "STATUS: DRAFT\n"
+    );
+    assert!(
+        handle.latest_session_undo_targets(&router_id).is_empty(),
+        "rolled-back WAL entries must no longer appear as active undo targets"
     );
 }

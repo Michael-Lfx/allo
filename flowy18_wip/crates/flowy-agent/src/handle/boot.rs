@@ -766,6 +766,7 @@ impl AgentHandle {
                                             pending_corr.target_version,
                                         ),
                                         expected_deliverables: crate::verify::BriefContract::from_brief(&pending_corr.brief).required_items,
+                                        expected_write_paths: Vec::new(),
                                         dependency: None,
                                     },
                                     now_ms(),

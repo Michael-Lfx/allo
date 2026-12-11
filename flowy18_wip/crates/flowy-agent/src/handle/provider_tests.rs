@@ -623,6 +623,7 @@ fn cross_provider_pre_tool_policy_isolation_and_user_denied_anti_bypass() {
             mounted_provenance: mounted.provenance,
             process_nonce: "test-nonce".into(),
             force_reconfirm_tools: std::collections::BTreeSet::new(),
+            allowed_write_targets: None,
         });
 
     assert_eq!(

@@ -805,15 +805,21 @@ fn router_fifo_followups_persist_in_order_beat_work_events_and_announcement_uses
 }
 
 // =========================================================================
-// Test 10: P1-3 WorkEventBatch announcement strips dispatch/control/choice tools,
-// blocking retry storms on Worker failure.
+// Test 10: P1-3 / Wave 2.9A WorkEventBatch announcement keeps the byte-identical
+// Router tool schema for L0 KV prefix-cache stability while blocking
+// dispatch/control/choice tools at PreToolHook (`ANNOUNCEMENT_TOOL_FORBIDDEN`)
+// to prevent retry storms on Worker failure.
 // =========================================================================
 #[test]
-fn work_event_announcement_strips_dispatch_tool_blocking_retry_storm() {
+fn work_event_announcement_keeps_stable_tools_and_blocks_retry_storm() {
     let root = temp_dir("strip-announce-tools");
     let gate = PromptGate::new();
+    let normal_tools = Arc::new(Mutex::new(Vec::<String>::new()));
+    let nt_c = Arc::clone(&normal_tools);
     let announcement_tools = Arc::new(Mutex::new(Vec::<String>::new()));
     let at_c = Arc::clone(&announcement_tools);
+    let blocked_tool_result = Arc::new(Mutex::new(Option::<String>::None));
+    let btr_c = Arc::clone(&blocked_tool_result);
 
     let server = RouterMockServer::start(
         Arc::clone(&gate),
@@ -822,6 +828,7 @@ fn work_event_announcement_strips_dispatch_tool_blocking_retry_storm() {
                 if req.last_user == "run-failing-work"
                     && req.last_tool_result.is_none()
                 {
+                    *nt_c.lock().unwrap() = req.tool_names.clone();
                     return MockReply::ToolCalls(vec![(
                         "c-fail".into(),
                         "dispatch_work".into(),
@@ -838,6 +845,7 @@ fn work_event_announcement_strips_dispatch_tool_blocking_retry_storm() {
                             json!({"brief": "infinite retry"}),
                         )]);
                     }
+                    *btr_c.lock().unwrap() = req.last_tool_result.clone();
                     g.record_arrival("announce-settled");
                     return MockReply::Text("reported failure honestly".into());
                 }
@@ -860,13 +868,21 @@ fn work_event_announcement_strips_dispatch_tool_blocking_retry_storm() {
 
     assert_eq!(
         *announcement_tools.lock().unwrap(),
-        vec!["query_work_status".to_owned()],
-        "WorkEventBatch announcement must strip dispatch_work, control_work, and ask_user_choice"
+        *normal_tools.lock().unwrap(),
+        "WorkEventBatch announcement must preserve byte-identical Router tool schema for L0 prefix-cache stability"
+    );
+    let blocked =
+        blocked_tool_result.lock().unwrap().clone().expect(
+            "blocked dispatch_work must return a hook error tool result",
+        );
+    assert!(
+        blocked.contains("ANNOUNCEMENT_TOOL_FORBIDDEN"),
+        "WorkEventBatch PreToolHook must reject dispatch_work with ANNOUNCEMENT_TOOL_FORBIDDEN, got: {blocked}"
     );
     assert_eq!(
         handle.child_works(&router_id).len(),
         1,
-        "stripped dispatch_work must block retry storm (still 1 worker)"
+        "PreToolHook-blocked dispatch_work must prevent retry storm (still 1 worker)"
     );
 }
 

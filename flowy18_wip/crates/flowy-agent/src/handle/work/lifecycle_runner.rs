@@ -56,10 +56,7 @@ impl AgentRuntime {
                 && lock(&self.state.live)
                     .get(worker_id)
                     .is_some_and(|s| s.status.is_busy())
-                && matches!(
-                    lock(&self.state.deferred_terminal_statuses).get(worker_id),
-                    Some(Some(TurnStatus::Completed))
-                )
+                && self.state.is_deferred_completed(worker_id)
             {
                 let committed_artifact_ids: Vec<String> = engine
                     .session(worker_id)
@@ -206,24 +203,33 @@ impl AgentRuntime {
             return;
         };
         if eng.wait_until_idle(&id, std::time::Duration::from_millis(50)) {
+            let parked_waiting = eng
+                .session(&id)
+                .is_some_and(|rec| rec.status == TurnState::WaitingForUser);
             let transitioned = {
                 let mut live = lock(&self.state.live);
                 if let Some(session) = live.get_mut(&id)
                     && matches!(session.status, TurnStatus::Stopping)
                 {
-                    session.status = TurnStatus::Stopped;
+                    session.status = if parked_waiting {
+                        TurnStatus::WaitingForUser
+                    } else {
+                        TurnStatus::Stopped
+                    };
                     session.turn_started_at = None;
                     clear_live_heartbeat(session);
                     session.updated_at = now_ms();
-                    let already_stopped = matches!(
-                        session.projection.lines.last(),
-                        Some(ChatLine::Status { text })
-                            if text == TurnStatus::Stopped.key()
-                    );
-                    if !already_stopped {
-                        session.projection.lines.push(ChatLine::Status {
-                            text: TurnStatus::Stopped.key().into(),
-                        });
+                    if !parked_waiting {
+                        let already_stopped = matches!(
+                            session.projection.lines.last(),
+                            Some(ChatLine::Status { text })
+                                if text == TurnStatus::Stopped.key()
+                        );
+                        if !already_stopped {
+                            session.projection.lines.push(ChatLine::Status {
+                                text: TurnStatus::Stopped.key().into(),
+                            });
+                        }
                     }
                     true
                 } else {
@@ -266,12 +272,7 @@ impl AgentRuntime {
         if !live_busy && !engine_busy {
             return Ok((CancelOutcome::AlreadySettled, None));
         }
-        if !engine_busy
-            && matches!(
-                lock(&self.state.deferred_terminal_statuses).get(id),
-                Some(Some(TurnStatus::Completed))
-            )
-        {
+        if !engine_busy && self.state.is_deferred_completed(id) {
             return Ok((CancelOutcome::AlreadySettled, None));
         }
         let mut storage_err: Option<&'static str> = None;
@@ -326,52 +327,40 @@ impl AgentRuntime {
             }
         }
         if !still_reaping {
-            let mut deferred = lock(&self.state.deferred_terminal_statuses);
-            if matches!(
-                deferred.get(id),
-                Some(
-                    None | Some(TurnStatus::Error { .. } | TurnStatus::Stopped)
-                )
-            ) {
-                deferred.remove(id);
-            }
-            drop(deferred);
+            self.state.clear_deferred_error_slot(id);
             if transitioned_to_stopped && let Some(eng) = &engine {
                 let latest_sub = eng
                     .session(id)
                     .filter(|rec| matches!(rec.status, TurnState::Error { .. }))
                     .and_then(|rec| latest_session_submission_id(&rec));
-                match eng
-                    .settle_deferred_error_cancel(id, latest_sub.as_deref())
+                if let Err(error) =
+                    eng.settle_deferred_error_cancel(id, latest_sub.as_deref())
                 {
-                    Ok(Some(TurnState::WaitingForUser)) => {
-                        if let Some(session) =
-                            lock(&self.state.live).get_mut(id)
-                        {
-                            session.status = TurnStatus::WaitingForUser;
-                            if matches!(
-                                session.projection.lines.last(),
-                                Some(ChatLine::Status { text })
-                                    if text == TurnStatus::Stopped.key()
-                            ) {
-                                session.projection.lines.pop();
-                            }
-                            session.updated_at = now_ms();
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log_storage_io_error(
-                            "persist cancelled deferred error status",
-                            &flowy_agent_core::SessionIndex::path(
-                                &self.state.root,
-                            ),
-                            &error,
-                        );
-                        self.state.report_storage_error();
-                        storage_err = Some("notice.session_storage_failed");
-                    }
+                    log_storage_io_error(
+                        "persist cancelled deferred error status",
+                        &flowy_agent_core::SessionIndex::path(&self.state.root),
+                        &error,
+                    );
+                    self.state.report_storage_error();
+                    storage_err = Some("notice.session_storage_failed");
                 }
+            }
+            if engine.as_ref().is_some_and(|eng| {
+                eng.session(id)
+                    .is_some_and(|rec| rec.status == TurnState::WaitingForUser)
+            }) && let Some(session) = lock(&self.state.live).get_mut(id)
+            {
+                session.status = TurnStatus::WaitingForUser;
+                session.turn_started_at = None;
+                clear_live_heartbeat(session);
+                if matches!(
+                    session.projection.lines.last(),
+                    Some(ChatLine::Status { text })
+                        if text == TurnStatus::Stopped.key()
+                ) {
+                    session.projection.lines.pop();
+                }
+                session.updated_at = now_ms();
             }
         }
         let matching_claims =
@@ -448,15 +437,8 @@ impl AgentRuntime {
                     let engine_active = engine
                         .as_ref()
                         .is_some_and(|eng| eng.is_active(&session_id));
-                    let in_deferred_error_window = matches!(
-                        lock(&self.state.deferred_terminal_statuses)
-                            .get(&session_id),
-                        Some(
-                            None | Some(
-                                TurnStatus::Error { .. } | TurnStatus::Stopped
-                            )
-                        )
-                    );
+                    let in_deferred_error_window =
+                        self.state.is_in_deferred_error_window(&session_id);
                     if !has_other_claim
                         && !engine_active
                         && in_deferred_error_window

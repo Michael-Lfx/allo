@@ -205,6 +205,7 @@ fn tail_cache_hits_unchanged_and_incrementally_parses_appends_including_torn_tai
         expected_task_version: None,
         dependency: None,
         expected_deliverables: Vec::new(),
+        expected_write_paths: Vec::new(),
         submission: None,
     };
     let mut repaired_bytes = raw_before_torn;
@@ -779,6 +780,7 @@ fn prompt_submission_four_path_persistence_and_legacy_compat() {
         expected_task_version: None,
         dependency: None,
         expected_deliverables: Vec::new(),
+        expected_write_paths: Vec::new(),
         submission: Some(Box::new(post_corrupt_sub.clone())),
     };
     let post_line =

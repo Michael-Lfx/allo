@@ -471,3 +471,282 @@ fn router_fast_lane_blocks_flowy_auth_internal_stores_host_creds_and_junctions()
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn w29a_resolve_dispatch_expected_deliverables_uses_explicit_as_single_truth() {
+    let parent = flowy_agent_core::SessionRecord::default();
+    let req = DispatchWorkRequest {
+        brief:
+            "读取 alpha_data.csv（只读，不要修改），整理并生成 sales_summary.md"
+                .to_owned(),
+        expected_files: vec!["sales_summary.md".to_owned()],
+        ..DispatchWorkRequest::default()
+    };
+    let prose = vec![
+        "我会让后台读取 alpha_data.csv 和 beta_notes.md 并生成 sales_summary.md。"
+            .to_owned(),
+    ];
+    let resolved =
+        super::dispatch_planner::resolve_dispatch_expected_deliverables(
+            &parent, &prose, &req,
+        );
+    assert_eq!(
+        resolved.len(),
+        1,
+        "explicit expected_files must be the single authoritative deliverable list: {resolved:?}"
+    );
+    assert_eq!(
+        resolved[0].filename.as_deref(),
+        Some("sales_summary.md"),
+        "must not merge read-only input guesses on top of explicit expected_files: {resolved:?}"
+    );
+
+    // When expected_files is empty, input-source context heuristics must not
+    // classify read-only / source files as required deliverables.
+    assert_eq!(
+        crate::verify::extract_explicit_filenames(
+            "alpha_data.csv（只读，不要修改），生成 sales_summary.md"
+        ),
+        vec!["sales_summary.md".to_owned()]
+    );
+    assert_eq!(
+        crate::verify::extract_explicit_filenames(
+            "读取并整理 beta_notes.md，分析后输出 action_items.md"
+        ),
+        vec!["action_items.md".to_owned()]
+    );
+    assert_eq!(
+        crate::verify::extract_explicit_filenames(
+            "基于来源文件 alpha_data.csv 分析并生成 sales_summary.md"
+        ),
+        vec!["sales_summary.md".to_owned()]
+    );
+    // Optional #1 regression: bare `分析`/`检查` inside an output deliverable
+    // phrase must NOT drop the output filename when `expected_files` is omitted.
+    assert_eq!(
+        crate::verify::extract_explicit_filenames(
+            "生成一份财务分析 report.xlsx"
+        ),
+        vec!["report.xlsx".to_owned()]
+    );
+    assert_eq!(
+        crate::verify::extract_explicit_filenames(
+            "分析 alpha_data.csv，并生成一份财务分析 report.xlsx"
+        ),
+        vec!["report.xlsx".to_owned()]
+    );
+}
+
+#[test]
+fn w29a_dispatch_work_schema_and_title_priority() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir()
+        .join(format!("flowy-w29a-title-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let router_id = handle.create_router_session().unwrap();
+
+    let tool =
+        dispatch_work_tool(Arc::downgrade(&handle.inner), router_id.clone());
+    assert!(
+        tool.parameters["properties"].get("title").is_some(),
+        "dispatch_work schema must expose optional `title` property"
+    );
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let ctx = || flowy_agent_core::ToolRunContext {
+        signal: flowy_agent_core::types::CancelToken::new(),
+        agent_id: Some(router_id.clone()),
+        cwd: None,
+        todos: None,
+        submission_id: None,
+        session_origin: SessionOrigin::Home,
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+
+    let shared_long_prefix = "请按照项目统一交付模板读取工作区原始记录并完成本阶段数据汇总与校对后输出目标文件";
+    let res1 = rt.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-title-1".into(),
+            name: "dispatch_work".into(),
+            arguments: serde_json::json!({
+                "title": "汇总城市销售额",
+                "brief": format!("{shared_long_prefix} sales_summary.md"),
+                "expected_files": ["sales_summary.md"],
+                "request_id": "req-title-1"
+            }),
+        },
+        ctx(),
+    ));
+    let w1_id = match res1 {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => {
+            value["work_id"].as_str().unwrap().to_owned()
+        }
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected dispatch success, got {other:?}")
+        }
+    };
+
+    let res2 = rt.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-title-2".into(),
+            name: "dispatch_work".into(),
+            arguments: serde_json::json!({
+                "brief": format!("{shared_long_prefix} action_items.md"),
+                "expected_files": ["reports/action_items.md"],
+                "request_id": "req-title-2"
+            }),
+        },
+        ctx(),
+    ));
+    let w2_id = match res2 {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => {
+            value["work_id"].as_str().unwrap().to_owned()
+        }
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected dispatch success, got {other:?}")
+        }
+    };
+
+    let res3 = rt.block_on((tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-title-3".into(),
+            name: "dispatch_work".into(),
+            arguments: serde_json::json!({
+                "brief": format!("{shared_long_prefix} sales__summary.md"),
+                "expected_files": ["reports/sales__summary.md"],
+                "request_id": "req-title-3"
+            }),
+        },
+        ctx(),
+    ));
+    let w3_id = match res3 {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => {
+            value["work_id"].as_str().unwrap().to_owned()
+        }
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("expected dispatch success, got {other:?}")
+        }
+    };
+
+    let works = handle.child_works(&router_id);
+    let t1 = works
+        .iter()
+        .find(|w| w.work_id == w1_id)
+        .unwrap()
+        .title
+        .clone();
+    let t2 = works
+        .iter()
+        .find(|w| w.work_id == w2_id)
+        .unwrap()
+        .title
+        .clone();
+    let t3 = works
+        .iter()
+        .find(|w| w.work_id == w3_id)
+        .unwrap()
+        .title
+        .clone();
+    assert_eq!(t1, "汇总城市销售额");
+    assert!(
+        t2.contains("action_items.md"),
+        "expected_files basename fallback must distinguish worker title instead of truncated brief prefix: {t2}"
+    );
+    assert!(
+        t3.contains("sales__summary.md"),
+        "expected_files basename fallback must preserve literal double underscores: {t3}"
+    );
+    assert_ne!(t1, t2);
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn w29a_router_announcement_cache_prefix_is_byte_identical() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "flowy-w29a-cache-prefix-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let handle = AgentHandle::with_config(dir.clone(), LlmConfig::default());
+    let router_id = handle.create_router_session().unwrap();
+
+    let prompt_user =
+        build_router_system_prompt(&handle.inner, &router_id, false);
+    let prompt_ann =
+        build_router_system_prompt(&handle.inner, &router_id, true);
+    assert_eq!(
+        prompt_user, prompt_ann,
+        "L0 Router system prompt must be 100% byte-identical between normal and announcement turns"
+    );
+
+    let reg_user = router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        router_id.clone(),
+        false,
+    );
+    let reg_ann = router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        router_id.clone(),
+        true,
+    );
+    let serialize_defs = |reg: &flowy_agent_core::ToolRegistry| {
+        reg.definitions()
+            .into_iter()
+            .map(|d| {
+                (d.name.clone(), d.description.clone(), d.parameters.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        serialize_defs(&reg_user),
+        serialize_defs(&reg_ann),
+        "L0 Router tool registry schemas must be 100% byte-identical between normal and announcement turns"
+    );
+
+    let tail = build_router_dynamic_context_tail(
+        &handle.inner,
+        &router_id,
+        true,
+        &crate::handle::RouterTurnSubmissionContext::default(),
+    )
+    .expect("announcement turn must carry dynamic context tail");
+    assert!(
+        tail.contains("[WorkEventBatch]"),
+        "announcement instructions must live in dynamic_context_tail after Breakpoint #2: {tail}"
+    );
+
+    let hook = build_announcement_pre_tool_hook();
+    assert_eq!(
+        hook("call-q", "query_work_status", &serde_json::json!({})),
+        flowy_agent_core::PreToolDecision::Allow
+    );
+    for forbidden in [
+        "dispatch_work",
+        "control_work",
+        "ask_user_choice",
+        "inspect_file",
+        "write_plan",
+    ] {
+        let decision = hook("call-deny", forbidden, &serde_json::json!({}));
+        assert!(
+            matches!(
+                decision,
+                flowy_agent_core::PreToolDecision::Deny { ref reason }
+                    if reason.contains("ANNOUNCEMENT_TOOL_FORBIDDEN")
+            ),
+            "announcement PreToolHook must deterministically reject `{forbidden}`, got {decision:?}"
+        );
+    }
+
+    drop(handle);
+    let _ = std::fs::remove_dir_all(dir);
+}
