@@ -431,11 +431,16 @@ impl StudioPanel {
             }
             feed.sync_history(session.clone(), history, cx);
         });
+        self.drawer.update(cx, |drawer, cx| {
+            drawer
+                .clear_undo_targets_if_session_changed(session.as_deref(), cx);
+        });
         if schedule_verify_refresh {
             self.verify_summary_refresh.schedule(
                 &self.agent,
                 session.as_deref(),
                 &self.feed,
+                &self.drawer,
                 cx,
             );
         }
@@ -646,7 +651,8 @@ impl StudioPanel {
         self.pending_card_scroll_target = None;
         self.pending_card_focus_target = None;
         self.stale_attention_notice = None;
-        self.verify_summary_refresh.clear(&self.feed, cx);
+        self.verify_summary_refresh
+            .clear(&self.feed, &self.drawer, cx);
         self.expanded_reason_keys.clear();
         self.revision_target = None;
         self.close_all_popovers();
@@ -777,6 +783,18 @@ impl StudioPanel {
                 cx.notify();
             }
         }
+    }
+
+    pub(super) fn sync_drawer_undo_on_open(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.verify_summary_refresh.schedule_if_drawer_stale(
+            &self.agent,
+            &self.feed,
+            &self.drawer,
+            cx,
+        );
     }
 }
 

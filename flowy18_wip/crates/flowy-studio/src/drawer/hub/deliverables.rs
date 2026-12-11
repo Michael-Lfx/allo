@@ -1,6 +1,7 @@
 //! Workspace deliverables section, hover-floating deliverable rows, and
 //! published artifacts section for the Workbench Hub tab.
 
+use flowy_studio_ports::UndoTargetSummary;
 use flowy_ui as theme;
 use flowy_ui::prelude::*;
 use gpui::{
@@ -20,16 +21,31 @@ use crate::library::{ArtifactAvailability, LibraryItem};
 
 const HUB_VISIBLE_FILES: usize = 4;
 
+pub(super) struct HubDeliverablesInput<'a> {
+    pub(super) items: &'a [DeliverableItem],
+    pub(super) matched_undo: &'a [Option<&'a UndoTargetSummary>],
+    pub(super) unmatched_undo: &'a [&'a UndoTargetSummary],
+    pub(super) latest_count: usize,
+    pub(super) all_count: usize,
+    pub(super) is_snapshot: bool,
+    pub(super) searching: bool,
+}
+
 impl WorkbenchDrawer {
     pub(super) fn hub_deliverables_section(
         &self,
-        items: &[DeliverableItem],
-        latest_count: usize,
-        all_count: usize,
-        is_snapshot: bool,
-        searching: bool,
+        input: HubDeliverablesInput<'_>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        let HubDeliverablesInput {
+            items,
+            matched_undo,
+            unmatched_undo,
+            latest_count,
+            all_count,
+            is_snapshot,
+            searching,
+        } = input;
         let policy = effective_motion_policy(self.theme.motion_policy(), cx);
         let show_scope_toggle =
             !searching && (all_count > latest_count || is_snapshot);
@@ -114,19 +130,20 @@ impl WorkbenchDrawer {
         };
 
         for (index, item) in items[..split_at].iter().enumerate() {
-            section =
-                section.child(self.render_deliverable_row(index, item, cx));
+            let undo = matched_undo.get(index).copied().flatten();
+            section = section
+                .child(self.render_deliverable_row(index, item, undo, cx));
         }
 
         if split_at < items.len() {
             let overflow = &items[split_at..];
             let mut overflow_col = div().w_full().flex().flex_col().gap(px(2.));
             for (offset, item) in overflow.iter().enumerate() {
-                overflow_col = overflow_col.child(self.render_deliverable_row(
-                    split_at + offset,
-                    item,
-                    cx,
-                ));
+                let row_idx = split_at + offset;
+                let undo = matched_undo.get(row_idx).copied().flatten();
+                overflow_col = overflow_col.child(
+                    self.render_deliverable_row(row_idx, item, undo, cx),
+                );
             }
             let estimated_h = ((overflow.len() as f32) * 44.0).min(240.0);
             section = section.child(DrawerCollapsibleReveal {
@@ -176,13 +193,143 @@ impl WorkbenchDrawer {
             );
         }
 
+        for (index, target) in unmatched_undo.iter().enumerate() {
+            section = section
+                .child(self.render_unmatched_undo_row(index, target, cx));
+        }
+
         section.into_any_element()
+    }
+
+    fn render_undo_button(
+        &self,
+        id: (&'static str, u64),
+        debug_tag: String,
+        target_name: &str,
+        target: &UndoTargetSummary,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let undo_label = self.t("verify.summary.undo");
+        let a11y_label = self.tf(
+            "a11y.task_action_titled",
+            &[("action", undo_label.as_str()), ("title", target_name)],
+        );
+        let task_id = target.task_id.clone();
+        let target_wal_seq = target.target_wal_seq;
+        let undo_in_flight = self.undo_in_flight;
+        let btn = theme::Button::new(id, undo_label)
+            .a11y_label(a11y_label)
+            .variant(theme::ControlVariant::Secondary)
+            .size(theme::ControlSize::Small)
+            .disabled(undo_in_flight)
+            .loading(undo_in_flight)
+            .on_click(cx.listener(move |_drawer, _, _, cx| {
+                cx.stop_propagation();
+                if undo_in_flight {
+                    return;
+                }
+                cx.emit(crate::drawer::DrawerEvent::UndoVerifiedMutation {
+                    task_id: task_id.clone(),
+                    target_wal_seq,
+                });
+            }));
+        div()
+            .flex_none()
+            .debug_selector(move || debug_tag)
+            .child(btn)
+            .into_any_element()
+    }
+
+    fn render_unmatched_undo_row(
+        &self,
+        index: usize,
+        target: &UndoTargetSummary,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let name = crate::ports::basename(&target.display_path);
+        let show_full_sub =
+            !target.display_path.is_empty() && target.display_path != name;
+        let icon = crate::file_kind::from_path(&target.display_path)
+            .map_or_else(
+                || {
+                    theme::icons::file_text()
+                        .size(px(16.))
+                        .text_color(self.theme.muted())
+                        .into_any_element()
+                },
+                |kind| {
+                    flowy_library::file_kind_icon(kind)
+                        .size(px(18.))
+                        .into_any_element()
+                },
+            );
+        let undo_btn = self.render_undo_button(
+            ("drawer-wal-undo", index as u64),
+            format!("drawer-wal-undo-{index}"),
+            &target.display_path,
+            target,
+            cx,
+        );
+        div()
+            .id(("drawer-wal-row", index as u64))
+            .debug_selector(move || format!("drawer-wal-row-{index}"))
+            .w_full()
+            .min_w_0()
+            .px(self.theme.space(8.))
+            .py(px(6.))
+            .rounded(self.theme.radius_control())
+            .flex()
+            .items_center()
+            .gap(self.theme.space(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.ink())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(crate::selectable::label(name)),
+                    )
+                    .when(show_full_sub, |col| {
+                        col.child(
+                            div()
+                                .text_xs()
+                                .text_color(self.theme.muted())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(crate::selectable::label(
+                                    target.display_path.clone(),
+                                )),
+                        )
+                    }),
+            )
+            .child(undo_btn)
+            .into_any_element()
     }
 
     fn render_deliverable_row(
         &self,
         index: usize,
         item: &DeliverableItem,
+        undo_target: Option<&UndoTargetSummary>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let file = &item.entry;
@@ -304,14 +451,14 @@ impl WorkbenchDrawer {
             .child(reveal_btn)
             .children(ext_btn);
 
-        theme::interactive(
+        let row = theme::interactive(
             ("deliverable", index as u64),
             SharedString::from(name.clone()),
             &self.theme,
         )
         .relative()
         .group(row_group)
-        .w_full()
+        .flex_1()
         .min_w_0()
         .px(self.theme.space(8.))
         .py(px(6.))
@@ -358,7 +505,7 @@ impl WorkbenchDrawer {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(name),
+                                .child(name.clone()),
                         )
                         .children(badge_elem),
                 )
@@ -375,13 +522,34 @@ impl WorkbenchDrawer {
         .child(hover_actions)
         .on_click(cx.listener(move |drawer, _, _, cx| {
             drawer.set_preview_file(Some(path_preview.clone()), cx);
-        }))
-        .into_any_element()
+        }));
+
+        if let Some(target) = undo_target {
+            let undo_btn = self.render_undo_button(
+                ("drawer-deliv-undo", index as u64),
+                format!("drawer-deliv-undo-{index}"),
+                &name,
+                target,
+                cx,
+            );
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(row)
+                .child(undo_btn)
+                .into_any_element()
+        } else {
+            row.w_full().into_any_element()
+        }
     }
 
     pub(super) fn published_artifacts_section(
         &self,
         items: &[LibraryItem],
+        matched_undo: &[Option<&UndoTargetSummary>],
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let mut section = div()
@@ -460,71 +628,91 @@ impl WorkbenchDrawer {
                     .child(save_btn)
             });
 
-            section = section.child(
-                theme::interactive(
-                    ("drawer-artifact", index as u64),
-                    SharedString::from(item.title.clone()),
-                    &self.theme,
-                )
-                .relative()
-                .group(row_group)
-                .w_full()
-                .min_w_0()
-                .px(self.theme.space(8.))
-                .py(px(6.))
-                .rounded(self.theme.radius_control())
-                .cursor_pointer()
-                .hover(|style| style.bg(self.theme.soft()))
-                .flex()
-                .items_center()
-                .gap(self.theme.space(8.))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
+            let row = theme::interactive(
+                ("drawer-artifact", index as u64),
+                SharedString::from(item.title.clone()),
+                &self.theme,
+            )
+            .relative()
+            .group(row_group)
+            .flex_1()
+            .min_w_0()
+            .px(self.theme.space(8.))
+            .py(px(6.))
+            .rounded(self.theme.radius_control())
+            .cursor_pointer()
+            .hover(|style| style.bg(self.theme.soft()))
+            .flex()
+            .items_center()
+            .gap(self.theme.space(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(self.theme.ink())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(item.title.clone()),
+                    )
+                    .when(!meta.is_empty(), |col| {
+                        col.child(
                             div()
                                 .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(self.theme.ink())
+                                .text_color(self.theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .child(item.title.clone()),
+                                .child(meta),
                         )
-                        .when(!meta.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(self.theme.muted())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(meta),
-                            )
-                        }),
-                )
-                .children(save_overlay)
-                .on_click(cx.listener(
-                    move |_drawer, _, _, cx| {
-                        cx.emit(crate::drawer::DrawerEvent::PreviewArtifact(
-                            id_preview.clone(),
-                        ));
-                    },
-                )),
-            );
+                    }),
+            )
+            .children(save_overlay)
+            .on_click(cx.listener(move |_drawer, _, _, cx| {
+                cx.emit(crate::drawer::DrawerEvent::PreviewArtifact(
+                    id_preview.clone(),
+                ));
+            }));
+
+            let entry_el: AnyElement = if let Some(target) =
+                matched_undo.get(index).copied().flatten()
+            {
+                let undo_btn = self.render_undo_button(
+                    ("drawer-art-undo", index as u64),
+                    format!("drawer-art-undo-{index}"),
+                    &item.title,
+                    target,
+                    cx,
+                );
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(row)
+                    .child(undo_btn)
+                    .into_any_element()
+            } else {
+                row.w_full().into_any_element()
+            };
+            section = section.child(entry_el);
         }
 
         section.into_any_element()

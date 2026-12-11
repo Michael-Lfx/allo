@@ -699,6 +699,32 @@ impl StudioPanel {
             }),
         )
     }
+
+    /// Re-projects the active session's verification banner and drawer WAL undo targets asynchronously.
+    pub fn refresh_verify_summary(&mut self, cx: &mut Context<'_, Self>) {
+        let session = self.agent.active_session_id();
+        self.verify_summary_refresh.schedule(
+            &self.agent,
+            session.as_deref(),
+            &self.feed,
+            &self.drawer,
+            cx,
+        );
+    }
+
+    /// Propagates mutation-undo in-flight state to both chat feed and drawer.
+    pub fn set_verify_undo_in_flight(
+        &mut self,
+        in_flight: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        crate::feed::VerifySummaryRefreshSlot::set_undo_in_flight(
+            in_flight,
+            &self.feed,
+            &self.drawer,
+            cx,
+        );
+    }
 }
 
 impl Render for StudioPanel {

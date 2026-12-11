@@ -11,7 +11,7 @@ mod submit;
 
 use crate::composer::ComposerView;
 use crate::drawer::WorkbenchDrawer;
-use crate::feed::{ChatFeed, WorkingIndicator};
+use crate::feed::{ChatFeed, VerifySummaryRefreshSlot, WorkingIndicator};
 use flowy_agent::{AgentHandle, Model, Plan, ProviderCatalog, ReceiptState};
 use flowy_board::BoardView;
 use flowy_i18n::I18n;
@@ -584,8 +584,15 @@ impl StudioPanel {
     }
 
     pub(crate) fn reset_drawer(&mut self, cx: &mut gpui::Context<'_, Self>) {
+        let active_session = self.agent.active_session_id();
         self.sync_drawer_host_quiet(cx);
-        if self.drawer.update(cx, |drawer, _| drawer.reset_local()) {
+        if self.drawer.update(cx, |drawer, cx| {
+            drawer.clear_undo_targets_if_session_changed(
+                active_session.as_deref(),
+                cx,
+            );
+            drawer.reset_local()
+        }) {
             self.close_all_popovers();
         }
         self.refresh_trace_cache(cx);
@@ -642,6 +649,7 @@ impl StudioPanel {
         if opened {
             self.close_all_popovers();
             self.refresh_trace_cache(cx);
+            self.sync_drawer_undo_on_open(cx);
         }
         if let Some(notice) = notice {
             self.emit_notice(Some(notice), cx);
@@ -660,6 +668,9 @@ impl StudioPanel {
             self.close_all_popovers();
         }
         self.refresh_trace_cache(cx);
+        if opened {
+            self.sync_drawer_undo_on_open(cx);
+        }
         cx.notify();
     }
 
@@ -764,29 +775,17 @@ impl StudioPanel {
                 focus_category,
                 cx,
             ),
+            E::UndoVerifiedMutation {
+                task_id,
+                target_wal_seq,
+            } => VerifySummaryRefreshSlot::emit_undo_event(
+                &self.agent,
+                String::new(),
+                task_id,
+                target_wal_seq,
+                cx,
+            ),
         }
-    }
-
-    /// Re-projects the active session's live verification banner asynchronously.
-    pub fn refresh_verify_summary(&mut self, cx: &mut gpui::Context<'_, Self>) {
-        let session = self.agent.active_session_id();
-        self.verify_summary_refresh.schedule(
-            &self.agent,
-            session.as_deref(),
-            &self.feed,
-            cx,
-        );
-    }
-
-    /// Updates the in-flight state of the user-side verification undo button.
-    pub fn set_verify_undo_in_flight(
-        &mut self,
-        in_flight: bool,
-        cx: &mut gpui::Context<'_, Self>,
-    ) {
-        self.feed.update(cx, |feed, cx| {
-            feed.set_verify_undo_in_flight(in_flight, cx);
-        });
     }
 }
 

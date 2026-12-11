@@ -1138,11 +1138,17 @@ fn studio_panel_refresh_and_sign_out_manage_verify_summary_projection(
         });
         panel.set_verify_undo_in_flight(true, cx);
         assert!(panel.feed.read(cx).verify_summary().is_some());
+        assert!(panel.drawer.read(cx).undo_in_flight);
 
         panel.prepare_for_sign_out(flowy_agent::LlmConfig::default(), cx);
         assert!(
             panel.feed.read(cx).verify_summary().is_none(),
             "sign-out must clear any visible verification summary banner"
+        );
+        assert!(
+            !panel.drawer.read(cx).undo_in_flight
+                && panel.drawer.read(cx).session_undo_targets.is_empty(),
+            "sign-out must clear drawer undo state and targets"
         );
 
         panel.refresh_verify_summary(cx);
@@ -1153,8 +1159,272 @@ fn studio_panel_refresh_and_sign_out_manage_verify_summary_projection(
             panel.feed.read(cx).verify_summary().is_none(),
             "cold session without runtime reports must project None after async refresh"
         );
+        assert_eq!(panel.drawer.read(cx).session_undo_targets, Vec::new());
     });
 
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn drawer_undo_buttons_emit_host_event_without_preview_and_fence_sessions(
+    cx: &TestAppContext,
+) {
+    use flowy_agent::{
+        ChatHistory, ChatLine, FileChangeKind, FileEntry, TurnStatus,
+    };
+    use flowy_studio_ports::UndoTargetSummary;
+    use std::sync::{Arc, Mutex};
+
+    let root = crate::test_support::temp_test_path("drawer-undo-e2e");
+    let mut panel_slot = None;
+    let mut window_slot = None;
+    cx.update(|cx| {
+        let handle = cx
+            .open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(
+                        gpui::Bounds {
+                            origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+                            size: gpui::size(gpui::px(1280.), gpui::px(820.)),
+                        },
+                    )),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let ui = UiContext::new(
+                        flowy_ui::ThemeOptions::default(),
+                        false,
+                        cx,
+                    );
+                    let built = cx.new(|cx| {
+                        StudioPanel::new(
+                            crate::test_support::test_studio_config(
+                                root.clone(),
+                            ),
+                            ui,
+                            window,
+                            cx,
+                        )
+                    });
+                    panel_slot = Some(built.clone());
+                    built
+                },
+            )
+            .expect("test window");
+        window_slot = Some(handle);
+    });
+    let panel = panel_slot.expect("panel");
+    let handle = window_slot.expect("window");
+    let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+
+    let emitted: Arc<Mutex<Vec<StudioEvent>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let emitted_sub = Arc::clone(&emitted);
+    vcx.update(|_, cx| {
+        cx.subscribe(&panel, move |_, event: &StudioEvent, _| {
+            emitted_sub.lock().expect("lock").push(event.clone());
+        })
+        .detach();
+    });
+
+    let (sid_a, sid_b) = panel.update(&mut vcx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let sid_a = panel.agent.create_home_session().expect("session A");
+        let sid_b = panel.agent.create_home_session().expect("session B");
+        panel.open_session(&sid_a, cx);
+        (sid_a, sid_b)
+    });
+    // Let `open_session(&sid_a)` finish its initial cold async refresh first.
+    vcx.run_until_parked();
+
+    let deliv_path = panel.update(&mut vcx, |panel, cx| {
+        let deliv_path = root.join("notes.md").to_string_lossy().into_owned();
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid_a.clone()),
+                ChatHistory {
+                    rows: vec![
+                        ChatLine::FileChanges {
+                            files: vec![FileEntry {
+                                path: deliv_path.clone(),
+                                change: FileChangeKind::Update,
+                                added: 1,
+                                removed: 0,
+                                binary: false,
+                            }],
+                        },
+                        ChatLine::Artifact {
+                            artifact_id: "art-undo-1".into(),
+                        },
+                    ],
+                    status: TurnStatus::Completed,
+                    ..ChatHistory::default()
+                },
+                cx,
+            );
+            feed.set_artifacts(
+                vec![crate::library::LibraryItem {
+                    id: "art-undo-1".into(),
+                    title: "Published Deck".into(),
+                    original_name: "deck.pptx".into(),
+                    description: String::new(),
+                    category: crate::library::Category::Document,
+                    date: String::new(),
+                    time: String::new(),
+                    pending: false,
+                    preview: None,
+                    size_bytes: Some(512),
+                    extension: "pptx".into(),
+                    media_type: None,
+                    delivered_at_ms: 1,
+                    delivered_date: String::new(),
+                    delivered_time: String::new(),
+                    source_session_id: sid_a.clone(),
+                    source_title: String::new(),
+                    source_deleted: false,
+                    source_unavailable: false,
+                    favorite: false,
+                    availability:
+                        crate::library::ArtifactAvailability::Available,
+                    override_used: false,
+                }],
+                cx,
+            );
+        });
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_session_undo_targets(
+                Some(sid_a.clone()),
+                vec![
+                    UndoTargetSummary::new("task-deliv", &deliv_path, 3),
+                    UndoTargetSummary::new("task-pub", "/work/deck.pptx", 6),
+                    UndoTargetSummary::new("task-wal", "team_a/report.md", 11),
+                ],
+                cx,
+            );
+        });
+        panel.toggle_deliverables(cx);
+        cx.notify();
+        deliv_path
+    });
+
+    for _ in 0..3 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    // 1. Clicking deliverable row Undo emits StudioEvent::UndoVerifiedMutation
+    //    WITHOUT triggering file preview click propagation.
+    emitted.lock().expect("lock").clear();
+    let deliv_undo = vcx
+        .debug_bounds("drawer-deliv-undo-0")
+        .expect("deliverable undo button rendered");
+    vcx.simulate_click(deliv_undo.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+
+    panel.read_with(&vcx, |panel, cx| {
+        assert_eq!(
+            panel.drawer.read(cx).preview_state.file,
+            None,
+            "clicking deliverable Undo must not open file preview ({deliv_path})"
+        );
+    });
+    let events_step1 = emitted.lock().expect("lock").clone();
+    assert!(
+        matches!(
+            events_step1.as_slice(),
+            [StudioEvent::UndoVerifiedMutation {
+                session_id,
+                run_id,
+                task_id,
+                target_wal_seq: 3,
+            }] if session_id == &sid_a && run_id.is_empty() && task_id == "task-deliv"
+        ),
+        "unexpected events after clicking deliverable Undo: {events_step1:?}"
+    );
+
+    // 2. Clicking published artifact Undo emits StudioEvent::UndoVerifiedMutation
+    //    WITHOUT firing PreviewArtifact.
+    emitted.lock().expect("lock").clear();
+    let pub_undo = vcx
+        .debug_bounds("drawer-art-undo-0")
+        .expect("published artifact undo button rendered");
+    vcx.simulate_click(pub_undo.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(matches!(
+        emitted.lock().expect("lock").as_slice(),
+        [StudioEvent::UndoVerifiedMutation {
+            session_id,
+            run_id,
+            task_id,
+            target_wal_seq: 6,
+        }] if session_id == &sid_a && run_id.is_empty() && task_id == "task-pub"
+    ));
+
+    // 3. Clicking unmatched WAL fallback row Undo emits StudioEvent::UndoVerifiedMutation.
+    emitted.lock().expect("lock").clear();
+    let wal_undo = vcx
+        .debug_bounds("drawer-wal-undo-0")
+        .expect("unmatched WAL fallback undo button rendered");
+    vcx.simulate_click(wal_undo.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(matches!(
+        emitted.lock().expect("lock").as_slice(),
+        [StudioEvent::UndoVerifiedMutation {
+            session_id,
+            run_id,
+            task_id,
+            target_wal_seq: 11,
+        }] if session_id == &sid_a && run_id.is_empty() && task_id == "task-wal"
+    ));
+
+    // 4. Setting undo_in_flight suppresses duplicate clicks in the drawer.
+    emitted.lock().expect("lock").clear();
+    panel.update(&mut vcx, |panel, cx| {
+        panel.set_verify_undo_in_flight(true, cx);
+    });
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    let busy_undo = vcx
+        .debug_bounds("drawer-wal-undo-0")
+        .expect("busy WAL undo button still painted");
+    vcx.simulate_click(busy_undo.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        emitted.lock().expect("lock").is_empty(),
+        "undo_in_flight must suppress duplicate drawer undo clicks"
+    );
+
+    // 5. Switching sessions while an async refresh for Session A is in flight
+    //    synchronously clears Session A's undo targets and in-flight state,
+    //    discards Session A's late completion, and renders zero stale Session A
+    //    undo buttons on Session B.
+    panel.update(&mut vcx, |panel, cx| {
+        panel.refresh_verify_summary(cx);
+        panel.open_session(&sid_b, cx);
+        panel.toggle_deliverables(cx);
+        cx.notify();
+    });
+    for _ in 0..3 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    panel.read_with(&vcx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(
+            drawer.session_undo_targets.is_empty(),
+            "switching sessions must clear prior session undo targets"
+        );
+        assert!(
+            !drawer.undo_in_flight,
+            "switching sessions must clear prior session undo_in_flight"
+        );
+    });
+    assert!(vcx.debug_bounds("drawer-wal-undo-0").is_none());
+    assert!(vcx.debug_bounds("drawer-deliv-undo-0").is_none());
+
+    drop(vcx);
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }

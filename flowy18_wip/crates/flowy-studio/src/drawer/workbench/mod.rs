@@ -90,6 +90,12 @@ pub enum DrawerEvent {
         agent_id: String,
         focus_category: ContextCategoryKind,
     },
+    /// Host-only rollback request emitted when the user clicks "Undo changes"
+    /// on a drawer deliverable, published artifact, or workspace WAL row.
+    UndoVerifiedMutation {
+        task_id: String,
+        target_wal_seq: u64,
+    },
 }
 
 /// Host-owned snapshots pushed into [`WorkbenchDrawer`] prior to rendering or
@@ -166,6 +172,11 @@ pub struct WorkbenchDrawer {
     pub drawer_width: f32,
     pub drawer_resize: Option<flowy_ui::PanelResizeDrag>,
     pub deliverable_statuses: HashMap<String, FileIndexStatus>,
+    /// Active WAL rollback anchors (`mutation_wal` `Committed`) for the session
+    /// identified by `undo_targets_session_id`.
+    pub session_undo_targets: Vec<flowy_studio_ports::UndoTargetSummary>,
+    pub undo_targets_session_id: Option<String>,
+    pub undo_in_flight: bool,
     drawer_meta_generation: u64,
     drawer_meta_task: Option<Task<()>>,
     pub steps_drawer: ExecutionStepsDrawerState,
@@ -252,6 +263,9 @@ impl WorkbenchDrawer {
             drawer_width,
             drawer_resize: None,
             deliverable_statuses: HashMap::new(),
+            session_undo_targets: Vec::new(),
+            undo_targets_session_id: None,
+            undo_in_flight: false,
             drawer_meta_generation: 0,
             drawer_meta_task: None,
             steps_drawer: ExecutionStepsDrawerState::default(),
