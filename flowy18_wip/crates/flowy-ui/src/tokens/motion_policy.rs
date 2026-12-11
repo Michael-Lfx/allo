@@ -2,10 +2,20 @@
 
 use crate::MotionPolicy;
 
-/// Resolves the active motion policy from environment overrides and the cached
-/// OS client-area animation preference.
+/// Resolves the deterministic motion policy from environment overrides
+/// (`FLOWY_REDUCED_MOTION` > `FLOWY_E2E_ISOLATED=1` > `Full`), independent of
+/// headless host/CI OS visual-effects flags.
 #[must_use]
 pub(super) fn active_motion_policy() -> MotionPolicy {
+    let reduced = std::env::var("FLOWY_REDUCED_MOTION").ok();
+    let isolated = std::env::var("FLOWY_E2E_ISOLATED").ok();
+    resolve_motion_policy(reduced.as_deref(), isolated.as_deref(), None)
+}
+
+/// Resolves the desktop runtime motion policy for real app launch
+/// (`FLOWY_REDUCED_MOTION` > `FLOWY_E2E_ISOLATED=1` > cached OS setting > `Full`).
+#[must_use]
+pub(super) fn desktop_motion_policy() -> MotionPolicy {
     let reduced = std::env::var("FLOWY_REDUCED_MOTION").ok();
     let isolated = std::env::var("FLOWY_E2E_ISOLATED").ok();
     resolve_motion_policy(
