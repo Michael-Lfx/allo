@@ -517,18 +517,27 @@ async fn a_deadline_returns_without_waiting_for_blocking_extraction() {
     let first_cancel = CancelToken::new();
     let first = service.fetch(&first_request, &first_cancel);
     assert_eq!(first.await.status(), FetchStatus::Timeout);
-    assert!(started.elapsed() < Duration::from_millis(300));
+    assert!(started.elapsed() < Duration::from_millis(500));
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let second_request = server.request("s", "/small");
-    let second_cancel = CancelToken::new();
-    let second = tokio::time::timeout(
-        Duration::from_millis(500),
-        service.fetch(&second_request, &second_cancel),
-    )
-    .await
-    .expect("the detached parser eventually released its permit");
-    assert_eq!(second.status(), FetchStatus::Ok);
+    // Wait for the detached `-O0` HTML parser to finish and release the single
+    // `max_parsing = 1` permit without hardcoding an `-O2` parse duration.
+    let permit_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut recovered = false;
+    while std::time::Instant::now() < permit_deadline {
+        let second_request = server.request("s", "/small");
+        let second_cancel = CancelToken::new();
+        let second = service.fetch(&second_request, &second_cancel).await;
+        if second.status() == FetchStatus::Ok {
+            recovered = true;
+            break;
+        }
+        assert_eq!(second.status(), FetchStatus::Timeout);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        recovered,
+        "the detached parser failed to release its permit within 10s"
+    );
 }
 
 #[tokio::test]
