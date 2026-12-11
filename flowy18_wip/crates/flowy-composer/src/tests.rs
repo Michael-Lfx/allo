@@ -789,7 +789,6 @@ fn slice3_l1_link_pills_delimiter_blur_and_ime_deferral(
 
 #[test]
 fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
-    use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
     let root = crate::test_support::temp_test_dir("flowy-slice4-gc");
@@ -882,6 +881,8 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
     // Junction/reparse directory fail-closed guard.
     #[cfg(windows)]
     {
+        use std::collections::HashSet;
+
         let junc_root = crate::test_support::temp_test_path("slice4-junc");
         let target = junc_root.join("target");
         let junc_staged = junc_root.join(staged_storage::STAGED_DIR_NAME);

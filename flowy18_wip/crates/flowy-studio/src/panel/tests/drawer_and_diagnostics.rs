@@ -20,8 +20,11 @@ fn drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_fa
     std::fs::write(&a_path, "alpha preview").expect("write alpha");
     std::fs::write(&b_path, "beta preview").expect("write beta");
     let a_str = a_path.to_string_lossy().into_owned();
+    #[cfg(windows)]
     let a_variant =
         format!(r"\\?\{}", a_str.to_ascii_uppercase().replace('\\', "/"));
+    #[cfg(not(windows))]
+    let a_variant = format!("{}/.//alpha.md", work_dir.display());
     let b_str = b_path.to_string_lossy().into_owned();
 
     let (panel, cx) = cx.add_window_view(|window, cx| {

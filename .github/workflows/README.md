@@ -5,7 +5,7 @@ Three workflows live here:
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `ci.yml` | every pull request, every push to `main` | compile every crate + test target, run the repo gates that are green; documentation-only changes skip the two Rust jobs, and `flowy18_wip/**` + `flowy18-ui.yml`-only changes skip root Rust and `repo-gates` |
-| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | validate `flowy18_wip` source/docs/scroll contracts and `rustfmt` (`source-contracts`), all 21 workspace crates' unit/integration tests (`cargo test` for core/UI crates + `cargo nextest` for `flowy-agent`) and complementary `--all-targets` clippy across three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`), plus Linux/macOS sandbox integration (`macos-latest`) |
+| `flowy18-ui.yml` | pull requests & `main` pushes touching `flowy18_wip/**` | run fail-closed `cargo metadata` DAG planning (`ci-dag-plan.mjs`), source/docs/scroll contracts, and `rustfmt` (`source-contracts`), followed by Linux-first cross-platform core (`linux-core-agent`, 12 crates) and headless GPUI UI (`linux-ui-headless`, 8 crates) tests + clippy, gated Linux/macOS sandbox integration (`flowy-agent-core`), and three parallel Windows jobs (`windows-core-agent` + `windows-ui-foundation` + `windows-ui-app`) running 100% full 21-crate tests + `--all-targets` clippy on `main`/`workflow_dispatch`/fail-closed PRs and DAG-scoped Windows clippy + Windows-platform tests on PRs |
 | `release-modelscope.yml` | tag `vX.Y.Z` / `unibuddy-vX.Y.Z` (or `workflow_dispatch`) | publish the selected product's per-OS OTA channels |
 
 ## Workflow change policy
@@ -26,8 +26,9 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
 `bun scripts/ci-use-crates-io.mjs`, `bun scripts/ci-apt-install.mjs`,
 `bun install --frozen-lockfile`):
 
-- **Linux APT isolation (`scripts/ci-apt-install.mjs`)** — shared by `ci.yml`
-  and `release-modelscope.yml`. Checks `dpkg-query` first so jobs whose tools
+- **Linux APT isolation (`scripts/ci-apt-install.mjs`)** — shared by `ci.yml`,
+  `flowy18-ui.yml` (`linux-ui-headless`, invoked directly via preinstalled `node`
+  without `setup-bun`), and `release-modelscope.yml`. Checks `dpkg-query` first so jobs whose tools
   are already preinstalled on `ubuntu-24.04` (such as `repo-gates`'s
   `squashfs-tools` and `7zip`) skip APT network calls while still verifying the
   required binaries on `PATH`. When packages are missing, it builds a temporary
@@ -159,6 +160,72 @@ would only make every pull request red without fixing anything. Add each one to
   code adaptation and left `main` uncompilable.
 - The suite itself (including the long `nomifun-db` targets and the
   Windows-`sh`-dependent cases) is still run locally, not here.
+
+## Flowy 1.8 GPUI CI (`flowy18-ui.yml`)
+
+Eight jobs gating `flowy18_wip/**` and `.github/workflows/flowy18-ui.yml`:
+
+- **source-contracts (`ubuntu-24.04`)** — checks out with `fetch-depth: 0` and
+  runs `bun flowy18_wip/scripts/ci-dag-plan.mjs` (`--self-test` then plan) first
+  so DAG outputs are populated even if a later formatter/contract check fails,
+  then runs `check-ui-contracts.mjs`, `check-docs-and-scroll.mjs` (enforcing
+  4-way consistency across `Cargo.toml`, `AGENTS.md`, full-matrix Windows CI
+  steps, and `ci-dag-plan.mjs` `JOB_PARTITIONS`), and `cargo fmt --check`.
+- **Fail-closed DAG planner (`flowy18_wip/scripts/ci-dag-plan.mjs`)** — builds
+  the reverse-dependency closure (`normal` + `build` + `dev` edges) dynamically
+  from `cargo metadata --no-deps`, plus three audited non-Cargo cross-crate file
+  couplings (`crates/flowy-studio/examples/fixtures/` → `flowy-studio`,
+  `flowy-library`, `flowy-agent`, `flowy-app`; `crates/flowy-agent/tests/fixtures/web_tools/`
+  → `flowy-agent`, `flowy-mcp`; `brands/` → `flowy-app`, `flowy-desktop`).
+  - `push` to `main`, `workflow_dispatch`, empty/unknown diffs, git errors, or
+    any edit touching `Cargo.toml`, `Cargo.lock`, `.github/workflows/**`,
+    `.cargo/**`, `scripts/ci-apt-install.mjs`, `patches/**`, `.config/**`,
+    `clippy.toml`, `rust-toolchain.toml`, `ci-dag-plan.mjs` itself,
+    `scripts/dx-capture-wrapper/**`, or any unmapped path always fail closed to
+    `full_matrix=true` (all 21 crates).
+  - Pure `flowy18_wip/docs/**`, `flowy18_wip/*.md`, and non-DAG contract scripts
+    under `flowy18_wip/scripts/*.mjs` skip Rust jobs while still gated by
+    `source-contracts`.
+  - Downstream jobs gate on `!cancelled() && needs.source-contracts.outputs.<flag> != 'false'`
+    so skipped jobs report clean `skipped` checks while missing outputs fail
+    closed to run.
+- **Tier 1 runner & cache hygiene** (all Rust jobs):
+  - `CARGO_PROFILE_DEV_OPT_LEVEL=0` and `CARGO_PROFILE_DEV_DEBUG=false` unify CI
+    `dev` (`clippy`) and `test` profiles without altering `flowy18_wip/Cargo.toml`
+    (preserving local dev/hotpatch settings).
+  - Every `Swatinem/rust-cache@v2` step sets `save-if: ${{ github.ref == 'refs/heads/main' }}`
+    (no `cache-on-failure`), keeping PR runs read-only so the repository stays
+    well under the 10 GiB cache eviction limit.
+  - All Rust jobs drop `oven-sh/setup-bun@v2` and strip the `.cargo/config.toml`
+    rsproxy mirror via a fail-closed inline `python3` / `python` step (`count != 1`
+    exits non-zero).
+  - The three Windows jobs exclude `$GITHUB_WORKSPACE`, `$CARGO_HOME` (fallback
+    `~/.cargo`), and `$TEMP` from Windows Defender real-time scanning before
+    checkout, and run inline clean-checkout patch validation directly without a
+    blocking `patch-readiness` job.
+- **Linux-first cross-platform execution + Windows platform safety**:
+  - **linux-core-agent (`ubuntu-24.04`)** runs full tests across affected crates
+    in the 12 non-UI crates (`flowy-automation` with `-- --test-threads=1`) plus
+    `--lib` clippy (without `test-support`) for `flowy-agent` and
+    `flowy-studio-ports`.
+  - **linux-ui-headless (`ubuntu-24.04`)** installs minimal GPUI build libraries
+    via `scripts/ci-apt-install.mjs` (invoked under preinstalled `node`) and
+    runs headless `#[gpui::test]` suites + `--all-targets` clippy across
+    affected crates in the 8 cross-platform UI crates (`flowy-ui`, `flowy-i18n`,
+    `flowy-shell`, `flowy-library`, `flowy-composer`, `flowy-board`,
+    `flowy-studio`, `flowy-app`).
+  - **linux-sandbox (`ubuntu-26.04`)** and **macos-sandbox (`macos-latest`)**
+    run only when `flowy-agent-core` is in the affected closure (or on full
+    matrix).
+  - **windows-core-agent**, **windows-ui-foundation**, and **windows-ui-app**
+    run 100% full 21-crate `cargo test` / `cargo nextest` + `--all-targets`
+    clippy on `main`, `workflow_dispatch`, and fail-closed PRs
+    (`full_matrix != 'false'`). On DAG-scoped PRs (`full_matrix == 'false'`),
+    each affected Windows job runs `--all-targets` clippy on every affected
+    crate plus 100% of audited `#[cfg(windows)]` platform tests (full suites for
+    fast core/UI-foundation/`flowy-desktop` crates, `--no-tests=fail` nextest
+    filterset for `flowy-agent`, and non-zero-checked filtered runs for
+    `flowy-studio` and `flowy-app`).
 
 ## ModelScope platform release workflow (`release-modelscope.yml`)
 

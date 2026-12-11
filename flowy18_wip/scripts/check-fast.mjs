@@ -12,6 +12,7 @@ const steps = [
   { label: "UI contracts", cmd: "bun", args: ["flowy18_wip/scripts/check-ui-contracts.mjs"], cwd: repoRoot },
   { label: "Docs & ScrollArea self-test", cmd: "bun", args: ["flowy18_wip/scripts/check-docs-and-scroll.mjs", "--self-test"], cwd: repoRoot },
   { label: "Docs & ScrollArea contracts", cmd: "bun", args: ["flowy18_wip/scripts/check-docs-and-scroll.mjs"], cwd: repoRoot },
+  { label: "CI DAG planner self-test", cmd: "bun", args: ["flowy18_wip/scripts/ci-dag-plan.mjs", "--self-test"], cwd: repoRoot },
   { label: "Rustfmt check", cmd: "cargo", args: ["fmt", "--manifest-path", join(flowyRoot, "Cargo.toml"), "--all", "--", "--check"], cwd: repoRoot },
 ];
 

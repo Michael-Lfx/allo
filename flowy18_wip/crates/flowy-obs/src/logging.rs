@@ -34,9 +34,10 @@ pub fn default_log_dir() -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        base.state_dir()
-            .map(|state| state.join("Flowy").join("logs"))
-            .unwrap_or_else(|| base.home_dir().join(".local/state/Flowy/logs"))
+        base.state_dir().map_or_else(
+            || base.home_dir().join(".local/state/Flowy/logs"),
+            |state| state.join("Flowy").join("logs"),
+        )
     }
     #[cfg(target_os = "windows")]
     {

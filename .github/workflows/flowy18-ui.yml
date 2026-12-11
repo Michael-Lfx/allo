@@ -23,8 +23,30 @@ jobs:
   source-contracts:
     name: GPUI source contracts
     runs-on: ubuntu-24.04
+    outputs:
+      full_matrix: ${{ steps.plan.outputs.full_matrix }}
+      affected_count: ${{ steps.plan.outputs.affected_count }}
+      run_linux_core: ${{ steps.plan.outputs.run_linux_core }}
+      linux_core_non_auto_crates: ${{ steps.plan.outputs.linux_core_non_auto_crates }}
+      linux_core_has_automation: ${{ steps.plan.outputs.linux_core_has_automation }}
+      linux_core_lib_clippy_crates: ${{ steps.plan.outputs.linux_core_lib_clippy_crates }}
+      run_linux_ui: ${{ steps.plan.outputs.run_linux_ui }}
+      linux_ui_crates: ${{ steps.plan.outputs.linux_ui_crates }}
+      run_sandbox: ${{ steps.plan.outputs.run_sandbox }}
+      run_windows_core: ${{ steps.plan.outputs.run_windows_core }}
+      windows_core_non_agent_crates: ${{ steps.plan.outputs.windows_core_non_agent_crates }}
+      windows_core_has_agent: ${{ steps.plan.outputs.windows_core_has_agent }}
+      windows_core_clippy_crates: ${{ steps.plan.outputs.windows_core_clippy_crates }}
+      run_windows_ui_foundation: ${{ steps.plan.outputs.run_windows_ui_foundation }}
+      windows_ui_foundation_non_auto_crates: ${{ steps.plan.outputs.windows_ui_foundation_non_auto_crates }}
+      windows_ui_foundation_has_automation: ${{ steps.plan.outputs.windows_ui_foundation_has_automation }}
+      windows_ui_foundation_clippy_crates: ${{ steps.plan.outputs.windows_ui_foundation_clippy_crates }}
+      run_windows_ui_app: ${{ steps.plan.outputs.run_windows_ui_app }}
+      windows_ui_app_crates: ${{ steps.plan.outputs.windows_ui_app_crates }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.13"
@@ -32,6 +54,11 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt
+      - name: Plan affected Flowy 1.8 crates (fail-closed DAG)
+        id: plan
+        run: |
+          bun flowy18_wip/scripts/ci-dag-plan.mjs --self-test
+          bun flowy18_wip/scripts/ci-dag-plan.mjs
       - name: Verify scanner fixtures
         run: |
           bun flowy18_wip/scripts/check-ui-contracts.mjs --self-test
@@ -45,6 +72,8 @@ jobs:
 
   linux-core-agent:
     name: Flowy Linux core and agent tests
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_linux_core != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -85,16 +114,143 @@ jobs:
           shared-key: flowy18-linux-core
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Agent core and persistence store tests
-        run: cargo test -p flowy-core -p flowy-agent-store -p flowy-agent-core --locked
-      - name: Agent orchestration and studio-ports tests
-        run: cargo test -p flowy-agent -p flowy-studio-ports --locked
-      - name: Agent and studio-ports clippy (without test-support)
-        run: cargo clippy -p flowy-agent -p flowy-studio-ports --lib --locked -- -D warnings
+      - name: Cross-platform core, agent, and automation tests
+        env:
+          FULL_MATRIX: ${{ needs.source-contracts.outputs.full_matrix }}
+          NON_AUTO_CRATES: ${{ needs.source-contracts.outputs.linux_core_non_auto_crates }}
+          HAS_AUTOMATION: ${{ needs.source-contracts.outputs.linux_core_has_automation }}
+          LIB_CLIPPY_CRATES: ${{ needs.source-contracts.outputs.linux_core_lib_clippy_crates }}
+        run: |
+          set -euo pipefail
+          if [[ "${FULL_MATRIX}" != "false" ]]; then
+            non_auto=(flowy-core flowy-agent-store flowy-net flowy-auth flowy-obs flowy-ota flowy-skills flowy-mcp flowy-agent-core flowy-agent flowy-studio-ports)
+            has_auto="true"
+            lib_clippy=(flowy-agent flowy-studio-ports)
+          else
+            non_auto=()
+            if [[ -n "${NON_AUTO_CRATES}" ]]; then
+              read -r -a non_auto <<< "${NON_AUTO_CRATES}"
+            fi
+            has_auto="${HAS_AUTOMATION}"
+            lib_clippy=()
+            if [[ -n "${LIB_CLIPPY_CRATES}" ]]; then
+              read -r -a lib_clippy <<< "${LIB_CLIPPY_CRATES}"
+            fi
+          fi
+          if [[ ${#non_auto[@]} -gt 0 ]]; then
+            pkg_args=()
+            for c in "${non_auto[@]}"; do
+              [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
+              pkg_args+=(-p "$c")
+            done
+            cargo test "${pkg_args[@]}" --locked
+          fi
+          if [[ "${has_auto}" == "true" ]]; then
+            cargo test -p flowy-automation --locked -- --test-threads=1
+          fi
+          if [[ ${#lib_clippy[@]} -gt 0 ]]; then
+            clippy_args=()
+            for c in "${lib_clippy[@]}"; do
+              [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
+              clippy_args+=(-p "$c")
+            done
+            cargo clippy "${clippy_args[@]}" --lib --locked -- -D warnings
+          fi
+
+  linux-ui-headless:
+    name: Flowy Linux headless UI tests and clippy
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_linux_ui != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: flowy18_wip
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "false"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: clippy
+      - name: Use crates.io from GitHub
+        working-directory: .
+        shell: python3 {0}
+        run: |
+          import re, sys
+          p = '.cargo/config.toml'
+          with open(p, 'r', encoding='utf-8', newline='') as f:
+              text = f.read()
+          pat = re.compile(
+              r'\[source\.crates-io\]\s*\r?\nreplace-with\s*=\s*"rsproxy-sparse"\s*\r?\n(?:\r?\n)?'
+              r'\[source\.rsproxy-sparse\]\s*\r?\nregistry\s*=\s*"sparse\+https://rsproxy\.cn/index/"\s*\r?\n?',
+              re.MULTILINE,
+          )
+          updated, count = pat.subn('', text)
+          if count != 1:
+              sys.exit('expected rsproxy crates-io replace-with chain in .cargo/config.toml')
+          with open(p, 'w', encoding='utf-8', newline='') as f:
+              f.write(updated)
+          print('disabled rsproxy crates-io mirror; using built-in crates.io')
+      - name: Install Linux GPUI build dependencies
+        working-directory: .
+        run: |
+          node --input-type=module -e 'import { installAptPackages, parseCliArgs } from "./scripts/ci-apt-install.mjs"; installAptPackages(parseCliArgs(process.argv.slice(1)));' -- \
+            --verify-bin pkg-config -- \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev \
+            libasound2-dev \
+            libssl-dev \
+            libvulkan-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: flowy18-linux-ui
+          workspaces: "flowy18_wip -> build.noindex"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Headless GPUI tests and all-targets clippy
+        env:
+          FULL_MATRIX: ${{ needs.source-contracts.outputs.full_matrix }}
+          PLAN_CRATES: ${{ needs.source-contracts.outputs.linux_ui_crates }}
+        run: |
+          set -euo pipefail
+          if [[ "${FULL_MATRIX}" != "false" ]]; then
+            crates=(flowy-ui flowy-i18n flowy-shell flowy-library flowy-composer flowy-board flowy-studio flowy-app)
+          else
+            crates=()
+            if [[ -n "${PLAN_CRATES}" ]]; then
+              read -r -a crates <<< "${PLAN_CRATES}"
+            fi
+          fi
+          if [[ ${#crates[@]} -eq 0 ]]; then
+            echo "No cross-platform UI crates affected; skipping."
+            exit 0
+          fi
+          pkg_args=()
+          for c in "${crates[@]}"; do
+            [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
+            pkg_args+=(-p "$c")
+          done
+          cargo test "${pkg_args[@]}" --locked
+          cargo clippy "${pkg_args[@]}" --all-targets --locked -- -D warnings
 
   linux-sandbox:
     name: Flowy Linux Bubblewrap integration
     # Ubuntu 26.04 ships the AppArmor profile for Bubblewrap's namespace setup.
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_sandbox != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     defaults:
@@ -151,6 +307,8 @@ jobs:
 
   macos-sandbox:
     name: Flowy macOS Seatbelt integration
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_sandbox != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -204,6 +362,8 @@ jobs:
 
   windows-core-agent:
     name: GPUI Windows core and agent tests
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_core != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -241,6 +401,7 @@ jobs:
           components: clippy
       - uses: ilammy/msvc-dev-cmd@v1
       - uses: taiki-e/install-action@nextest
+        if: ${{ needs.source-contracts.outputs.windows_core_has_agent != 'false' }}
       - name: Use crates.io from GitHub
         working-directory: .
         shell: python
@@ -265,15 +426,85 @@ jobs:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests
+      - name: Core, storage, OTA, auth, skills, MCP, studio-ports, and agent-core tests (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp --locked
-      - name: Agent orchestration tests (targeted serialization via .config/nextest.toml)
+      - name: Agent orchestration tests (targeted serialization via .config/nextest.toml, full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo nextest run -p flowy-agent --locked
-      - name: Core, MCP, studio-ports, and agent clippy
+      - name: Core, MCP, studio-ports, and agent clippy (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo clippy -p flowy-core -p flowy-agent-store -p flowy-net -p flowy-auth -p flowy-obs -p flowy-ota -p flowy-skills -p flowy-studio-ports -p flowy-agent-core -p flowy-mcp -p flowy-agent --all-targets --locked -- -D warnings
+      - name: PR DAG-scoped Windows core/platform tests and all-targets clippy
+        if: ${{ needs.source-contracts.outputs.full_matrix == 'false' }}
+        env:
+          NON_AGENT_CRATES: ${{ needs.source-contracts.outputs.windows_core_non_agent_crates }}
+          HAS_AGENT: ${{ needs.source-contracts.outputs.windows_core_has_agent }}
+          CLIPPY_CRATES: ${{ needs.source-contracts.outputs.windows_core_clippy_crates }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ConvertTo-PkgArgs([string]$raw) {
+            $argsList = @()
+            foreach ($tok in ($raw -split '\s+' | Where-Object { $_ })) {
+              if ($tok -notmatch '^flowy-[a-z0-9-]+$') { throw "Invalid crate name: $tok" }
+              $argsList += @('-p', $tok)
+            }
+            return ,$argsList
+          }
+          $nonAgentArgs = ConvertTo-PkgArgs $env:NON_AGENT_CRATES
+          if ($nonAgentArgs.Count -gt 0) {
+            & cargo test @nonAgentArgs --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($env:HAS_AGENT -eq 'true') {
+            # Covers 100% of audited #[cfg(windows)] tests & helper callers in flowy-agent while linux-core-agent runs all 691 tests.
+            $winAgentFilter = @(
+              'test(windows_)',
+              'test(artifact_source::)',
+              'test(local_path::)',
+              'test(workspace_lock::)',
+              'test(occupied_)',
+              'test(sparse_raw_staging_counts_towards_total_quota)',
+              'test(single_file_limit_accepts_exact_bounded_read)',
+              'test(report_binding_enforces_wal_digest_match)',
+              'test(router_managed_plan_write_succeeds)',
+              'test(router_fast_lane_blocks_flowy_auth)',
+              'test(pr4_r14_bound_workspace_rejects)',
+              'test(verify_workspace_regular_file_enforces)',
+              'test(confined_to_blocks_nonexistent_child)',
+              'test(shell_policy_guard_blocks_dangerous)',
+              'test(multi_skill_submission_deduplicates)',
+              'test(skill_shell_guard_handles_spaces)',
+              'test(authorized_attachments_allow_exact_readonly_files)',
+              'test(shell_guard_blocks_skill_paths_hidden)',
+              'test(provider_executes_an_active_skill_script)',
+              'test(production_registry_exposes_file_and_shell_tools_without_todos)',
+              'test(oversized_symlink_and_zip_bomb)',
+              'test(normalize_publish_relative_path_accepts)',
+              'test(handle_guard_pins_parent)',
+              'test(ticket_gate_zero_lock_wait)',
+              'test(ticket_gate_prepare_blocks_swap)',
+              'test(inspect_confined_workspace_file_blocks)',
+              'test(hostile_ids_unc_escapes)',
+              'test(scope_exemption_rejects_parent_dir)',
+              'test(contention_4_handle_release)',
+              'test(p0_scenario_2_scope_handle_toctou)',
+              'test(deferred_skill_and_attachment_only_submissions)',
+              'test(composer_structured_submission_propagates_skills)'
+            ) -join ' | '
+            & cargo nextest run -p flowy-agent --locked --no-tests=fail -E $winAgentFilter
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $clippyArgs = ConvertTo-PkgArgs $env:CLIPPY_CRATES
+          if ($clippyArgs.Count -gt 0) {
+            & cargo clippy @clippyArgs --all-targets --locked -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   windows-ui-foundation:
     name: GPUI Windows UI foundation tests and clippy
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_ui_foundation != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -352,16 +583,51 @@ jobs:
           shared-key: flowy18-windows-ui-foundation
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: UI primitives, locale, shell, library, composer, and board tests
+      - name: UI primitives, locale, shell, library, composer, and board tests (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-ui -p flowy-i18n -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --locked
-      - name: Automation storage and scheduler tests
+      - name: Automation storage and scheduler tests (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-automation --locked -- --test-threads=1
       # Complement windows-core-agent and windows-ui-app across all 21 workspace crates.
-      - name: UI foundation clippy
+      - name: UI foundation clippy (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo clippy -p flowy-ui -p flowy-i18n -p flowy-automation -p flowy-shell -p flowy-library -p flowy-composer -p flowy-board --all-targets --locked -- -D warnings
+      - name: PR DAG-scoped Windows UI foundation tests and all-targets clippy
+        if: ${{ needs.source-contracts.outputs.full_matrix == 'false' }}
+        env:
+          NON_AUTO_CRATES: ${{ needs.source-contracts.outputs.windows_ui_foundation_non_auto_crates }}
+          HAS_AUTOMATION: ${{ needs.source-contracts.outputs.windows_ui_foundation_has_automation }}
+          CLIPPY_CRATES: ${{ needs.source-contracts.outputs.windows_ui_foundation_clippy_crates }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function ConvertTo-PkgArgs([string]$raw) {
+            $argsList = @()
+            foreach ($tok in ($raw -split '\s+' | Where-Object { $_ })) {
+              if ($tok -notmatch '^flowy-[a-z0-9-]+$') { throw "Invalid crate name: $tok" }
+              $argsList += @('-p', $tok)
+            }
+            return ,$argsList
+          }
+          $nonAutoArgs = ConvertTo-PkgArgs $env:NON_AUTO_CRATES
+          if ($nonAutoArgs.Count -gt 0) {
+            & cargo test @nonAutoArgs --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($env:HAS_AUTOMATION -eq 'true') {
+            & cargo test -p flowy-automation --locked -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $clippyArgs = ConvertTo-PkgArgs $env:CLIPPY_CRATES
+          if ($clippyArgs.Count -gt 0) {
+            & cargo clippy @clippyArgs --all-targets --locked -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   windows-ui-app:
     name: GPUI Windows UI app tests and clippy
+    needs: source-contracts
+    if: ${{ !cancelled() && needs.source-contracts.outputs.run_windows_ui_app != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -440,8 +706,68 @@ jobs:
           shared-key: flowy18-windows-ui-app
           workspaces: "flowy18_wip -> build.noindex"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Studio, application, and desktop regression tests
+      - name: Studio, application, and desktop regression tests (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo test -p flowy-studio -p flowy-app -p flowy-desktop --locked
       # Complement windows-core-agent and windows-ui-foundation across all 21 workspace crates.
-      - name: UI app and desktop clippy
+      - name: UI app and desktop clippy (full matrix)
+        if: ${{ needs.source-contracts.outputs.full_matrix != 'false' }}
         run: cargo clippy -p flowy-studio -p flowy-app -p flowy-desktop --all-targets --locked -- -D warnings
+      - name: PR DAG-scoped Windows UI app platform tests and all-targets clippy
+        if: ${{ needs.source-contracts.outputs.full_matrix == 'false' }}
+        env:
+          APP_CRATES: ${{ needs.source-contracts.outputs.windows_ui_app_crates }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $crates = @($env:APP_CRATES -split '\s+' | Where-Object { $_ })
+          $clippyArgs = @()
+          foreach ($tok in $crates) {
+            if ($tok -notmatch '^flowy-[a-z0-9-]+$') { throw "Invalid crate name: $tok" }
+            $clippyArgs += @('-p', $tok)
+          }
+          function Invoke-FilteredCargoTest([string]$Crate, [string[]]$Filters, [int]$MinPassed) {
+            $lines = @()
+            & cargo test -p $Crate --locked -- @Filters | ForEach-Object {
+              Write-Host $_
+              $lines += $_
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $joined = $lines -join "`n"
+            $passed = 0
+            foreach ($m in [regex]::Matches($joined, 'test result: ok\. (\d+) passed;')) {
+              $passed += [int]$m.Groups[1].Value
+            }
+            if ($passed -lt $MinPassed) {
+              throw "Anti-fake-green guard: cargo test -p $Crate matched only $passed tests (expected >= $MinPassed)."
+            }
+            foreach ($flt in $Filters) {
+              if ($joined -notmatch ("(?m)^test .*$([regex]::Escape($flt)).* \.\.\. ok$")) {
+                throw "Anti-fake-green guard: filter '$flt' matched 0 passing tests in $Crate."
+              }
+            }
+          }
+          if ($crates -contains 'flowy-desktop') {
+            & cargo test -p flowy-desktop --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($crates -contains 'flowy-studio') {
+            # Covers 100% of audited #[cfg(windows)] tests in flowy-studio while linux-ui-headless runs the full suite.
+            Invoke-FilteredCargoTest 'flowy-studio' @(
+              'office_loader_parses_docx_xlsx_pptx_and_handles_corrupt_and_symlink_safely',
+              'drawer_blocks_overturned_history_clicks_preserves_turn_snapshot_and_evicts_failed_preview'
+            ) 2
+          }
+          if ($crates -contains 'flowy-app') {
+            # Covers 100% of audited #[cfg(windows)] tests & Windows custom caption bar layout tests in flowy-app (10 navigation + 4 explicit = 14).
+            Invoke-FilteredCargoTest 'flowy-app' @(
+              'navigation_tests',
+              'save_picker_reports_a_locked_destination_without_truncating_it',
+              'turn_usage_store_refuses_billing_dir_symlink_or_windows_junction',
+              'read_local_preview_bytes_revalidates_paths_and_rejects_swaps',
+              'snapshot_captures_post_w1b_manifest_jsonl_and_archive_layout_with_dedup'
+            ) 14
+          }
+          if ($clippyArgs.Count -gt 0) {
+            & cargo clippy @clippyArgs --all-targets --locked -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
