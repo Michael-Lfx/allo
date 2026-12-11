@@ -587,13 +587,16 @@ impl HostState {
         let Some(status) = staged else {
             return;
         };
-        let completed = matches!(status, TurnStatus::Completed);
+        let mut settled_completed = false;
         let root_id = {
             let mut live = lock(&self.live);
             if let Some(entry) = live.get_mut(session_id) {
-                if !matches!(entry.status, TurnStatus::DeliveryFailed)
-                    && !matches!(status, TurnStatus::Running)
+                if !matches!(
+                    entry.status,
+                    TurnStatus::DeliveryFailed | TurnStatus::Stopped
+                ) && !matches!(status, TurnStatus::Running)
                 {
+                    settled_completed = matches!(status, TurnStatus::Completed);
                     entry.status = status;
                 }
                 (entry.role == SessionRole::Worker)
@@ -614,7 +617,7 @@ impl HostState {
             });
         }
         self.push_update(AgentUpdate::Sessions);
-        if completed {
+        if settled_completed {
             self.push_update(AgentUpdate::SessionResultSettled {
                 session_id: session_id.to_owned(),
             });
