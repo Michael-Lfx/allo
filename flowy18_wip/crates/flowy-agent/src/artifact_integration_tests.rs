@@ -1303,7 +1303,10 @@ fn kernel_review_prepare_before_commit_writes_intent_only_not_deliver() {
     handle
         .submit_chat(SUBMISSION, "Write and publish sales.csv then fail.")
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < deadline {
         if matches!(handle.turn_status(), TurnStatus::Error { .. }) {
             break;
@@ -1514,7 +1517,10 @@ fn failed_turn_never_auto_imports_written_markdown_even_across_restart() {
     handle
         .submit_chat(SUBMISSION, "Write draft.md and fail")
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < deadline {
         if matches!(handle.turn_status(), TurnStatus::Error { .. }) {
             break;
@@ -1831,7 +1837,10 @@ fn apply_config_wakes_autonomous_drain_after_disconnected_boot() {
     // without any extra UI polling or manual kick.
     handle.apply_config(LlmConfig::default()).unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < deadline {
         if handle.receipt_state(&receipt.id) == Some(ReceiptState::Completed) {
             break;
@@ -1969,7 +1978,10 @@ fn session_work_status_supports_direct_submit_chat_without_hardcoded_work_id() {
         .submit_chat(42, "请帮我做报价表和三页汇报，一起交给我")
         .unwrap();
     assert_eq!(sid, session);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < deadline && handle.turn_status().is_busy() {
         thread::sleep(Duration::from_millis(15));
     }
@@ -2009,7 +2021,10 @@ fn autonomous_drain_processes_multiple_receipts_without_ui_polling() {
 
     // Never call run_accepted_once() or finish_accepted() — the kernel drains
     // all three receipts on its own Tokio runtime and pushes Receipt updates.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     let mut seen_updates = Vec::new();
     while Instant::now() < deadline {
         seen_updates.extend(handle.drain_updates());
@@ -2192,7 +2207,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
             "请做一份三页青禾项目报价汇报.pptx，报价 30 万元，汇报日期 2026-11-27，顺便清理旧 deliverables 目录",
         )
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < deadline
         && handle.session_status(&session_a) != TurnStatus::WaitingForUser
     {
@@ -2235,7 +2253,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
     handle
         .submit_chat(952, "independent-session-b quick task")
         .unwrap();
-    let b_deadline = Instant::now() + Duration::from_secs(10);
+    let b_deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < b_deadline
         && handle.session_status(&session_b) != TurnStatus::Completed
     {
@@ -2291,7 +2312,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
             resumed: true,
         }
     );
-    let a_done = Instant::now() + Duration::from_secs(10);
+    let a_done = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < a_done
         && reopened.session_status(&session_a) != TurnStatus::Completed
     {
@@ -2330,7 +2354,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
             "请做一份三页青禾项目报价汇报.pptx，报价 30 万元，汇报日期 2026-11-27，清理 session C deliverables",
         )
         .unwrap();
-    let c_wait = Instant::now() + Duration::from_secs(10);
+    let c_wait = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < c_wait
         && reopened.session_status(&session_c) != TurnStatus::WaitingForUser
     {
@@ -2355,7 +2382,10 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
             resumed: true,
         }
     );
-    let c_done = Instant::now() + Duration::from_secs(10);
+    let c_done = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < c_done
         && reopened.session_status(&session_c) != TurnStatus::Completed
     {
@@ -2553,7 +2583,10 @@ fn queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_a
     let receipt = handle
         .accept_deferred("clean deliverables via queued receipt")
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < deadline {
         if handle.receipt_state(&receipt.id) == Some(ReceiptState::Completed) {
             break;
@@ -2590,7 +2623,10 @@ fn queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_a
             },
         })
         .expect("deny queued tool");
-    let done = Instant::now() + Duration::from_secs(10);
+    let done = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while Instant::now() < done
         && handle.session_status(&waiting_session) != TurnStatus::Completed
     {
