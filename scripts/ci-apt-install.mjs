@@ -33,7 +33,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const DEFAULT_ATTEMPTS = 3;
 const DEFAULT_RETRY_DELAY_MS = 5000;
@@ -510,7 +511,16 @@ export function installAptPackages({
   return { skipped: false, installed: missing };
 }
 
-if (import.meta.main) {
+const scriptPath = fileURLToPath(import.meta.url);
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+
+if (isDirectRun) {
   try {
     const parsed = parseCliArgs(process.argv.slice(2));
     installAptPackages(parsed);

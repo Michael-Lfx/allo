@@ -32,10 +32,20 @@ export function parsePushLines(stdinText) {
   return updates;
 }
 
+const FLOWY18_EXTRA_TRIGGER_FILES = new Set([
+  ".github/workflows/flowy18-ui.yml",
+  "scripts/ci-apt-install.mjs",
+  "scripts/ci-use-crates-io.mjs",
+]);
+
 export function touchesFlowy18Paths(paths) {
   return paths.some((raw) => {
     const p = normalizePath(raw);
-    return p.startsWith("flowy18_wip/") || p === ".github/workflows/flowy18-ui.yml";
+    return (
+      p.startsWith("flowy18_wip/") ||
+      p.startsWith(".cargo/") ||
+      FLOWY18_EXTRA_TRIGGER_FILES.has(p)
+    );
   });
 }
 
@@ -78,20 +88,20 @@ function changedFilesForPushUpdate(repoRoot, remoteName, update) {
   const remoteSel = remoteName && !remoteName.includes("://")
     ? `--remotes=${remoteName}`
     : "--remotes";
-  const revList = runGit(repoRoot, ["rev-list", update.localOid, "--not", remoteSel], {
-    allowFailure: true,
-  });
-  if (!revList.ok) return [];
+  const revList = runGit(repoRoot, ["rev-list", update.localOid, "--not", remoteSel]);
   const files = new Set();
   for (const sha of revList.stdout.split(/\r?\n/).filter(Boolean)) {
-    const show = runGit(
-      repoRoot,
-      ["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-m", "--root", "-r", sha],
-      { allowFailure: true },
-    );
-    if (show.ok) {
-      for (const f of show.stdout.split(/\r?\n/).filter(Boolean)) files.add(f);
-    }
+    const show = runGit(repoRoot, [
+      "diff-tree",
+      "--no-commit-id",
+      "--name-only",
+      "--no-renames",
+      "-m",
+      "--root",
+      "-r",
+      sha,
+    ]);
+    for (const f of show.stdout.split(/\r?\n/).filter(Boolean)) files.add(f);
   }
   return [...files];
 }
@@ -147,11 +157,24 @@ export function runPrePushCheck({
   const fastScript = join(repoRoot, "flowy18_wip", "scripts", "check-fast.mjs");
   if (!existsSync(fastScript)) return 0;
 
-  const pushedPaths = collectPushedPaths({
-    updates,
-    listChangedFiles:
-      listChangedFiles ?? ((u) => changedFilesForPushUpdate(repoRoot, remoteName, u)),
-  });
+  let pushedPaths;
+  try {
+    pushedPaths = collectPushedPaths({
+      updates,
+      listChangedFiles:
+        listChangedFiles ?? ((u) => changedFilesForPushUpdate(repoRoot, remoteName, u)),
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    if (env.FLOWY_SKIP_PREPUSH_CHECK === "1") {
+      console.warn(
+        `[pre-push] WARN: failed to inspect pushed paths (${detail}); continuing because FLOWY_SKIP_PREPUSH_CHECK=1`,
+      );
+      return 0;
+    }
+    console.error(`[pre-push] ERROR: failed to inspect pushed paths (failing closed): ${detail}`);
+    return 1;
+  }
   if (!touchesFlowy18Paths(pushedPaths)) return 0;
 
   if (env.FLOWY_SKIP_PREPUSH_CHECK === "1") {
@@ -188,9 +211,17 @@ export function runPrePushCheck({
   });
 }
 
+const scriptPath = fileURLToPath(import.meta.url);
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
-if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
-  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+
+if (isDirectRun) {
+  const repoRoot = resolve(dirname(scriptPath), "..");
   const remoteName = process.argv[2] ?? "origin";
   const stdinText = readFileSync(0, "utf8");
   process.exitCode = runPrePushCheck({ repoRoot, remoteName, stdinText });

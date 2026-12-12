@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   filterDeb822Sources,
   filterOneLineSources,
@@ -376,5 +378,20 @@ describe("installAptPackages orchestration", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("executes direct CLI entrypoint under Node even with alternate Windows drive-letter casing", () => {
+    const rawScriptPath = resolve(fileURLToPath(new URL("./ci-apt-install.mjs", import.meta.url)));
+    const invokedScriptPath =
+      process.platform === "win32" && /^[A-Z]:/.test(rawScriptPath)
+        ? `${rawScriptPath[0].toLowerCase()}${rawScriptPath.slice(1)}`
+        : rawScriptPath;
+    const res = spawnSync("node", [invokedScriptPath], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    expect(res.error).toBeUndefined();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("[ci-apt-install] ERROR: at least one APT package name is required");
   });
 });
