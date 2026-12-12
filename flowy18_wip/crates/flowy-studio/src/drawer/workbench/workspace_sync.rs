@@ -89,14 +89,28 @@ impl WorkbenchDrawer {
         cx: &mut Context<'_, Self>,
     ) {
         let loaded = session_id.is_some();
+        let clearing_stale = !loaded
+            && (self.stale_verify_artifact_path.is_some()
+                || self.drawer_meta_task.is_some());
         if self.undo_targets_session_id != session_id
             || self.undo_targets_loaded != loaded
             || self.session_undo_targets != targets
+            || clearing_stale
         {
             self.undo_targets_session_id = session_id;
             self.undo_targets_loaded = loaded;
             self.session_undo_targets = targets;
+            if !loaded {
+                self.drawer_meta_generation =
+                    self.drawer_meta_generation.wrapping_add(1);
+                self.drawer_meta_task = None;
+                self.stale_verify_artifact_path = None;
+            } else if self.drawer_open {
+                self.refresh_drawer_metadata(cx);
+            }
             cx.notify();
+        } else if self.drawer_open && loaded {
+            self.refresh_drawer_metadata(cx);
         }
     }
 
@@ -116,8 +130,14 @@ impl WorkbenchDrawer {
             let had_state = !self.session_undo_targets.is_empty()
                 || self.undo_in_flight
                 || self.undo_targets_loaded
-                || self.undo_targets_session_id.is_some();
+                || self.undo_targets_session_id.is_some()
+                || self.stale_verify_artifact_path.is_some()
+                || self.drawer_meta_task.is_some();
+            self.drawer_meta_generation =
+                self.drawer_meta_generation.wrapping_add(1);
+            self.drawer_meta_task = None;
             self.session_undo_targets.clear();
+            self.stale_verify_artifact_path = None;
             self.undo_targets_session_id = active_session.map(str::to_owned);
             self.undo_targets_loaded = false;
             self.undo_in_flight = false;
@@ -134,7 +154,11 @@ impl WorkbenchDrawer {
         cx: &mut Context<'_, Self>,
     ) {
         if self.undo_in_flight != in_flight {
+            let undo_finished = self.undo_in_flight && !in_flight;
             self.undo_in_flight = in_flight;
+            if undo_finished && self.drawer_open {
+                self.refresh_drawer_metadata(cx);
+            }
             cx.notify();
         }
     }
@@ -324,9 +348,13 @@ impl WorkbenchDrawer {
             items.into_iter().map(|item| item.entry.path).collect();
         if paths.is_empty() {
             self.deliverable_statuses.clear();
+            self.stale_verify_artifact_path = None;
             self.drawer_meta_task = None;
             return;
         }
+        let agent_bg = self.agent.clone();
+        let active_sid = self.agent.active_session_id();
+        let expected_sid = active_sid.clone();
         let job = cx.background_executor().spawn(async move {
             let mut statuses =
                 std::collections::HashMap::with_capacity(paths.len());
@@ -334,19 +362,34 @@ impl WorkbenchDrawer {
                 let key = crate::ports::canonical_path_key(path);
                 statuses.insert(key, probe_file_index_status(path));
             }
-            statuses
+            let stale_verify_path = active_sid
+                .as_deref()
+                .and_then(|sid| agent_bg.latest_verify_summary_context(sid))
+                .filter(|ctx| ctx.report.is_stale())
+                .map(|ctx| {
+                    crate::ports::display_path_str(
+                        &ctx.artifact_path.to_string_lossy(),
+                    )
+                });
+            (statuses, stale_verify_path)
         });
         self.drawer_meta_task = Some(cx.spawn(async move |weak, cx| {
-            let statuses = job.await;
+            let (statuses, stale_verify_path) = job.await;
             let _ = weak.update(cx, |drawer, cx| {
                 if drawer.generation != drawer_gen
                     || drawer.drawer_meta_generation != meta_gen
+                    || drawer.agent.active_session_id() != expected_sid
                 {
                     return;
                 }
+                let changed = drawer.deliverable_statuses != statuses
+                    || drawer.stale_verify_artifact_path != stale_verify_path;
                 drawer.deliverable_statuses = statuses;
+                drawer.stale_verify_artifact_path = stale_verify_path;
                 drawer.drawer_meta_task = None;
-                cx.notify();
+                if changed {
+                    cx.notify();
+                }
             });
         }));
     }
@@ -456,5 +499,10 @@ impl WorkbenchDrawer {
             needs_ctx,
             evicted_failed: evicted_failed_preview,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn drawer_meta_fence_for_test(&self) -> (u64, bool) {
+        (self.drawer_meta_generation, self.drawer_meta_task.is_some())
     }
 }

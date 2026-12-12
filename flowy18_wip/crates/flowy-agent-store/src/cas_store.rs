@@ -4,6 +4,7 @@
 //! mutable source files. All streaming I/O, hashing, and GC unlinks run outside
 //! `SQLite` short write transactions, keeping `rollback_reserve_bytes` isolated.
 
+use std::collections::HashSet;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,9 +19,10 @@ use crate::ids::ContentDigest;
 use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
     copy_stream_with_sha256, create_private_tmp_file, current_epoch_ms,
-    ensure_no_reparse_ancestors, from_db_u64, open_regular_reader,
-    probe_symlink_metadata, remove_readonly_file, sql_exec, sql_i64,
-    stream_hash_regular_file, to_db_u64,
+    ensure_no_reparse_ancestors, from_db_u64, is_unsafe_link_metadata,
+    normalize_lexical_abs_path, open_regular_reader, probe_symlink_metadata,
+    remove_readonly_file, sql_exec, sql_i64, stream_hash_regular_file,
+    to_db_u64, validate_absolute_lexical_path,
 };
 use crate::sqlite_runtime::{QuotaReservationKind, RuntimeStore};
 use crate::store_error::{StoreError, StoreResult};
@@ -113,6 +115,22 @@ impl CasStore {
 
     pub const fn runtime_store(&self) -> &Arc<RuntimeStore> {
         &self.store
+    }
+
+    /// Returns the owning workspace root when `cas_root` follows the standard
+    /// `<workspace>/.flowy/cas` layout.
+    pub(crate) fn workspace_root(&self) -> Option<&Path> {
+        let is_cas = self
+            .cas_root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("cas"));
+        let flowy_dir = self.cas_root.parent()?;
+        let is_flowy = flowy_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case(".flowy"));
+        (is_cas && is_flowy).then(|| flowy_dir.parent()).flatten()
     }
 
     pub fn object_path(&self, digest: &ContentDigest) -> PathBuf {
@@ -226,9 +244,52 @@ impl CasStore {
 
     /// Two-phase GC: commits SQLite deletion first, then vacates and unlinks on disk under `cas_io_lock`.
     pub fn collect_garbage(&self, watermark: u64) -> Res<CasGcReport> {
-        let _io_guard = self.store.lock_cas_io();
+        Self::collect_garbage_across_roots(
+            &self.store,
+            std::slice::from_ref(&self.cas_root),
+            watermark,
+        )
+    }
+
+    /// Two-phase multi-workspace GC: acquires `cas_io_lock` once, commits
+    /// `SQLite` deletion of `ref_count == 0` rows once, and vacates/unlinks
+    /// every reclaimed blob across all validated safe `cas_roots`.
+    pub fn collect_garbage_across_roots(
+        store: &Arc<RuntimeStore>,
+        cas_roots: &[PathBuf],
+        watermark: u64,
+    ) -> Res<CasGcReport> {
+        let mut seen = HashSet::new();
+        let mut safe_roots = Vec::new();
+        for root in cas_roots {
+            if validate_absolute_lexical_path(root).is_err()
+                || ensure_no_symlink_components(root).is_err()
+                || ensure_no_reparse_ancestors(root).is_err()
+            {
+                continue;
+            }
+            let Some(norm) =
+                normalize_lexical_abs_path(&root.to_string_lossy())
+            else {
+                continue;
+            };
+            if norm.starts_with("//") || !seen.insert(norm) {
+                continue;
+            }
+            if let Ok(Some(meta)) = probe_symlink_metadata(root)
+                && meta.is_dir()
+                && !is_unsafe_link_metadata(root, &meta)
+            {
+                safe_roots.push(root.clone());
+            }
+        }
+        if safe_roots.is_empty() {
+            return Ok(CasGcReport::default());
+        }
+
+        let _io_guard = store.lock_cas_io();
         let now = current_epoch_ms();
-        let (deleted_hexes, report) = self.store.with_short_write_tx(|tx| {
+        let (deleted_hexes, report) = store.with_short_write_tx(|tx| {
             let mut deleted = Vec::new();
             let (mut count, mut freed_reg, mut freed_rb) =
                 (0_usize, 0_u64, 0_u64);
@@ -269,8 +330,10 @@ impl CasStore {
             Ok((deleted, rep))
         })?;
         for hex in &deleted_hexes {
-            if let Some(tmp) = vacate_cas_object(&self.cas_root, hex) {
-                let _ = remove_readonly_file(&tmp);
+            for cas_root in &safe_roots {
+                if let Some(tmp) = vacate_cas_object(cas_root, hex) {
+                    let _ = remove_readonly_file(&tmp);
+                }
             }
         }
         Ok(report)

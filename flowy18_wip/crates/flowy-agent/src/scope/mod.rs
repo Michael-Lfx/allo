@@ -161,6 +161,14 @@ fn strip_lexical_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
     Some(tail)
 }
 
+/// Probes real OS volume + file identity of an existing regular file without
+/// following symlinks or unsafe reparse points (`Ok(None)` when absent).
+pub(crate) fn probe_existing_file_identity(
+    target: &Path,
+) -> Result<Option<flowy_agent_store::VolumeFileId>, ScopeError> {
+    member_probe::probe_existing_file_identity(target)
+}
+
 /// Verifies that `raw` resolves inside `workspace_root` to a non-symlink regular
 /// file (accepting relative or confined absolute paths), enforcing top-down
 /// reparse checks, non-following pinned file open, and bounded streaming SHA-256.

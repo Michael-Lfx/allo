@@ -7,14 +7,14 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use flowy_agent_core::safe_file::open_pinned_relative_allowing_cloud;
+use flowy_agent_core::safe_file::{
+    open_pinned_absolute, open_pinned_relative_allowing_cloud,
+};
 use flowy_agent_core::tools::has_reserved_device_component;
 use flowy_agent_store::{ContentDigest, VolumeFileId};
 use sha2::{Digest, Sha256};
 
 use crate::local_path::is_link_or_unsafe_reparse;
-#[cfg(not(unix))]
-use crate::local_path::strip_verbatim_prefix;
 use crate::scope::ScopeError;
 use crate::scope::handle_guard::PinnedMemberInfo;
 
@@ -46,7 +46,8 @@ pub(super) fn inspect_member_at_root(
 
     let (sha256, byte_len) =
         stream_hash_bounded(&mut pinned.file, norm_rel, max_bytes)?;
-    let volume_file_id = derive_volume_file_id(&full, &handle_meta);
+    let volume_file_id =
+        probe_handle_volume_file_id(&pinned.file, &handle_meta)?;
     let modified_ms = handle_meta
         .modified()
         .ok()
@@ -220,28 +221,118 @@ fn stream_hash_bounded(
     Ok((ContentDigest::from_hex(&hex)?, total))
 }
 
-fn derive_volume_file_id(
-    canonical_path: &Path,
+/// Probes the real OS volume + file identity of an existing regular file
+/// without following symlinks or unsafe reparse points.
+///
+/// Returns `Ok(None)` when `target` does not exist yet (e.g. brand-new file
+/// creation).
+pub(super) fn probe_existing_file_identity(
+    target: &Path,
+) -> Result<Option<VolumeFileId>, ScopeError> {
+    let meta = match fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(ScopeError::Io(err)),
+    };
+    if !meta.is_file() || is_link_or_unsafe_reparse(target, &meta) {
+        return Err(ScopeError::SymlinkOrReparseRejected {
+            path: target.to_path_buf(),
+        });
+    }
+    let pinned = open_pinned_absolute(target)
+        .map_err(|err| map_pinned_open_error(target, err))?;
+    let handle_meta = pinned.file.metadata()?;
+    if !handle_meta.is_file() {
+        return Err(ScopeError::SymlinkOrReparseRejected {
+            path: target.to_path_buf(),
+        });
+    }
+    let identity = probe_handle_volume_file_id(&pinned.file, &handle_meta)?;
+    drop(pinned);
+    Ok(Some(identity))
+}
+
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "Windows handle identity probe is fallible and shares this cross-platform signature"
+    )
+)]
+fn probe_handle_volume_file_id(
+    file: &File,
     meta: &Metadata,
-) -> VolumeFileId {
+) -> io::Result<VolumeFileId> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let _ = canonical_path;
-        VolumeFileId::new(meta.dev(), u128::from(meta.ino()))
+        let _ = file;
+        Ok(VolumeFileId::new(meta.dev(), u128::from(meta.ino())))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         let _ = meta;
-        let clean = strip_verbatim_prefix(canonical_path)
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase();
-        let vh = Sha256::digest(clean.get(..2).unwrap_or("local").as_bytes());
-        let fh = Sha256::digest(clean.as_bytes());
-        let (mut vb, mut ib) = ([0_u8; 8], [0_u8; 16]);
-        vb.copy_from_slice(&vh[..8]);
-        ib.copy_from_slice(&fh[..16]);
-        VolumeFileId::new(u64::from_be_bytes(vb), u128::from_be_bytes(ib))
+        query_windows_volume_file_id(file)
     }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, meta);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "volume file identity probe unsupported on this platform",
+        ))
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn query_windows_volume_file_id(file: &File) -> io::Result<VolumeFileId> {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct ByHandleFileInformation {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        dw_volume_serial_number: u32,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        n_number_of_links: u32,
+        n_file_index_high: u32,
+        n_file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            h_file: *mut std::ffi::c_void,
+            lp_file_information: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+
+    let mut info = ByHandleFileInformation::default();
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live open `std::fs::File`, and `info`
+    // is a valid, stack-allocated `BY_HANDLE_FILE_INFORMATION` struct.
+    let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file_id = (u128::from(info.n_file_index_high) << 32)
+        | u128::from(info.n_file_index_low);
+    Ok(VolumeFileId::new(
+        u64::from(info.dw_volume_serial_number),
+        file_id,
+    ))
 }

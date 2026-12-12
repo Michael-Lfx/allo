@@ -293,3 +293,168 @@ pub fn remove_readonly_file(path: &Path) -> io::Result<()> {
     }
     fs::remove_file(path)
 }
+
+/// Pure-lexical absolute path normalizer (zero disk I/O).
+///
+/// - Strips `\\?\` / `//?/` and case-insensitive `\\?\UNC\` / `//?/unc/` prefixes.
+/// - Rejects empty paths, NUL bytes, device prefixes (`\??\`, `/??/`, `\\.\`, `//./`),
+///   relative paths (including drive-relative `C:foo`), and any `..` segment.
+/// - Unifies `\` to `/` and collapses empty and `.` segments.
+/// - Strips macOS `/private` before `/var` and `/tmp` on `#[cfg(target_os = "macos")]`.
+/// - Applies Unicode `.to_lowercase()` on `#[cfg(windows)]`.
+#[must_use]
+pub fn normalize_lexical_abs_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    if trimmed.starts_with(r"\??\")
+        || trimmed.starts_with("/??/")
+        || trimmed.starts_with(r"\\.\")
+        || trimmed.starts_with("//./")
+    {
+        return None;
+    }
+
+    let (is_unc, body): (bool, &str) = if let Some(prefix) = trimmed.get(..8)
+        && (prefix.eq_ignore_ascii_case(r"\\?\unc\")
+            || prefix.eq_ignore_ascii_case("//?/unc/"))
+    {
+        (true, &trimmed[8..])
+    } else if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+    {
+        (false, rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\") {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix("//")
+        && !rest.starts_with('/')
+    {
+        (true, rest)
+    } else {
+        (false, trimmed)
+    };
+
+    let unified = body.replace('\\', "/");
+    let normalized = if is_unc {
+        let mut segs = Vec::new();
+        for seg in unified.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                return None;
+            }
+            segs.push(seg);
+        }
+        if segs.len() < 2 {
+            return None;
+        }
+        format!("//{}", segs.join("/"))
+    } else {
+        let bytes = unified.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+        {
+            if bytes.get(2) != Some(&b'/') {
+                return None;
+            }
+            let drive = char::from(bytes[0]);
+            let mut segs = Vec::new();
+            for seg in unified[3..].split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return None;
+                }
+                segs.push(seg);
+            }
+            if segs.is_empty() {
+                format!("{drive}:/")
+            } else {
+                format!("{drive}:/{}", segs.join("/"))
+            }
+        } else if unified.starts_with('/') {
+            let mut segs = Vec::new();
+            for seg in unified.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return None;
+                }
+                segs.push(seg);
+            }
+            if segs.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("/{}", segs.join("/"))
+            }
+        } else {
+            return None;
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let normalized = strip_macos_private_prefix(normalized);
+
+    #[cfg(windows)]
+    let normalized = normalized.to_lowercase();
+
+    Some(normalized)
+}
+
+#[cfg(target_os = "macos")]
+fn strip_macos_private_prefix(path: String) -> String {
+    if let Some(rest) = path.strip_prefix("/private")
+        && (rest == "/var"
+            || rest == "/tmp"
+            || rest.starts_with("/var/")
+            || rest.starts_with("/tmp/"))
+    {
+        return rest.to_owned();
+    }
+    path
+}
+
+/// Pure-lexical WAL path matcher (zero disk I/O).
+///
+/// Fails closed (returns `true`, treating the paths as a potential conflict)
+/// whenever either path is empty, relative, contains `..`, or uses an
+/// unrecognized device namespace.
+#[must_use]
+pub fn wal_paths_match(a: &str, b: &str) -> bool {
+    match (normalize_lexical_abs_path(a), normalize_lexical_abs_path(b)) {
+        (Some(na), Some(nb)) => na == nb,
+        _ => true,
+    }
+}
+
+/// Pure-lexical local workspace containment check (zero disk I/O).
+///
+/// Fails closed (returns `false`) on UNC paths, relative paths, `..`, or
+/// empty inputs.
+#[must_use]
+pub fn lexical_path_is_under_root(target: &str, root: &str) -> bool {
+    let (Some(target_norm), Some(root_norm)) = (
+        normalize_lexical_abs_path(target),
+        normalize_lexical_abs_path(root),
+    ) else {
+        return false;
+    };
+    if target_norm.starts_with("//") || root_norm.starts_with("//") {
+        return false;
+    }
+    if root_norm == "/" {
+        return target_norm.starts_with('/');
+    }
+    if root_norm.ends_with(":/") {
+        return target_norm.starts_with(&root_norm);
+    }
+    target_norm
+        .strip_prefix(&root_norm)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}

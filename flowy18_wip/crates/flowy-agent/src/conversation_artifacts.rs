@@ -1,7 +1,7 @@
 //! Import files written by successful conversation tool calls.
 //!
-//! Only structured `write_file` / `edit_file` pairs are considered. The file
-//! must still exist inside the session workspace when the import runs.
+//! Structured `write_file` / `edit_file` / `create_deck` pairs are considered.
+//! The file must still exist inside the session workspace when the import runs.
 
 use flowy_core::fs;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -61,8 +61,9 @@ pub fn turn_id_for_submission(submission: u128) -> String {
     format!("submission-{submission:032x}")
 }
 
-/// Pair successful `write_file` / `edit_file` tool calls with their persisted
-/// results. Failed calls, orphaned results, and unknown tools are ignored.
+/// Pair successful `write_file` / `edit_file` / `create_deck` tool calls with
+/// their persisted results. Failed calls, missing-generator results, orphaned
+/// results, and unknown tools are ignored.
 #[must_use]
 pub fn parse_successful_writes(messages: &[Message]) -> Vec<ConversationWrite> {
     parse_successful_writes_filtered(messages, None)
@@ -106,7 +107,10 @@ fn parse_successful_writes_filtered(
             else {
                 continue;
             };
-            if !matches!(name.as_str(), "write_file" | "edit_file") {
+            if !matches!(
+                name.as_str(),
+                "write_file" | "edit_file" | "create_deck"
+            ) {
                 continue;
             }
             let Ok(arguments) =
@@ -135,6 +139,7 @@ fn parse_successful_writes_filtered(
         for block in &message.content {
             let ContentBlock::ToolResult {
                 tool_call_id,
+                content,
                 is_error,
                 ..
             } = block
@@ -148,6 +153,11 @@ fn parse_successful_writes_filtered(
             else {
                 continue;
             };
+            if call_tool == "create_deck"
+                && is_missing_deck_generator_result(content)
+            {
+                continue;
+            }
             if call_tool != tool
                 || wanted_turn.is_some_and(|wanted| wanted != turn_id)
                 || !seen.insert(tool_call_id.clone())
@@ -162,6 +172,22 @@ fn parse_successful_writes_filtered(
         }
     }
     writes
+}
+
+fn is_missing_deck_generator_result(content: &[ContentBlock]) -> bool {
+    content.iter().any(|block| match block {
+        ContentBlock::Text { text } => {
+            let trimmed = text.trim();
+            trimmed.starts_with("missing:")
+                || serde_json::from_str::<serde_json::Value>(trimmed).is_ok_and(
+                    |val| {
+                        val.get("status").and_then(|v| v.as_str())
+                            == Some("missing")
+                    },
+                )
+        }
+        _ => false,
+    })
 }
 
 /// Prepare one durable one-file commit per current source path. The caller

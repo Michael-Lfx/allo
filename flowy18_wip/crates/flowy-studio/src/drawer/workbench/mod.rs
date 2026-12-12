@@ -172,6 +172,11 @@ pub struct WorkbenchDrawer {
     pub drawer_width: f32,
     pub drawer_resize: Option<flowy_ui::PanelResizeDrag>,
     pub deliverable_statuses: HashMap<String, FileIndexStatus>,
+    /// Live host-verified artifact path whose latest `VerifyReportRecord` is
+    /// currently `Stale` (populated off-UI-thread in `refresh_drawer_metadata`),
+    /// preventing historical chat `Verification` lines from keeping a misleading
+    /// green pass pill after undo or post-verify edits.
+    pub stale_verify_artifact_path: Option<String>,
     /// Active WAL rollback anchors (`mutation_wal` `Committed`) for the session
     /// identified by `undo_targets_session_id`.
     pub session_undo_targets: Vec<flowy_studio_ports::UndoTargetSummary>,
@@ -264,6 +269,7 @@ impl WorkbenchDrawer {
             drawer_width,
             drawer_resize: None,
             deliverable_statuses: HashMap::new(),
+            stale_verify_artifact_path: None,
             session_undo_targets: Vec::new(),
             undo_targets_session_id: None,
             undo_targets_loaded: false,
@@ -341,6 +347,7 @@ impl WorkbenchDrawer {
             self.drawer_meta_generation.wrapping_add(1);
         self.drawer_meta_task = None;
         self.deliverable_statuses.clear();
+        self.stale_verify_artifact_path = None;
         close_drawer_popover
     }
 

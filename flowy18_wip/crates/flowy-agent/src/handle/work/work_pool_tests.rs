@@ -1007,3 +1007,569 @@ fn boot_skips_rehydrating_archived_record_already_pruned_before_index_crash() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[test]
+fn host_memory_pressure_probe_returns_real_os_percentage() {
+    let pct =
+        super::memory_probe::HostMemoryPressureProbe.available_memory_percent();
+    assert!(
+        pct.is_some_and(|value| value <= 100),
+        "native OS memory probe must return Some(0..=100), got {pct:?}"
+    );
+}
+
+#[test]
+fn pre_write_hook_records_real_os_file_identity_surviving_rename_and_none_for_new_files()
+ {
+    let root = scratch_dir("file-identity-wal");
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let existing = ws.join("existing.md");
+    std::fs::write(&existing, b"v0-original").unwrap();
+
+    let before_rename = crate::scope::probe_existing_file_identity(&existing)
+        .expect("probe existing file identity")
+        .expect("existing file must have real OS identity");
+
+    let store = Arc::new(
+        flowy_agent_store::RuntimeStore::open(
+            root.join("runtime.sqlite"),
+            flowy_agent_store::BootId::generate(),
+            HostImmutableConfig::default(),
+        )
+        .expect("open runtime store"),
+    );
+    let task_id = "task-file-id-1";
+    let (pre_hook, post_hook) = super::mutation_guard::build_live_write_hooks(
+        Arc::clone(&store),
+        task_id.into(),
+        ws.clone(),
+    );
+
+    // 1. Mutating an existing file records non-NULL volume_id & file_id_hex.
+    pre_hook(&existing).expect("pre_hook existing");
+    std::fs::write(&existing, b"v1-updated").unwrap();
+    post_hook(&existing, Ok(b"v1-updated")).expect("post_hook existing");
+
+    // 2. Creating a brand-new file cleanly records None without error.
+    let brand_new = ws.join("brand_new.md");
+    pre_hook(&brand_new).expect("pre_hook brand_new");
+    std::fs::write(&brand_new, b"new-file").unwrap();
+    post_hook(&brand_new, Ok(b"new-file")).expect("post_hook brand_new");
+
+    let tid = flowy_agent_store::TaskId::new(task_id).expect("task id");
+    let wal = store.list_mutation_wal(&tid).expect("list wal");
+    assert_eq!(wal.len(), 2);
+    assert_eq!(
+        wal[0].volume_file_id,
+        Some(before_rename),
+        "existing file WAL row must persist real OS volume_id and file_id_hex"
+    );
+    assert_eq!(
+        wal[1].volume_file_id, None,
+        "brand-new file WAL row must persist None volume_file_id"
+    );
+
+    // 3. Renaming the file preserves its real OS volume_id + file_id (NOT a path hash!).
+    let renamed = ws.join("renamed_same_inode.md");
+    std::fs::rename(&existing, &renamed).expect("rename file");
+    let after_rename = crate::scope::probe_existing_file_identity(&renamed)
+        .expect("probe renamed file identity")
+        .expect("renamed file must have identity");
+    assert_eq!(
+        after_rename, before_rename,
+        "renaming a file must preserve real OS volume_id + file_id"
+    );
+
+    // 4. Hostile: symlink target fails closed.
+    let link = ws.join("link.md");
+    #[cfg(unix)]
+    let link_res = std::os::unix::fs::symlink(&renamed, &link);
+    #[cfg(windows)]
+    let link_res = std::os::windows::fs::symlink_file(&renamed, &link);
+    if link_res.is_ok() {
+        assert!(
+            crate::scope::probe_existing_file_identity(&link).is_err(),
+            "symlink must be rejected fail-closed by probe_existing_file_identity"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn agent_handle_boot_resumes_incomplete_rollback_plan_and_collects_cas_garbage()
+{
+    let root = scratch_dir("boot-rollback-and-gc");
+    let ws = root.join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let target = ws.join("contract.md");
+    std::fs::write(&target, b"v0-before-crash").unwrap();
+
+    // Seed a session bound to `ws`, a mutated file with an INCOMPLETE rollback
+    // plan (simulating mid-rollback crash), one unreferenced CAS blob (`ref_count == 0`),
+    // and one still-referenced CAS blob (`ref_count == 1`).
+    let (plan_id, unref_digest, live_digest) = {
+        let initial = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid = initial
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "proj-boot-maint".into(),
+                root: ws.clone(),
+            })
+            .expect("create project session");
+        initial.select_session(&sid).unwrap();
+        let rt_store = initial
+            .work_pool()
+            .runtime_store()
+            .expect("open shared runtime store");
+        let task_id = "task-boot-resume-1";
+        let (pre_hook, post_hook) =
+            super::mutation_guard::build_live_write_hooks(
+                Arc::clone(&rt_store),
+                task_id.into(),
+                ws.clone(),
+            );
+        pre_hook(&target).expect("pre_hook");
+        std::fs::write(&target, b"v1-mutated-before-crash").unwrap();
+        post_hook(&target, Ok(b"v1-mutated-before-crash")).expect("post_hook");
+
+        let cas = flowy_agent_store::CasStore::for_workspace(
+            &ws,
+            Arc::clone(&rt_store),
+        )
+        .expect("open cas");
+        let executor = flowy_agent_store::RollbackExecutor::new(cas.clone());
+        let tid = flowy_agent_store::TaskId::new(task_id).expect("tid");
+        let plan = executor
+            .plan_rollback(&tid, flowy_agent_store::WalSeq::ZERO)
+            .expect("seed incomplete rollback plan");
+        assert_eq!(plan.state, flowy_agent_store::RollbackPlanState::Planned);
+
+        let unref = cas
+            .store_bytes(
+                b"expired-regular-blob-payload",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("store unref blob");
+        assert_eq!(cas.release_ref(&unref.digest).expect("release ref"), 0);
+        assert!(cas.object_path(&unref.digest).exists());
+
+        let live = cas
+            .store_bytes(
+                b"still-referenced-blob-payload",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("store live blob");
+        assert!(cas.object_path(&live.digest).exists());
+
+        (plan.plan_id, unref.digest, live.digest)
+    };
+
+    // Reopen `AgentHandle` (production startup path) -> must automatically resume
+    // the incomplete rollback plan AND reclaim the unreferenced CAS blob while
+    // preserving the still-referenced blob.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("read restored file"),
+        b"v0-before-crash",
+        "boot recovery must deterministically restore pre-image from incomplete rollback plan"
+    );
+    let rt_store = reopened
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store exists");
+    let cas =
+        flowy_agent_store::CasStore::for_workspace(&ws, Arc::clone(&rt_store))
+            .expect("reopen cas");
+    let executor = flowy_agent_store::RollbackExecutor::new(cas.clone());
+    let plan = executor
+        .get_plan(&plan_id)
+        .expect("get plan")
+        .expect("plan exists");
+    assert_eq!(
+        plan.state,
+        flowy_agent_store::RollbackPlanState::Completed,
+        "incomplete rollback plan must settle to Completed on boot"
+    );
+    assert!(
+        cas.get_object(&unref_digest)
+            .expect("query unref")
+            .is_none()
+            && !cas.object_path(&unref_digest).exists(),
+        "boot housekeeping must reclaim ref_count=0 CAS blobs from SQLite and disk"
+    );
+    assert!(
+        cas.get_object(&live_digest).expect("query live").is_some()
+            && cas.object_path(&live_digest).exists(),
+        "boot housekeeping must never evict still-referenced CAS blobs"
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_two_workspaces()
+ {
+    let root = scratch_dir("boot-isolation-multi-ws");
+    let ws_a = root.join("ws_a");
+    let ws_b = root.join("ws_b");
+    let ws_deleted = root.join("ws_deleted");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    std::fs::create_dir_all(&ws_deleted).unwrap();
+
+    let tampered_file = ws_a.join("tampered.md");
+    let healthy_file = ws_a.join("healthy.pptx");
+    let deleted_file = ws_deleted.join("gone.md");
+    std::fs::write(&tampered_file, b"tampered-v0").unwrap();
+    std::fs::write(&healthy_file, b"PK\x03\x04healthy-v0").unwrap();
+    std::fs::write(&deleted_file, b"deleted-v0").unwrap();
+
+    let (
+        tampered_plan_id,
+        healthy_plan_id,
+        run_healthy_1,
+        run_healthy_2,
+        unref_a_digest,
+        unref_b_digest,
+        live_b_digest,
+    ) = {
+        let initial = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid_a = initial
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "proj-a".into(),
+                root: ws_a.clone(),
+            })
+            .expect("create ws_a session");
+        let _sid_b = initial
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "proj-b".into(),
+                root: ws_b.clone(),
+            })
+            .expect("create ws_b session");
+        let _sid_del = initial
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "proj-del".into(),
+                root: ws_deleted.clone(),
+            })
+            .expect("create ws_deleted session");
+        initial.select_session(&sid_a).unwrap();
+
+        let rt_store = initial
+            .work_pool()
+            .runtime_store()
+            .expect("open runtime store");
+
+        // Task 1 (ws_a): externally tampered before boot -> must fail closed WITHOUT aborting Task 2.
+        let t_bad = "task-boot-tampered";
+        let (pre_bad, post_bad) = super::mutation_guard::build_live_write_hooks(
+            Arc::clone(&rt_store),
+            t_bad.into(),
+            ws_a.clone(),
+        );
+        pre_bad(&tampered_file).expect("pre bad");
+        std::fs::write(&tampered_file, b"tampered-v1").unwrap();
+        post_bad(&tampered_file, Ok(b"tampered-v1")).expect("post bad");
+        std::fs::write(&tampered_file, b"user-external-edit").unwrap();
+
+        // Task 2 (ws_a): healthy sibling plan with 2 verify reports -> MUST resume & stale BOTH!
+        let t_good = "task-boot-healthy";
+        let (pre_good, post_good) =
+            super::mutation_guard::build_live_write_hooks(
+                Arc::clone(&rt_store),
+                t_good.into(),
+                ws_a.clone(),
+            );
+        pre_good(&healthy_file).expect("pre good");
+        std::fs::write(&healthy_file, b"PK\x03\x04healthy-v1").unwrap();
+        post_good(&healthy_file, Ok(b"PK\x03\x04healthy-v1"))
+            .expect("post good");
+
+        let tid_good = flowy_agent_store::TaskId::new(t_good).expect("tid");
+        let run1 = flowy_agent_store::RunId::new("run-boot-h1").expect("r1");
+        let run2 = flowy_agent_store::RunId::new("run-boot-h2").expect("r2");
+        for (idx, run_id) in [&run1, &run2].into_iter().enumerate() {
+            crate::verify::report_binding::persist_live_verify_report(
+                &rt_store,
+                &ws_a,
+                &healthy_file,
+                run_id,
+                &tid_good,
+                vec![flowy_agent_store::NamedCheckOutcome {
+                    check_name: format!("check_{idx}"),
+                    outcome: flowy_agent_store::CheckOutcome::Pass,
+                }],
+                1_000 + i64::try_from(idx).unwrap_or(0),
+            )
+            .expect("persist healthy verify report");
+        }
+
+        let cas_a = flowy_agent_store::CasStore::for_workspace(
+            &ws_a,
+            Arc::clone(&rt_store),
+        )
+        .expect("cas_a");
+        let exec_a = flowy_agent_store::RollbackExecutor::new(cas_a.clone());
+        let plan_bad = exec_a
+            .plan_rollback(
+                &flowy_agent_store::TaskId::new(t_bad).expect("tid bad"),
+                flowy_agent_store::WalSeq::ZERO,
+            )
+            .expect("plan bad");
+        let plan_good = exec_a
+            .plan_rollback(&tid_good, flowy_agent_store::WalSeq::ZERO)
+            .expect("plan good");
+
+        // Task 3 (ws_deleted): seed incomplete plan, then DELETE `ws_deleted` before reboot!
+        let t_del = "task-boot-deleted";
+        let (pre_del, post_del) = super::mutation_guard::build_live_write_hooks(
+            Arc::clone(&rt_store),
+            t_del.into(),
+            ws_deleted.clone(),
+        );
+        pre_del(&deleted_file).expect("pre del");
+        std::fs::write(&deleted_file, b"deleted-v1").unwrap();
+        post_del(&deleted_file, Ok(b"deleted-v1")).expect("post del");
+        let cas_del = flowy_agent_store::CasStore::for_workspace(
+            &ws_deleted,
+            Arc::clone(&rt_store),
+        )
+        .expect("cas_del");
+        let exec_del = flowy_agent_store::RollbackExecutor::new(cas_del);
+        let _ = exec_del
+            .plan_rollback(
+                &flowy_agent_store::TaskId::new(t_del).expect("tid del"),
+                flowy_agent_store::WalSeq::ZERO,
+            )
+            .expect("plan del");
+
+        // Seed unreferenced CAS blobs in BOTH ws_a and ws_b + live blob in ws_b.
+        let unref_a = cas_a
+            .store_bytes(
+                b"boot-multi-ws-a-unref",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("unref_a");
+        assert_eq!(cas_a.release_ref(&unref_a.digest).expect("rel a"), 0);
+
+        let cas_b = flowy_agent_store::CasStore::for_workspace(
+            &ws_b,
+            Arc::clone(&rt_store),
+        )
+        .expect("cas_b");
+        let unref_b = cas_b
+            .store_bytes(
+                b"boot-multi-ws-b-unref",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("unref_b");
+        assert_eq!(cas_b.release_ref(&unref_b.digest).expect("rel b"), 0);
+        let live_b = cas_b
+            .store_bytes(
+                b"boot-multi-ws-b-live",
+                flowy_agent_store::QuotaReservationKind::Regular,
+            )
+            .expect("live_b");
+
+        (
+            plan_bad.plan_id,
+            plan_good.plan_id,
+            run1,
+            run2,
+            unref_a.digest,
+            unref_b.digest,
+            live_b.digest,
+        )
+    };
+
+    // Delete `ws_deleted` completely before reboot -> boot must NEVER resurrect it!
+    std::fs::remove_dir_all(&ws_deleted).expect("remove ws_deleted");
+    assert!(!ws_deleted.exists());
+
+    // Also test a symlinked/junctioned workspace root pointing outside -> boot
+    // recovery must reject it fail-closed without touching the outside target!
+    let ws_outside = root.join("ws_outside");
+    std::fs::create_dir_all(&ws_outside).unwrap();
+    let outside_sentinel = ws_outside.join("outside_secret.md");
+    std::fs::write(&outside_sentinel, b"must-stay-untouched").unwrap();
+    let ws_link = root.join("ws_link");
+    #[cfg(windows)]
+    let link_created = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &ws_link.to_string_lossy(),
+            &ws_outside.to_string_lossy(),
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let link_created =
+        std::os::unix::fs::symlink(&ws_outside, &ws_link).is_ok();
+    #[cfg(not(any(windows, unix)))]
+    let link_created = false;
+    if link_created {
+        let link_store = flowy_agent_store::RuntimeStore::open(
+            root.join("runtime.sqlite"),
+            flowy_agent_store::BootId::generate(),
+            HostImmutableConfig::default(),
+        )
+        .expect("open runtime store to seed symlink workspace scope");
+        let link_task =
+            flowy_agent_store::TaskId::new("task-boot-link").expect("tid");
+        let link_scope = flowy_agent_store::TaskScopeId::new("scope-boot-link")
+            .expect("sid");
+        let link_target = ws_link.join("outside_secret.md");
+        link_store
+            .with_short_write_tx(|tx| {
+                tx.register_task_scope(&flowy_agent_store::TaskScopeRecord {
+                    scope_id: link_scope.clone(),
+                    task_id: link_task.clone(),
+                    resource_kind: flowy_agent_store::TaskResourceKind::Fs,
+                    root_locator: ws_link.display().to_string(),
+                    members_json: "[]".to_owned(),
+                    created_at_ms: 500,
+                })?;
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: link_task.clone(),
+                    session_id: flowy_agent_store::SessionId::new("sess-link")
+                        .expect("sess"),
+                    task_scope_id: Some(link_scope),
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 500,
+                    updated_at_ms: 500,
+                })?;
+                tx.append_mutation_wal(&flowy_agent_store::MutationWalEntry {
+                    task_id: link_task.clone(),
+                    wal_seq: flowy_agent_store::WalSeq::new(1),
+                    target_path: link_target.display().to_string(),
+                    before_sha256: None,
+                    after_sha256: Some(
+                        flowy_agent_store::ContentDigest::from_bytes(
+                            b"must-stay-untouched",
+                        ),
+                    ),
+                    intent_state: flowy_agent_store::WalIntentState::Committed,
+                    volume_file_id: None,
+                    recorded_at_ms: 501,
+                })?;
+                Ok(())
+            })
+            .expect("seed symlink workspace WAL");
+        let cas_tmp = flowy_agent_store::CasStore::for_workspace(
+            &ws_a,
+            Arc::new(link_store),
+        )
+        .expect("cas for plan");
+        let exec_tmp = flowy_agent_store::RollbackExecutor::new(cas_tmp);
+        let _ = exec_tmp
+            .plan_rollback(&link_task, flowy_agent_store::WalSeq::ZERO)
+            .expect("seed link rollback plan");
+    }
+
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    assert!(
+        !ws_deleted.exists(),
+        "boot recovery must skip deleted workspace without resurrecting it via create_dir_all"
+    );
+    if link_created {
+        assert_eq!(
+            std::fs::read(&outside_sentinel).expect("read outside sentinel"),
+            b"must-stay-untouched",
+            "boot recovery must never follow a symlink/junction workspace root"
+        );
+        assert!(
+            !ws_outside.join(".flowy").exists(),
+            "boot recovery must never create .flowy inside a symlink/junction target"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&tampered_file).expect("read tampered"),
+        b"user-external-edit",
+        "tampered file must never be overwritten"
+    );
+    assert_eq!(
+        std::fs::read(&healthy_file).expect("read healthy"),
+        b"PK\x03\x04healthy-v0",
+        "healthy sibling plan must STILL resume despite tampered sibling plan"
+    );
+
+    let rt_store = reopened
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store");
+    let cas_a = flowy_agent_store::CasStore::for_workspace(
+        &ws_a,
+        Arc::clone(&rt_store),
+    )
+    .expect("reopen cas_a");
+    let cas_b = flowy_agent_store::CasStore::for_workspace(
+        &ws_b,
+        Arc::clone(&rt_store),
+    )
+    .expect("reopen cas_b");
+    let exec_a = flowy_agent_store::RollbackExecutor::new(cas_a.clone());
+    assert_eq!(
+        exec_a
+            .get_plan(&tampered_plan_id)
+            .expect("q bad")
+            .expect("exists")
+            .state,
+        flowy_agent_store::RollbackPlanState::Failed
+    );
+    assert_eq!(
+        exec_a
+            .get_plan(&healthy_plan_id)
+            .expect("q good")
+            .expect("exists")
+            .state,
+        flowy_agent_store::RollbackPlanState::Completed
+    );
+
+    // Both verify reports for the resumed task must be refreshed to Stale!
+    for run_id in [&run_healthy_1, &run_healthy_2] {
+        let rec = rt_store
+            .get_verify_report(run_id)
+            .expect("query report")
+            .expect("report exists");
+        assert!(
+            rec.is_stale(),
+            "all verify reports for resumed rollback task must be marked stale: {rec:?}"
+        );
+    }
+
+    // Both workspaces' unreferenced CAS blobs must be reclaimed while live survives.
+    assert!(
+        cas_a.get_object(&unref_a_digest).expect("q").is_none()
+            && !cas_a.object_path(&unref_a_digest).exists()
+    );
+    assert!(
+        cas_b.get_object(&unref_b_digest).expect("q").is_none()
+            && !cas_b.object_path(&unref_b_digest).exists()
+    );
+    assert!(
+        cas_b.get_object(&live_b_digest).expect("q").is_some()
+            && cas_b.object_path(&live_b_digest).exists()
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}

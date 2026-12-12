@@ -25,6 +25,7 @@ pub(super) struct HubDeliverablesInput<'a> {
     pub(super) items: &'a [DeliverableItem],
     pub(super) matched_undo: &'a [Option<&'a UndoTargetSummary>],
     pub(super) unmatched_undo: &'a [&'a UndoTargetSummary],
+    pub(super) stale_deliverable_index: Option<usize>,
     pub(super) latest_count: usize,
     pub(super) all_count: usize,
     pub(super) is_snapshot: bool,
@@ -41,6 +42,7 @@ impl WorkbenchDrawer {
             items,
             matched_undo,
             unmatched_undo,
+            stale_deliverable_index,
             latest_count,
             all_count,
             is_snapshot,
@@ -131,8 +133,14 @@ impl WorkbenchDrawer {
 
         for (index, item) in items[..split_at].iter().enumerate() {
             let undo = matched_undo.get(index).copied().flatten();
-            section = section
-                .child(self.render_deliverable_row(index, item, undo, cx));
+            let is_stale_verified = stale_deliverable_index == Some(index);
+            section = section.child(self.render_deliverable_row(
+                index,
+                item,
+                undo,
+                is_stale_verified,
+                cx,
+            ));
         }
 
         if split_at < items.len() {
@@ -141,9 +149,15 @@ impl WorkbenchDrawer {
             for (offset, item) in overflow.iter().enumerate() {
                 let row_idx = split_at + offset;
                 let undo = matched_undo.get(row_idx).copied().flatten();
-                overflow_col = overflow_col.child(
-                    self.render_deliverable_row(row_idx, item, undo, cx),
-                );
+                let is_stale_verified =
+                    stale_deliverable_index == Some(row_idx);
+                overflow_col = overflow_col.child(self.render_deliverable_row(
+                    row_idx,
+                    item,
+                    undo,
+                    is_stale_verified,
+                    cx,
+                ));
             }
             let estimated_h = ((overflow.len() as f32) * 44.0).min(240.0);
             section = section.child(DrawerCollapsibleReveal {
@@ -329,6 +343,7 @@ impl WorkbenchDrawer {
         index: usize,
         item: &DeliverableItem,
         undo_target: Option<&UndoTargetSummary>,
+        is_stale_verified: bool,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let file = &item.entry;
@@ -365,16 +380,33 @@ impl WorkbenchDrawer {
         };
 
         let badge_elem = if is_missing {
-            Some(theme::StatusPill::new(self.t("drawer.file_missing_badge")))
+            Some(
+                theme::StatusPill::new(self.t("drawer.file_missing_badge"))
+                    .debug_selector(format!(
+                        "deliverable-badge-missing-{index}"
+                    )),
+            )
+        } else if is_stale_verified {
+            Some(
+                theme::StatusPill::new(self.t("verify.summary.stale_title"))
+                    .danger()
+                    .debug_selector(format!("deliverable-badge-stale-{index}")),
+            )
         } else {
             item.badge.map(|badge| match badge {
                 DeliverableVerifyBadge::Verified => {
                     theme::StatusPill::new(self.t("verify.card.passed"))
                         .success()
+                        .debug_selector(format!(
+                            "deliverable-badge-verified-{index}"
+                        ))
                 }
                 DeliverableVerifyBadge::Overridden => {
                     theme::StatusPill::new(self.t("verify.override.badge"))
                         .warning()
+                        .debug_selector(format!(
+                            "deliverable-badge-overridden-{index}"
+                        ))
                 }
             })
         };

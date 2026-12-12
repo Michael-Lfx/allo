@@ -710,3 +710,216 @@ fn host_done_gate_blocks_multi_file_exemption_and_mismatched_artifact_spoofing()
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn verify_report_freshness_keeps_deck_fresh_after_sibling_write_and_invalidates_on_deck_edit()
+ {
+    let root = scratch_dir("per-path-freshness");
+    let runtime_store = open_test_runtime_store(&root);
+    let deck = root.join("demo_pitch.pptx");
+    let summary = root.join("summary.md");
+    std::fs::write(&deck, b"PK\x03\x04deck-v1").expect("write deck");
+    let deck_digest = ContentDigest::from_bytes(b"PK\x03\x04deck-v1");
+    let task_id = TaskId::new("task-sibling-fresh").expect("task");
+    let run_id = RunId::new("run-deck-sibling-1").expect("run");
+
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id: task_id.clone(),
+                wal_seq: WalSeq::new(1),
+                target_path: deck.display().to_string(),
+                before_sha256: None,
+                after_sha256: Some(deck_digest),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 100,
+            })
+        })
+        .expect("append deck wal 1");
+
+    let (persisted, _) =
+        crate::verify::report_binding::persist_live_verify_report(
+            &runtime_store,
+            &root,
+            &deck,
+            &run_id,
+            &task_id,
+            vec![NamedCheckOutcome {
+                check_name: "ooxml_zip".to_owned(),
+                outcome: CheckOutcome::Pass,
+            }],
+            101,
+        )
+        .expect("persist deck verify report");
+    assert!(persisted.is_fully_passed());
+
+    // Sibling file write at WAL seq 2 must NOT invalidate demo_pitch.pptx!
+    std::fs::write(&summary, b"# Summary\n").expect("write summary");
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id: task_id.clone(),
+                wal_seq: WalSeq::new(2),
+                target_path: summary.display().to_string(),
+                before_sha256: None,
+                after_sha256: Some(ContentDigest::from_bytes(b"# Summary\n")),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 102,
+            })
+        })
+        .expect("append sibling summary wal 2");
+
+    let after_sibling =
+        verify_report_freshness(&runtime_store, Some(&root), &run_id, &deck)
+            .expect("verify deck after sibling write");
+    assert!(
+        matches!(after_sibling, FreshnessVerdict::FreshPassed(_)),
+        "writing unrelated summary.md must keep demo_pitch.pptx FreshPassed, got {after_sibling:?}"
+    );
+
+    // Mutating demo_pitch.pptx itself (WAL seq 3) MUST mark it Stale immediately!
+    let deck_v2 = b"PK\x03\x04deck-v2";
+    std::fs::write(&deck, deck_v2).expect("overwrite deck");
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id,
+                wal_seq: WalSeq::new(3),
+                target_path: deck.display().to_string(),
+                before_sha256: Some(deck_digest),
+                after_sha256: Some(ContentDigest::from_bytes(deck_v2)),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 103,
+            })
+        })
+        .expect("append deck wal 3");
+
+    let after_self_edit =
+        verify_report_freshness(&runtime_store, Some(&root), &run_id, &deck)
+            .expect("verify deck after self edit");
+    assert!(
+        matches!(after_self_edit, FreshnessVerdict::Stale { .. }),
+        "mutating demo_pitch.pptx itself must mark report Stale, got {after_self_edit:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persist_live_verify_report_non_wal_binds_zero_seq_and_tracks_self_edits() {
+    let root = scratch_dir("non-wal-live-verify");
+    let runtime_store = open_test_runtime_store(&root);
+    let summary = root.join("summary.md");
+    let report_xlsx = root.join("report.xlsx");
+    std::fs::write(&summary, b"# Summary v1\n").expect("write summary");
+    std::fs::write(&report_xlsx, minimal_valid_xlsx_bytes())
+        .expect("write report.xlsx");
+    let task_id = TaskId::new("task-non-wal-live").expect("task");
+    let run_id = RunId::new("run-non-wal-live-1").expect("run");
+
+    // 1. Write unrelated `summary.md` at WAL seq 1.
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id: task_id.clone(),
+                wal_seq: WalSeq::new(1),
+                target_path: summary.display().to_string(),
+                before_sha256: None,
+                after_sha256: Some(ContentDigest::from_bytes(
+                    b"# Summary v1\n",
+                )),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 100,
+            })
+        })
+        .expect("append summary seq 1");
+
+    // 2. Verify non-WAL `report.xlsx` -> must bind to WalSeq::ZERO (NOT seq 1!) and stay Fresh.
+    let (persisted, _) =
+        crate::verify::report_binding::persist_live_verify_report(
+            &runtime_store,
+            &root,
+            &report_xlsx,
+            &run_id,
+            &task_id,
+            vec![NamedCheckOutcome {
+                check_name: "ooxml_zip".to_owned(),
+                outcome: CheckOutcome::Pass,
+            }],
+            101,
+        )
+        .expect("persist non-WAL report.xlsx");
+    assert_eq!(
+        persisted.wal_seq,
+        WalSeq::ZERO,
+        "non-WAL artifact must bind to WalSeq::ZERO, never another file's wal_seq"
+    );
+    assert!(persisted.is_fully_passed());
+
+    // 3. Write `summary.md` again at seq 2 -> `report.xlsx` stays FreshPassed!
+    std::fs::write(&summary, b"# Summary v2\n").expect("write summary v2");
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id: task_id.clone(),
+                wal_seq: WalSeq::new(2),
+                target_path: summary.display().to_string(),
+                before_sha256: Some(ContentDigest::from_bytes(
+                    b"# Summary v1\n",
+                )),
+                after_sha256: Some(ContentDigest::from_bytes(
+                    b"# Summary v2\n",
+                )),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 102,
+            })
+        })
+        .expect("append summary seq 2");
+    let after_sibling = verify_report_freshness(
+        &runtime_store,
+        Some(&root),
+        &run_id,
+        &report_xlsx,
+    )
+    .expect("freshness after 2nd summary write");
+    assert!(
+        matches!(after_sibling, FreshnessVerdict::FreshPassed(_)),
+        "second sibling summary.md write must keep non-WAL report.xlsx FreshPassed: {after_sibling:?}"
+    );
+
+    // 4. Write `report.xlsx` itself at seq 3 -> immediately Stale!
+    let updated_xlsx = b"PK\x03\x04mutated-xlsx";
+    std::fs::write(&report_xlsx, updated_xlsx).expect("mutate report.xlsx");
+    runtime_store
+        .with_short_write_tx(|tx| {
+            tx.append_mutation_wal(&MutationWalEntry {
+                task_id,
+                wal_seq: WalSeq::new(3),
+                target_path: report_xlsx.display().to_string(),
+                before_sha256: Some(persisted.artifact_sha256),
+                after_sha256: Some(ContentDigest::from_bytes(updated_xlsx)),
+                intent_state: WalIntentState::Committed,
+                volume_file_id: None,
+                recorded_at_ms: 103,
+            })
+        })
+        .expect("append report.xlsx seq 3");
+    let after_self = verify_report_freshness(
+        &runtime_store,
+        Some(&root),
+        &run_id,
+        &report_xlsx,
+    )
+    .expect("freshness after self edit");
+    assert!(
+        matches!(after_self, FreshnessVerdict::Stale { .. }),
+        "writing report.xlsx itself must flip non-WAL report Stale: {after_self:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

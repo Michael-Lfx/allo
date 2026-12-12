@@ -2409,3 +2409,492 @@ fn w29a_latest_session_undo_targets_exposes_non_office_md_and_rolls_back() {
         "rolled-back WAL entries must no longer appear as active undo targets"
     );
 }
+
+#[test]
+fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unverified_fails_closed()
+ {
+    let root = temp_dir("w30a-project-create-deck");
+    let ws_ok = root.join("proj_verified");
+    let ws_bad = root.join("proj_unverified");
+    std::fs::create_dir_all(&ws_ok).unwrap();
+    std::fs::create_dir_all(&ws_bad).unwrap();
+
+    let gate = PromptGate::new();
+
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _gate| {
+            if is_router_req(req) {
+                if req.last_tool_result.is_none() {
+                    let is_bad = req.last_user.contains("UNVERIFIED_CASE");
+                    MockReply::ToolCalls(vec![(
+                        if is_bad {
+                            "call-dispatch-bad".into()
+                        } else {
+                            "call-dispatch-ok".into()
+                        },
+                        "dispatch_work".into(),
+                        json!({
+                            "title": if is_bad { "未核验演示稿" } else { "已核验演示稿" },
+                            "brief": if is_bad {
+                                "UNVERIFIED_CASE: 生成 demo_pitch.pptx"
+                            } else {
+                                "VERIFIED_CASE: 生成 demo_pitch.pptx 并写 summary.md"
+                            },
+                            "expected_files": if is_bad {
+                                json!(["demo_pitch.pptx"])
+                            } else {
+                                json!(["demo_pitch.pptx", "summary.md"])
+                            },
+                            "request_id": if is_bad { "req-w30a-bad" } else { "req-w30a-ok" }
+                        }),
+                    )])
+                } else {
+                    MockReply::Text("已派发演示稿任务。".into())
+                }
+            } else if !req.tool_names.iter().any(|t| t == "create_deck") {
+                MockReply::Text("ok".into())
+            } else if req.last_user.contains("UNVERIFIED_CASE") {
+                if req.last_tool_result.is_none() {
+                    // Hostile: calls create_deck WITHOUT calling verify_deck!
+                    MockReply::ToolCalls(vec![(
+                        "call-bad-deck".into(),
+                        "create_deck".into(),
+                        json!({
+                            "path": "demo_pitch.pptx",
+                            "title": "Unverified Pitch",
+                            "slides": ["Slide 1 body"]
+                        }),
+                    )])
+                } else {
+                    MockReply::Text("已生成 demo_pitch.pptx".into())
+                }
+            } else {
+                match req.last_tool_result.as_deref() {
+                    None => MockReply::ToolCalls(vec![(
+                        "call-ok-deck".into(),
+                        "create_deck".into(),
+                        json!({
+                            "path": "demo_pitch.pptx",
+                            "title": "Verified Pitch",
+                            "slides": ["Slide 1 body", "Slide 2 body"]
+                        }),
+                    )]),
+                    Some(res) if res.contains("S0-title") => {
+                        MockReply::ToolCalls(vec![(
+                            "call-ok-verify".into(),
+                            "verify_deck".into(),
+                            json!({
+                                "path": "demo_pitch.pptx",
+                                "slides": 2,
+                                "anchors": [
+                                    {"anchor": "S0-title", "value": "Verified Pitch"},
+                                    {"anchor": "S0-body", "value": "Slide 1 body"},
+                                    {"anchor": "S1-title", "value": "Verified Pitch · 2"},
+                                    {"anchor": "S1-body", "value": "Slide 2 body"}
+                                ]
+                            }),
+                        )])
+                    }
+                    Some(res) if res.contains("verification passed") => {
+                        MockReply::ToolCalls(vec![(
+                            "call-ok-summary".into(),
+                            "write_file".into(),
+                            json!({
+                                "path": "summary.md",
+                                "content": "# Pitch Summary\nVerified deck ready.\n"
+                            }),
+                        )])
+                    }
+                    Some(_) => MockReply::Text(
+                        "已完成 demo_pitch.pptx 与 summary.md".into(),
+                    ),
+                }
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+
+    // 1. Positive: Project-mode create_deck -> verify_deck -> sibling write_file("summary.md")
+    //    MUST settle Completed (NOT DELIVERY_UNVERIFIED) and keep demo_pitch.pptx FreshPassed!
+    let router_ok = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-w30a-ok".into(),
+            root: ws_ok.clone(),
+        })
+        .unwrap();
+    handle.select_session(&router_ok).unwrap();
+    handle
+        .submit_router_message(
+            &router_ok,
+            300_101,
+            "VERIFIED_CASE: 生成 demo_pitch.pptx 并写 summary.md",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(12),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_ok).iter().any(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Completed
+                            | ChildWorkState::Delivered
+                            | ChildWorkState::Failed
+                            | ChildWorkState::Partial
+                    )
+                })
+        },
+        "verified project create_deck worker settles",
+    );
+
+    let ok_worker = handle.child_works(&router_ok).into_iter().next().unwrap();
+    assert!(
+        matches!(
+            ok_worker.state,
+            ChildWorkState::Completed | ChildWorkState::Delivered
+        ),
+        "verified Project-mode create_deck + sibling write_file must complete cleanly (not DELIVERY_UNVERIFIED): {ok_worker:?}"
+    );
+    let summary_ctx = handle
+        .latest_verify_summary_context(&router_ok)
+        .expect("verify summary context must exist for verified deck");
+    assert!(
+        summary_ctx.report.is_fully_passed()
+            && summary_ctx.report.stale_reason.is_none(),
+        "subsequent sibling write_file(summary.md) must leave demo_pitch.pptx FreshPassed: {:?}",
+        summary_ctx.report
+    );
+    assert!(ws_ok.join("demo_pitch.pptx").is_file());
+    assert!(ws_ok.join("summary.md").is_file());
+
+    // 2. Hostile: Project-mode create_deck WITHOUT verify_deck MUST STILL fail closed!
+    let router_bad = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-w30a-bad".into(),
+            root: ws_bad,
+        })
+        .unwrap();
+    handle.select_session(&router_bad).unwrap();
+    handle
+        .submit_router_message(
+            &router_bad,
+            300_102,
+            "UNVERIFIED_CASE: 生成 demo_pitch.pptx",
+        )
+        .unwrap();
+    wait_until(
+        Duration::from_secs(12),
+        || {
+            !handle.has_busy_session()
+                && handle.child_works(&router_bad).iter().any(|w| {
+                    matches!(
+                        w.state,
+                        ChildWorkState::Completed
+                            | ChildWorkState::Delivered
+                            | ChildWorkState::Failed
+                            | ChildWorkState::Partial
+                    )
+                })
+        },
+        "unverified project create_deck worker settles",
+    );
+
+    let bad_worker =
+        handle.child_works(&router_bad).into_iter().next().unwrap();
+    assert_eq!(
+        bad_worker.state,
+        ChildWorkState::Failed,
+        "unverified Project-mode create_deck without verify_deck must STILL fail closed: {bad_worker:?}"
+    );
+}
+
+#[test]
+fn w30a_inspect_file_stays_read_only_and_guards_conflicting_target_locks() {
+    let root = temp_dir("w30a-inspect-candidate");
+    let ws = root.join("proj_inspect");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join("notes.md"), "# Original\nHello world\n").unwrap();
+
+    let handle =
+        AgentHandle::with_config(root.0.clone(), crate::LlmConfig::default());
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-w30a-inspect".into(),
+            root: ws.clone(),
+        })
+        .unwrap();
+    handle.select_session(&router_id).unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let registry = super::router::router_tool_registry(
+        Arc::downgrade(&handle.inner),
+        router_id.clone(),
+        false,
+    );
+    let inspect_tool = registry.get("inspect_file").expect("inspect_file tool");
+    let dispatch_tool =
+        registry.get("dispatch_work").expect("dispatch_work tool");
+
+    // Schema must explicitly forbid fabricating `file:<filename>` and passing read-only inputs.
+    let target_desc = dispatch_tool.parameters["properties"]
+        ["target_object_ids"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        target_desc.contains("NEVER fabricate")
+            && target_desc.contains("NEVER pass read-only")
+            && target_desc.contains("expected_files"),
+        "dispatch_work target_object_ids description must guard against fabricated file: IDs and read-only source locks: {target_desc}"
+    );
+
+    // 1. inspect_file is read-only and must NOT emit `object_id` (prevents poisoning
+    //    `target_object_ids` with a single-file write lock on read-only inputs).
+    let ctx = flowy_agent_core::ToolRunContext {
+        signal: flowy_agent_core::types::CancelToken::new(),
+        agent_id: Some(router_id.clone()),
+        cwd: None,
+        todos: None,
+        submission_id: Some("sub-inspect-1".into()),
+        session_origin: flowy_agent_core::SessionOrigin::Project {
+            project_id: Some("proj-w30a-inspect".into()),
+        },
+        output_root: None,
+        artifact_delivery_available: false,
+    };
+    let inspect_out = rt.block_on((inspect_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-inspect-1".into(),
+            name: "inspect_file".into(),
+            arguments: json!({ "path": "notes.md" }),
+        },
+        ctx.clone(),
+    ));
+    match inspect_out {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => {
+            assert!(
+                value.get("object_id").is_none(),
+                "read-only inspect_file must not emit write-lock object_id: {value}"
+            );
+        }
+        other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
+            panic!("inspect_file failed unexpectedly: {other:?}")
+        }
+    }
+
+    // 2. Hostile: fabricated `file:notes.md` fails closed with INVALID_TARGET_CANDIDATE.
+    let fabricated_out = rt.block_on((dispatch_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-dispatch-bad".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "title": "修改笔记",
+                "brief": "更新 notes.md",
+                "target_object_ids": ["file:notes.md"],
+                "request_id": "req-fabricated-id"
+            }),
+        },
+        ctx.clone(),
+    ));
+    assert!(
+        matches!(
+            &fabricated_out,
+            flowy_agent_core::ToolExecutionResult::Error { code, .. }
+                if code == "INVALID_TARGET_CANDIDATE"
+        ),
+        "fabricated file:notes.md must still be rejected: {fabricated_out:?}"
+    );
+
+    // 3. Structural fail-closed guard: even with a host-registered `file:...` candidate,
+    //    passing a different `expected_files` deliverable is rejected instead of spawning
+    //    a doomed single-file-locked Worker.
+    let cand = crate::handle::target_scope::verify_workspace_regular_file(
+        &ws, "notes.md", None,
+    )
+    .expect("verify notes.md candidate");
+    let object_id = cand.candidate_id.clone();
+    {
+        let engine = crate::handle::lock(&handle.inner.engine).clone().unwrap();
+        engine
+            .record_target_candidates(&router_id, vec![cand])
+            .expect("record candidate");
+    }
+    let conflict_out = rt.block_on((dispatch_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-dispatch-conflict".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "title": "生成演示文稿",
+                "brief": "根据 notes.md 生成 demo_pitch.pptx",
+                "target_object_ids": [&object_id],
+                "expected_files": ["demo_pitch.pptx"],
+                "request_id": "req-conflict-lock"
+            }),
+        },
+        ctx.clone(),
+    ));
+    assert!(
+        matches!(
+            &conflict_out,
+            flowy_agent_core::ToolExecutionResult::Error { code, .. }
+                if code == "TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES"
+        ),
+        "single-file target lock conflicting with expected_files must fail closed: {conflict_out:?}"
+    );
+
+    // 4. Positive: in-place edit matching the locked target succeeds cleanly, and
+    //    creating a new file without `target_object_ids` also succeeds cleanly.
+    let valid_inplace = rt.block_on((dispatch_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-dispatch-ok".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "title": "修改笔记",
+                "brief": "更新 notes.md 内容",
+                "target_object_ids": [object_id],
+                "expected_files": ["notes.md"],
+                "request_id": "req-valid-inplace-id"
+            }),
+        },
+        ctx.clone(),
+    ));
+    assert!(
+        matches!(
+            valid_inplace,
+            flowy_agent_core::ToolExecutionResult::Success { .. }
+        ),
+        "dispatch_work with matching target_object_id and expected_files must succeed: {valid_inplace:?}"
+    );
+    let valid_create = rt.block_on((dispatch_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-dispatch-create".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "title": "生成演示文稿",
+                "brief": "根据 notes.md 生成 demo_pitch.pptx",
+                "expected_files": ["demo_pitch.pptx"],
+                "request_id": "req-valid-create"
+            }),
+        },
+        ctx,
+    ));
+    assert!(
+        matches!(
+            valid_create,
+            flowy_agent_core::ToolExecutionResult::Success { .. }
+        ),
+        "dispatch_work creating new deliverable without target_object_ids must succeed: {valid_create:?}"
+    );
+}
+
+#[test]
+fn w30a_inspect_file_duplicate_basenames_do_not_trigger_false_ambiguity_and_skips_flowy_dir()
+ {
+    let root = temp_dir("w30a-inspect-no-false-ambig");
+    let ws = root.join("proj_multi_report");
+    std::fs::create_dir_all(ws.join("team_a")).unwrap();
+    std::fs::create_dir_all(ws.join("team_b")).unwrap();
+    std::fs::create_dir_all(ws.join(".flowy")).unwrap();
+    std::fs::write(ws.join("team_a").join("report.md"), "# Team A\n").unwrap();
+    std::fs::write(ws.join("team_b").join("report.md"), "# Team B\n").unwrap();
+    std::fs::write(ws.join(".flowy").join("internal.txt"), "host-meta\n")
+        .unwrap();
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = Arc::clone(&step);
+    let saw_flowy_object_id = Arc::new(AtomicBool::new(false));
+    let saw_flowy_c = Arc::clone(&saw_flowy_object_id);
+    let saw_ambiguity = Arc::new(AtomicBool::new(false));
+    let saw_ambig_c = Arc::clone(&saw_ambiguity);
+
+    let gate = PromptGate::new();
+    let server = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(move |req, _| {
+            if !is_router_req(req) {
+                return MockReply::Text("worker summary done".into());
+            }
+            if let Some(last) = req.last_tool_result.as_deref()
+                && last.contains("AMBIGUOUS_TARGET_REQUIRES_CHOICE")
+            {
+                saw_ambig_c.store(true, Ordering::SeqCst);
+            }
+            match step_c.fetch_add(1, Ordering::SeqCst) {
+                0 => MockReply::ToolCalls(vec![(
+                    "c-ins-a".into(),
+                    "inspect_file".into(),
+                    json!({ "path": "team_a/report.md" }),
+                )]),
+                1 => MockReply::ToolCalls(vec![(
+                    "c-ins-b".into(),
+                    "inspect_file".into(),
+                    json!({ "path": "team_b/report.md" }),
+                )]),
+                2 => MockReply::ToolCalls(vec![(
+                    "c-ins-flowy".into(),
+                    "inspect_file".into(),
+                    json!({ "path": ".flowy/internal.txt" }),
+                )]),
+                3 => {
+                    if let Some(last) = req.last_tool_result.as_deref()
+                        && last.contains("\"object_id\"")
+                    {
+                        saw_flowy_c.store(true, Ordering::SeqCst);
+                    }
+                    MockReply::ToolCalls(vec![(
+                        "c-disp".into(),
+                        "dispatch_work".into(),
+                        json!({
+                            "title": "生成汇总",
+                            "brief": "基于已读内容生成 summary.md",
+                            "expected_files": ["summary.md"],
+                            "request_id": "req-no-false-ambig"
+                        }),
+                    )])
+                }
+                _ => MockReply::Text("dispatched cleanly".into()),
+            }
+        }),
+    );
+
+    let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    let router_id = handle
+        .create_router_project_session(AgentWorkspace {
+            project_id: "proj-w30a-no-ambig".into(),
+            root: ws,
+        })
+        .unwrap();
+    handle.select_session(&router_id).unwrap();
+    handle
+        .submit_router_message(
+            &router_id,
+            19_001,
+            "请先查看两个团队的文档，然后汇总输出 summary.md",
+        )
+        .unwrap();
+
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            !handle.has_busy_session()
+                && !handle.child_works(&router_id).is_empty()
+        },
+        "router inspects duplicate basenames and dispatches summary.md cleanly",
+    );
+
+    assert!(
+        !saw_ambiguity.load(Ordering::SeqCst),
+        "inspect_file on team_a/report.md + team_b/report.md must NEVER cause false AMBIGUOUS_TARGET_REQUIRES_CHOICE"
+    );
+    assert!(
+        !saw_flowy_object_id.load(Ordering::SeqCst),
+        "inspect_file on .flowy/ metadata must NOT register or return object_id"
+    );
+    assert_eq!(handle.child_works(&router_id).len(), 1);
+}

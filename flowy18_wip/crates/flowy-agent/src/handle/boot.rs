@@ -73,12 +73,15 @@ impl AgentHandle {
                     &self.inner.state.root,
                 ));
             }
+            // Enqueue readiness updates before clearing `initializing` so no
+            // observer polling `is_initializing() == false` can drain before
+            // `AgentUpdate::Initialized` is queued.
+            self.inner.state.push_update(AgentUpdate::Initialized);
+            self.inner.state.push_update(AgentUpdate::Sessions);
+            self.inner.state.push_update(AgentUpdate::Skills);
+            self.inner.state.push_update(AgentUpdate::Artifacts);
             *initializing = false;
         }
-        self.inner.state.push_update(AgentUpdate::Initialized);
-        self.inner.state.push_update(AgentUpdate::Sessions);
-        self.inner.state.push_update(AgentUpdate::Skills);
-        self.inner.state.push_update(AgentUpdate::Artifacts);
         push_reconciled_receipt_updates(&self.inner.state, boot_receipts);
         if self.inner.state.autonomous_drain.load(Ordering::Acquire) {
             self.inner.kick_autonomous_drain();
@@ -817,6 +820,7 @@ impl AgentHandle {
             let _ = state
                 .work_pool
                 .reconcile_orphaned_running_rows(&queued_acceptance_ids);
+            super::work::run_boot_recovery(&state, &engine);
             // Reconcile receipt-level origin/dispatch lineage into Router
             // `dispatch_requests` and Worker `receipt_attributions` so crash
             // interruption between receipt acceptance and ledger persistence is

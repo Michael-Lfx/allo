@@ -28,11 +28,11 @@ If your diff touches any file below, rerun the matching TLA+ model before openin
 | `WorkCancelSettlement` | `flowy-agent/src/handle/observer.rs` | `UiObserver::{finished, stop_settled, finish_session_settle}`, `import_engine_sessions`, `live_status` |
 | `WorkCancelSettlement` | `flowy-agent/src/handle/queue/effect_settlement.rs` | `AgentRuntime::{has_owned_claim, finish_accepted_if_owned}` |
 | `WorkCancelSettlement` | `flowy-agent/src/handle/boot.rs` | cold-boot lease release, `reconcile_orphaned_running_rows`, session hydration |
-| `CasRollbackWal` | `flowy-agent-store/src/cas_store.rs` | `CasStore::{store_bytes, backup_file, commit_staged, release_ref, release_rollback_pin, collect_garbage}`, `QuotaSnapshot` |
+| `CasRollbackWal` | `flowy-agent-store/src/cas_store.rs` | `CasStore::{store_bytes, backup_file, commit_staged, release_ref, release_rollback_pin, collect_garbage, collect_garbage_across_roots}`, `QuotaSnapshot` |
 | `CasRollbackWal` | `flowy-agent-store/src/rollback_executor.rs` | `RollbackExecutor::{record_prepared_mutation, commit_mutation, abort_prepared_mutation, plan_rollback, prepare_step, apply_wal_step, restore_from_cas_atomic, execute_next_step, resume_incomplete_plans}` |
 | `CasRollbackWal` | `flowy-agent-store/src/sqlite_runtime/short_write_tx.rs` | `ShortWriteTx::reserve_quota_bytes` |
-| `CasRollbackWal` | `flowy-agent-store/src/sqlite_runtime/wal_verify_tx.rs` | `ShortWriteTx::append_mutation_wal` |
-| `CasRollbackWal` | `flowy-agent/src/verify/report_binding.rs` | `bind_and_persist_report`, `verify_report_freshness` |
+| `CasRollbackWal` | `flowy-agent-store/src/sqlite_runtime/wal_verify_tx.rs` | `ShortWriteTx::{append_mutation_wal, save_verify_report_for_path}` |
+| `CasRollbackWal` | `flowy-agent/src/verify/report_binding.rs` | `bind_and_persist_report`, `persist_live_verify_report`, `verify_report_freshness` |
 
 ## Properties Checked (Plain Language)
 
@@ -63,7 +63,7 @@ If your diff touches any file below, rerun the matching TLA+ model before openin
    - **Property**: `quota_ledger.used_regular_bytes` and `used_rollback_bytes` always equal the exact byte sums of live regular and rollback-pinned rows in `cas_objects`, and regular writes never encroach on `rollback_reserve_bytes`.
    - **Harm if broken**: Quota leaks slowly starve future backups or allow regular CAS traffic to exhaust the isolated rollback reserve.
 3. **`CrashResumeIdempotent`**
-   - **Property**: Even if the process crashes and restarts at any of the 5 rollback steps, a `Completed` rollback plan leaves every rolled-back WAL entry `RolledBack` and every workspace file restored to its exact pre-image; externally tampered files fail closed (`Failed`), and `verify_report_freshness` never reports `Fresh` after disk bytes or WAL sequence drift.
+   - **Property**: Even if the process crashes and restarts at any of the 5 rollback steps, a `Completed` rollback plan leaves every rolled-back WAL entry `RolledBack` and every workspace file restored to its exact pre-image; externally tampered files fail closed (`Failed`), and `verify_report_freshness` never reports `Fresh` after disk bytes drift, bound WAL rollback (`walState[reportBoundSeq] = "RolledBack"`), or a newer same-file WAL write (`LatestNonFailedSeqFor(f)`), while unrelated sibling file writes preserve freshness.
    - **Harm if broken**: Crash-resumed undo either corrupts workspace files, silently overwrites external user edits, or lets a stale verification report pass the host delivery gate.
 
 ## How to Run
@@ -90,10 +90,10 @@ node --disable-warning=ExperimentalWarning <statechart-skill-dir>/scripts/statec
 
 Inspect `<out>/report.md` first (plain-language pass/fail summary and shortest bug paths), `<out>/chart.mmd` when generated (Mermaid statechart), and `<out>/tlc.out` for raw TLC state counts and timings.
 
-## Known Findings (Wave 2.9A Hardening)
+## Known Findings (Wave 2.9A / PR-3.0A Hardening)
 
-- **`CasRollbackWal`**: **PASS** (5,668 distinct states, `<1s` TLC). All 3 invariants + `NoDeadlock` hold.
-- **`WorkCancelSettlement`**: **PASS** (all 5 invariants — `SlotSyncInvariant`, `CancelNotResurrected`, `DurableLiveAgreement`, `ParkedCardPreserved`, `ReceiptOwnershipIsolation` — + `NoDeadlock` hold). Wave 2.9A closed both historical commit `401937cf0` findings plus the `DeferredTerminalGuard` turn-generation race:
+- **`CasRollbackWal`**: **PASS** (9,753 distinct states, `<3s` TLC). All 3 invariants + `NoDeadlock` hold across both sibling writes (`f1 -> f2`, freshness preserved) and same-file 2nd writes (`f1 -> f1`, immediate `Stale` invalidation and 2-step crash-resumable rollback), plus `walState[reportBoundSeq] /= "RolledBack"` enforcement.
+- **`WorkCancelSettlement`**: **PASS** (4,920 distinct states, `<3s` TLC; all 5 invariants — `SlotSyncInvariant`, `CancelNotResurrected`, `DurableLiveAgreement`, `ParkedCardPreserved`, `ReceiptOwnershipIsolation` — + `NoDeadlock` hold). Wave 2.9A closed both historical commit `401937cf0` findings plus the `DeferredTerminalGuard` turn-generation race:
   1. **`DurableLiveAgreement` (fixed)** — `import_engine_sessions` in `observer.rs` now reconciles `live.status` strictly against durable `record.status` instead of forcing `TurnStatus::WaitingForUser` when `!record.pending_cards.is_empty()` and durable status is `Error`.
   2. **`ParkedCardPreserved` (fixed)** — `cancelled_terminal_status(record)` in `turn_runner.rs` preserves `TurnState::WaitingForUser` on Router sessions with parked `pending_cards` in both `!fence_active` `request_cancel` and `settle_cancelled_run`, propagated atomically via `TurnObserver::stop_settled_waiting_for_user` (`observer.rs`) and `lifecycle_runner.rs` (`await_fast_cancel_settle`, `cancel_session_locked`).
   3. **`DeferredTerminalGuard` turn-generation isolation (fixed)** — `deferred_terminal_statuses` in `handle/mod.rs` & `submit.rs` now keys each armed slot with a monotonic `turn_generation: u64` so a late Turn 1 drop cannot pop or flush Turn 2's deferred status slot.
@@ -102,9 +102,9 @@ Inspect `<out>/report.md` first (plain-language pass/fail summary and shortest b
 
 - **`WorkCancelSettlement` bounds**: 2 sessions (`router` with a parked card, `worker` without), 2 receipts (`r1`, `r2` across both cross-session and same-session sibling topologies), 2 work slots, `MaxAttempts = 2`, `MaxCrashes = 1`, 2 sequential submission IDs (`sub1`, `sub2`).
   - **Omitted**: `DeliveryFailed` / `SavingFiles` finalizing sub-phases, >2 concurrent sessions/slots, retry backoff wall-clock timers, JSONL torn-tail corruption, and multi-turn overlapping `DeferredTerminalGuard` drops on the same session (guarded in Rust by monotonic `turn_generation: u64` keys in `submit.rs` & `handle/mod.rs` and covered by unit test `w29a_deferred_terminal_guard_generation_isolates_turn1_drop_from_turn2`).
-- **`CasRollbackWal` bounds**: 2 workspace files (`f1`, `f2`), 2 sequential WAL mutations (`seq 1`, `seq 2`), 1 shared regular CAS write on `d1` (exercising `Regular -> RollbackPinned` promotion and both pin/ref release orders), 1 external tamper event (before or during rollback), `MaxCrashes = 1`, unit byte weights (`RegularLimit = 2`, `RollbackReserve = 2`).
+- **`CasRollbackWal` bounds**: 2 workspace files (`f1`, `f2`), 2 sequential WAL mutations (`seq 1` on `f1`; `seq 2` choosing either sibling `f2` or same-file `f1` with per-file `LatestNonFailedSeqFor(f)`), 1 shared regular CAS write on `d1` (exercising `Regular -> RollbackPinned` promotion and both pin/ref release orders), 1 external tamper event (before or during rollback), `MaxCrashes = 1`, unit byte weights (`RegularLimit = 2`, `RollbackReserve = 2`).
   - **Omitted**: File-creation rollback (`before_sha256 == None` -> `remove_readonly_file`), SHA-256 hash collisions, Windows long-path / symlink / junction OS checks (covered by Rust integration tests in `cas_rollback.rs`), and SQLite I/O write errors mid-transaction.
-- **Chart budget note**: Both models explore ~5.4k–5.7k distinct states (above `statechart`'s 500-state full-graph budget), so `statechart` runs full exhaustive invariant verification on every run and writes `chart.mmd` automatically whenever a rule breaks (drawing the shortest bug paths).
+- **Chart budget note**: Both models explore ~4.9k–9.8k distinct states (above `statechart`'s 500-state full-graph budget), so `statechart` runs full exhaustive invariant verification on every run and writes `chart.mmd` automatically whenever a rule breaks (drawing the shortest bug paths).
 
 ## Telling a Real Product Bug from Model Drift
 

@@ -232,6 +232,17 @@ impl WorkbenchDrawer {
             })
             .collect();
 
+        let workspace_root = active_session
+            .as_deref()
+            .and_then(|sid| self.agent.session_bound_workspace(sid))
+            .map(|p| crate::ports::display_path_str(&p.to_string_lossy()));
+        let stale_deliverable_index =
+            undo_matching::match_stale_deliverable_index(
+                &filtered_files,
+                self.stale_verify_artifact_path.as_deref(),
+                workspace_root.as_deref(),
+            );
+
         let show_files = !filtered_files.is_empty()
             || !filtered_unmatched_undo.is_empty()
             || (!searching && (is_snapshot || all_count > 0));
@@ -241,6 +252,7 @@ impl WorkbenchDrawer {
                     items: &filtered_files,
                     matched_undo: &matched_undo.by_deliverable,
                     unmatched_undo: &filtered_unmatched_undo,
+                    stale_deliverable_index,
                     latest_count,
                     all_count,
                     is_snapshot,

@@ -25,6 +25,107 @@ fn is_absolute_key(key: &str) -> bool {
             && key.as_bytes().get(2) == Some(&b'/'))
 }
 
+fn qualify_with_workspace_root(key: &str, ws_key: Option<&str>) -> String {
+    if key.is_empty() || is_absolute_key(key) {
+        return key.to_owned();
+    }
+    let Some(root) = ws_key.filter(|r| !r.is_empty()) else {
+        return key.to_owned();
+    };
+    let rel = key.trim_start_matches("./");
+    if root == "/" {
+        format!("/{rel}")
+    } else {
+        format!("{}/{rel}", root.trim_end_matches('/'))
+    }
+}
+
+/// Pairs a single stale verification `artifact_path` against visible
+/// deliverable rows using strict 3-tier uniqueness precedence:
+///
+/// 1. Exact normalized path match (root-qualifying relative/bare paths when
+///    `workspace_root` is bound so bare `report.md` never matches `sub/report.md`).
+/// 2. Strictly unique multi-segment relative suffix match (`hits == 1`).
+/// 3. Strictly unique basename fallback ONLY when basename count == 1 across
+///    visible deliverables AND at least one side has no directory prefix.
+pub(super) fn match_stale_deliverable_index(
+    deliverables: &[DeliverableItem],
+    stale_artifact_path: Option<&str>,
+    workspace_root: Option<&str>,
+) -> Option<usize> {
+    let raw_artifact = stale_artifact_path?;
+    let raw_a_key = crate::ports::canonical_path_key(raw_artifact);
+    if raw_a_key.is_empty() || deliverables.is_empty() {
+        return None;
+    }
+    let ws_key = workspace_root
+        .map(crate::ports::canonical_path_key)
+        .filter(|k| !k.is_empty());
+    let a_key = qualify_with_workspace_root(&raw_a_key, ws_key.as_deref());
+    let deliv_keys: Vec<String> = deliverables
+        .iter()
+        .map(|item| {
+            let key = crate::ports::canonical_path_key(&item.entry.path);
+            qualify_with_workspace_root(&key, ws_key.as_deref())
+        })
+        .collect();
+
+    // Tier 1: exact normalized path match (fail closed on duplicate rows).
+    let mut exact_hit = None;
+    let mut exact_count = 0usize;
+    for (i, d_key) in deliv_keys.iter().enumerate() {
+        if d_key == &a_key {
+            exact_hit = Some(i);
+            exact_count += 1;
+        }
+    }
+    if exact_count == 1 {
+        return exact_hit;
+    }
+    if exact_count > 1 {
+        return None;
+    }
+
+    // Tier 2: unique multi-segment relative suffix match (fail closed when
+    // multiple rows share the suffix, e.g. `team_a/report.md` and
+    // `archive/team_a/report.md`).
+    let mut suffix_hit = None;
+    let mut suffix_count = 0usize;
+    for (i, d_key) in deliv_keys.iter().enumerate() {
+        if paths_match_relative_suffix(d_key, &a_key) {
+            suffix_hit = Some(i);
+            suffix_count += 1;
+        }
+    }
+    if suffix_count == 1 {
+        return suffix_hit;
+    }
+    if suffix_count > 1 {
+        return None;
+    }
+
+    // Tier 3: unique basename fallback strictly when basename count == 1
+    // across visible deliverables AND at least one side carries no directory
+    // prefix (so `team_b/report.md` never false-matches `team_a/report.md`).
+    let a_base = basename_key(raw_artifact);
+    if a_base.is_empty() {
+        return None;
+    }
+    let base_matches: Vec<usize> = deliverables
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            (basename_key(&item.entry.path) == a_base).then_some(i)
+        })
+        .collect();
+    if base_matches.len() != 1 {
+        return None;
+    }
+    let idx = base_matches[0];
+    let d_key = &deliv_keys[idx];
+    (!d_key.contains('/') || !a_key.contains('/')).then_some(idx)
+}
+
 fn paths_match_relative_suffix(a_key: &str, b_key: &str) -> bool {
     if a_key.is_empty() || b_key.is_empty() {
         return false;
@@ -222,7 +323,7 @@ mod tests {
     use flowy_agent::{FileChangeKind, FileEntry};
     use flowy_studio_ports::UndoTargetSummary;
 
-    use super::match_drawer_undo_targets;
+    use super::{match_drawer_undo_targets, match_stale_deliverable_index};
     use crate::feed::DeliverableItem;
     use crate::library::{ArtifactAvailability, Category, LibraryItem};
 
@@ -363,6 +464,104 @@ mod tests {
                 .map(|t| t.task_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["task-archive-newer"]
+        );
+    }
+
+    #[test]
+    fn stale_deliverable_matching_enforces_exact_unique_suffix_and_root_qualified_bare()
+     {
+        // 1. Exact path match wins over everything.
+        let exact = vec![
+            make_deliv(r"D:\ws\demo_pitch.pptx"),
+            make_deliv(r"D:\ws\summary.md"),
+        ];
+        assert_eq!(
+            match_stale_deliverable_index(
+                &exact,
+                Some(r"\\?\D:\ws\demo_pitch.pptx"),
+                Some(r"D:\ws"),
+            ),
+            Some(0)
+        );
+
+        // 2. Ambiguous nested suffix (`team_a/report.md` & `archive/team_a/report.md`)
+        //    WITHOUT workspace root fails closed (NEVER marks both stale!).
+        let nested = vec![
+            make_deliv("team_a/report.md"),
+            make_deliv("archive/team_a/report.md"),
+        ];
+        assert_eq!(
+            match_stale_deliverable_index(
+                &nested,
+                Some(r"D:\ws\archive\team_a\report.md"),
+                None,
+            ),
+            None
+        );
+
+        // 3. Same nested rows WITH bound workspace root resolve uniquely to index 1.
+        assert_eq!(
+            match_stale_deliverable_index(
+                &nested,
+                Some(r"D:\ws\archive\team_a\report.md"),
+                Some(r"D:\ws"),
+            ),
+            Some(1)
+        );
+
+        // 4. Bare `report.md` with bound workspace root qualifies to `D:\ws\report.md`
+        //    so a stale nested `D:\ws\sub\report.md` NEVER false-matches root `report.md`.
+        let bare_root = vec![make_deliv("report.md")];
+        assert_eq!(
+            match_stale_deliverable_index(
+                &bare_root,
+                Some(r"D:\ws\sub\report.md"),
+                Some(r"D:\ws"),
+            ),
+            None
+        );
+        assert_eq!(
+            match_stale_deliverable_index(
+                &bare_root,
+                Some(r"D:\ws\report.md"),
+                Some(r"D:\ws"),
+            ),
+            Some(0)
+        );
+
+        // 5. Unrelated directory `team_b/report.md` never matches `D:\ws\team_a\report.md`.
+        let cross_dir = vec![make_deliv("team_b/report.md")];
+        assert_eq!(
+            match_stale_deliverable_index(
+                &cross_dir,
+                Some(r"D:\ws\team_a\report.md"),
+                None,
+            ),
+            None
+        );
+
+        // 6. Duplicate basenames with bare entry fail closed when unbound.
+        let dup_base =
+            vec![make_deliv("report.md"), make_deliv("sub/report.md")];
+        assert_eq!(
+            match_stale_deliverable_index(
+                &dup_base,
+                Some(r"D:\ws\report.md"),
+                None,
+            ),
+            None
+        );
+
+        // 7. Unique bare deliverable in unbound (Home) session matches cleanly.
+        let home_bare =
+            vec![make_deliv("demo_pitch.pptx"), make_deliv("summary.md")];
+        assert_eq!(
+            match_stale_deliverable_index(
+                &home_bare,
+                Some(r"C:\AppData\sessions\workspaces\s1\demo_pitch.pptx"),
+                None,
+            ),
+            Some(0)
         );
     }
 }

@@ -22,6 +22,9 @@ pub use ids::{
     BootId, ContentDigest, MAX_WAL_ENTRIES_PER_TASK, MAX_WORK_SLOTS, RunId,
     SessionId, TaskId, TaskScopeId, TicketId, VolumeFileId, WalSeq, WorkSlotId,
 };
+pub use local_file_io::{
+    lexical_path_is_under_root, normalize_lexical_abs_path, wal_paths_match,
+};
 pub use rollback_executor::{
     RollbackError, RollbackExecutor, RollbackPlanRecord, RollbackPlanState,
     RollbackReport, RollbackStepOutcome,

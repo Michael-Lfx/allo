@@ -3646,3 +3646,288 @@ fn drawer_image_preview_preserves_aspect_height_and_drains_when_studio_unmounted
     drop(host);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn drawer_deliverable_badge_clears_green_pass_after_undo_stale_or_deleted(
+    cx: &mut gpui::TestAppContext,
+) {
+    use flowy_studio_ports::{
+        UndoTargetSummary, VerifyCheckState, VerifyCheckSummary,
+        VerifyReportFreshness, VerifySummaryProjection,
+    };
+
+    let (panel, root, cx) = build_harness(cx, "drawer-post-undo-badge", true);
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let deck = ws.join("demo_pitch.pptx");
+    std::fs::write(&deck, b"PK\x03\x04deck-bytes").unwrap();
+    let deck_str = deck.to_string_lossy().into_owned();
+
+    let sid = panel.update(cx, |panel, cx| {
+        let sid = panel.agent.create_router_session().expect("session");
+        panel.open_session(&sid, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid.clone()),
+                flowy_agent::ChatHistory {
+                    pending_user_rows: 0,
+                    rows: vec![
+                        ChatLine::User {
+                            text: "Create pitch deck".into(),
+                            message_id: None,
+                            submission: None,
+                        },
+                        ChatLine::FileChanges {
+                            files: vec![FileEntry {
+                                path: deck_str.clone(),
+                                change: FileChangeKind::Add,
+                                added: 1,
+                                removed: 0,
+                                binary: true,
+                            }],
+                        },
+                        ChatLine::Verification {
+                            report_id: "vr-demo-1".into(),
+                            artifact_path: deck_str.clone(),
+                            artifact_hash: "abcdef12".into(),
+                            ok: true,
+                            issues: Vec::new(),
+                            semantic_hint: None,
+                            override_used: false,
+                            provenance_warnings: Vec::new(),
+                            source_session_id: None,
+                        },
+                    ],
+                    streaming: None,
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+            feed.set_verify_summary(
+                Some(VerifySummaryProjection {
+                    run_id: "vr-demo-1".into(),
+                    task_id: "task-demo-1".into(),
+                    artifact_name: "demo_pitch.pptx".into(),
+                    artifact_path: deck_str.clone(),
+                    artifact_sha256_short: "abcdef12".into(),
+                    freshness: VerifyReportFreshness::Fresh,
+                    stale_reason: None,
+                    checks: vec![VerifyCheckSummary {
+                        check_name: "ooxml_zip".into(),
+                        phase: "L1".into(),
+                        state: VerifyCheckState::Passed,
+                        code: None,
+                        detail: None,
+                    }],
+                    undo_targets: vec![UndoTargetSummary::new(
+                        "task-demo-1",
+                        &deck_str,
+                        0,
+                    )],
+                }),
+                cx,
+            );
+        });
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_session_undo_targets(
+                Some(sid.clone()),
+                vec![UndoTargetSummary::new("task-demo-1", &deck_str, 0)],
+                cx,
+            );
+        });
+        panel.toggle_deliverables(cx);
+        sid
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Before undo: green verified badge is displayed.
+    assert!(
+        cx.debug_bounds("deliverable-badge-verified-0").is_some(),
+        "fresh verified deliverable must show green verified badge before undo"
+    );
+    assert!(cx.debug_bounds("deliverable-badge-stale-0").is_none());
+
+    // Case 1: Undo restores an older on-disk file so file still exists, while
+    // live host verification marks the artifact Stale -> green badge must turn Stale!
+    panel.update(cx, |panel, cx| {
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.stale_verify_artifact_path =
+                Some(crate::ports::display_path_str(&deck_str));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        cx.debug_bounds("deliverable-badge-verified-0").is_none(),
+        "stale post-undo deliverable must NOT display green verified badge"
+    );
+    assert!(
+        cx.debug_bounds("deliverable-badge-stale-0").is_some(),
+        "stale post-undo deliverable still on disk must display stale badge"
+    );
+
+    // Case 2: Newly created file deleted by undo -> `set_session_undo_targets`
+    // re-probes metadata automatically and reflects MissingOrMoved honestly!
+    std::fs::remove_file(&deck).unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.set_session_undo_targets(Some(sid.clone()), Vec::new(), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let key = crate::ports::canonical_path_key(&deck_str);
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(
+            panel
+                .drawer
+                .read(cx)
+                .deliverable_statuses
+                .get(&key)
+                .copied(),
+            Some(FileIndexStatus::MissingOrMoved),
+            "post-undo metadata re-probe must detect removed deliverable"
+        );
+    });
+    assert!(
+        cx.debug_bounds("deliverable-badge-verified-0").is_none(),
+        "deleted post-undo deliverable must NOT display green verified badge"
+    );
+    assert!(
+        cx.debug_bounds("deliverable-badge-missing-0").is_some(),
+        "deleted post-undo deliverable must display file_missing_badge"
+    );
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn refresh_drawer_metadata_fences_stale_async_results_across_session_switch(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, cx) =
+        build_harness(cx, "drawer-meta-session-fence", true);
+    let work_dir = root.join("files");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let file_a = work_dir.join("session_a_deck.pptx");
+    std::fs::write(&file_a, b"PK\x03\x04deck-a").unwrap();
+    let file_a_str = file_a.to_string_lossy().into_owned();
+    let file_a_key = crate::ports::canonical_path_key(&file_a_str);
+
+    let (sid_a, sid_b) = panel.update(cx, |panel, cx| {
+        let sid_a = panel.agent.create_router_session().expect("session A");
+        let sid_b = panel.agent.create_router_session().expect("session B");
+        panel.open_session(&sid_a, cx);
+        panel.surface = StudioSurface::Chat;
+        panel.feed.update(cx, |feed, cx| {
+            feed.sync_history(
+                Some(sid_a.clone()),
+                flowy_agent::ChatHistory {
+                    rows: vec![ChatLine::FileChanges {
+                        files: vec![FileEntry {
+                            path: file_a_str.clone(),
+                            change: FileChangeKind::Add,
+                            added: 1,
+                            removed: 0,
+                            binary: true,
+                        }],
+                    }],
+                    status: TurnStatus::Completed,
+                    ..flowy_agent::ChatHistory::default()
+                },
+                cx,
+            );
+        });
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.drawer_open = true;
+            drawer.stale_verify_artifact_path = Some(file_a_str.clone());
+            drawer.set_session_undo_targets(
+                Some(sid_a.clone()),
+                vec![flowy_studio_ports::UndoTargetSummary::new(
+                    "task-a",
+                    &file_a_str,
+                    0,
+                )],
+                cx,
+            );
+            // Spawn in-flight metadata refresh on session A, then immediately
+            // switch session to B before the background probe applies!
+            drawer.refresh_drawer_metadata(cx);
+            let (gen_before_switch, has_task_before) =
+                drawer.drawer_meta_fence_for_test();
+            assert!(has_task_before);
+
+            panel.agent.select_session(&sid_b).expect("switch to B");
+            drawer.clear_undo_targets_if_session_changed(Some(&sid_b), cx);
+            let (gen_after_switch, has_task_after) =
+                drawer.drawer_meta_fence_for_test();
+            assert_ne!(
+                gen_after_switch, gen_before_switch,
+                "session switch must bump drawer_meta_generation"
+            );
+            assert!(
+                !has_task_after,
+                "session switch must cancel in-flight drawer_meta_task"
+            );
+            assert!(
+                drawer.stale_verify_artifact_path.is_none(),
+                "session switch must clear stale_verify_artifact_path"
+            );
+        });
+        (sid_a, sid_b)
+    });
+
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(
+            drawer.stale_verify_artifact_path.is_none(),
+            "stale session A metadata must not leak into session B"
+        );
+        assert!(
+            !drawer.deliverable_statuses.contains_key(&file_a_key),
+            "in-flight session A file probe must be fenced after session switch"
+        );
+    });
+
+    // Also verify `set_session_undo_targets(None, ...)` fences in-flight tasks & clears stale path,
+    // AND direct `agent.select_session` mismatch aborts in-flight apply even without clear_undo_targets!
+    panel.update(cx, |panel, cx| {
+        panel.agent.select_session(&sid_a).expect("select A");
+        panel.drawer.update(cx, |drawer, cx| {
+            drawer.stale_verify_artifact_path = Some(file_a_str.clone());
+            drawer.refresh_drawer_metadata(cx);
+            let (gen_before_none, _) = drawer.drawer_meta_fence_for_test();
+            drawer.set_session_undo_targets(None, Vec::new(), cx);
+            let (gen_after_none, has_task_after_none) =
+                drawer.drawer_meta_fence_for_test();
+            assert_ne!(gen_after_none, gen_before_none);
+            assert!(!has_task_after_none);
+            assert!(drawer.stale_verify_artifact_path.is_none());
+
+            // Now start a refresh on A, switch active session directly on AgentHandle to B
+            // (without bumping generation), and confirm active_session_id check fences apply!
+            drawer.refresh_drawer_metadata(cx);
+            panel.agent.select_session(&sid_b).expect("select B");
+        });
+    });
+
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        let drawer = panel.drawer.read(cx);
+        assert!(
+            !drawer.deliverable_statuses.contains_key(&file_a_key),
+            "active_session_id check in refresh_drawer_metadata must abort cross-session apply"
+        );
+    });
+
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -17,20 +17,20 @@
  *   - flowy18_wip/crates/flowy-agent-store/src/sqlite_runtime/short_write_tx.rs
  *       ShortWriteTx::reserve_quota_bytes
  *   - flowy18_wip/crates/flowy-agent-store/src/sqlite_runtime/wal_verify_tx.rs
- *       ShortWriteTx::append_mutation_wal
+ *       ShortWriteTx::{append_mutation_wal, save_verify_report_for_path}
  *   - flowy18_wip/crates/flowy-agent/src/verify/report_binding.rs
- *       bind_and_persist_report, verify_report_freshness
+ *       bind_and_persist_report, persist_live_verify_report, verify_report_freshness
  *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
     MaxCrashes
 
-(* Two workspace files and their content digests (1 byte-unit each). *)
+(* Two workspace files and their content digests (1 byte-unit each).
+ * "m1" is also in CasDigests so a 2nd write to "f1" backs up "m1" in CAS. *)
 Files == {"f1", "f2"}
-CasDigests == {"d1", "d2"}
+CasDigests == {"d1", "d2", "m1"}
 
-FileOf(seq) == IF seq = 1 THEN "f1" ELSE "f2"
 OrigDigest(f) == IF f = "f1" THEN "d1" ELSE "d2"
 MutatedDigest(seq) == IF seq = 1 THEN "m1" ELSE "m2"
 
@@ -51,6 +51,8 @@ VARIABLES
 
     (* --- Durable SQLite: mutation_wal (bounded at 2 entries for 1 task) --- *)
     walLen,            \* 0..2
+    walFile,           \* [1..2 -> {"None", "f1", "f2"}] target_path per seq
+    walBefore,         \* [1..2 -> {"None", "d1", "d2", "m1"}] before_sha256 per seq
     walState,          \* [1..2 -> {"None", "Prepared", "Committed", "RolledBack", "Failed"}]
     walAfter,          \* [1..2 -> {"None", "m1", "m2"}]
 
@@ -69,8 +71,10 @@ VARIABLES
     casIoLock,         \* {"Free", "Gc", "ReleasePin"}
     gcPendingUnlink,   \* SUBSET CasDigests (SQLite deleted, disk unlink pending)
     prepBackedUp,      \* 0..2 (record_prepared_mutation: CAS pinned before WAL append)
+    prepFile,          \* {"None", "f1", "f2"}
+    prepBefore,        \* {"None", "d1", "d2", "m1"}
     rbPhase,           \* {"Idle", "Verified", "Staged", "Renamed", "ReadyCommit"}
-    rbTmpDigest,       \* {"None", "d1", "d2"}
+    rbTmpDigest,       \* {"None", "d1", "d2", "m1"}
 
     (* --- Bounded scenario counters --- *)
     regularStored,     \* BOOLEAN (exercised Regular -> RollbackPinned promotion on "d1")
@@ -80,10 +84,10 @@ VARIABLES
 
 vars == <<
     disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-    walLen, walState, walAfter, planState, planCurrent, planTarget,
-    reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-    casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-    regularStored, regularReleased, tampered, crashes
+    walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+    planTarget, reportBoundSeq, reportDigest, reportStale, verifyVerdict,
+    casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore, rbPhase,
+    rbTmpDigest, regularStored, regularReleased, tampered, crashes
 >>
 
 SumBytes(S) == Cardinality(S)
@@ -91,18 +95,20 @@ SumBytes(S) == Cardinality(S)
 RegularRows == { d \in CasDigests : casPresent[d] /\ ~casPinned[d] }
 RollbackRows == { d \in CasDigests : casPresent[d] /\ casPinned[d] }
 
-(* Latest non-Failed WAL sequence (matches report_binding.rs:481-485). *)
-LatestNonFailedSeq ==
-    IF walLen >= 2 /\ walState[2] /= "Failed" THEN 2
-    ELSE IF walLen >= 1 /\ walState[1] /= "Failed" THEN 1
+FileOf(seq) == walFile[seq]
+
+(* Latest non-Failed WAL sequence scoped to file f (matches wal_verify_tx.rs & report_binding.rs). *)
+LatestNonFailedSeqFor(f) ==
+    IF walLen >= 2 /\ FileOf(2) = f /\ walState[2] /= "Failed" THEN 2
+    ELSE IF walLen >= 1 /\ FileOf(1) = f /\ walState[1] /= "Failed" THEN 1
     ELSE 0
 
 (* Whether digest d is still referenced by a live WAL/backup needing rollback protection. *)
 DigestProtectedByTask(d) ==
-    \/ (prepBackedUp > 0 /\ OrigDigest(FileOf(prepBackedUp)) = d)
+    \/ (prepBackedUp > 0 /\ prepBefore = d)
     \/ (\E k \in 1..2 :
             k <= walLen
-            /\ OrigDigest(FileOf(k)) = d
+            /\ walBefore[k] = d
             /\ walState[k] \in {"Prepared", "Committed"}
             /\ planState \notin {"Completed", "Failed"})
 
@@ -115,6 +121,8 @@ Init ==
     /\ usedRegular = 0
     /\ usedRollback = 0
     /\ walLen = 0
+    /\ walFile = [k \in 1..2 |-> "None"]
+    /\ walBefore = [k \in 1..2 |-> "None"]
     /\ walState = [k \in 1..2 |-> "None"]
     /\ walAfter = [k \in 1..2 |-> "None"]
     /\ planState = "None"
@@ -127,6 +135,8 @@ Init ==
     /\ casIoLock = "Free"
     /\ gcPendingUnlink = {}
     /\ prepBackedUp = 0
+    /\ prepFile = "None"
+    /\ prepBefore = "None"
     /\ rbPhase = "Idle"
     /\ rbTmpDigest = "None"
     /\ regularStored = FALSE
@@ -156,10 +166,10 @@ StoreRegularD1 ==
             /\ UNCHANGED usedRollback
     /\ regularStored' = TRUE
     /\ UNCHANGED <<
-        disk, walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularReleased, tampered, crashes
+        disk, walLen, walFile, walBefore, walState, walAfter, planState,
+        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
+        verifyVerdict, casIoLock, gcPendingUnlink, prepBackedUp, prepFile,
+        prepBefore, rbPhase, rbTmpDigest, regularReleased, tampered, crashes
        >>
 
 (* CasStore::release_ref("d1"): short SQLite tx only; no cas_io_lock, no disk unlink. *)
@@ -172,10 +182,10 @@ ReleaseRegularRefD1 ==
     /\ regularReleased' = TRUE
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState,
+        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
+        verifyVerdict, casIoLock, gcPendingUnlink, prepBackedUp, prepFile,
+        prepBefore, rbPhase, rbTmpDigest, regularStored, tampered, crashes
        >>
 
 (* CasStore::collect_garbage Phase 1 (cas_store.rs:230-272):
@@ -193,10 +203,10 @@ GcBeginDelete ==
           /\ usedRegular' = usedRegular - SumBytes(regFreed)
           /\ usedRollback' = usedRollback - SumBytes(rbFreed)
     /\ UNCHANGED <<
-        disk, casBlob, casRef, walLen, walState, walAfter, planState,
-        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
-        verifyVerdict, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        disk, casBlob, casRef, walLen, walFile, walBefore, walState, walAfter,
+        planState, planCurrent, planTarget, reportBoundSeq, reportDigest,
+        reportStale, verifyVerdict, prepBackedUp, prepFile, prepBefore,
+        rbPhase, rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* CasStore::collect_garbage Phase 2 (cas_store.rs:273-277):
@@ -208,10 +218,10 @@ GcFinishUnlink ==
     /\ casIoLock' = "Free"
     /\ UNCHANGED <<
         disk, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState,
+        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
+        verifyVerdict, prepBackedUp, prepFile, prepBefore, rbPhase,
+        rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* CasStore::release_rollback_pin (cas_store.rs:206-227) after rollback plan finishes:
@@ -234,10 +244,11 @@ ReleaseRollbackPinBegin(d) ==
           ELSE /\ casRef' = [casRef EXCEPT ![d] = nextRef]
                /\ UNCHANGED <<casIoLock, gcPendingUnlink, casPresent, casPinned, usedRollback>>
     /\ UNCHANGED <<
-        disk, casBlob, usedRegular, walLen, walState, walAfter, planState,
-        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
-        verifyVerdict, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        disk, casBlob, usedRegular, walLen, walFile, walBefore, walState,
+        walAfter, planState, planCurrent, planTarget, reportBoundSeq,
+        reportDigest, reportStale, verifyVerdict, prepBackedUp, prepFile,
+        prepBefore, rbPhase, rbTmpDigest, regularStored, regularReleased,
+        tampered, crashes
        >>
 
 ReleaseRollbackPinUnlink ==
@@ -247,10 +258,10 @@ ReleaseRollbackPinUnlink ==
     /\ casIoLock' = "Free"
     /\ UNCHANGED <<
         disk, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState,
+        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
+        verifyVerdict, prepBackedUp, prepFile, prepBefore, rbPhase,
+        rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* --------------------------------------------------------------------------
@@ -259,17 +270,17 @@ ReleaseRollbackPinUnlink ==
  * -------------------------------------------------------------------------- *)
 
 (* record_prepared_mutation Part 1 (rollback_executor.rs:179-184 + cas_store.rs:281-339):
- * backs up target file to CAS with RollbackPinned (promoting Regular if already present). *)
-PrepareMutationBackup ==
+ * backs up target file f to CAS with RollbackPinned (promoting Regular if already present).
+ * seq 1 targets "f1" (by symmetry); seq 2 exercises BOTH sibling "f2" AND same-file "f1". *)
+PrepareMutationBackup(f) ==
     /\ casIoLock = "Free"
     /\ planState = "None"
     /\ prepBackedUp = 0
     /\ walLen < 2
-    /\ IF walLen = 0 THEN TRUE ELSE walState[walLen] \in {"Committed", "Failed"}
+    /\ IF walLen = 0 THEN f = "f1" ELSE walState[walLen] \in {"Committed", "Failed"}
     /\ LET nextSeq == walLen + 1
-           f == FileOf(nextSeq)
-           d == OrigDigest(f)
-       IN /\ disk[f] = d
+           d == disk[f]
+       IN /\ d \in CasDigests
           /\ IF casPresent[d]
              THEN IF casPinned[d]
                   THEN /\ casBlob' = [casBlob EXCEPT ![d] = TRUE]
@@ -290,27 +301,38 @@ PrepareMutationBackup ==
                   /\ usedRollback' = usedRollback + 1
                   /\ UNCHANGED usedRegular
           /\ prepBackedUp' = nextSeq
+          /\ prepFile' = f
+          /\ prepBefore' = d
     /\ UNCHANGED <<
-        disk, walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, rbPhase, rbTmpDigest,
+        disk, walLen, walFile, walBefore, walState, walAfter, planState,
+        planCurrent, planTarget, reportBoundSeq, reportDigest, reportStale,
+        verifyVerdict, casIoLock, gcPendingUnlink, rbPhase, rbTmpDigest,
         regularStored, regularReleased, tampered, crashes
        >>
 
-(* record_prepared_mutation Part 2 (rollback_executor.rs:187-201 + wal_verify_tx.rs:26-119):
- * appends Prepared WAL entry and invalidates older fresh verify reports atomically. *)
+(* record_prepared_mutation Part 2 (rollback_executor.rs:187-201 + wal_verify_tx.rs:26-142):
+ * appends Prepared WAL entry and invalidates older fresh verify reports targeting the SAME file. *)
 PrepareMutationWal ==
     /\ planState = "None"
     /\ prepBackedUp = walLen + 1
     /\ LET nextSeq == prepBackedUp
+           nextFile == prepFile
+           nextBefore == prepBefore
        IN /\ walLen' = nextSeq
+          /\ walFile' = [walFile EXCEPT ![nextSeq] = nextFile]
+          /\ walBefore' = [walBefore EXCEPT ![nextSeq] = nextBefore]
           /\ walState' = [walState EXCEPT ![nextSeq] = "Prepared"]
           /\ walAfter' = [walAfter EXCEPT ![nextSeq] = "None"]
-          /\ IF reportBoundSeq > 0 /\ reportBoundSeq < nextSeq /\ ~reportStale
+          /\ IF reportBoundSeq > 0
+                /\ reportBoundSeq < nextSeq
+                /\ FileOf(reportBoundSeq) = nextFile
+                /\ ~reportStale
              THEN /\ reportStale' = TRUE
                   /\ verifyVerdict' = IF verifyVerdict = "Fresh" THEN "Stale" ELSE verifyVerdict
              ELSE UNCHANGED <<reportStale, verifyVerdict>>
           /\ prepBackedUp' = 0
+          /\ prepFile' = "None"
+          /\ prepBefore' = "None"
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
         planState, planCurrent, planTarget, reportBoundSeq, reportDigest,
@@ -325,14 +347,14 @@ WriteTargetDisk ==
     /\ walState[walLen] = "Prepared"
     /\ LET f == FileOf(walLen)
            m == MutatedDigest(walLen)
-       IN /\ disk[f] = OrigDigest(f)
+       IN /\ disk[f] = walBefore[walLen]
           /\ disk' = [disk EXCEPT ![f] = m]
     /\ UNCHANGED <<
         casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale, verifyVerdict,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbPhase, rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* RollbackExecutor::commit_mutation (rollback_executor.rs:204-221) *)
@@ -347,10 +369,10 @@ CommitMutationWal ==
           /\ walAfter' = [walAfter EXCEPT ![walLen] = m]
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, planState, planCurrent, planTarget,
+        walLen, walFile, walBefore, planState, planCurrent, planTarget,
         reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbPhase, rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* RollbackExecutor::abort_prepared_mutation (rollback_executor.rs:225-241) *)
@@ -358,17 +380,17 @@ AbortPreparedWal ==
     /\ planState = "None"
     /\ walLen > 0
     /\ walState[walLen] = "Prepared"
-    /\ disk[FileOf(walLen)] = OrigDigest(FileOf(walLen))
+    /\ disk[FileOf(walLen)] = walBefore[walLen]
     /\ walState' = [walState EXCEPT ![walLen] = "Failed"]
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walAfter, planState, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale, verifyVerdict,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbPhase, rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
-(* bind_and_persist_report (report_binding.rs:310-375) *)
+(* bind_and_persist_report (report_binding.rs:310-387) *)
 BindVerifyReport ==
     /\ planState = "None"
     /\ reportBoundSeq = 0
@@ -381,9 +403,10 @@ BindVerifyReport ==
     /\ verifyVerdict' = "Fresh"
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+        planTarget, casIoLock, gcPendingUnlink, prepBackedUp, prepFile,
+        prepBefore, rbPhase, rbTmpDigest, regularStored, regularReleased,
+        tampered, crashes
        >>
 
 (* External tamper/corruption of a mutated workspace file outside Flowy. *)
@@ -398,23 +421,26 @@ ExternalTamper ==
           /\ disk' = [disk EXCEPT ![f] = "ext"]
           /\ tampered' = TRUE
           (* Note: verify_report_freshness has not re-run yet; clear cached verdict to None. *)
-          /\ verifyVerdict' = IF verifyVerdict = "Fresh" THEN "None" ELSE verifyVerdict
+          /\ verifyVerdict' = IF reportBoundSeq > 0 /\ FileOf(reportBoundSeq) = f /\ verifyVerdict = "Fresh"
+                              THEN "None"
+                              ELSE verifyVerdict
     /\ UNCHANGED <<
         casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbPhase, rbTmpDigest, regularStored, regularReleased, crashes
        >>
 
-(* verify_report_freshness (report_binding.rs:461-506 + verdict.rs:93-117) *)
+(* verify_report_freshness (report_binding.rs:476-540 + verdict.rs:93-117) *)
 CheckVerifyFreshness ==
     /\ reportBoundSeq > 0
     /\ verifyVerdict /= "Stale"
     /\ LET f == FileOf(reportBoundSeq)
            drifted == reportStale
                       \/ disk[f] /= reportDigest
-                      \/ LatestNonFailedSeq > reportBoundSeq
+                      \/ LatestNonFailedSeqFor(f) > reportBoundSeq
+                      \/ walState[reportBoundSeq] = "RolledBack"
        IN IF drifted
           THEN /\ reportStale' = TRUE
                /\ verifyVerdict' = "Stale"
@@ -422,10 +448,10 @@ CheckVerifyFreshness ==
                /\ UNCHANGED reportStale
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbPhase, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+        planTarget, reportBoundSeq, reportDigest,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbPhase, rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* --------------------------------------------------------------------------
@@ -443,8 +469,9 @@ RollbackStep1_Plan ==
     /\ rbPhase' = "Idle"
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, reportBoundSeq, reportDigest, reportStale,
-        verifyVerdict, casIoLock, gcPendingUnlink, prepBackedUp, rbTmpDigest,
+        walLen, walFile, walBefore, walState, walAfter, reportBoundSeq,
+        reportDigest, reportStale, verifyVerdict, casIoLock, gcPendingUnlink,
+        prepBackedUp, prepFile, prepBefore, rbTmpDigest,
         regularStored, regularReleased, tampered, crashes
        >>
 
@@ -455,7 +482,7 @@ RollbackStep2_Verify ==
     /\ planCurrent > planTarget
     /\ LET seq == planCurrent
            f == FileOf(seq)
-           before == OrigDigest(f)
+           before == walBefore[seq]
            st == walState[seq]
            exp == walAfter[seq]
            obs == disk[f]
@@ -488,17 +515,17 @@ RollbackStep2_Verify ==
                      /\ rbPhase' = "Verified"
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walState, walAfter, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale, verifyVerdict,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* Step 3: restore_from_cas_atomic stage CAS -> same-dir .tmp (rollback_executor.rs:454-482) *)
 RollbackStep3_StageTmp ==
     /\ planState = "InProgress"
     /\ rbPhase = "Verified"
-    /\ LET before == OrigDigest(FileOf(planCurrent))
+    /\ LET before == walBefore[planCurrent]
        IN IF casBlob[before]
           THEN /\ rbTmpDigest' = before
                /\ rbPhase' = "Staged"
@@ -509,9 +536,9 @@ RollbackStep3_StageTmp ==
                /\ rbTmpDigest' = "None"
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp,
+        walLen, walFile, walBefore, walState, walAfter, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale, verifyVerdict,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
         regularStored, regularReleased, tampered, crashes
        >>
 
@@ -528,9 +555,9 @@ RollbackStep4_AtomicRename ==
                               ELSE verifyVerdict
     /\ UNCHANGED <<
         casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale,
-        casIoLock, gcPendingUnlink, prepBackedUp,
+        walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
         regularStored, regularReleased, tampered, crashes
        >>
 
@@ -545,12 +572,15 @@ RollbackStep5_CommitWal ==
           /\ planCurrent' = nextSeq
           /\ planState' = IF done THEN "Completed" ELSE "InProgress"
           /\ rbPhase' = "Idle"
+          /\ verifyVerdict' = IF reportBoundSeq = seq /\ verifyVerdict = "Fresh"
+                              THEN "None"
+                              ELSE verifyVerdict
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walAfter, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
-        casIoLock, gcPendingUnlink, prepBackedUp, rbTmpDigest,
-        regularStored, regularReleased, tampered, crashes
+        walLen, walFile, walBefore, walAfter, planTarget,
+        reportBoundSeq, reportDigest, reportStale,
+        casIoLock, gcPendingUnlink, prepBackedUp, prepFile, prepBefore,
+        rbTmpDigest, regularStored, regularReleased, tampered, crashes
        >>
 
 (* --------------------------------------------------------------------------
@@ -566,12 +596,14 @@ ProcessCrashAndReboot ==
     /\ casIoLock' = "Free"
     /\ gcPendingUnlink' = {}
     /\ prepBackedUp' = 0
+    /\ prepFile' = "None"
+    /\ prepBefore' = "None"
     /\ rbPhase' = "Idle"
     /\ rbTmpDigest' = "None"
     /\ UNCHANGED <<
         disk, casBlob, casPresent, casRef, casPinned, usedRegular, usedRollback,
-        walLen, walState, walAfter, planState, planCurrent, planTarget,
-        reportBoundSeq, reportDigest, reportStale, verifyVerdict,
+        walLen, walFile, walBefore, walState, walAfter, planState, planCurrent,
+        planTarget, reportBoundSeq, reportDigest, reportStale, verifyVerdict,
         regularStored, regularReleased, tampered
        >>
 
@@ -588,7 +620,7 @@ Next ==
     \/ GcFinishUnlink
     \/ \E d \in CasDigests : ReleaseRollbackPinBegin(d)
     \/ ReleaseRollbackPinUnlink
-    \/ PrepareMutationBackup
+    \/ \E f \in Files : PrepareMutationBackup(f)
     \/ PrepareMutationWal
     \/ WriteTargetDisk
     \/ CommitMutationWal
@@ -625,7 +657,8 @@ QuotaLedgerExact ==
 
 (* 3. Completed rollback restores every file's exact pre-image and marks every
  *    WAL entry RolledBack (never marking externally tampered files Completed);
- *    and Fresh verification never holds on drifted disk bytes or newer WAL. *)
+ *    and Fresh verification never holds on drifted disk bytes, rolled-back WAL,
+ *    or newer same-file WAL writes. *)
 CrashResumeIdempotent ==
     /\ (planState = "Completed" =>
             /\ \A k \in 1..2 : k <= walLen => walState[k] = "RolledBack"
@@ -634,7 +667,8 @@ CrashResumeIdempotent ==
             /\ reportBoundSeq > 0
             /\ reportBoundSeq <= walLen
             /\ ~reportStale
+            /\ walState[reportBoundSeq] /= "RolledBack"
             /\ disk[FileOf(reportBoundSeq)] = reportDigest
-            /\ LatestNonFailedSeq <= reportBoundSeq)
+            /\ LatestNonFailedSeqFor(FileOf(reportBoundSeq)) <= reportBoundSeq)
 
 =============================================================================
