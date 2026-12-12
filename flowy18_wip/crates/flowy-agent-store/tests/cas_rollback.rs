@@ -67,7 +67,10 @@ impl Drop for ScratchWorkspace {
                     if let Ok(meta) = entry.metadata() {
                         let mut perms = meta.permissions();
                         if perms.readonly() {
-                            #[allow(clippy::permissions_set_readonly_false)]
+                            #[expect(
+                                clippy::permissions_set_readonly_false,
+                                reason = "Windows test teardown clears read-only CAS files before remove_dir_all"
+                            )]
                             perms.set_readonly(false);
                             let _ = fs::set_permissions(entry.path(), perms);
                         }

@@ -58,7 +58,10 @@ impl InstallHandoff {
 /// outside any GPUI `AppCell` borrow, guarding `UpdatePackageCache` against
 /// cancellation/drop/panic and ensuring `cx.quit()` still fires if the
 /// controller entity dropped while the detached waiter was already launched.
-#[allow(clippy::future_not_send)]
+#[expect(
+    clippy::future_not_send,
+    reason = "GPUI AsyncApp is !Send and runs exclusively on the foreground executor"
+)]
 pub(super) async fn run_stage2_handoff(
     weak: gpui::WeakEntity<OtaController>,
     cx: &mut gpui::AsyncApp,

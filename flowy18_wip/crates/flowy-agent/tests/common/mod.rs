@@ -1,7 +1,12 @@
 //! Shared deterministic mock provider and timing harness for `flowy-agent`
 //! router/worker integration tests (also reused by white-box `router_tests.rs`).
 
-#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "shared test module compiled across unit (#[cfg(test)]) and integration targets with differing lint fulfillment"
+)]
 
 use std::collections::HashSet;
 use std::io::{Read, Write};

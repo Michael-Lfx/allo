@@ -1,7 +1,6 @@
 //! Declarative chat top-bar trigger (`⏰ N`) and anchored popover for the
 //! open conversation's scheduled automations, plus shared automation display
 //! formatting helpers.
-#![allow(clippy::redundant_pub_crate)]
 
 use std::sync::Arc;
 
@@ -18,28 +17,28 @@ use gpui::{
 use crate::{AutomationUiAction, ConversationAutomation};
 
 /// Callback invoked when the user clicks the `⏰ N` top-bar trigger.
-pub(crate) type ConversationAutomationsToggleHandler =
+pub type ConversationAutomationsToggleHandler =
     Arc<dyn Fn(&mut Window, &mut App) + 'static>;
 
 /// Callback invoked when the user activates an automation action button inside
 /// [`ConversationAutomationsPopover`].
-pub(crate) type ConversationAutomationsActionHandler =
+pub type ConversationAutomationsActionHandler =
     Arc<dyn Fn(AutomationUiAction, &mut Window, &mut App) + 'static>;
 
 /// The `⏰ N` entry in the chat top bar. Renders nothing when `items` is empty
 /// (callers in flex rows with gaps should omit it when `items.is_empty()`).
 #[derive(IntoElement)]
-pub(crate) struct ConversationAutomationsTrigger {
-    pub(crate) items: Vec<ConversationAutomation>,
-    pub(crate) open: bool,
-    pub(crate) ui: ui::UiContext,
-    pub(crate) i18n: I18n,
-    pub(crate) on_toggle: ConversationAutomationsToggleHandler,
+pub struct ConversationAutomationsTrigger {
+    pub items: Vec<ConversationAutomation>,
+    pub open: bool,
+    pub ui: ui::UiContext,
+    pub i18n: I18n,
+    pub on_toggle: ConversationAutomationsToggleHandler,
 }
 
 impl ConversationAutomationsTrigger {
     #[must_use]
-    pub(crate) const fn new(
+    pub const fn new(
         items: Vec<ConversationAutomation>,
         open: bool,
         ui: ui::UiContext,
@@ -120,15 +119,15 @@ impl RenderOnce for ConversationAutomationsTrigger {
 /// The open conversation's scheduled tasks popover. A run in progress shows
 /// only here; its result reaches the conversation once it has ended.
 #[derive(IntoElement)]
-pub(crate) struct ConversationAutomationsPopover {
-    pub(crate) items: Vec<ConversationAutomation>,
-    pub(crate) i18n: I18n,
-    pub(crate) on_action: ConversationAutomationsActionHandler,
+pub struct ConversationAutomationsPopover {
+    pub items: Vec<ConversationAutomation>,
+    pub i18n: I18n,
+    pub on_action: ConversationAutomationsActionHandler,
 }
 
 impl ConversationAutomationsPopover {
     #[must_use]
-    pub(crate) const fn new(
+    pub const fn new(
         items: Vec<ConversationAutomation>,
         i18n: I18n,
         on_action: ConversationAutomationsActionHandler,
@@ -406,7 +405,7 @@ fn conversation_automations_indicator_color(
 
 /// Formats an automation trigger schedule (`Once` / `Daily` / `Weekly`) for
 /// display in both the conversation popover and the Automation Manager page.
-pub(crate) fn format_automation_trigger_text(
+pub fn format_automation_trigger_text(
     i18n: &I18n,
     trigger: &TriggerSpec,
 ) -> String {
@@ -436,14 +435,14 @@ pub(crate) fn format_automation_trigger_text(
     }
 }
 
-pub(crate) fn action_text(action: &Action) -> &str {
+pub fn action_text(action: &Action) -> &str {
     match action {
         Action::AgentTask { prompt } => prompt,
         Action::Reminder { text } => text,
     }
 }
 
-pub(crate) const fn state_key(item: &Automation) -> &'static str {
+pub const fn state_key(item: &Automation) -> &'static str {
     if item.enabled {
         "auto.state_enabled"
     } else {
@@ -451,14 +450,14 @@ pub(crate) const fn state_key(item: &Automation) -> &'static str {
     }
 }
 
-pub(crate) const fn access_key(access: Access) -> &'static str {
+pub const fn access_key(access: Access) -> &'static str {
     match access {
         Access::Read => "auto.access_read",
         Access::Write => "auto.access_write",
     }
 }
 
-pub(crate) const fn status_key(status: RunStatus) -> &'static str {
+pub const fn status_key(status: RunStatus) -> &'static str {
     match status {
         RunStatus::Running => "auto.running",
         RunStatus::Succeeded => "auto.succeeded",
@@ -482,7 +481,7 @@ const fn weekday_key(weekday: chrono::Weekday) -> &'static str {
     }
 }
 
-pub(crate) fn automation_time(timestamp_ms: i64) -> String {
+pub fn automation_time(timestamp_ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(timestamp_ms).map_or_default(
         |time| {
             time.with_timezone(&chrono::Local)

@@ -1,4 +1,3 @@
-#![allow(clippy::wildcard_imports)]
 use super::contract::*;
 use super::ooxml::*;
 use super::provenance::evaluate_provenance;

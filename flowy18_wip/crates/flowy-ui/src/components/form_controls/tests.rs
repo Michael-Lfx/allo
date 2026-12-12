@@ -37,8 +37,10 @@ fn field_selection_uses_the_window_theme_instead_of_kit_defaults() {
     assert_ne!(light.selection, dark.selection);
 }
 
-// GPUI's actions macro emits PartialEq without Eq.
-#[allow(clippy::derive_partial_eq_without_eq)]
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "gpui::actions! macro derives PartialEq without Eq"
+)]
 mod bindings {
     gpui::actions!(selection_test, [Next, Previous]);
 }

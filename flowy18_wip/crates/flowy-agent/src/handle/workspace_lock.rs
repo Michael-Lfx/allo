@@ -21,7 +21,6 @@ use super::lock;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkspaceAccessMode {
     /// Shared read-only inspection (e.g. Router / read-only analysis turns).
-    #[allow(dead_code)]
     Read,
     /// Exclusive write access (default for tool-capable agent turns).
     Write,
@@ -365,7 +364,13 @@ impl WorkspaceLockTable {
     }
 
     /// Non-mutating check with fail-closed [`WorkspaceLockScope::DirectoryExclusive`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "DirectoryExclusive convenience wrapper is used by workspace_lock unit tests"
+        )
+    )]
     #[must_use]
     pub(super) fn is_locked_for(
         &self,
@@ -1176,7 +1181,10 @@ mod tests {
         }
 
         // Verified read-only PowerShell CSV/date/arithmetic commands pass.
-        #[allow(clippy::literal_string_with_formatting_args)]
+        #[expect(
+            clippy::literal_string_with_formatting_args,
+            reason = "PowerShell -f format literals intentionally contain {0}/{1:N2} placeholders"
+        )]
         let allowed_ps = [
             r"Import-Csv alpha_data.csv | Group-Object city | Select-Object Name, @{N='Total';E={($_.Group | Measure-Object amount -Sum).Sum}}",
             r#"Get-Date -Format "yyyy-MM-dd HH:mm:ss""#,

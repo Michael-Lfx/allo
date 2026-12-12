@@ -9,6 +9,10 @@ pub enum PackageKind {
 }
 
 impl PackageKind {
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "filename is already lowercased via to_ascii_lowercase"
+    )]
     pub fn from_filename(filename: &str) -> Option<Self> {
         let lower = filename.to_ascii_lowercase();
         if lower.ends_with(".app.tar.gz") {
@@ -30,7 +34,7 @@ impl PackageKind {
             .and_then(Self::from_filename)
     }
 
-    pub fn extension(self) -> &'static str {
+    pub const fn extension(self) -> &'static str {
         match self {
             Self::MacAppArchive => "app.tar.gz",
             Self::WindowsSetup => "exe",
@@ -39,7 +43,7 @@ impl PackageKind {
         }
     }
 
-    pub fn matches_host(self) -> bool {
+    pub const fn matches_host(self) -> bool {
         match self {
             Self::MacAppArchive => cfg!(target_os = "macos"),
             Self::WindowsSetup | Self::WindowsMsi => {

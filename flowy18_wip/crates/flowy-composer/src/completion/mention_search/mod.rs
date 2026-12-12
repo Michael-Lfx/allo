@@ -34,7 +34,13 @@ pub enum MentionCategory {
     ConversationThreads,
     KnowledgeEntries,
     /// Reserved extension point for Slice 3/4 connector & MCP resources.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "reserved extension point for Slice 3/4 connector and MCP resources"
+        )
+    )]
     ConnectorResources,
     SlashSkill,
     SlashCommand,

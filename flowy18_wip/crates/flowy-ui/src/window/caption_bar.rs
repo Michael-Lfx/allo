@@ -97,10 +97,6 @@ impl WindowCaptionBar {
         self
     }
 
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(clippy::needless_pass_by_ref_mut)
-    )]
     fn render_with_controls(
         self,
         window: &mut Window,

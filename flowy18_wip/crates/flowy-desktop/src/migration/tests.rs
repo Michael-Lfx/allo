@@ -38,7 +38,7 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
-    #[allow(
+    #[expect(
         clippy::permissions_set_readonly_false,
         reason = "Windows test fixtures must be writable for cleanup"
     )]
@@ -601,7 +601,7 @@ impl Drop for JunctionGuard {
 struct ReadonlyReset(PathBuf);
 
 impl Drop for ReadonlyReset {
-    #[allow(
+    #[expect(
         clippy::permissions_set_readonly_false,
         reason = "Windows test fixtures must clear readonly locks before cleanup"
     )]

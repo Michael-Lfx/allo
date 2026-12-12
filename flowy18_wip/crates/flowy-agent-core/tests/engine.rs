@@ -1,6 +1,9 @@
 //! Black-box public-API integration tests extracted from `src/engine_tests.rs`.
 
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test]"
+)]
 
 mod common;
 

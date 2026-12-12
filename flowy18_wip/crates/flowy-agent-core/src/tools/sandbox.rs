@@ -107,9 +107,12 @@ impl SandboxAvailability {
 /// Probe the current host's OS sandbox capability without overstating what is
 /// actively enforced.
 #[must_use]
-#[allow(
-    clippy::missing_const_for_fn,
-    reason = "macOS and Linux branches inspect the filesystem / PATH at runtime"
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "macOS and Linux branches inspect the filesystem / PATH at runtime"
+    )
 )]
 pub fn detect_sandbox_availability() -> SandboxAvailability {
     #[cfg(target_os = "windows")]

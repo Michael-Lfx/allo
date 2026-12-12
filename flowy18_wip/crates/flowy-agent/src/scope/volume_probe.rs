@@ -169,7 +169,13 @@ pub(super) fn classify_fs_name(raw_fs: &str, is_network: bool) -> VolumeKind {
 }
 
 /// Parses `<DriveType>|<DriveFormat>` emitted by Windows `System.IO.DriveInfo`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(test, windows)),
+    expect(
+        dead_code,
+        reason = "Windows drive-info parser is exercised cross-OS by scope_tests"
+    )
+)]
 pub(super) fn parse_windows_drive_info(raw: &str) -> (VolumeKind, String) {
     let trimmed = raw.trim();
     let Some((drive_type, fs_name)) = trimmed.split_once('|') else {
@@ -187,7 +193,13 @@ pub(super) fn parse_windows_drive_info(raw: &str) -> (VolumeKind, String) {
 }
 
 /// Parses `/proc/self/mountinfo` to find the longest mount-point match for `path`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(any(test, target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "Linux mountinfo parser is exercised cross-OS by scope_tests"
+    )
+)]
 pub(super) fn parse_linux_mountinfo(
     content: &str,
     canonical_path: &Path,
@@ -223,7 +235,13 @@ pub(super) fn parse_linux_mountinfo(
 }
 
 /// Parses macOS `/sbin/mount` output (`<dev> on <mountpoint> (<fstype>, ...)`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "macOS mount-table parser is exercised cross-OS by scope_tests"
+    )
+)]
 pub(super) fn parse_macos_mount_table(
     content: &str,
     canonical_path: &Path,
@@ -262,7 +280,10 @@ pub(super) fn parse_macos_mount_table(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 GetDriveTypeW and GetVolumeInformationW FFI probe drive filesystem type"
+)]
 fn query_windows_drive_info(
     drive: u8,
 ) -> Result<(u32, String), std::io::Error> {

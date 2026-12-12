@@ -1,5 +1,3 @@
-#![allow(clippy::derive_partial_eq_without_eq)]
-
 mod auth;
 mod bootstrap;
 mod init;
@@ -21,26 +19,34 @@ use crate::session::SessionStore;
 pub use bootstrap::run;
 use flowy_library::LibraryPanel;
 use flowy_studio::StudioPanel;
-use gpui::{
-    Context, Entity, Subscription, Task, Window, actions, prelude::*, px,
-};
+use gpui::{Context, Entity, Subscription, Task, Window, prelude::*, px};
 use gpui_kit::base::input::InputState;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-actions!(
-    flowy,
-    [
-        SignIn,
-        FocusNext,
-        FocusPrevious,
-        ToggleDock,
-        NavigateBack,
-        NavigateForward,
-        OpenSearch,
-        InsertIndent,
-    ]
-);
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "gpui::actions! macro derives PartialEq without Eq"
+)]
+mod action_defs {
+    gpui::actions!(
+        flowy,
+        [
+            SignIn,
+            FocusNext,
+            FocusPrevious,
+            ToggleDock,
+            NavigateBack,
+            NavigateForward,
+            OpenSearch,
+            InsertIndent,
+        ]
+    );
+}
+pub use action_defs::{
+    FocusNext, FocusPrevious, InsertIndent, NavigateBack, NavigateForward,
+    OpenSearch, SignIn, ToggleDock,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {

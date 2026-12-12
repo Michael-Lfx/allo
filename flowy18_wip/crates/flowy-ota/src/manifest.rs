@@ -16,7 +16,7 @@ pub struct PlatformArtifact {
     pub signature: String,
 }
 
-pub fn platform_key() -> &'static str {
+pub const fn platform_key() -> &'static str {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         "darwin-aarch64"

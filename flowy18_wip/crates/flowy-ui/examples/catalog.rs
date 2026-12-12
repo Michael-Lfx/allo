@@ -16,7 +16,10 @@ use gpui::{
 };
 use gpui_kit::base::input::InputState;
 
-#[allow(clippy::derive_partial_eq_without_eq)]
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "gpui::actions! macro derives PartialEq without Eq"
+)]
 mod bindings {
     gpui::actions!(catalogue, [Next, Previous]);
 }

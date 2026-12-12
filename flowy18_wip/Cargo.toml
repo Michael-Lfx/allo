@@ -163,6 +163,9 @@ panic = "deny"
 unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
 
 # Deliberate omissions. Each one is a place where the pedantic default would
 # force a rewrite that makes the code less direct without making it safer.

@@ -1,6 +1,9 @@
 //! Black-box integration tests for `flowy_agent_core::session` public API.
 
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test]"
+)]
 
 use flowy_agent_core::session::{
     SessionIndex, SessionOrigin, SessionRecord, TurnState,

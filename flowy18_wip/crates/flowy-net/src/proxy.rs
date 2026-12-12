@@ -30,7 +30,10 @@ const PROXY_ENV_KEYS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_field_names)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror standard *_proxy environment variable names"
+)]
 struct SystemProxyConfig {
     http_proxy: Option<String>,
     https_proxy: Option<String>,

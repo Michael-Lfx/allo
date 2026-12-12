@@ -30,7 +30,10 @@ struct FileAttributeTagInfo {
     reparse_tag: u32,
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 kernel32 FFI declarations for handle-pinned volume and reparse probes"
+)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetFileInformationByHandleEx(
@@ -70,7 +73,10 @@ pub(super) struct FileIdentity {
     id: [u8; 16],
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 GetFileInformationByHandleEx(FileIdInfo) FFI reads handle identity"
+)]
 pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     const FILE_ID_INFO_CLASS: u32 = 18;
     let mut identity = FileIdentity::default();
@@ -98,7 +104,10 @@ pub(super) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     PathBuf::from(stripped.as_ref())
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 GetFinalPathNameByHandleW FFI resolves canonical handle path"
+)]
 pub(super) fn canonical_handle_path(file: &File) -> io::Result<PathBuf> {
     const WINDOWS_PATH_CAPACITY: u32 = 32_768;
     let mut path = vec![0u16; WINDOWS_PATH_CAPACITY as usize];
@@ -124,7 +133,10 @@ pub(super) fn canonical_handle_path(file: &File) -> io::Result<PathBuf> {
     )))
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 QueryDosDeviceW and GetDriveTypeW FFI verify direct local disk volume"
+)]
 pub(super) fn ensure_local_volume(root: &Path) -> io::Result<()> {
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
@@ -183,7 +195,10 @@ pub(super) fn ensure_local_disk_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 DeviceIoControl(FSCTL_GET_REPARSE_POINT) FFI reads pinned junction target"
+)]
 pub(super) fn read_pinned_junction(file: &File) -> io::Result<PathBuf> {
     const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
     const MAX_REPARSE_BYTES: u32 = 16 * 1024;
@@ -230,7 +245,10 @@ pub(super) fn read_pinned_junction(file: &File) -> io::Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsString::from_wide(name)))
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 GetFileInformationByHandleEx(FileAttributeTagInfo) FFI classifies reparse tag"
+)]
 fn file_attribute_tag_info(file: &File) -> io::Result<FileAttributeTagInfo> {
     let mut info = FileAttributeTagInfo {
         file_attributes: 0,

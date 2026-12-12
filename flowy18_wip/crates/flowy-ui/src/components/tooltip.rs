@@ -137,8 +137,10 @@ mod tests {
     use gpui::{Context, Render, Role, TestAppContext};
     use gpui_kit::test::TestQueryExt;
 
-    // GPUI's actions macro emits PartialEq without Eq.
-    #[allow(clippy::derive_partial_eq_without_eq)]
+    #[expect(
+        clippy::derive_partial_eq_without_eq,
+        reason = "gpui::actions! macro derives PartialEq without Eq"
+    )]
     mod bindings {
         gpui::actions!(tooltip_test, [Next]);
     }

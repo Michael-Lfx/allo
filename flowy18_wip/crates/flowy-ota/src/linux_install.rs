@@ -120,12 +120,11 @@ fn current_appimage() -> Result<PathBuf, UpdateError> {
     }
     let exe = std::env::current_exe()
         .map_err(|error| UpdateError::Install(error.to_string()))?;
-    let name = exe
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if name.ends_with(".appimage") && is_safe_regular_appimage(&exe) {
+    if exe
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+        && is_safe_regular_appimage(&exe)
+    {
         return Ok(exe);
     }
     Err(UpdateError::InstallBlocked("ota.reason_not_appimage"))

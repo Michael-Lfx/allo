@@ -2,7 +2,10 @@
 //! scripted Wave 0 [`ModelProvider`], deterministic volume inspector, and
 //! minimal OOXML `.xlsx` archive builder.
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "shared fake_model_harness fixture helpers; inspection accessors retained for regression tests"
+)]
 #![expect(clippy::expect_used, reason = "integration test fixture helpers")]
 
 use std::collections::VecDeque;

@@ -37,8 +37,7 @@ const MAX_DECK_SLIDES: usize = 12;
 /// Maximum combined UTF-8 byte length across title + all slide bodies (512 KiB).
 const MAX_DECK_TEXT_BYTES: usize = 512 * 1024;
 
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn resolve_turn_path(
+pub fn resolve_turn_path(
     cwd: Option<&str>,
     output_root: Option<&Path>,
     raw: &str,
@@ -65,8 +64,7 @@ pub(crate) fn resolve_turn_path(
 /// Resolve a tool path relative to `output_root` (or `cwd`) AND re-verify
 /// workspace confinement against the actual resolved path so a symlink/junction
 /// inside `output_root` cannot bypass `path_guard`'s `cwd`-relative check.
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn resolve_confined_turn_path(
+pub fn resolve_confined_turn_path(
     cwd: Option<&str>,
     output_root: Option<&Path>,
     raw: &str,
@@ -201,8 +199,7 @@ fn write_deck_bytes(
 }
 
 #[cfg(test)]
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn write_deck(
+pub fn write_deck(
     path: &Path,
     title: &str,
     slides: &[String],

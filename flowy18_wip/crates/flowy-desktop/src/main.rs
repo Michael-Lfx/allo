@@ -47,8 +47,14 @@ impl InstanceLock {
 ///
 /// SAFETY: called from `main` before GPUI, tracing, telemetry, or any worker
 /// thread starts, so no other thread can read the environment concurrently.
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "std::env::set_var is unsafe in Rust 2024; called single-threaded at process startup"
+)]
 fn set_temp_env(dir: &std::path::Path) {
+    // SAFETY: called once from `main` before GPUI, tracing, telemetry, or any
+    // worker thread spawns, so no concurrent thread reads or mutates the
+    // process environment.
     unsafe {
         std::env::set_var("TMP", dir);
         std::env::set_var("TEMP", dir);

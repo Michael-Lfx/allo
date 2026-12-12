@@ -37,7 +37,10 @@ const STAGING: &str = ".flowystudio-migration-stage";
 const STAGE_OWNER: &str = "flowystudio-migration.owner";
 
 /// The window and logging services are deliberately unopened at this point.
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 MessageBoxW FFI displays startup error before GPUI window creation"
+)]
 pub fn show_error(message: &str) {
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -55,7 +58,9 @@ pub fn show_error(message: &str) {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    // Both UTF-16 strings are terminated and live for the entire native call.
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that stay
+    // alive for the synchronous `MessageBoxW` call; null `owner` is valid for
+    // an unowned dialog.
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),

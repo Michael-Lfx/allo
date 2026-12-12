@@ -285,13 +285,15 @@ fn probe_handle_volume_file_id(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 GetFileInformationByHandle FFI is required for handle-pinned volume and file ID"
+)]
 fn query_windows_volume_file_id(file: &File) -> io::Result<VolumeFileId> {
     use std::os::windows::io::AsRawHandle;
 
     #[repr(C)]
     #[derive(Default)]
-    #[allow(dead_code)]
     struct FileTime {
         dw_low_date_time: u32,
         dw_high_date_time: u32,
@@ -299,7 +301,6 @@ fn query_windows_volume_file_id(file: &File) -> io::Result<VolumeFileId> {
 
     #[repr(C)]
     #[derive(Default)]
-    #[allow(dead_code)]
     struct ByHandleFileInformation {
         dw_file_attributes: u32,
         ft_creation_time: FileTime,

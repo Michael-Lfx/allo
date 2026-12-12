@@ -99,8 +99,7 @@ fn canonicalize_existing_or_parent(path: &Path) -> Option<PathBuf> {
 /// `\\?\<drive>:\...` verbatim forms). Fails closed on empty paths, NUL bytes,
 /// `..` traversal, UNC/device namespaces, sibling `outputs/<other>/` paths,
 /// reserved Windows device names, and symlinks / NTFS junctions.
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn normalize_publish_relative_path(
+pub fn normalize_publish_relative_path(
     raw: &str,
     output_root: &Path,
     submission_id: &str,

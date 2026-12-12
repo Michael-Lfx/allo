@@ -183,7 +183,6 @@ pub fn delayed(
 /// Delay share for the `index`-th sibling, expressed in milliseconds against
 /// the run's total so callers do not hand-tune fractions.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
 pub fn stagger(index: u64, step_ms: u64, total: Duration) -> f32 {
     let delay = index as f32 * step_ms as f32;
     (delay / total.as_millis().max(1) as f32).min(0.75)
@@ -194,7 +193,6 @@ pub fn stagger(index: u64, step_ms: u64, total: Duration) -> f32 {
 /// When an item moves from index `old_idx` to `new_idx`, it starts offset by
 /// `(old_idx - new_idx) * row_pitch` pixels and glides back to `0`.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
 pub fn compute_flip_deltas(
     prev_order: &[String],
     next_order: &[String],

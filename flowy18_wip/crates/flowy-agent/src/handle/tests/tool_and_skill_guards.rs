@@ -1293,7 +1293,10 @@ fn w29a_skill_guard_allows_powershell_colon_expressions_and_blocks_real_ads() {
     skill.skill_path = skill.root.join("SKILL.md");
     let active = Arc::new(Mutex::new(HashSet::from([skill.id.clone()])));
 
-    #[allow(clippy::literal_string_with_formatting_args)]
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "PowerShell -f format literals intentionally contain {0}/{3:P2}/{1:N2} placeholders"
+    )]
     let allowed_cmds = [
         r#"Get-Date -Format "yyyy-MM-dd HH:mm:ss""#,
         r"[math]::Round(1.23, 2)",
@@ -1313,7 +1316,10 @@ fn w29a_skill_guard_allows_powershell_colon_expressions_and_blocks_real_ads() {
         );
     }
 
-    #[allow(clippy::literal_string_with_formatting_args)]
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "adversarial PowerShell ADS test literals intentionally contain {0} format syntax"
+    )]
     let blocked_cmds = [
         r"Get-Content secret.txt:ads",
         r"Get-Content secret.txt::$DATA",

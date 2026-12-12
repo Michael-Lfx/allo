@@ -33,11 +33,11 @@ impl InstallContext {
         &self.extract_dir
     }
 
-    pub fn auto_install_supported(&self) -> bool {
+    pub const fn auto_install_supported(&self) -> bool {
         self.auto_install_supported
     }
 
-    pub fn reason_key(&self) -> Option<&'static str> {
+    pub const fn reason_key(&self) -> Option<&'static str> {
         match self.reason {
             Some(InstallReason::AppBundleNotFound) => Some("ota.reason_bundle"),
             Some(InstallReason::AppTranslocation) => {

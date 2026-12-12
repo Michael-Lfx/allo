@@ -57,7 +57,10 @@ fn system_client_area_animation_enabled() -> Option<bool> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 SystemParametersInfoW FFI queries OS client-area animation preference"
+)]
 fn query_windows_client_area_animation() -> Option<bool> {
     use std::ffi::c_void;
 

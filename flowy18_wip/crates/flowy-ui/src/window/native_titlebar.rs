@@ -53,7 +53,10 @@ mod platform {
         DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
     };
 
-    #[allow(unsafe_code)]
+    #[expect(
+        unsafe_code,
+        reason = "Win32 DwmSetWindowAttribute FFI synchronizes native titlebar colors"
+    )]
     fn set_dwm_attribute<T>(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, value: &T) {
         let size = u32::try_from(size_of_val(value)).unwrap_or(0);
         if size == 0 {
@@ -87,7 +90,10 @@ mod platform {
 }
 
 #[cfg(not(target_os = "windows"))]
-#[allow(clippy::missing_const_for_fn)]
+#[expect(
+    clippy::missing_const_for_fn,
+    reason = "non-Windows no-op stub mirrors Windows platform::sync signature"
+)]
 mod platform {
     use crate::ResolvedTheme;
     use gpui::Window;

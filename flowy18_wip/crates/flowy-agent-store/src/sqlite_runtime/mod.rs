@@ -150,8 +150,10 @@ impl RuntimeStore {
             checkpoint_in_flight: AtomicBool::new(false),
         };
 
-        // Closure required for HRTB lifetime generalization over `ShortWriteTx<'_>`.
-        #[allow(clippy::redundant_closure_for_method_calls)]
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "closure required for HRTB lifetime generalization over ShortWriteTx<'_>"
+        )]
         let invalidated = store
             .with_short_write_tx(|tx| tx.invalidate_pre_restart_tickets())?;
         if invalidated > 0 {

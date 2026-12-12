@@ -581,7 +581,10 @@ mod tests {
     fn w29a_readonly_shell_fence_blocks_all_seven_adversarial_bypasses_and_allows_s2_commands()
      {
         // All 6 S2 PowerShell positive readonly commands MUST pass.
-        #[allow(clippy::literal_string_with_formatting_args)]
+        #[expect(
+            clippy::literal_string_with_formatting_args,
+            reason = "PowerShell -f format literals intentionally contain {0}/{1:N2} placeholders"
+        )]
         let allowed_ps = [
             r"Import-Csv alpha_data.csv | Group-Object city | Select-Object Name, @{N='Total';E={($_.Group | Measure-Object amount -Sum).Sum}}",
             r#"Get-Date -Format "yyyy-MM-dd HH:mm:ss""#,

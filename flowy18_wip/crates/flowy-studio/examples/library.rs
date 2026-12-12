@@ -15,7 +15,10 @@ use gpui::{
     WindowOptions, div, prelude::*, px, size,
 };
 
-#[allow(clippy::derive_partial_eq_without_eq)]
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "gpui::actions! macro derives PartialEq without Eq"
+)]
 mod actions {
     gpui::actions!(library_demo, [Next, Previous, Capture, ToggleTheme]);
 }

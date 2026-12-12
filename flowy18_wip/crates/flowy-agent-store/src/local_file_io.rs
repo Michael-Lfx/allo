@@ -282,7 +282,10 @@ pub fn remove_readonly_file(path: &Path) -> io::Result<()> {
     {
         let mut perms = meta.permissions();
         if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows requires clearing read-only attribute before removing CAS file"
+            )]
             perms.set_readonly(false);
             let _ = fs::set_permissions(path, perms);
         }

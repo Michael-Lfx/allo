@@ -1,7 +1,5 @@
 //! Desktop shell lifecycle: deep link, tray, notify, autostart.
 
-#![allow(clippy::derive_partial_eq_without_eq)]
-
 mod autostart;
 mod deep_link;
 mod notify;
@@ -12,11 +10,18 @@ mod open_panel_warm;
 mod tray;
 mod wake;
 
-use gpui::{App, actions};
+use gpui::App;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-actions!(shell, [ShowMainWindow, QuitApp]);
+#[expect(
+    clippy::derive_partial_eq_without_eq,
+    reason = "gpui::actions! macro derives PartialEq without Eq"
+)]
+mod action_defs {
+    gpui::actions!(shell, [ShowMainWindow, QuitApp]);
+}
+pub use action_defs::{QuitApp, ShowMainWindow};
 
 /// Printed when the tray cannot be created, so the next reader does not have to
 /// rediscover which condition is at play on each platform.
