@@ -94,10 +94,15 @@ struct Token {
     script_text: String,
     raw: String,
     comma_parts: Vec<String>,
+    is_redirect: bool,
 }
 
 impl Token {
-    fn from_segments(parts: Vec<String>, raw: String) -> Self {
+    fn from_segments(
+        parts: Vec<String>,
+        raw: String,
+        is_redirect: bool,
+    ) -> Self {
         let script_text = parts.join(",");
         let comma_parts: Vec<String> =
             parts.into_iter().map(|p| p.replace('\\', "/")).collect();
@@ -107,6 +112,7 @@ impl Token {
             script_text,
             raw,
             comma_parts,
+            is_redirect,
         }
     }
 }
@@ -120,8 +126,321 @@ fn looks_like_win_path(s: &str) -> bool {
             && matches!(bytes[2], b'\\' | b'/'))
 }
 
-/// Splits a shell script into statements → pipelines → simple-command argv.
-fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellDialect {
+    Posix,
+    PowerShell,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteMode {
+    Single,
+    Double,
+    AnsiC,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PsQuote {
+    Single,
+    Double,
+}
+
+/// Tracks PowerShell statement/token state outside quotes so `#` and `<#`
+/// start comments only at true PowerShell comment boundaries (token boundary,
+/// immediately after a closing quote or `]`, or inside an expression-mode
+/// statement such as `1#` / `$x = 1#`), never mid-bareword (`foo#bar`).
+#[derive(Clone, Copy, Debug)]
+struct PsCommentState {
+    in_token: bool,
+    just_closed_delim: bool,
+    at_stmt_start: bool,
+    stmt_is_expr: bool,
+}
+
+impl PsCommentState {
+    const fn new() -> Self {
+        Self {
+            in_token: false,
+            just_closed_delim: false,
+            at_stmt_start: true,
+            stmt_is_expr: false,
+        }
+    }
+
+    const fn can_start_comment(self) -> bool {
+        !self.in_token || self.just_closed_delim || self.stmt_is_expr
+    }
+
+    const fn on_stmt_break(&mut self) {
+        self.in_token = false;
+        self.just_closed_delim = false;
+        self.at_stmt_start = true;
+        self.stmt_is_expr = false;
+    }
+
+    const fn on_token_break(&mut self) {
+        self.in_token = false;
+        self.just_closed_delim = false;
+    }
+
+    const fn on_paren_close(&mut self) {
+        self.in_token = false;
+        self.just_closed_delim = false;
+        self.at_stmt_start = false;
+        self.stmt_is_expr = false;
+    }
+
+    const fn on_quote_open(&mut self) {
+        if self.at_stmt_start {
+            self.stmt_is_expr = true;
+            self.at_stmt_start = false;
+        }
+        self.in_token = true;
+        self.just_closed_delim = false;
+    }
+
+    const fn on_quote_close(&mut self) {
+        self.in_token = true;
+        self.just_closed_delim = true;
+    }
+
+    const fn on_unquoted_char(&mut self, ch: char) {
+        if ch == '=' && self.stmt_is_expr {
+            self.on_stmt_break();
+            return;
+        }
+        if self.at_stmt_start {
+            self.stmt_is_expr = ch.is_ascii_digit()
+                || matches!(ch, '$' | '(' | '@' | '[')
+                || is_ps_single_quote(ch)
+                || is_ps_double_quote(ch);
+            self.at_stmt_start = false;
+        }
+        self.in_token = true;
+        self.just_closed_delim = ch == ']';
+    }
+}
+
+const fn is_ps_single_quote(ch: char) -> bool {
+    matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
+const fn is_ps_double_quote(ch: char) -> bool {
+    matches!(ch, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}')
+}
+
+/// Decodes a PowerShell 7 Unicode escape sequence starting at index `i`,
+/// returning `(decoded_char, next_index)`.
+fn decode_ps_unicode_escape(chars: &[char], i: usize) -> Option<(char, usize)> {
+    if !matches!(chars.get(i + 1), Some('u' | 'U'))
+        || chars.get(i + 2) != Some(&'{')
+    {
+        return None;
+    }
+    let start = i + 3;
+    let mut end = start;
+    while end < chars.len() && end - start < 6 && chars[end].is_ascii_hexdigit()
+    {
+        end += 1;
+    }
+    if end == start || chars.get(end) != Some(&'}') {
+        return None;
+    }
+    let hex: String = chars[start..end].iter().collect();
+    let code = u32::from_str_radix(&hex, 16).ok()?;
+    let ch = char::from_u32(code)?;
+    Some((ch, end + 1))
+}
+
+/// Decodes a Bash ANSI-C `$'...'` backslash escape at `chars[i] == '\\'`,
+/// returning `(decoded_char, next_index)`.
+fn decode_ansi_c_escape(chars: &[char], i: usize) -> (Option<char>, usize) {
+    let Some(&next) = chars.get(i + 1) else {
+        return (Some('\\'), i + 1);
+    };
+    match next {
+        'a' => (Some('\x07'), i + 2),
+        'b' => (Some('\x08'), i + 2),
+        'e' | 'E' => (Some('\x1b'), i + 2),
+        'f' => (Some('\x0c'), i + 2),
+        'n' => (Some('\n'), i + 2),
+        'r' => (Some('\r'), i + 2),
+        't' => (Some('\t'), i + 2),
+        'v' => (Some('\x0b'), i + 2),
+        'x' | 'u' | 'U' => {
+            let max_digits = match next {
+                'x' => 2,
+                'u' => 4,
+                _ => 8,
+            };
+            let start = i + 2;
+            let mut end = start;
+            while end < chars.len()
+                && end - start < max_digits
+                && chars[end].is_ascii_hexdigit()
+            {
+                end += 1;
+            }
+            if end == start {
+                return (Some(next), i + 2);
+            }
+            let hex: String = chars[start..end].iter().collect();
+            let decoded = u32::from_str_radix(&hex, 16).ok().and_then(|code| {
+                if next == 'x' {
+                    u8::try_from(code & 0xFF).ok().map(char::from)
+                } else {
+                    char::from_u32(code)
+                }
+            });
+            (decoded, end)
+        }
+        '0'..='7' => {
+            let start = i + 1;
+            let mut end = start;
+            while end < chars.len()
+                && end - start < 3
+                && matches!(chars[end], '0'..='7')
+            {
+                end += 1;
+            }
+            let oct: String = chars[start..end].iter().collect();
+            let decoded = u32::from_str_radix(&oct, 8).ok().and_then(|code| {
+                u8::try_from(code & 0xFF).ok().map(char::from)
+            });
+            (decoded, end)
+        }
+        other => (Some(other), i + 2),
+    }
+}
+
+/// Returns true when an unquoted backslash in POSIX mode should stay literal
+/// because `cur_part` is a Windows drive/UNC/relative/scratch path prefix and
+/// `next` is not a shell quote/comment/whitespace metacharacter.
+fn should_preserve_win_backslash(cur_part: &str, next: char) -> bool {
+    if matches!(
+        next,
+        '\'' | '"' | '\\' | '#' | '$' | ' ' | '\t' | '\n' | '\r'
+    ) {
+        return false;
+    }
+    if looks_like_win_path(cur_part) {
+        return true;
+    }
+    let bytes = cur_part.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    if cur_part == "."
+        || cur_part == ".."
+        || cur_part.starts_with(".\\")
+        || cur_part.starts_with("..\\")
+    {
+        return true;
+    }
+    is_safe_scratch_delete_target(&cur_part.replace('\\', "/"))
+}
+
+/// Consumes a PowerShell backtick escape starting at index `i` and returns
+/// `(next_index, is_line_continuation)`.
+fn consume_ps_backtick_token(
+    chars: &[char],
+    i: usize,
+    cur_part: &mut String,
+    cur_raw: &mut String,
+) -> (usize, bool) {
+    if let Some((decoded, next_i)) = decode_ps_unicode_escape(chars, i) {
+        for &c in &chars[i..next_i] {
+            cur_raw.push(c);
+        }
+        cur_part.push(decoded);
+        return (next_i, false);
+    }
+    match chars.get(i + 1).copied() {
+        Some('\r') => {
+            let next_i = if chars.get(i + 2) == Some(&'\n') {
+                i + 3
+            } else {
+                i + 2
+            };
+            (next_i, true)
+        }
+        Some('\n') => (i + 2, true),
+        Some(next) => {
+            cur_raw.push('`');
+            cur_raw.push(next);
+            match next {
+                'n' => cur_part.push('\n'),
+                'r' => cur_part.push('\r'),
+                't' => cur_part.push('\t'),
+                other => cur_part.push(other),
+            }
+            (i + 2, false)
+        }
+        None => {
+            cur_raw.push('`');
+            cur_part.push('`');
+            (i + 1, false)
+        }
+    }
+}
+
+/// Consumes a PowerShell here-string (`@"\n...\n"@` or `@'\n...\n'@`) starting
+/// at `chars[i] == '@'`, returning the next index after the closing delimiter.
+fn try_consume_ps_herestring(
+    chars: &[char],
+    i: usize,
+    cur_part: &mut String,
+    cur_raw: &mut String,
+) -> Option<usize> {
+    let q = *chars.get(i + 1)?;
+    let is_single = is_ps_single_quote(q);
+    let is_double = is_ps_double_quote(q);
+    if !is_single && !is_double {
+        return None;
+    }
+    let mut j = i + 2;
+    while j < chars.len() && matches!(chars[j], ' ' | '\t') {
+        j += 1;
+    }
+    if chars.get(j) == Some(&'\r') {
+        j += 1;
+        if chars.get(j) == Some(&'\n') {
+            j += 1;
+        }
+    } else if chars.get(j) == Some(&'\n') {
+        j += 1;
+    } else {
+        return None;
+    }
+    for &c in &chars[i..j] {
+        cur_raw.push(c);
+    }
+    let mut at_line_start = true;
+    while j < chars.len() {
+        let c = chars[j];
+        if at_line_start
+            && ((is_single && is_ps_single_quote(c))
+                || (is_double && is_ps_double_quote(c)))
+            && chars.get(j + 1) == Some(&'@')
+        {
+            cur_raw.push(c);
+            cur_raw.push('@');
+            return Some(j + 2);
+        }
+        cur_raw.push(c);
+        cur_part.push(c);
+        at_line_start = matches!(c, '\n' | '\r');
+        j += 1;
+    }
+    Some(chars.len())
+}
+
+/// Splits a shell script into statements → pipelines → simple-command argv
+/// using the quoting, escape, and comment rules of `dialect`.
+fn split_pipelines(
+    script: &str,
+    dialect: ShellDialect,
+) -> Vec<Vec<Vec<Token>>> {
     let mut statements: Vec<Vec<Vec<Token>>> = Vec::new();
     let mut cur_pipeline: Vec<Vec<Token>> = Vec::new();
     let mut cur_cmd: Vec<Token> = Vec::new();
@@ -129,18 +448,23 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
     let mut cur_part = String::new();
     let mut cur_raw = String::new();
     let mut in_token = false;
-    let mut quote: Option<char> = None;
+    let mut quote: Option<QuoteMode> = None;
+    let mut next_is_redirect = false;
+    let mut ps_comment = PsCommentState::new();
 
     let flush_token = |cur_cmd: &mut Vec<Token>,
                        cur_parts: &mut Vec<String>,
                        cur_part: &mut String,
                        cur_raw: &mut String,
-                       in_token: &mut bool| {
+                       in_token: &mut bool,
+                       next_is_redirect: &mut bool| {
         if *in_token {
             cur_parts.push(std::mem::take(cur_part));
             let parts = std::mem::take(cur_parts);
             let raw = std::mem::take(cur_raw);
-            cur_cmd.push(Token::from_segments(parts, raw));
+            let is_redir = *next_is_redirect;
+            *next_is_redirect = false;
+            cur_cmd.push(Token::from_segments(parts, raw, is_redir));
             *in_token = false;
         }
     };
@@ -149,8 +473,17 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                      cur_parts: &mut Vec<String>,
                      cur_part: &mut String,
                      cur_raw: &mut String,
-                     in_token: &mut bool| {
-        flush_token(cur_cmd, cur_parts, cur_part, cur_raw, in_token);
+                     in_token: &mut bool,
+                     next_is_redirect: &mut bool| {
+        flush_token(
+            cur_cmd,
+            cur_parts,
+            cur_part,
+            cur_raw,
+            in_token,
+            next_is_redirect,
+        );
+        *next_is_redirect = false;
         if !cur_cmd.is_empty() {
             cur_pipeline.push(std::mem::take(cur_cmd));
         }
@@ -161,7 +494,8 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                       cur_parts: &mut Vec<String>,
                       cur_part: &mut String,
                       cur_raw: &mut String,
-                      in_token: &mut bool| {
+                      in_token: &mut bool,
+                      next_is_redirect: &mut bool| {
         flush_cmd(
             cur_pipeline,
             cur_cmd,
@@ -169,47 +503,378 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
             cur_part,
             cur_raw,
             in_token,
+            next_is_redirect,
         );
         if !cur_pipeline.is_empty() {
             statements.push(std::mem::take(cur_pipeline));
         }
     };
 
-    let mut chars = script.chars().peekable();
-    while let Some(ch) = chars.next() {
+    let chars: Vec<char> = script.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
         if let Some(q) = quote {
-            cur_raw.push(ch);
-            if q == '"' && ch == '\\' && !looks_like_win_path(&cur_part) {
-                match chars.peek().copied() {
-                    Some('"') => {
-                        chars.next();
-                        cur_raw.push('"');
-                        cur_part.push('"');
+            match q {
+                QuoteMode::Single => {
+                    cur_raw.push(ch);
+                    if dialect == ShellDialect::PowerShell
+                        && is_ps_single_quote(ch)
+                    {
+                        if let Some(&next) = chars.get(i + 1)
+                            && is_ps_single_quote(next)
+                        {
+                            cur_raw.push(next);
+                            cur_part.push('\'');
+                            i += 2;
+                            continue;
+                        }
+                        quote = None;
+                        ps_comment.on_quote_close();
+                    } else if dialect == ShellDialect::Posix && ch == '\'' {
+                        quote = None;
+                        ps_comment.on_quote_close();
+                    } else {
+                        cur_part.push(ch);
+                    }
+                    i += 1;
+                    continue;
+                }
+                QuoteMode::AnsiC => {
+                    if ch == '\\' {
+                        let (decoded, next_i) = decode_ansi_c_escape(&chars, i);
+                        for &c in &chars[i..next_i] {
+                            cur_raw.push(c);
+                        }
+                        if let Some(dc) = decoded {
+                            cur_part.push(dc);
+                        }
+                        i = next_i;
                         continue;
                     }
-                    Some('\\') => {
-                        chars.next();
+                    cur_raw.push(ch);
+                    if ch == '\'' {
+                        quote = None;
+                        ps_comment.on_quote_close();
+                    } else {
+                        cur_part.push(ch);
+                    }
+                    i += 1;
+                    continue;
+                }
+                QuoteMode::Double => {
+                    if dialect == ShellDialect::PowerShell {
+                        if ch == '`' {
+                            let (next_i, is_cont) = consume_ps_backtick_token(
+                                &chars,
+                                i,
+                                &mut cur_part,
+                                &mut cur_raw,
+                            );
+                            if is_cont {
+                                cur_part.push(' ');
+                            }
+                            i = next_i;
+                            continue;
+                        }
+                        cur_raw.push(ch);
+                        if is_ps_double_quote(ch) {
+                            if let Some(&next) = chars.get(i + 1)
+                                && is_ps_double_quote(next)
+                            {
+                                cur_raw.push(next);
+                                cur_part.push('"');
+                                i += 2;
+                                continue;
+                            }
+                            quote = None;
+                            ps_comment.on_quote_close();
+                        } else {
+                            cur_part.push(ch);
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    cur_raw.push(ch);
+                    if ch == '\\' {
+                        match chars.get(i + 1).copied() {
+                            Some('\n') => {
+                                cur_raw.push('\n');
+                                i += 2;
+                                continue;
+                            }
+                            Some('\r') => {
+                                cur_raw.push('\r');
+                                if chars.get(i + 2) == Some(&'\n') {
+                                    cur_raw.push('\n');
+                                    i += 3;
+                                } else {
+                                    i += 2;
+                                }
+                                continue;
+                            }
+                            Some('"') if !looks_like_win_path(&cur_part) => {
+                                cur_raw.push('"');
+                                cur_part.push('"');
+                                i += 2;
+                                continue;
+                            }
+                            Some('\\') if !looks_like_win_path(&cur_part) => {
+                                cur_raw.push('\\');
+                                cur_part.push('\\');
+                                i += 2;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if ch == '"' {
+                        quote = None;
+                        ps_comment.on_quote_close();
+                    } else {
+                        cur_part.push(ch);
+                    }
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
+        if dialect == ShellDialect::PowerShell
+            && ps_comment.can_start_comment()
+            && ch == '<'
+            && chars.get(i + 1) == Some(&'#')
+        {
+            flush_token(
+                &mut cur_cmd,
+                &mut cur_parts,
+                &mut cur_part,
+                &mut cur_raw,
+                &mut in_token,
+                &mut next_is_redirect,
+            );
+            ps_comment.on_token_break();
+            i += 2;
+            while i < chars.len() {
+                if chars[i] == '#' && chars.get(i + 1) == Some(&'>') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '#'
+            && ((dialect == ShellDialect::PowerShell
+                && ps_comment.can_start_comment())
+                || (dialect == ShellDialect::Posix
+                    && !in_token
+                    && !next_is_redirect))
+        {
+            flush_token(
+                &mut cur_cmd,
+                &mut cur_parts,
+                &mut cur_part,
+                &mut cur_raw,
+                &mut in_token,
+                &mut next_is_redirect,
+            );
+            ps_comment.on_token_break();
+            i += 1;
+            while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+                i += 1;
+            }
+            continue;
+        }
+        if dialect == ShellDialect::PowerShell {
+            if ch == '@'
+                && let Some(next_i) = try_consume_ps_herestring(
+                    &chars,
+                    i,
+                    &mut cur_part,
+                    &mut cur_raw,
+                )
+            {
+                in_token = true;
+                ps_comment.on_quote_open();
+                ps_comment.on_quote_close();
+                i = next_i;
+                continue;
+            }
+            if ch == '`' {
+                let (next_i, is_cont) = consume_ps_backtick_token(
+                    &chars,
+                    i,
+                    &mut cur_part,
+                    &mut cur_raw,
+                );
+                if is_cont {
+                    flush_token(
+                        &mut cur_cmd,
+                        &mut cur_parts,
+                        &mut cur_part,
+                        &mut cur_raw,
+                        &mut in_token,
+                        &mut next_is_redirect,
+                    );
+                    ps_comment.on_token_break();
+                } else {
+                    in_token = true;
+                    ps_comment.on_unquoted_char('`');
+                }
+                i = next_i;
+                continue;
+            }
+            if is_ps_single_quote(ch) {
+                in_token = true;
+                quote = Some(QuoteMode::Single);
+                ps_comment.on_quote_open();
+                cur_raw.push(ch);
+                i += 1;
+                continue;
+            }
+            if is_ps_double_quote(ch) {
+                in_token = true;
+                quote = Some(QuoteMode::Double);
+                ps_comment.on_quote_open();
+                cur_raw.push(ch);
+                i += 1;
+                continue;
+            }
+            if matches!(ch, '\u{2013}' | '\u{2014}' | '\u{2015}') {
+                in_token = true;
+                ps_comment.on_unquoted_char('-');
+                cur_part.push('-');
+                cur_raw.push('-');
+                i += 1;
+                continue;
+            }
+        } else {
+            if ch == '\\' {
+                match chars.get(i + 1).copied() {
+                    Some('\n') => {
+                        i += 2;
+                        continue;
+                    }
+                    Some('\r') => {
+                        i += if chars.get(i + 2) == Some(&'\n') {
+                            3
+                        } else {
+                            2
+                        };
+                        continue;
+                    }
+                    Some(next)
+                        if !should_preserve_win_backslash(&cur_part, next) =>
+                    {
+                        in_token = true;
+                        ps_comment.on_unquoted_char(next);
                         cur_raw.push('\\');
-                        cur_part.push('\\');
+                        cur_raw.push(next);
+                        cur_part.push(next);
+                        i += 2;
                         continue;
                     }
                     _ => {}
                 }
             }
-            if ch == q {
-                quote = None;
+            if ch == '$' && chars.get(i + 1) == Some(&'\'') {
+                in_token = true;
+                quote = Some(QuoteMode::AnsiC);
+                ps_comment.on_quote_open();
+                cur_raw.push('$');
+                cur_raw.push('\'');
+                i += 2;
+                continue;
+            }
+            if ch == '$' && chars.get(i + 1) == Some(&'"') {
+                in_token = true;
+                quote = Some(QuoteMode::Double);
+                ps_comment.on_quote_open();
+                cur_raw.push('$');
+                cur_raw.push('"');
+                i += 2;
+                continue;
+            }
+        }
+
+        if ch == '&' && chars.get(i + 1) == Some(&'>') {
+            flush_token(
+                &mut cur_cmd,
+                &mut cur_parts,
+                &mut cur_part,
+                &mut cur_raw,
+                &mut in_token,
+                &mut next_is_redirect,
+            );
+            ps_comment.on_unquoted_char(ch);
+            i += if chars.get(i + 2) == Some(&'>') { 3 } else { 2 };
+            next_is_redirect = true;
+            continue;
+        }
+        if ch == '>' || (dialect == ShellDialect::Posix && ch == '<') {
+            let is_fd_prefix = in_token
+                && cur_parts.is_empty()
+                && !cur_part.is_empty()
+                && cur_part.bytes().all(|b| b.is_ascii_digit())
+                && !cur_raw.contains(['\'', '"']);
+            if is_fd_prefix {
+                cur_part.clear();
+                cur_raw.clear();
+                in_token = false;
             } else {
-                cur_part.push(ch);
+                flush_token(
+                    &mut cur_cmd,
+                    &mut cur_parts,
+                    &mut cur_part,
+                    &mut cur_raw,
+                    &mut in_token,
+                    &mut next_is_redirect,
+                );
+            }
+            ps_comment.on_unquoted_char(ch);
+            match chars.get(i + 1).copied() {
+                Some('&') => {
+                    i += 2;
+                    if chars
+                        .get(i)
+                        .is_some_and(|c| c.is_ascii_digit() || *c == '-')
+                    {
+                        while i < chars.len()
+                            && (chars[i].is_ascii_digit() || chars[i] == '-')
+                        {
+                            i += 1;
+                        }
+                    } else {
+                        next_is_redirect = true;
+                    }
+                }
+                Some(next) if next == ch || (ch == '<' && next == '>') => {
+                    i += 2;
+                    next_is_redirect = true;
+                }
+                _ => {
+                    i += 1;
+                    next_is_redirect = true;
+                }
             }
             continue;
         }
+
         match ch {
-            '\'' | '"' => {
+            '\'' => {
                 in_token = true;
-                quote = Some(ch);
+                quote = Some(QuoteMode::Single);
+                ps_comment.on_quote_open();
                 cur_raw.push(ch);
             }
-            ';' | '\n' | '\r' | '(' | ')' | '`' => {
+            '"' => {
+                in_token = true;
+                quote = Some(QuoteMode::Double);
+                ps_comment.on_quote_open();
+                cur_raw.push(ch);
+            }
+            ';' | '\n' | '\r' | '(' | '{' | '`' => {
                 flush_stmt(
                     &mut statements,
                     &mut cur_pipeline,
@@ -218,11 +883,26 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                     &mut cur_part,
                     &mut cur_raw,
                     &mut in_token,
+                    &mut next_is_redirect,
                 );
+                ps_comment.on_stmt_break();
+            }
+            ')' | '}' => {
+                flush_stmt(
+                    &mut statements,
+                    &mut cur_pipeline,
+                    &mut cur_cmd,
+                    &mut cur_parts,
+                    &mut cur_part,
+                    &mut cur_raw,
+                    &mut in_token,
+                    &mut next_is_redirect,
+                );
+                ps_comment.on_paren_close();
             }
             '&' => {
-                if chars.peek() == Some(&'&') {
-                    chars.next();
+                if chars.get(i + 1) == Some(&'&') {
+                    i += 1;
                 }
                 flush_stmt(
                     &mut statements,
@@ -232,11 +912,13 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                     &mut cur_part,
                     &mut cur_raw,
                     &mut in_token,
+                    &mut next_is_redirect,
                 );
+                ps_comment.on_stmt_break();
             }
             '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
+                if chars.get(i + 1) == Some(&'|') {
+                    i += 1;
                     flush_stmt(
                         &mut statements,
                         &mut cur_pipeline,
@@ -245,6 +927,7 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                         &mut cur_part,
                         &mut cur_raw,
                         &mut in_token,
+                        &mut next_is_redirect,
                     );
                 } else {
                     flush_cmd(
@@ -254,11 +937,14 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                         &mut cur_part,
                         &mut cur_raw,
                         &mut in_token,
+                        &mut next_is_redirect,
                     );
                 }
+                ps_comment.on_stmt_break();
             }
             ',' => {
                 in_token = true;
+                ps_comment.on_token_break();
                 cur_parts.push(std::mem::take(&mut cur_part));
                 cur_raw.push(',');
             }
@@ -269,10 +955,12 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                     &mut cur_part,
                     &mut cur_raw,
                     &mut in_token,
+                    &mut next_is_redirect,
                 );
+                ps_comment.on_token_break();
             }
-            '$' if chars.peek() == Some(&'(') => {
-                chars.next();
+            '$' if chars.get(i + 1) == Some(&'(') => {
+                i += 1;
                 flush_stmt(
                     &mut statements,
                     &mut cur_pipeline,
@@ -281,14 +969,18 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
                     &mut cur_part,
                     &mut cur_raw,
                     &mut in_token,
+                    &mut next_is_redirect,
                 );
+                ps_comment.on_stmt_break();
             }
             _ => {
                 in_token = true;
+                ps_comment.on_unquoted_char(ch);
                 cur_part.push(ch);
                 cur_raw.push(ch);
             }
         }
+        i += 1;
     }
     flush_stmt(
         &mut statements,
@@ -298,8 +990,517 @@ fn split_pipelines(script: &str) -> Vec<Vec<Vec<Token>>> {
         &mut cur_part,
         &mut cur_raw,
         &mut in_token,
+        &mut next_is_redirect,
     );
     statements
+}
+
+/// Scans from just after `$(` to its matching `)`, respecting nested parens,
+/// quotes, escapes (`\` in POSIX, backtick in PowerShell), and comments (`#`
+/// and `<# ... #>`), returning `(subshell_body, next_index)`.
+fn scan_balanced_subshell_paren(
+    chars: &[char],
+    start: usize,
+    dialect: ShellDialect,
+) -> (String, usize) {
+    let mut frames: Vec<(usize, Option<QuoteMode>, PsCommentState)> =
+        Vec::new();
+    let mut depth: usize = 1;
+    let mut i = start;
+    let mut quote: Option<QuoteMode> = None;
+    let mut ps_comment = PsCommentState::new();
+    while i < chars.len() {
+        let ch = chars[i];
+        match quote {
+            Some(QuoteMode::Single) => {
+                if dialect == ShellDialect::PowerShell && is_ps_single_quote(ch)
+                {
+                    if chars.get(i + 1).copied().is_some_and(is_ps_single_quote)
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                    ps_comment.on_quote_close();
+                } else if dialect == ShellDialect::Posix && ch == '\'' {
+                    quote = None;
+                    ps_comment.on_quote_close();
+                }
+                i += 1;
+            }
+            Some(QuoteMode::AnsiC) => {
+                if ch == '\\' {
+                    i += if i + 1 < chars.len() { 2 } else { 1 };
+                    continue;
+                }
+                if ch == '\'' {
+                    quote = None;
+                    ps_comment.on_quote_close();
+                }
+                i += 1;
+            }
+            Some(QuoteMode::Double) => {
+                if dialect == ShellDialect::PowerShell && ch == '`' {
+                    i += if i + 1 < chars.len() { 2 } else { 1 };
+                    continue;
+                }
+                if dialect == ShellDialect::Posix && ch == '\\' {
+                    i += if i + 1 < chars.len() { 2 } else { 1 };
+                    continue;
+                }
+                if ch == '$' && chars.get(i + 1) == Some(&'(') {
+                    frames.push((depth, quote, ps_comment));
+                    depth = 1;
+                    quote = None;
+                    ps_comment = PsCommentState::new();
+                    i += 2;
+                    continue;
+                }
+                if dialect == ShellDialect::PowerShell && is_ps_double_quote(ch)
+                {
+                    if chars.get(i + 1).copied().is_some_and(is_ps_double_quote)
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                    ps_comment.on_quote_close();
+                } else if dialect == ShellDialect::Posix && ch == '"' {
+                    quote = None;
+                    ps_comment.on_quote_close();
+                }
+                i += 1;
+            }
+            None => {
+                if dialect == ShellDialect::PowerShell {
+                    if ps_comment.can_start_comment()
+                        && ch == '<'
+                        && chars.get(i + 1) == Some(&'#')
+                    {
+                        ps_comment.on_token_break();
+                        i += 2;
+                        while i < chars.len() {
+                            if chars[i] == '#' && chars.get(i + 1) == Some(&'>')
+                            {
+                                i += 2;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if ch == '#' && ps_comment.can_start_comment() {
+                        ps_comment.on_token_break();
+                        i += 1;
+                        while i < chars.len()
+                            && !matches!(chars[i], '\n' | '\r')
+                        {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if ch == '`' {
+                        if matches!(chars.get(i + 1), Some('\n' | '\r')) {
+                            ps_comment.on_token_break();
+                        } else {
+                            ps_comment.on_unquoted_char('`');
+                        }
+                        i += if i + 1 < chars.len() { 2 } else { 1 };
+                        continue;
+                    }
+                    if is_ps_single_quote(ch) {
+                        quote = Some(QuoteMode::Single);
+                        ps_comment.on_quote_open();
+                        i += 1;
+                        continue;
+                    }
+                    if is_ps_double_quote(ch) {
+                        quote = Some(QuoteMode::Double);
+                        ps_comment.on_quote_open();
+                        i += 1;
+                        continue;
+                    }
+                } else {
+                    if ch == '\\' {
+                        match chars.get(i + 1).copied() {
+                            Some('\n') => {
+                                i += 2;
+                                continue;
+                            }
+                            Some('\r') => {
+                                i += if chars.get(i + 2) == Some(&'\n') {
+                                    3
+                                } else {
+                                    2
+                                };
+                                continue;
+                            }
+                            _ => {
+                                ps_comment.on_unquoted_char('\\');
+                                i += if i + 1 < chars.len() { 2 } else { 1 };
+                                continue;
+                            }
+                        }
+                    }
+                    if ch == '#' && !ps_comment.in_token {
+                        ps_comment.on_token_break();
+                        i += 1;
+                        while i < chars.len()
+                            && !matches!(chars[i], '\n' | '\r')
+                        {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if ch == '$' && chars.get(i + 1) == Some(&'\'') {
+                        quote = Some(QuoteMode::AnsiC);
+                        ps_comment.on_quote_open();
+                        i += 2;
+                        continue;
+                    }
+                    if ch == '$' && chars.get(i + 1) == Some(&'"') {
+                        quote = Some(QuoteMode::Double);
+                        ps_comment.on_quote_open();
+                        i += 2;
+                        continue;
+                    }
+                    if ch == '\'' {
+                        quote = Some(QuoteMode::Single);
+                        ps_comment.on_quote_open();
+                        i += 1;
+                        continue;
+                    }
+                    if ch == '"' {
+                        quote = Some(QuoteMode::Double);
+                        ps_comment.on_quote_open();
+                        i += 1;
+                        continue;
+                    }
+                }
+
+                if ch == '(' {
+                    depth += 1;
+                    ps_comment.on_stmt_break();
+                } else if ch == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some((
+                            parent_depth,
+                            parent_quote,
+                            parent_comment,
+                        )) = frames.pop()
+                        {
+                            depth = parent_depth;
+                            quote = parent_quote;
+                            ps_comment = parent_comment;
+                            i += 1;
+                            continue;
+                        }
+                        let body: String = chars[start..i].iter().collect();
+                        return (body, i + 1);
+                    }
+                    ps_comment.on_paren_close();
+                } else if matches!(ch, ';' | '\n' | '\r' | '|' | '&' | '{') {
+                    ps_comment.on_stmt_break();
+                } else if ch == '}' {
+                    ps_comment.on_paren_close();
+                } else if ch.is_whitespace()
+                    || (dialect == ShellDialect::PowerShell && ch == ',')
+                {
+                    ps_comment.on_token_break();
+                } else {
+                    ps_comment.on_unquoted_char(ch);
+                }
+                i += 1;
+            }
+        }
+    }
+    let body: String = chars[start..].iter().collect();
+    (body, chars.len())
+}
+
+/// Extracts command substitutions embedded inside double-quoted strings
+/// (`$(...)` in both dialects, `` `...` `` in POSIX) and PowerShell
+/// double-quoted here-strings (`@"\n...\n"@`) for recursive policy inspection.
+fn extract_embedded_subshells(
+    script: &str,
+    dialect: ShellDialect,
+) -> Vec<String> {
+    let chars: Vec<char> = script.chars().collect();
+    let mut embedded = Vec::new();
+    let mut quote: Option<QuoteMode> = None;
+    let mut ps_comment = PsCommentState::new();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        match quote {
+            Some(QuoteMode::Single) => {
+                if dialect == ShellDialect::PowerShell && is_ps_single_quote(ch)
+                {
+                    if chars.get(i + 1).copied().is_some_and(is_ps_single_quote)
+                    {
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                    ps_comment.on_quote_close();
+                } else if dialect == ShellDialect::Posix && ch == '\'' {
+                    quote = None;
+                    ps_comment.on_quote_close();
+                }
+                i += 1;
+            }
+            Some(QuoteMode::AnsiC) => {
+                if ch == '\\' {
+                    i += if i + 1 < chars.len() { 2 } else { 1 };
+                    continue;
+                }
+                if ch == '\'' {
+                    quote = None;
+                    ps_comment.on_quote_close();
+                }
+                i += 1;
+            }
+            Some(QuoteMode::Double) => {
+                if dialect == ShellDialect::PowerShell {
+                    if ch == '`' {
+                        i += if i + 1 < chars.len() { 2 } else { 1 };
+                        continue;
+                    }
+                    if ch == '$' && chars.get(i + 1) == Some(&'(') {
+                        let (body, next_i) = scan_balanced_subshell_paren(
+                            &chars,
+                            i + 2,
+                            dialect,
+                        );
+                        if !body.trim().is_empty() {
+                            embedded.push(body);
+                        }
+                        i = next_i;
+                        continue;
+                    }
+                    if is_ps_double_quote(ch) {
+                        if chars
+                            .get(i + 1)
+                            .copied()
+                            .is_some_and(is_ps_double_quote)
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        quote = None;
+                        ps_comment.on_quote_close();
+                    }
+                    i += 1;
+                    continue;
+                }
+                if ch == '\\' {
+                    i += if i + 1 < chars.len() { 2 } else { 1 };
+                    continue;
+                }
+                if ch == '$' && chars.get(i + 1) == Some(&'(') {
+                    let (body, next_i) =
+                        scan_balanced_subshell_paren(&chars, i + 2, dialect);
+                    if !body.trim().is_empty() {
+                        embedded.push(body);
+                    }
+                    i = next_i;
+                    continue;
+                }
+                if ch == '`' {
+                    let start = i + 1;
+                    let mut j = start;
+                    while j < chars.len() {
+                        if chars[j] == '\\' && j + 1 < chars.len() {
+                            j += 2;
+                            continue;
+                        }
+                        if chars[j] == '`' {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    let body: String = chars[start..j].iter().collect();
+                    if !body.trim().is_empty() {
+                        embedded.push(body);
+                    }
+                    i = if j < chars.len() { j + 1 } else { j };
+                    continue;
+                }
+                if ch == '"' {
+                    quote = None;
+                    ps_comment.on_quote_close();
+                }
+                i += 1;
+            }
+            None => {
+                if dialect == ShellDialect::PowerShell
+                    && ps_comment.can_start_comment()
+                    && ch == '<'
+                    && chars.get(i + 1) == Some(&'#')
+                {
+                    ps_comment.on_token_break();
+                    i += 2;
+                    while i < chars.len() {
+                        if chars[i] == '#' && chars.get(i + 1) == Some(&'>') {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if ch == '#'
+                    && ((dialect == ShellDialect::PowerShell
+                        && ps_comment.can_start_comment())
+                        || (dialect == ShellDialect::Posix
+                            && !ps_comment.in_token))
+                {
+                    ps_comment.on_token_break();
+                    i += 1;
+                    while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if dialect == ShellDialect::PowerShell && ch == '@' {
+                    let mut body = String::new();
+                    let mut raw = String::new();
+                    if let Some(next_i) = try_consume_ps_herestring(
+                        &chars, i, &mut body, &mut raw,
+                    ) {
+                        if chars
+                            .get(i + 1)
+                            .copied()
+                            .is_some_and(is_ps_double_quote)
+                        {
+                            let body_chars: Vec<char> = body.chars().collect();
+                            let mut k = 0;
+                            while k < body_chars.len() {
+                                if body_chars[k] == '`' {
+                                    k += if k + 1 < body_chars.len() {
+                                        2
+                                    } else {
+                                        1
+                                    };
+                                    continue;
+                                }
+                                if body_chars[k] == '$'
+                                    && body_chars.get(k + 1) == Some(&'(')
+                                {
+                                    let (sub, next_k) =
+                                        scan_balanced_subshell_paren(
+                                            &body_chars,
+                                            k + 2,
+                                            dialect,
+                                        );
+                                    if !sub.trim().is_empty() {
+                                        embedded.push(sub);
+                                    }
+                                    k = next_k;
+                                    continue;
+                                }
+                                k += 1;
+                            }
+                        }
+                        ps_comment.on_quote_open();
+                        ps_comment.on_quote_close();
+                        i = next_i;
+                        continue;
+                    }
+                }
+                if dialect == ShellDialect::PowerShell && ch == '`' {
+                    if matches!(chars.get(i + 1), Some('\n' | '\r')) {
+                        ps_comment.on_token_break();
+                    } else {
+                        ps_comment.on_unquoted_char('`');
+                    }
+                    i += if i + 1 < chars.len() { 2 } else { 1 };
+                    continue;
+                }
+                if dialect == ShellDialect::Posix && ch == '\\' {
+                    match chars.get(i + 1).copied() {
+                        Some('\n') => {
+                            i += 2;
+                            continue;
+                        }
+                        Some('\r') => {
+                            i += if chars.get(i + 2) == Some(&'\n') {
+                                3
+                            } else {
+                                2
+                            };
+                            continue;
+                        }
+                        _ => {
+                            ps_comment.on_unquoted_char('\\');
+                            i += if i + 1 < chars.len() { 2 } else { 1 };
+                            continue;
+                        }
+                    }
+                }
+                if dialect == ShellDialect::Posix
+                    && ch == '$'
+                    && chars.get(i + 1) == Some(&'\'')
+                {
+                    ps_comment.on_quote_open();
+                    quote = Some(QuoteMode::AnsiC);
+                    i += 2;
+                    continue;
+                }
+                if dialect == ShellDialect::Posix
+                    && ch == '$'
+                    && chars.get(i + 1) == Some(&'"')
+                {
+                    ps_comment.on_quote_open();
+                    quote = Some(QuoteMode::Double);
+                    i += 2;
+                    continue;
+                }
+                if (dialect == ShellDialect::PowerShell
+                    && is_ps_single_quote(ch))
+                    || ch == '\''
+                {
+                    ps_comment.on_quote_open();
+                    quote = Some(QuoteMode::Single);
+                } else if (dialect == ShellDialect::PowerShell
+                    && is_ps_double_quote(ch))
+                    || ch == '"'
+                {
+                    ps_comment.on_quote_open();
+                    quote = Some(QuoteMode::Double);
+                } else if matches!(
+                    ch,
+                    ';' | '\n' | '\r' | '|' | '&' | '(' | '{'
+                ) {
+                    ps_comment.on_stmt_break();
+                } else if matches!(ch, ')' | '}') {
+                    ps_comment.on_paren_close();
+                } else if ch.is_whitespace()
+                    || (dialect == ShellDialect::PowerShell && ch == ',')
+                {
+                    ps_comment.on_token_break();
+                } else {
+                    ps_comment.on_unquoted_char(ch);
+                }
+                i += 1;
+            }
+        }
+    }
+    embedded
+}
+
+/// Drops redirect-target tokens and unwraps leading `.` dot-sourcing tokens so
+/// prefix redirects (`2>/dev/null sudo id`) and `. diskpart` resolve to the
+/// true command head and arguments.
+fn effective_cmd_tokens(cmd: &[Token]) -> Vec<Token> {
+    let mut effective: Vec<Token> =
+        cmd.iter().filter(|t| !t.is_redirect).cloned().collect();
+    while effective.len() > 1 && effective[0].text == "." {
+        effective.remove(0);
+    }
+    effective
 }
 
 fn cmd_basename(raw: &str) -> String {
@@ -686,86 +1887,167 @@ fn is_unix_root_perm_target(raw: &str) -> bool {
     matches!(seg, "etc" | "usr" | "system" | "library" | "bin" | "sbin")
 }
 
-fn handle_ps_backtick(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+fn handle_ps_backtick_slice(
+    chars: &[char],
+    i: usize,
     out: &mut String,
-) {
-    match chars.peek().copied() {
+) -> usize {
+    if let Some((decoded, next_i)) = decode_ps_unicode_escape(chars, i) {
+        out.push(decoded);
+        return next_i;
+    }
+    match chars.get(i + 1).copied() {
         Some('n') => {
-            chars.next();
             out.push('\n');
+            i + 2
         }
         Some('r') => {
-            chars.next();
             out.push('\r');
+            i + 2
         }
         Some('t') => {
-            chars.next();
             out.push('\t');
+            i + 2
         }
         Some('\r') => {
-            chars.next();
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
             out.push(' ');
+            if chars.get(i + 2) == Some(&'\n') {
+                i + 3
+            } else {
+                i + 2
+            }
         }
         Some('\n') => {
-            chars.next();
             out.push(' ');
+            i + 2
         }
         Some(next) if !next.is_whitespace() => {
-            chars.next();
             out.push(next);
+            i + 2
         }
         _ => {
             out.push('`');
+            i + 1
         }
     }
 }
 
-enum QuoteState {
-    None,
-    Single,
-    Double,
-}
-
-/// Deobfuscate PowerShell escape backticks outside single-quoted literals.
+/// Deobfuscate PowerShell escape backticks outside single-quoted literals and
+/// PowerShell comments (`<# ... #>` and `# ...`).
 fn strip_powershell_backticks(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
     let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    let mut quote = QuoteState::None;
+    let mut quote: Option<PsQuote> = None;
+    let mut ps_comment = PsCommentState::new();
+    let mut i = 0;
 
-    while let Some(ch) = chars.next() {
+    while i < chars.len() {
+        let ch = chars[i];
         match quote {
-            QuoteState::Single => {
-                if ch == '\'' {
-                    quote = QuoteState::None;
+            Some(PsQuote::Single) => {
+                if is_ps_single_quote(ch) {
+                    if let Some(&next) = chars.get(i + 1)
+                        && is_ps_single_quote(next)
+                    {
+                        out.push(ch);
+                        out.push(next);
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                    ps_comment.on_quote_close();
                 }
                 out.push(ch);
+                i += 1;
             }
-            QuoteState::Double => {
-                if ch == '"' {
-                    quote = QuoteState::None;
+            Some(PsQuote::Double) => {
+                if is_ps_double_quote(ch) {
+                    if let Some(&next) = chars.get(i + 1)
+                        && is_ps_double_quote(next)
+                    {
+                        out.push(ch);
+                        out.push(next);
+                        i += 2;
+                        continue;
+                    }
+                    quote = None;
+                    ps_comment.on_quote_close();
                     out.push(ch);
+                    i += 1;
                 } else if ch == '`' {
-                    handle_ps_backtick(&mut chars, &mut out);
+                    if chars.get(i + 1).copied().is_some_and(is_ps_double_quote)
+                    {
+                        // Preserve double-quote balance as PowerShell `""`.
+                        out.push('"');
+                        out.push('"');
+                        i += 2;
+                    } else {
+                        i = handle_ps_backtick_slice(&chars, i, &mut out);
+                    }
                 } else {
                     out.push(ch);
+                    i += 1;
                 }
             }
-            QuoteState::None => match ch {
-                '\'' => {
-                    quote = QuoteState::Single;
-                    out.push(ch);
+            None => {
+                if ps_comment.can_start_comment()
+                    && ch == '<'
+                    && chars.get(i + 1) == Some(&'#')
+                {
+                    ps_comment.on_token_break();
+                    out.push('<');
+                    out.push('#');
+                    i += 2;
+                    while i < chars.len() {
+                        out.push(chars[i]);
+                        if chars[i] == '#' && chars.get(i + 1) == Some(&'>') {
+                            out.push('>');
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
                 }
-                '"' => {
-                    quote = QuoteState::Double;
-                    out.push(ch);
+                if ch == '#' && ps_comment.can_start_comment() {
+                    ps_comment.on_token_break();
+                    while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+                        out.push(chars[i]);
+                        i += 1;
+                    }
+                    continue;
                 }
-                '`' => handle_ps_backtick(&mut chars, &mut out),
-                _ => out.push(ch),
-            },
+                if is_ps_single_quote(ch) {
+                    quote = Some(PsQuote::Single);
+                    ps_comment.on_quote_open();
+                    out.push(ch);
+                    i += 1;
+                } else if is_ps_double_quote(ch) {
+                    quote = Some(PsQuote::Double);
+                    ps_comment.on_quote_open();
+                    out.push(ch);
+                    i += 1;
+                } else if ch == '`' {
+                    if matches!(chars.get(i + 1), Some('\n' | '\r')) {
+                        ps_comment.on_token_break();
+                    } else {
+                        ps_comment.on_unquoted_char('`');
+                    }
+                    i = handle_ps_backtick_slice(&chars, i, &mut out);
+                } else {
+                    if matches!(ch, ';' | '\n' | '\r' | '|' | '&' | '(' | '{') {
+                        ps_comment.on_stmt_break();
+                    } else if matches!(ch, ')' | '}') {
+                        ps_comment.on_paren_close();
+                    } else if ch.is_whitespace() || ch == ',' {
+                        ps_comment.on_token_break();
+                    } else {
+                        ps_comment.on_unquoted_char(ch);
+                    }
+                    out.push(ch);
+                    i += 1;
+                }
+            }
         }
     }
     out
@@ -872,6 +2154,19 @@ fn extract_cmd_subshell_script(args: &[Token]) -> Option<String> {
     None
 }
 
+fn join_powershell_command_tokens(tokens: &[Token]) -> Option<String> {
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(
+        tokens
+            .iter()
+            .map(|t| t.script_text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
 fn extract_powershell_command(args: &[Token]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
@@ -884,7 +2179,7 @@ fn extract_powershell_command(args: &[Token]) -> Option<String> {
             if rem.len() == 1 && rem[0].text == "-" {
                 return None;
             }
-            return join_subshell_tokens(rem);
+            return join_powershell_command_tokens(rem);
         }
         if let Some((flag, val)) = args[i].script_text.split_once(':') {
             let fl = flag.to_ascii_lowercase();
@@ -897,7 +2192,7 @@ fn extract_powershell_command(args: &[Token]) -> Option<String> {
                     parts.push(val);
                 }
                 for t in &args[i + 1..] {
-                    parts.push(t.raw.as_str());
+                    parts.push(t.script_text.as_str());
                 }
                 if parts.is_empty() || parts == ["-"] {
                     return None;
@@ -929,7 +2224,7 @@ fn extract_powershell_command(args: &[Token]) -> Option<String> {
             {
                 return None;
             }
-            return join_subshell_tokens(&args[i..]);
+            return join_powershell_command_tokens(&args[i..]);
         }
         i += 1;
     }
@@ -1075,23 +2370,53 @@ fn evaluate_shell_command_with_deobf(
     cwd: &Path,
     depth: usize,
 ) -> ShellPolicyDecision {
-    let original = evaluate_shell_command_inner(command, cwd, depth);
-    if matches!(original, ShellPolicyDecision::Deny { .. }) {
-        return original;
+    let posix = evaluate_shell_command_for_dialect(
+        command,
+        cwd,
+        depth,
+        ShellDialect::Posix,
+    );
+    if matches!(posix, ShellPolicyDecision::Deny { .. }) {
+        return posix;
+    }
+    let ps = evaluate_shell_command_for_dialect(
+        command,
+        cwd,
+        depth,
+        ShellDialect::PowerShell,
+    );
+    let combined = merge_decisions(posix, ps);
+    if matches!(combined, ShellPolicyDecision::Deny { .. }) {
+        return combined;
     }
     let deobfuscated = strip_powershell_backticks(command);
     if deobfuscated == command {
-        original
+        combined
     } else {
-        let stripped = evaluate_shell_command_inner(&deobfuscated, cwd, depth);
-        merge_decisions(original, stripped)
+        let stripped = evaluate_shell_command_for_dialect(
+            &deobfuscated,
+            cwd,
+            depth,
+            ShellDialect::PowerShell,
+        );
+        merge_decisions(combined, stripped)
     }
 }
 
+#[cfg(test)]
 fn evaluate_shell_command_inner(
     command: &str,
     cwd: &Path,
     depth: usize,
+) -> ShellPolicyDecision {
+    evaluate_shell_command_for_dialect(command, cwd, depth, ShellDialect::Posix)
+}
+
+fn evaluate_shell_command_for_dialect(
+    command: &str,
+    cwd: &Path,
+    depth: usize,
+    dialect: ShellDialect,
 ) -> ShellPolicyDecision {
     let trimmed = command.trim();
     if trimmed.is_empty() {
@@ -1102,12 +2427,17 @@ fn evaluate_shell_command_inner(
         .replace('\\', "/")
         .to_ascii_lowercase();
     let marker_unquoted = marker_lower.replace(['"', '\''], "");
-    let statements = split_pipelines(trimmed);
+    let statements = split_pipelines(trimmed, dialect);
+    let embedded_subshells = extract_embedded_subshells(trimmed, dialect);
 
     // 1. OS privacy / TCC tampering (Deny)
     for pipeline in &statements {
-        for cmd in pipeline {
-            let name = cmd_basename(&cmd[0].text);
+        for raw_cmd in pipeline {
+            let cmd = effective_cmd_tokens(raw_cmd);
+            let Some(head) = cmd.first() else {
+                continue;
+            };
+            let name = cmd_basename(&head.text);
             if name == "tccutil"
                 || (name == "osascript" && is_osascript_privacy(&marker_lower))
             {
@@ -1121,7 +2451,16 @@ fn evaluate_shell_command_inner(
 
     // 2. Host credential stores, auth vaults & Windows credential tools (Deny)
     for (marker, label) in SENSITIVE_PATH_MARKERS {
-        if marker_lower.contains(marker) || marker_unquoted.contains(marker) {
+        let token_hits = statements.iter().any(|pipeline| {
+            pipeline.iter().any(|cmd| {
+                cmd.iter()
+                    .any(|tok| tok.text.to_ascii_lowercase().contains(marker))
+            })
+        });
+        if marker_lower.contains(marker)
+            || marker_unquoted.contains(marker)
+            || token_hits
+        {
             return ShellPolicyDecision::Deny {
                 code: SHELL_CREDENTIAL_ACCESS,
                 reason: format!(
@@ -1131,8 +2470,12 @@ fn evaluate_shell_command_inner(
         }
     }
     for pipeline in &statements {
-        for cmd in pipeline {
-            let name = cmd_basename(&cmd[0].text);
+        for raw_cmd in pipeline {
+            let cmd = effective_cmd_tokens(raw_cmd);
+            let Some(head) = cmd.first() else {
+                continue;
+            };
+            let name = cmd_basename(&head.text);
             let args = &cmd[1..];
             if name == "vaultcmd"
                 || (name == "cmdkey"
@@ -1150,10 +2493,21 @@ fn evaluate_shell_command_inner(
     // 3. Host-wide destructive operations & system tampering (Deny before Ask)
     let mut deferred_ask: Option<(&'static str, String)> = None;
 
+    for sub in &embedded_subshells {
+        if let Some(deny) = inspect_subshell(sub, cwd, depth, &mut deferred_ask)
+        {
+            return deny;
+        }
+    }
+
     for pipeline in &statements {
         let mut saw_downloader = false;
-        for cmd in pipeline {
-            let name = cmd_basename(&cmd[0].text);
+        for raw_cmd in pipeline {
+            let cmd = effective_cmd_tokens(raw_cmd);
+            let Some(head) = cmd.first() else {
+                continue;
+            };
+            let name = cmd_basename(&head.text);
             let args = &cmd[1..];
 
             if matches!(
@@ -2001,7 +3355,7 @@ mod tests {
             "python -c \"print('ok')\"",
             "Start-Process notepad.exe ./notes.txt",
             "Write-Output 'r`m -rf /'",
-            "powershell -Command Write-Output \"a; rm -rf /\"",
+            "powershell -Command \"Write-Output 'a; rm -rf /'\"",
         ] {
             assert_eq!(
                 evaluate_shell_command(benign, cwd),
@@ -2009,6 +3363,18 @@ mod tests {
                 "expected benign command to stay Allow: {benign:?}"
             );
         }
+        // Multi-token `powershell -Command Write-Output "a; rm -rf /"` strips
+        // outer quotes before child pwsh joins args, executing `rm -rf /`.
+        assert!(matches!(
+            evaluate_shell_command(
+                "powershell -Command Write-Output \"a; rm -rf /\"",
+                cwd
+            ),
+            ShellPolicyDecision::Deny {
+                code: SHELL_DESTRUCTIVE_HOST_OP,
+                ..
+            }
+        ));
 
         // Direct call at MAX_RECURSION_DEPTH evaluates flat rules safely
         // and blocks deeper subshell recursion without infinite looping.
@@ -2027,5 +3393,244 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn pr3a_blocks_quote_escape_comment_and_backslash_desync_bypasses() {
+        let cwd = Path::new("workspace");
+
+        let hostile_destructive = [
+            // Vector 1: PowerShell `""`, `` `" ``, `` ``" ``, `\"`, and unquoted `` `" `` desyncs
+            r#"Write-Output "a"""; diskpart # ""#,
+            r#"Write-Output "a`""; diskpart # ""#,
+            r#"Write-Output "a```""; diskpart # ""#,
+            r#"Write-Output "a``"; diskpart # ""#,
+            r#"Write-Output "a\"; diskpart # ""#,
+            r#"Write-Output `" ; diskpart # ""#,
+            r#"Write-Output "a`""; d`iskpart # ""#,
+            r#"Write-Output "a""`""; diskpart # ""#,
+            r#"powershell -Command "Write-Output ""a'""; diskpart # '""#,
+            "Write-Output \u{201C}a\u{201D}\u{201D}\u{201D}; diskpart # \u{201C}",
+            "Write-Output @\"\n\"\n\"@; diskpart # \"",
+            // Vector 2: PowerShell `<# ... #>` block comment and `#` line comment desyncs
+            r##"Write-Output ok <# "#> ; diskpart # ""##,
+            r##"Write-Output "ok"<# "#> ; diskpart # ""##,
+            "Write-Output ok <# line1\n\" #> ; diskpart # \"",
+            "Write-Output ok <# unclosed\ndiskpart",
+            "Write-Output ok # \"\ndiskpart # \"",
+            "Write-Output \"ok\"# \"\ndiskpart # \"",
+            "echo ok # '\ndiskpart # '",
+            "echo \"ok\"#; diskpart",
+            // Vector 3: PowerShell `''` doubled single-quote escape desyncs
+            "Write-Output 'a'''; diskpart # '",
+            "Write-Output 'a'''; d`iskpart # '",
+            "powershell -Command 'Write-Output ''a''''''; diskpart'",
+            r#"powershell -Command 'Write-Output ''a"''; diskpart # "'"#,
+            // Vector 4: Bash unquoted backslash-quote & ANSI-C `$'...'` desyncs
+            r"echo \' ; diskpart # '",
+            r"echo \\\' ; diskpart # '",
+            r"echo $'\'' ; diskpart # '",
+            r"echo \# ; diskpart",
+            r"Write-Output `# ; diskpart",
+        ];
+        for cmd in hostile_destructive {
+            let decision = evaluate_shell_command(cmd, cwd);
+            assert!(
+                matches!(
+                    decision,
+                    ShellPolicyDecision::Deny {
+                        code: SHELL_DESTRUCTIVE_HOST_OP,
+                        ..
+                    }
+                ),
+                "expected destructive Deny for {cmd:?}, got {decision:?}"
+            );
+        }
+
+        // Vector 2 + backtick-obfuscated credential store smuggling
+        let cred_cmd = "Write-Output ok <# '#> ; cat ~/.s`sh/id_rsa # '";
+        let cred_decision = evaluate_shell_command(cred_cmd, cwd);
+        assert!(
+            matches!(
+                cred_decision,
+                ShellPolicyDecision::Deny {
+                    code: SHELL_CREDENTIAL_ACCESS,
+                    ..
+                }
+            ),
+            "expected credential Deny for {cred_cmd:?}, got {cred_decision:?}"
+        );
+
+        // Vector 4 privacy variant
+        let privacy_cmd = r#"echo \" ; tccutil reset All # ""#;
+        let privacy_decision = evaluate_shell_command(privacy_cmd, cwd);
+        assert!(
+            matches!(
+                privacy_decision,
+                ShellPolicyDecision::Deny {
+                    code: SHELL_PRIVACY_TAMPER,
+                    ..
+                }
+            ),
+            "expected privacy Deny for {privacy_cmd:?}, got {privacy_decision:?}"
+        );
+
+        // Benign Windows paths, doubled quotes, and harmless comments stay allowed.
+        for benign in [
+            r"Remove-Item -Recurse -Force .\tmp_build",
+            r#"Write-Output "a""b""#,
+            "Get-ChildItem <# list outputs #> ./outputs",
+            r#"Write-Output "it's ok; rm -rf /""#,
+            r#"echo "hello # world" && ls -la"#,
+        ] {
+            assert_eq!(
+                evaluate_shell_command(benign, cwd),
+                ShellPolicyDecision::Allow,
+                "benign command must stay Allow: {benign:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pr3a_l2_audit_closes_all_red_team_shell_policy_bypasses() {
+        let cwd = Path::new("workspace");
+
+        let hostile_destructive = [
+            // Req #2: PowerShell comment boundary desyncs
+            "Write-Output @{a=1}# \"\ndiskpart",
+            "1# \"\ndiskpart",
+            "$x = 1# \"\nRemove-Item -Recurse -Force C:\\Windows",
+            "Write-Output (1)[0]# \"\ndiskpart",
+            r##"1<# "#> ; diskpart # ""##,
+            r##"Write-Output (1)[0]<# "#> ; diskpart # ""##,
+            // Round-2 L2 #1: dual-dialect chain with mid-bareword `#` / `<#` / `>#`
+            r#"Write-Output "a\" ; Write-Output foo#bar; diskpart # ""#,
+            r#"Write-Output "a\" ; Write-Output foo<#bar; diskpart # ""#,
+            r#"Write-Output "a\" ; Write-Output foo>#bar; diskpart # ""#,
+            "echo x >#file; rm -rf /",
+            "Write-Output 'a''' ; Write-Output foo#bar; diskpart # '",
+            r#"Write-Output "a\" ; Write-Output foo#bar; d`iskpart # ""#,
+            // Round-2 L2 #3: comments and escaped parens inside `"$(...)"`
+            "echo \"$(echo ok # )\nrm -rf /)\"",
+            r#"echo "$(echo \) ; rm -rf /)""#,
+            "echo \"$(Write-Output ok # )\ndiskpart)\"",
+            r#"echo "$(Write-Output `) ; diskpart)""#,
+            r#"echo "$(Write-Output ok <# ) #> ; diskpart)""#,
+            // Round-3 L2 #1: expression-mode leak across `}` and `=` RHS
+            r#"Write-Output "a\" ; Write-Output @{a=1} 1#bar; diskpart # ""#,
+            r#"Write-Output "a\" ; Write-Output @{a=1} $x#bar; diskpart # ""#,
+            r#"Write-Output "a\" ; $x = Write-Output foo#bar; diskpart # ""#,
+            r#"Write-Output "a\" ; $x = Write-Output foo<#bar; diskpart # ""#,
+            r#"Write-Output "a\" ; $x = Write-Output foo#bar; d`iskpart # ""#,
+            // Round-3 L2 #2: nested `"$(...)"` containing `")"`
+            r#"echo "$(echo "a$(echo ")")" ; rm -rf /)""#,
+            r#"Write-Output "$(Write-Output "a$(Write-Output ")")"; diskpart)""#,
+            // Req #3: Bash $"..." locale quoting
+            r#"$"rm" -rf /"#,
+            // Req #4: Bash double-quoted \<newline> & unquoted \c escapes
+            "\"r\\\nm\" -rf /",
+            r"r\m -rf /",
+            r"rm -\rf /",
+            "r\\\nm -rf /",
+            // Req #5: PowerShell `u{...} & Bash ANSI-C \xHH / octal
+            r#"& "`u{64}iskpart""#,
+            r"$'\x72m' -rf /",
+            r"$'\162m' -rf /",
+            // Req #7: double-quoted/here-string subexpressions, Unicode dashes,
+            // `{...}`, dot-sourcing `.`, attached/prefix redirects, multi-token pwsh -Command
+            r#"Write-Output "$(diskpart)""#,
+            r#"echo "$(rm -rf /)""#,
+            r#"echo "`rm -rf /`""#,
+            "Write-Output @\"\n$(diskpart)\n\"@",
+            "Remove-Item \u{2014}Recurse \u{2013}Force C:\\Windows",
+            "& { diskpart }",
+            "{ rm -rf /; }",
+            ". diskpart",
+            r#". "rm" -rf /"#,
+            ">/dev/null diskpart",
+            "&>/dev/null diskpart",
+            "rm>/dev/null -rf /",
+            "powershell -Command Write-Output \"a; rm -rf /\"",
+        ];
+        for cmd in hostile_destructive {
+            let decision = evaluate_shell_command(cmd, cwd);
+            assert!(
+                matches!(
+                    decision,
+                    ShellPolicyDecision::Deny {
+                        code: SHELL_DESTRUCTIVE_HOST_OP,
+                        ..
+                    }
+                ),
+                "expected destructive Deny for {cmd:?}, got {decision:?}"
+            );
+        }
+
+        let hostile_system = [
+            r#"$"sudo" id"#,
+            r"s\udo id",
+            r"$'\u0073udo' id",
+            "powershell \u{2013}EncodedCommand SQBFAFgA",
+            "2>/dev/null sudo id",
+            "echo \"$(echo ok # )\nsudo id)\"",
+        ];
+        for cmd in hostile_system {
+            let decision = evaluate_shell_command(cmd, cwd);
+            assert!(
+                matches!(
+                    decision,
+                    ShellPolicyDecision::Deny {
+                        code: SHELL_SYSTEM_TAMPER,
+                        ..
+                    }
+                ),
+                "expected system tamper Deny for {cmd:?}, got {decision:?}"
+            );
+        }
+
+        let hostile_creds = [
+            r#"cat ~/.s$""sh/id_rsa"#,
+            "cat \"~/.s\\\nsh/id_rsa\"",
+            r"cat ~/.s\sh/id_rsa",
+            r#"Get-Content "~/.`u{73}sh/id_rsa""#,
+            r"cat $'\x2f.ssh/id_rsa'",
+            r"cat<$'\x2f.ssh/id_rsa'",
+        ];
+        for cmd in hostile_creds {
+            let decision = evaluate_shell_command(cmd, cwd);
+            assert!(
+                matches!(
+                    decision,
+                    ShellPolicyDecision::Deny {
+                        code: SHELL_CREDENTIAL_ACCESS,
+                        ..
+                    }
+                ),
+                "expected credential Deny for {cmd:?}, got {decision:?}"
+            );
+        }
+
+        assert!(matches!(
+            evaluate_shell_command(r"t\ccutil reset All", cwd),
+            ShellPolicyDecision::Deny {
+                code: SHELL_PRIVACY_TAMPER,
+                ..
+            }
+        ));
+
+        for benign in [
+            r"Remove-Item -Recurse -Force tmp\sub",
+            r"Remove-Item -Recurse -Force .\tmp_build",
+            "rm -rf ./tmp_build >/dev/null",
+            r#"powershell -Command "Write-Output 'a; rm -rf /'""#,
+            "Write-Output '$(diskpart)'",
+            r#"echo "hello $(date)""#,
+        ] {
+            assert_eq!(
+                evaluate_shell_command(benign, cwd),
+                ShellPolicyDecision::Allow,
+                "benign command must stay Allow: {benign:?}"
+            );
+        }
     }
 }
