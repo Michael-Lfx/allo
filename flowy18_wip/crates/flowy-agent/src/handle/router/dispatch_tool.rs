@@ -28,7 +28,7 @@ pub(in crate::handle) fn dispatch_work_tool(
                 "brief": { "type": "string", "description": "Clear, self-contained task brief for the Worker. For ordinary news, search, and research questions, return findings in the chat reply; do not add file deliverables unless the user explicitly asks to create, save, or export a file. Default to 1-2 targeted web_search calls, synthesize after 5-8 dated sourced items, and use web_fetch only for 1-3 high-value pages unless the user explicitly requests exhaustive coverage. To read an existing .docx, .xlsx, or .pptx file, tell the Worker to call read_file on that path and return its Markdown. Do not prescribe shell, Python, pandoc, or unzip." },
                 "mode": { "type": "string", "enum": ["read_write", "read_only"], "description": "Homogeneous background Work mode (always executed as `read_write`; legacy `read_only` values are normalized to homogeneous `read_write`). Every background Worker shares the unified toolset (`read_file`/`write_file`/`edit_file`/`glob`/`grep`/`web_search`/`web_fetch`, shell, verification, extensions) with per-task scoped write capabilities." },
                 "target_work_id": { "type": "string", "description": "Existing child Worker ID to continue (keeps original origin, workspace, and access_mode)." },
-                "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional opaque host-issued object IDs (`obj-...` owned by child Workers or `file:...` previously returned verbatim by the host via `inspect_file`, `query_work_status`, or `[CardChoiceConfirmed]`). NEVER fabricate or guess `file:<filename>` IDs; when dispatching directly to known workspace paths without a host-issued ID, pass `expected_files` and omit `target_object_ids`." },
+                "target_object_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional opaque host-issued IDs for TWO narrow cases only: (1) `obj-...` owned by a child Worker from `query_work_status`, or (2) `file:...` explicitly issued in `[CardChoiceConfirmed]` to lock an in-place edit to ONE existing file (passing `file:...` strictly forbids creating other files or running shell/deck tools). NEVER fabricate `file:<filename>` and NEVER pass read-only source/input files here; when creating or editing known workspace paths normally, omit `target_object_ids` and pass `expected_files`." },
                 "expected_files": { "type": "array", "items": { "type": "string" }, "description": "Optional file deliverables explicitly requested by the user, including a follow-up export, to bind to this task's contract. Omit for questions, news searches, and research answered in chat; do not invent a file requirement. List only files this worker must create. Do not list files it should only read." },
                 "completes_request": { "type": "boolean", "description": "True only when this worker's success finishes the user's request. Set false when this step is a prerequisite. The host then wakes a later turn that can dispatch the next step. Defaults to true when omitted." },
                 "request_id": { "type": "string", "description": "Caller-supplied idempotency key preventing duplicate work creation on retries." },
@@ -327,6 +327,15 @@ pub(in crate::handle) fn dispatch_work_tool(
                             format!(
                                 "dispatch_work blocked: multiple same-name files exist in workspace; call ask_user_choice with these verified relative-path options before writing: {payload}"
                             ),
+                        )
+                    }
+                    Ok(Err(code))
+                        if code
+                            == "TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES" =>
+                    {
+                        ToolExecutionResult::error(
+                            code,
+                            "TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES: passing a `file:...` target_object_id locks the Worker strictly to in-place editing that single file and blocks creating different expected_files. Omit `target_object_ids` when reading a source file to create new expected_files.",
                         )
                     }
                     Ok(Err(code)) if code == "WORK_QUEUE_FULL" => {

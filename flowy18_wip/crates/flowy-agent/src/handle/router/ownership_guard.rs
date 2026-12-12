@@ -201,6 +201,13 @@ pub(super) fn resolve_dispatch_target_scope(
         if !current.sha256.eq_ignore_ascii_case(&cand.sha256) {
             return Err("TARGET_CHANGED_RESELECT");
         }
+        if expected_files_conflict_with_single_target(
+            &ws_root,
+            &cand.rel_path,
+            &req.expected_files,
+        ) {
+            return Err("TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES");
+        }
         resolved_target_lock = Some(ScopedFileEditLock {
             rel_path: cand.rel_path,
             expected_sha256: cand.sha256,
@@ -260,6 +267,32 @@ pub(super) fn resolve_dispatch_target_scope(
         }
     }
     Ok((effective_target, resolved_target_lock))
+}
+
+fn expected_files_conflict_with_single_target(
+    ws_root: &std::path::Path,
+    cand_rel_path: &str,
+    expected_files: &[String],
+) -> bool {
+    if expected_files.is_empty() {
+        return false;
+    }
+    let locked_abs = ws_root.join(cand_rel_path);
+    let locked_str = locked_abs.to_string_lossy();
+    expected_files.iter().any(|entry| {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let candidate_path = std::path::Path::new(trimmed);
+        let expected_abs = if candidate_path.is_absolute() {
+            candidate_path.to_path_buf()
+        } else {
+            ws_root.join(candidate_path)
+        };
+        let expected_str = expected_abs.to_string_lossy();
+        !flowy_agent_store::wal_paths_match(&locked_str, &expected_str)
+    })
 }
 
 impl AgentRuntime {

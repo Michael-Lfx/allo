@@ -2612,7 +2612,7 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
 }
 
 #[test]
-fn w30a_inspect_file_registers_target_candidate_for_turn_one_dispatch() {
+fn w30a_inspect_file_stays_read_only_and_guards_conflicting_target_locks() {
     let root = temp_dir("w30a-inspect-candidate");
     let ws = root.join("proj_inspect");
     std::fs::create_dir_all(&ws).unwrap();
@@ -2623,7 +2623,7 @@ fn w30a_inspect_file_registers_target_candidate_for_turn_one_dispatch() {
     let router_id = handle
         .create_router_project_session(AgentWorkspace {
             project_id: "proj-w30a-inspect".into(),
-            root: ws,
+            root: ws.clone(),
         })
         .unwrap();
     handle.select_session(&router_id).unwrap();
@@ -2641,21 +2641,23 @@ fn w30a_inspect_file_registers_target_candidate_for_turn_one_dispatch() {
     let dispatch_tool =
         registry.get("dispatch_work").expect("dispatch_work tool");
 
-    // Schema must explicitly forbid fabricating `file:<filename>`.
+    // Schema must explicitly forbid fabricating `file:<filename>` and passing read-only inputs.
     let target_desc = dispatch_tool.parameters["properties"]
         ["target_object_ids"]["description"]
         .as_str()
         .unwrap_or_default();
     assert!(
         target_desc.contains("NEVER fabricate")
+            && target_desc.contains("NEVER pass read-only")
             && target_desc.contains("expected_files"),
-        "dispatch_work target_object_ids description must guard against fabricated file: IDs: {target_desc}"
+        "dispatch_work target_object_ids description must guard against fabricated file: IDs and read-only source locks: {target_desc}"
     );
 
-    // 1. inspect_file returns host-issued `object_id` (`file:<16-hex>`) and registers it.
+    // 1. inspect_file is read-only and must NOT emit `object_id` (prevents poisoning
+    //    `target_object_ids` with a single-file write lock on read-only inputs).
     let ctx = flowy_agent_core::ToolRunContext {
         signal: flowy_agent_core::types::CancelToken::new(),
-        agent_id: Some(router_id),
+        agent_id: Some(router_id.clone()),
         cwd: None,
         todos: None,
         submission_id: Some("sub-inspect-1".into()),
@@ -2673,22 +2675,19 @@ fn w30a_inspect_file_registers_target_candidate_for_turn_one_dispatch() {
         },
         ctx.clone(),
     ));
-    let object_id = match inspect_out {
-        flowy_agent_core::ToolExecutionResult::Success { value, .. } => value
-            .get("object_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .expect("inspect_file must return object_id for workspace file"),
+    match inspect_out {
+        flowy_agent_core::ToolExecutionResult::Success { value, .. } => {
+            assert!(
+                value.get("object_id").is_none(),
+                "read-only inspect_file must not emit write-lock object_id: {value}"
+            );
+        }
         other @ flowy_agent_core::ToolExecutionResult::Error { .. } => {
             panic!("inspect_file failed unexpectedly: {other:?}")
         }
-    };
-    assert!(
-        object_id.starts_with("file:") && object_id.len() == "file:".len() + 16,
-        "expected canonical file:<16-hex> object_id, got {object_id}"
-    );
+    }
 
-    // 2. Hostile: fabricated `file:notes.md` still fails closed with INVALID_TARGET_CANDIDATE.
+    // 2. Hostile: fabricated `file:notes.md` fails closed with INVALID_TARGET_CANDIDATE.
     let fabricated_out = rt.block_on((dispatch_tool.execute)(
         flowy_agent_core::ToolCallArgs {
             call_id: "call-dispatch-bad".into(),
@@ -2711,8 +2710,46 @@ fn w30a_inspect_file_registers_target_candidate_for_turn_one_dispatch() {
         "fabricated file:notes.md must still be rejected: {fabricated_out:?}"
     );
 
-    // 3. Positive: turn-1 dispatch using the host-issued `object_id` succeeds immediately.
-    let valid_out = rt.block_on((dispatch_tool.execute)(
+    // 3. Structural fail-closed guard: even with a host-registered `file:...` candidate,
+    //    passing a different `expected_files` deliverable is rejected instead of spawning
+    //    a doomed single-file-locked Worker.
+    let cand = crate::handle::target_scope::verify_workspace_regular_file(
+        &ws, "notes.md", None,
+    )
+    .expect("verify notes.md candidate");
+    let object_id = cand.candidate_id.clone();
+    {
+        let engine = crate::handle::lock(&handle.inner.engine).clone().unwrap();
+        engine
+            .record_target_candidates(&router_id, vec![cand])
+            .expect("record candidate");
+    }
+    let conflict_out = rt.block_on((dispatch_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-dispatch-conflict".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "title": "生成演示文稿",
+                "brief": "根据 notes.md 生成 demo_pitch.pptx",
+                "target_object_ids": [object_id.clone()],
+                "expected_files": ["demo_pitch.pptx"],
+                "request_id": "req-conflict-lock"
+            }),
+        },
+        ctx.clone(),
+    ));
+    assert!(
+        matches!(
+            &conflict_out,
+            flowy_agent_core::ToolExecutionResult::Error { code, .. }
+                if code == "TARGET_LOCK_CONFLICTS_WITH_EXPECTED_FILES"
+        ),
+        "single-file target lock conflicting with expected_files must fail closed: {conflict_out:?}"
+    );
+
+    // 4. Positive: in-place edit matching the locked target succeeds cleanly, and
+    //    creating a new file without `target_object_ids` also succeeds cleanly.
+    let valid_inplace = rt.block_on((dispatch_tool.execute)(
         flowy_agent_core::ToolCallArgs {
             call_id: "call-dispatch-ok".into(),
             name: "dispatch_work".into(),
@@ -2720,17 +2757,38 @@ fn w30a_inspect_file_registers_target_candidate_for_turn_one_dispatch() {
                 "title": "修改笔记",
                 "brief": "更新 notes.md 内容",
                 "target_object_ids": [object_id],
-                "request_id": "req-valid-inspect-id"
+                "expected_files": ["notes.md"],
+                "request_id": "req-valid-inplace-id"
+            }),
+        },
+        ctx.clone(),
+    ));
+    assert!(
+        matches!(
+            valid_inplace,
+            flowy_agent_core::ToolExecutionResult::Success { .. }
+        ),
+        "dispatch_work with matching target_object_id and expected_files must succeed: {valid_inplace:?}"
+    );
+    let valid_create = rt.block_on((dispatch_tool.execute)(
+        flowy_agent_core::ToolCallArgs {
+            call_id: "call-dispatch-create".into(),
+            name: "dispatch_work".into(),
+            arguments: json!({
+                "title": "生成演示文稿",
+                "brief": "根据 notes.md 生成 demo_pitch.pptx",
+                "expected_files": ["demo_pitch.pptx"],
+                "request_id": "req-valid-create"
             }),
         },
         ctx,
     ));
     assert!(
         matches!(
-            valid_out,
+            valid_create,
             flowy_agent_core::ToolExecutionResult::Success { .. }
         ),
-        "dispatch_work with host-issued inspect_file object_id must succeed on turn 1: {valid_out:?}"
+        "dispatch_work creating new deliverable without target_object_ids must succeed: {valid_create:?}"
     );
 }
 
