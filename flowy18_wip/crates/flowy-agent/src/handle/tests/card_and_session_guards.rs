@@ -2461,3 +2461,386 @@ fn w29a_stop_settled_waiting_for_user_preserves_live_and_clears_deferred() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn cold_restart_reconciles_cancelled_stopped_over_stale_index_error() {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-cold-restart-cancel-stopped-{}",
+        next_stamp()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let sid_cancelled = handle.create_home_session().unwrap();
+    let sid_completed = handle.create_home_session().unwrap();
+    let sid_rerun = handle.create_home_session().unwrap();
+    let sid_rerun_error = handle.create_home_session().unwrap();
+    drop(handle);
+
+    let sub_cancelled = "submission-cold-cancel-1";
+    let sub_completed = "submission-cold-complete-1";
+    let sub_rerun_1 = "submission-cold-rerun-1";
+    let sub_rerun_err_1 = "submission-cold-rerun-err-1";
+
+    // Simulate crash between `lifecycle_runner.rs:337` (`settle_deferred_error_cancel`
+    // persisted `TurnState::Stopped` + `Aborted` to `history.json`) and
+    // `lifecycle_runner.rs:382` (`persist_index`), leaving `index.json` at the
+    // eager `TurnStatus::Error` written by `observer.rs:804` (`finish_session_settle`).
+    let mut core_index =
+        flowy_agent_core::SessionIndex::load(&root).expect("load history");
+    {
+        let mut rec = core_index
+            .get(&sid_cancelled)
+            .expect("cancelled session")
+            .clone();
+        rec.status = TurnState::Stopped;
+        rec.updated_at = 2_000;
+        rec.messages.push(Message {
+            id: sub_cancelled.into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("排查日志")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        rec.submission_outcomes.insert(
+            sub_cancelled.into(),
+            flowy_agent_core::SubmissionOutcome::Aborted,
+        );
+        core_index.upsert(rec);
+    }
+    {
+        let mut rec = core_index
+            .get(&sid_completed)
+            .expect("completed session")
+            .clone();
+        rec.status = TurnState::Completed;
+        rec.updated_at = 2_000;
+        rec.messages.push(Message {
+            id: sub_completed.into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("生成报告")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        rec.messages.push(Message {
+            id: "assistant-cold-complete-1".into(),
+            role: Role::Assistant,
+            content: vec![ContentBlock::text("报告已完成")],
+            source: MessageSource::Model {
+                provider: "openai".into(),
+                model: "test-model".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        core_index.upsert(rec);
+    }
+    {
+        let mut rec =
+            core_index.get(&sid_rerun).expect("rerun session").clone();
+        rec.status = TurnState::Completed;
+        rec.updated_at = 2_000;
+        rec.messages.push(Message {
+            id: sub_rerun_1.into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("第一轮")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        rec.messages.push(Message {
+            id: "assistant-cold-rerun-1".into(),
+            role: Role::Assistant,
+            content: vec![ContentBlock::text("第一轮完成")],
+            source: MessageSource::Model {
+                provider: "openai".into(),
+                model: "test-model".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        core_index.upsert(rec);
+    }
+    {
+        let mut rec = core_index
+            .get(&sid_rerun_error)
+            .expect("rerun error session")
+            .clone();
+        rec.status = TurnState::Completed;
+        rec.updated_at = 2_000;
+        rec.messages.push(Message {
+            id: sub_rerun_err_1.into(),
+            role: Role::User,
+            content: vec![ContentBlock::text("第一轮")],
+            source: MessageSource::User,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        rec.messages.push(Message {
+            id: "assistant-cold-rerun-err-1".into(),
+            role: Role::Assistant,
+            content: vec![ContentBlock::text("第一轮完成")],
+            source: MessageSource::Model {
+                provider: "openai".into(),
+                model: "test-model".into(),
+            },
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id: None,
+            submission: None,
+        });
+        core_index.upsert(rec);
+    }
+    core_index.save(&root).expect("save history");
+
+    let mut ui_index =
+        crate::index::SessionIndex::load(&root).expect("load index");
+    for row in &mut ui_index.sessions {
+        if row.id == sid_cancelled {
+            row.status = super::TurnStatus::Error {
+                message: "chat.status_error".into(),
+            };
+            row.updated_at = 1_000;
+            row.lines = vec![
+                ChatLine::User {
+                    text: "排查日志".into(),
+                    message_id: Some(sub_cancelled.into()),
+                    submission: None,
+                },
+                ChatLine::Status {
+                    text: "chat.status_error".into(),
+                },
+            ];
+        } else if row.id == sid_completed {
+            row.status = super::TurnStatus::Error {
+                message: "chat.status_error".into(),
+            };
+            row.updated_at = 1_000;
+            row.lines = vec![
+                ChatLine::User {
+                    text: "生成报告".into(),
+                    message_id: Some(sub_completed.into()),
+                    submission: None,
+                },
+                ChatLine::Status {
+                    text: "chat.status_error".into(),
+                },
+            ];
+        } else if row.id == sid_rerun {
+            // Turn 2 crashed before reaching `history.json` in the same ms as Turn 1.
+            row.status = super::TurnStatus::Running;
+            row.updated_at = 2_000;
+            row.lines = vec![
+                ChatLine::User {
+                    text: "第一轮".into(),
+                    message_id: Some(sub_rerun_1.into()),
+                    submission: None,
+                },
+                ChatLine::Assistant {
+                    text: "第一轮完成".into(),
+                    message_id: None,
+                },
+                ChatLine::User {
+                    text: "第二轮未落盘".into(),
+                    message_id: None,
+                    submission: None,
+                },
+            ];
+        } else if row.id == sid_rerun_error {
+            // Same-ms Turn 2 Error in `index.json` while `history.json` still holds Turn 1 Completed.
+            row.status = super::TurnStatus::Error {
+                message: "chat.status_error".into(),
+            };
+            row.updated_at = 2_000;
+            row.lines = vec![
+                ChatLine::User {
+                    text: "第一轮".into(),
+                    message_id: Some(sub_rerun_err_1.into()),
+                    submission: None,
+                },
+                ChatLine::Assistant {
+                    text: "第一轮完成".into(),
+                    message_id: None,
+                },
+                ChatLine::User {
+                    text: "第二轮失败".into(),
+                    message_id: None,
+                    submission: None,
+                },
+                ChatLine::Status {
+                    text: "chat.status_error".into(),
+                },
+            ];
+        }
+    }
+    ui_index.save(&root).expect("save index");
+
+    let reopened = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    assert_eq!(
+        reopened.session_status(&sid_cancelled),
+        super::TurnStatus::Stopped,
+        "cold restart must reconcile durable Stopped over stale index.json Error"
+    );
+    let cancelled_lines = reopened.session_lines(&sid_cancelled);
+    assert!(
+        cancelled_lines.iter().any(|line| {
+            matches!(
+                line,
+                ChatLine::Status { text }
+                    if text == super::TurnStatus::Stopped.key()
+            )
+        }),
+        "Error -> Stopped repair must normalize trailing status banner to Stopped: {cancelled_lines:?}"
+    );
+    assert!(
+        !cancelled_lines.iter().any(|line| {
+            matches!(line, ChatLine::Status { text } if text == "chat.status_error")
+        }),
+        "Error -> Stopped repair must not keep stale error banner: {cancelled_lines:?}"
+    );
+    assert_eq!(
+        reopened.session_status(&sid_completed),
+        super::TurnStatus::Completed,
+        "cold restart must reconcile newer durable Completed over stale index.json Error"
+    );
+    let completed_lines = reopened.session_lines(&sid_completed);
+    assert!(
+        completed_lines.iter().any(|line| {
+            matches!(line, ChatLine::Assistant { text, .. } if text == "报告已完成")
+        }),
+        "Error -> Completed recovery must restore completed assistant reply: {completed_lines:?}"
+    );
+    assert!(
+        !completed_lines.iter().any(|line| {
+            matches!(line, ChatLine::Status { text } if text == "chat.status_error")
+        }),
+        "Error -> Completed recovery must strip stale trailing error banner: {completed_lines:?}"
+    );
+    assert_eq!(
+        reopened.session_status(&sid_rerun),
+        super::TurnStatus::Stopped,
+        "older durable Completed must not complete a later interrupted rerun"
+    );
+    assert!(
+        matches!(
+            reopened.session_status(&sid_rerun_error),
+            super::TurnStatus::Error { .. }
+        ),
+        "older durable Completed must not overwrite a later same-ms Turn 2 Error rerun: {:?}",
+        reopened.session_status(&sid_rerun_error)
+    );
+
+    let repaired_index =
+        crate::index::SessionIndex::load(&root).expect("load repaired index");
+    let repaired_cancelled = repaired_index
+        .sessions
+        .iter()
+        .find(|row| row.id == sid_cancelled)
+        .expect("repaired cancelled row");
+    assert_eq!(
+        repaired_cancelled.status,
+        super::TurnStatus::Stopped,
+        "boot persist_index must rewrite stale index.json Error to Stopped"
+    );
+    let eng = lock(&reopened.inner.engine).clone().expect("engine");
+    let rec = eng
+        .session(&sid_cancelled)
+        .expect("durable cancelled session");
+    assert_eq!(rec.status, TurnState::Stopped);
+    assert_eq!(
+        rec.submission_outcomes.get(sub_cancelled),
+        Some(&flowy_agent_core::SubmissionOutcome::Aborted)
+    );
+
+    drop(eng);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn import_engine_sessions_preserves_delivery_failed_over_durable_stopped_or_completed()
+ {
+    let root = std::env::temp_dir().join(format!(
+        "flowy-import-keep-delivery-failed-{}",
+        next_stamp()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+
+    let handle = AgentHandle::with_config(
+        root.clone(),
+        LlmConfig {
+            api_key: None,
+            ..LlmConfig::default()
+        },
+    );
+    let sid_stopped = handle.create_home_session().unwrap();
+    let sid_completed = handle.create_home_session().unwrap();
+    let eng = lock(&handle.inner.engine).clone().expect("engine");
+
+    let mut rec_stopped = eng.session(&sid_stopped).expect("stopped session");
+    rec_stopped.status = TurnState::Stopped;
+    rec_stopped.updated_at = 2_000;
+    eng.insert_session(rec_stopped).unwrap();
+
+    let mut rec_completed =
+        eng.session(&sid_completed).expect("completed session");
+    rec_completed.status = TurnState::Completed;
+    rec_completed.updated_at = 2_000;
+    eng.insert_session(rec_completed).unwrap();
+
+    for sid in [&sid_stopped, &sid_completed] {
+        if let Some(entry) = lock(&handle.inner.state.live).get_mut(sid) {
+            entry.status = super::TurnStatus::DeliveryFailed;
+            entry.updated_at = 1_000;
+        } else {
+            panic!("missing live session {sid}");
+        }
+    }
+
+    super::import_engine_sessions(
+        &eng,
+        &handle.inner.state,
+        &std::collections::BTreeSet::new(),
+    );
+
+    assert_eq!(
+        handle.session_status(&sid_stopped),
+        super::TurnStatus::DeliveryFailed,
+        "DeliveryFailed overlay must not be clobbered by durable Stopped"
+    );
+    assert_eq!(
+        handle.session_status(&sid_completed),
+        super::TurnStatus::DeliveryFailed,
+        "DeliveryFailed overlay must not be clobbered by durable Completed"
+    );
+
+    drop(eng);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}

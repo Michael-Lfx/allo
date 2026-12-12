@@ -1938,13 +1938,59 @@ pub(super) fn import_engine_sessions(
                 mark_live_delivery_failed(existing);
             } else if durable_status == TurnState::WaitingForUser {
                 existing.status = TurnStatus::WaitingForUser;
-            } else if matches!(durable_status, TurnState::Error { .. })
-                && existing.status != TurnStatus::DeliveryFailed
-                && !matches!(existing.status, TurnStatus::Error { .. })
-                && (existing.status == TurnStatus::WaitingForUser
-                    || durable_updated_at >= existing.updated_at)
-            {
-                existing.status = live_status(durable_status);
+            } else if existing.status != TurnStatus::DeliveryFailed {
+                // Reconcile stale `index.json` cache status against
+                // authoritative `history.json` (e.g. crash between
+                // `settle_deferred_error_cancel` and `persist_index`) without
+                // clobbering host-only `DeliveryFailed` or an unmatched later
+                // user rerun already guarded by `restore_existing_history`.
+                match durable_status {
+                    err @ TurnState::Error { .. }
+                        if !matches!(
+                            existing.status,
+                            TurnStatus::Error { .. }
+                        ) && (existing.status
+                            == TurnStatus::WaitingForUser
+                            || durable_updated_at >= existing.updated_at) =>
+                    {
+                        existing.status = live_status(err);
+                        existing.updated_at =
+                            existing.updated_at.max(durable_updated_at);
+                    }
+                    TurnState::Stopped
+                        if existing.status != TurnStatus::Stopped
+                            && (existing.status
+                                == TurnStatus::WaitingForUser
+                                || durable_updated_at
+                                    >= existing.updated_at) =>
+                    {
+                        if matches!(existing.status, TurnStatus::Error { .. })
+                            && let Some(ChatLine::Status { text }) =
+                                existing.projection.lines.last_mut()
+                            && text.as_str() == existing.status.key()
+                        {
+                            TurnStatus::Stopped.key().clone_into(text);
+                        }
+                        existing.status = TurnStatus::Stopped;
+                        existing.updated_at =
+                            existing.updated_at.max(durable_updated_at);
+                    }
+                    TurnState::Completed
+                        if matches!(
+                            existing.status,
+                            TurnStatus::Error { .. }
+                                | TurnStatus::Stopped
+                                | TurnStatus::WaitingForUser
+                        ) && !existing.projection.lines.iter().any(
+                            |line| matches!(line, ChatLine::User { .. }),
+                        ) && durable_updated_at >= existing.updated_at =>
+                    {
+                        existing.status = TurnStatus::Completed;
+                        existing.updated_at =
+                            existing.updated_at.max(durable_updated_at);
+                    }
+                    _ => {}
+                }
             }
             continue;
         }
@@ -2209,7 +2255,9 @@ fn restore_existing_history_with_replies(
     if visible_pos < visible_rows.len()
         || !matches!(
             existing.status,
-            TurnStatus::Stopped | TurnStatus::WaitingForUser
+            TurnStatus::Stopped
+                | TurnStatus::WaitingForUser
+                | TurnStatus::Error { .. }
         )
         || record.status != TurnState::Completed
         || record.updated_at < existing.updated_at

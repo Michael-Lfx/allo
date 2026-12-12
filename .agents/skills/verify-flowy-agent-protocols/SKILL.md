@@ -23,11 +23,11 @@ If your diff touches any file below, rerun the matching TLA+ model before openin
 | `WorkCancelSettlement` | `flowy-agent/src/handle/work/work_pool.rs` | `WorkPoolCoordinator::{claim_slot_for_task, settle_task_status, reconcile_running_task_status, reconcile_orphaned_running_rows}`, `WorkSlotLease::release_slot_after_sqlite_settled` |
 | `WorkCancelSettlement` | `flowy-agent/src/handle/work/work_queue_sync.rs` | `claim_target_work_in_tx`, `settle_work_status_in_store`, `reconcile_running_status_in_store`, `reconcile_orphaned_running_in_store` |
 | `WorkCancelSettlement` | `flowy-agent/src/handle/work/lifecycle_runner.rs` | `AgentRuntime::{cancel_session_locked, cancel_receipt_locked, await_fast_cancel_settle}` |
-| `WorkCancelSettlement` | `flowy-agent/src/handle/submit.rs` | `DeferredTerminalGuard`, `deferred_terminal_statuses`, post-turn claim/slot/router settlement |
-| `WorkCancelSettlement` | `flowy-agent/src/handle/mod.rs` | `HostState::flush_deferred_terminal_status` |
-| `WorkCancelSettlement` | `flowy-agent/src/handle/observer.rs` | `UiObserver::{finished, stop_settled, finish_session_settle}`, `import_engine_sessions`, `live_status` |
+| `WorkCancelSettlement` | `flowy-agent/src/handle/submit.rs` | `DeferredTerminalGuard` (monotonic `turn_generation`), `persist_index` on turn start, post-turn claim/slot/router settlement |
+| `WorkCancelSettlement` | `flowy-agent/src/handle/mod.rs` | `DeferredTerminalSlot`, `HostState::flush_deferred_terminal_status_for_generation` |
+| `WorkCancelSettlement` | `flowy-agent/src/handle/observer.rs` | `UiObserver::{finished, stop_settled, stop_settled_waiting_for_user, finish_session_settle}`, `persist_index_with_status`, `persist_index`, `import_engine_sessions`, `live_status` |
 | `WorkCancelSettlement` | `flowy-agent/src/handle/queue/effect_settlement.rs` | `AgentRuntime::{has_owned_claim, finish_accepted_if_owned}` |
-| `WorkCancelSettlement` | `flowy-agent/src/handle/boot.rs` | cold-boot lease release, `reconcile_orphaned_running_rows`, session hydration |
+| `WorkCancelSettlement` | `flowy-agent/src/handle/boot.rs` | cold-boot `index.json` hydration, lease release, `reconcile_orphaned_running_rows`, `persist_index` repair |
 | `CasRollbackWal` | `flowy-agent-store/src/cas_store.rs` | `CasStore::{store_bytes, backup_file, commit_staged, release_ref, release_rollback_pin, collect_garbage, collect_garbage_across_roots}`, `QuotaSnapshot` |
 | `CasRollbackWal` | `flowy-agent-store/src/rollback_executor.rs` | `RollbackExecutor::{record_prepared_mutation, commit_mutation, abort_prepared_mutation, plan_rollback, prepare_step, apply_wal_step, restore_from_cas_atomic, execute_next_step, resume_incomplete_plans}` |
 | `CasRollbackWal` | `flowy-agent-store/src/sqlite_runtime/short_write_tx.rs` | `ShortWriteTx::reserve_quota_bytes` |
@@ -90,13 +90,14 @@ node --disable-warning=ExperimentalWarning <statechart-skill-dir>/scripts/statec
 
 Inspect `<out>/report.md` first (plain-language pass/fail summary and shortest bug paths), `<out>/chart.mmd` when generated (Mermaid statechart), and `<out>/tlc.out` for raw TLC state counts and timings.
 
-## Known Findings (Wave 2.9A / PR-3.0A Hardening)
+## Known Findings (Wave 2.9A / PR-3.0A / PR-3B Hardening)
 
 - **`CasRollbackWal`**: **PASS** (9,753 distinct states, `<3s` TLC). All 3 invariants + `NoDeadlock` hold across both sibling writes (`f1 -> f2`, freshness preserved) and same-file 2nd writes (`f1 -> f1`, immediate `Stale` invalidation and 2-step crash-resumable rollback), plus `walState[reportBoundSeq] /= "RolledBack"` enforcement.
-- **`WorkCancelSettlement`**: **PASS** (4,920 distinct states, `<3s` TLC; all 5 invariants — `SlotSyncInvariant`, `CancelNotResurrected`, `DurableLiveAgreement`, `ParkedCardPreserved`, `ReceiptOwnershipIsolation` — + `NoDeadlock` hold). Wave 2.9A closed both historical commit `401937cf0` findings plus the `DeferredTerminalGuard` turn-generation race:
+- **`WorkCancelSettlement`**: **PASS** (9,028 distinct states, 29,638 generated, `1s` TLC; all 5 invariants — `SlotSyncInvariant`, `CancelNotResurrected`, `DurableLiveAgreement`, `ParkedCardPreserved`, `ReceiptOwnershipIsolation` — + `NoDeadlock` hold). Wave 2.9A and PR-3B closed all historical findings plus the dual-file `index.json`/`history.json` cold-restart cancel resurrection bug:
   1. **`DurableLiveAgreement` (fixed)** — `import_engine_sessions` in `observer.rs` now reconciles `live.status` strictly against durable `record.status` instead of forcing `TurnStatus::WaitingForUser` when `!record.pending_cards.is_empty()` and durable status is `Error`.
   2. **`ParkedCardPreserved` (fixed)** — `cancelled_terminal_status(record)` in `turn_runner.rs` preserves `TurnState::WaitingForUser` on Router sessions with parked `pending_cards` in both `!fence_active` `request_cancel` and `settle_cancelled_run`, propagated atomically via `TurnObserver::stop_settled_waiting_for_user` (`observer.rs`) and `lifecycle_runner.rs` (`await_fast_cancel_settle`, `cancel_session_locked`).
-  3. **`DeferredTerminalGuard` turn-generation isolation (fixed)** — `deferred_terminal_statuses` in `handle/mod.rs` & `submit.rs` now keys each armed slot with a monotonic `turn_generation: u64` so a late Turn 1 drop cannot pop or flush Turn 2's deferred status slot.
+  3. **`DeferredTerminalGuard` turn-generation isolation (fixed)** — `deferred_terminal_statuses` in `handle/mod.rs` & `submit.rs` now keys each armed slot with `DeferredTerminalSlot { generation, status }` and flushes via `flush_deferred_terminal_status_for_generation` so a late Turn 1 drop cannot pop or flush Turn 2's deferred status slot.
+  4. **Dual-file `index.json`/`history.json` crash cancel resurrection (fixed in PR-3B)** — `WorkCancelSettlement.tla` now explicitly models persisted `indexStatus` (`sessions/index.json`) and the crash window (`indexSyncPending` / `PersistCancelIndex`) between `settle_deferred_error_cancel` (`lifecycle_runner.rs:337`) and `persist_index` (`lifecycle_runner.rs:382`) after `finish_session_settle` (`observer.rs:804`) eagerly wrote `TurnStatus::Error`. Before the fix, TLC caught a 4-step counterexample breaking both `CancelNotResurrected` and `DurableLiveAgreement` (`index.json = Error`, `history.json = Stopped` resurrected `Error` on cold restart). `import_engine_sessions` in `observer.rs` now reconciles durable `TurnState::Stopped` (and stale-`Error` `TurnState::Completed`) over stale `index.json` without clobbering host-only `TurnStatus::DeliveryFailed` or unmatched later reruns.
 
 ## Scope, Bounds & Omissions
 

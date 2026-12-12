@@ -23,16 +23,17 @@
  *       AgentRuntime::{cancel_session_locked, cancel_receipt_locked,
  *                      await_fast_cancel_settle}
  *   - flowy18_wip/crates/flowy-agent/src/handle/submit.rs
- *       DeferredTerminalGuard, post-turn claim/slot/router settlement
+ *       DeferredTerminalGuard (monotonic turn_generation), persist_index on turn start,
+ *       post-turn claim/slot/router settlement
  *   - flowy18_wip/crates/flowy-agent/src/handle/mod.rs
- *       HostState::flush_deferred_terminal_status
+ *       DeferredTerminalSlot, HostState::flush_deferred_terminal_status_for_generation
  *   - flowy18_wip/crates/flowy-agent/src/handle/observer.rs
- *       UiObserver::{finished, stop_settled, finish_session_settle},
- *       import_engine_sessions, live_status
+ *       UiObserver::{finished, stop_settled, stop_settled_waiting_for_user, finish_session_settle},
+ *       persist_index_with_status, persist_index, import_engine_sessions, live_status
  *   - flowy18_wip/crates/flowy-agent/src/handle/queue/effect_settlement.rs
  *       AgentRuntime::{has_owned_claim, finish_accepted_if_owned}
  *   - flowy18_wip/crates/flowy-agent/src/handle/boot.rs
- *       cold-boot reconciliation
+ *       cold-boot index.json hydration, import_engine_sessions, persist_index repair
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -47,7 +48,7 @@ Subs == {"sub1", "sub2"}
 
 Role(s) == IF s = "router" THEN "Router" ELSE "Worker"
 
-(* observer.rs:3028-3038 live_status(TurnState) *)
+(* observer.rs:3270-3280 live_status(TurnState) *)
 LiveStatusOf(st) ==
     IF st \in {"Running", "Stopping", "Stopped"} THEN "Stopped" ELSE st
 
@@ -72,9 +73,11 @@ VARIABLES
     latestSub,         \* [Sessions -> Subs \cup {"None"}] latest_session_submission_id
     subOutcome,        \* [Sessions -> {"None", "Completed", "Failed", "Aborted"}]
 
-    (* --- Layer 4: HostState live memory & spawned turn task --- *)
+    (* --- Layer 4: HostState live memory, UI index.json cache & spawned turn task --- *)
     liveStatus,        \* [Sessions -> {"Idle", "Running", "Stopping", "Stopped", "Completed", "Error", "WaitingForUser"}]
-    deferredTerminal,  \* [Sessions -> {"None", "Armed", "Completed", "Error", "Stopped"}]
+    indexStatus,       \* [Sessions -> {"Idle", "Running", "Stopping", "Stopped", "Completed", "Error", "WaitingForUser"}] persisted sessions/index.json
+    indexSyncPending,  \* [Sessions -> BOOLEAN] crash window in cancel_session_locked between L280/L337 and persist_index L382
+    deferredTerminal,  \* [Sessions -> {"None", "Armed", "Completed", "Error", "Stopped"}] (keyed by DeferredTerminalSlot.generation in Rust)
     activeClaimSess,   \* [Receipts -> Sessions \cup {"None"}]
     activeClaimSub,    \* [Receipts -> Subs \cup {"None"}]
     activeDispatchRcpt,\* [Sessions -> Receipts \cup {"None"}]
@@ -96,7 +99,7 @@ vars == <<
     queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
     sqlStatus, sqlSlot, memSlot,
     engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
-    liveStatus, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
+    liveStatus, indexStatus, indexSyncPending, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
     turnPhase, turnRcpt, turnSub, turnSlot, turnOutcome, turnSqliteSettled,
     cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
 >>
@@ -129,6 +132,8 @@ Init ==
     /\ latestSub = [s \in Sessions |-> "None"]
     /\ subOutcome = [s \in Sessions |-> "None"]
     /\ liveStatus = [s \in Sessions |-> IF s = "router" THEN "WaitingForUser" ELSE "Idle"]
+    /\ indexStatus = [s \in Sessions |-> IF s = "router" THEN "WaitingForUser" ELSE "Idle"]
+    /\ indexSyncPending = [s \in Sessions |-> FALSE]
     /\ deferredTerminal = [s \in Sessions |-> "None"]
     /\ activeClaimSess = [r \in Receipts |-> "None"]
     /\ activeClaimSub = [r \in Receipts |-> "None"]
@@ -168,6 +173,7 @@ ClaimAndStartTurn(r) ==
           /\ ~engineActive[s]
           /\ turnPhase[s] = "Idle"
           /\ deferredTerminal[s] = "None"
+          /\ \A sx \in Sessions : ~indexSyncPending[sx]
           /\ LET sub == SubOfIdx(nextSubIdx + 1)
              IN /\ nextSubIdx' = nextSubIdx + 1
                 /\ memSlot' = [memSlot EXCEPT ![sl] = r]
@@ -183,6 +189,7 @@ ClaimAndStartTurn(r) ==
                 /\ latestSub' = [latestSub EXCEPT ![s] = sub]
                 /\ subOutcome' = [subOutcome EXCEPT ![s] = "None"]
                 /\ liveStatus' = [liveStatus EXCEPT ![s] = "Running"]
+                /\ indexStatus' = [indexStatus EXCEPT ![s] = "Running"]
                 /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "Armed"]
                 /\ activeClaimSess' = [activeClaimSess EXCEPT ![r] = s]
                 /\ activeClaimSub' = [activeClaimSub EXCEPT ![r] = sub]
@@ -194,11 +201,12 @@ ClaimAndStartTurn(r) ==
                 /\ turnOutcome' = [turnOutcome EXCEPT ![s] = "None"]
                 /\ turnSqliteSettled' = [turnSqliteSettled EXCEPT ![s] = FALSE]
                 /\ cancelledTurn' = [cancelledTurn EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<rcptHint, parkedCard, rcptEverCancelled, ownershipViolation, crashes>>
+    /\ UNCHANGED <<rcptHint, parkedCard, indexSyncPending, rcptEverCancelled, ownershipViolation, crashes>>
 
 (* Sibling receipt claimed while target session is already busy -> immediately released
  * WITHOUT binding target_session_id (card_and_session_guards.rs:1900-1911). *)
 BounceUnboundReceipt(r) ==
+    /\ \A sx \in Sessions : ~indexSyncPending[sx]
     /\ LET s == rcptHint[r]
        IN /\ queueState[r] = "Queued"
           /\ rcptAttempts[r] = 0
@@ -208,7 +216,7 @@ BounceUnboundReceipt(r) ==
     /\ UNCHANGED <<
         rcptHint, rcptBoundSession, rcptBoundSub, sqlStatus, sqlSlot, memSlot,
         engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
-        liveStatus, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        liveStatus, indexStatus, indexSyncPending, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         turnPhase, turnRcpt, turnSub, turnSlot, turnOutcome, turnSqliteSettled,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
@@ -217,8 +225,9 @@ BounceUnboundReceipt(r) ==
  * 2. Engine turn termination & UiObserver staging (turn_runner.rs + observer.rs)
  * -------------------------------------------------------------------------- *)
 
-(* Engine::run_prepared -> LoopOutcome::Completed (turn_runner.rs:814-838, 940-963)
- * + UiObserver::finished (observer.rs:564, 791-803). *)
+(* Engine::run_prepared -> LoopOutcome::Completed (turn_runner.rs:814-838, 948-971)
+ * + UiObserver::finished (observer.rs:564, 804-838):
+ * finish_session_settle eagerly persists Completed to index.json BEFORE deferring. *)
 EngineFinishCompleted(s) ==
     /\ turnPhase[s] = "Executing"
     /\ engineActive[s]
@@ -228,6 +237,7 @@ EngineFinishCompleted(s) ==
                           ELSE "Completed"
        IN /\ engineTurn' = [engineTurn EXCEPT ![s] = durableNext]
           /\ subOutcome' = [subOutcome EXCEPT ![s] = "Completed"]
+          /\ indexStatus' = [indexStatus EXCEPT ![s] = "Completed"]
           /\ IF deferredTerminal[s] /= "None"
              THEN /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "Completed"]
                   /\ UNCHANGED liveStatus
@@ -239,19 +249,21 @@ EngineFinishCompleted(s) ==
     /\ UNCHANGED <<
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         sqlStatus, sqlSlot, memSlot, engineCancelling, parkedCard, latestSub,
-        activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        indexSyncPending, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         turnRcpt, turnSub, turnSlot, turnSqliteSettled,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
-(* Engine::run_prepared -> Err / LoopOutcome::Failed (turn_runner.rs:868-888, 964-976)
- * + UiObserver::finished (observer.rs:581, 791-803). *)
+(* Engine::run_prepared -> Err / LoopOutcome::Failed (turn_runner.rs:868-888, 972-985)
+ * + UiObserver::finished (observer.rs:581, 804-838):
+ * finish_session_settle eagerly persists Error to index.json while DeferredTerminalGuard is armed. *)
 EngineFinishError(s) ==
     /\ turnPhase[s] = "Executing"
     /\ engineActive[s]
     /\ ~engineCancelling[s]
     /\ engineTurn' = [engineTurn EXCEPT ![s] = "Error"]
     /\ subOutcome' = [subOutcome EXCEPT ![s] = "Failed"]
+    /\ indexStatus' = [indexStatus EXCEPT ![s] = "Error"]
     /\ IF deferredTerminal[s] /= "None"
        THEN /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "Error"]
             /\ UNCHANGED liveStatus
@@ -263,13 +275,13 @@ EngineFinishError(s) ==
     /\ UNCHANGED <<
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         sqlStatus, sqlSlot, memSlot, engineCancelling, parkedCard, latestSub,
-        activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        indexSyncPending, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         turnRcpt, turnSub, turnSlot, turnSqliteSettled,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
-(* Engine::settle_cancelled_run (turn_runner.rs:181-215) when RunFence was cancelled
- * mid-turn + UiObserver::stop_settled (observer.rs:656-690).
+(* Engine::settle_cancelled_run (turn_runner.rs:181-223) when RunFence was cancelled
+ * mid-turn + UiObserver::{stop_settled, stop_settled_waiting_for_user} (observer.rs:656-666, 742-838).
  *
  * Wave 2.9A fix: `cancelled_terminal_status(record)` preserves `WaitingForUser`
  * when `record.role == Router && !record.pending_cards.is_empty()`, otherwise
@@ -283,6 +295,7 @@ EngineSettleCancelled(s) ==
                           ELSE "Stopped"
        IN /\ engineTurn' = [engineTurn EXCEPT ![s] = durableNext]
           /\ subOutcome' = [subOutcome EXCEPT ![s] = IF @ = "None" THEN "Aborted" ELSE @]
+          /\ indexStatus' = [indexStatus EXCEPT ![s] = durableNext]
           /\ IF durableNext = "WaitingForUser"
              THEN /\ deferredTerminal' = [deferredTerminal EXCEPT ![s] = "None"]
                   /\ liveStatus' = [liveStatus EXCEPT ![s] = "WaitingForUser"]
@@ -298,24 +311,26 @@ EngineSettleCancelled(s) ==
     /\ UNCHANGED <<
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         sqlStatus, sqlSlot, memSlot, parkedCard, latestSub,
-        activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        indexSyncPending, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         turnRcpt, turnSub, turnSlot, turnSqliteSettled,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
-(* AgentRuntime::await_fast_cancel_settle (lifecycle_runner.rs:204-241)
- * Wave 2.9A fix: syncs `liveStatus` to `WaitingForUser` when durable `engineTurn`
- * settled to `WaitingForUser` for a Router holding parked pending_cards. *)
+(* AgentRuntime::await_fast_cancel_settle (lifecycle_runner.rs:201-247)
+ * Runs outside `_dispatch` after `cancel_session_locked` finishes; syncs both
+ * `liveStatus` and `index.json` (`persist_index` L240) to `WaitingForUser` or `Stopped`. *)
 AwaitFastCancelSettle(s) ==
+    /\ \A sx \in Sessions : ~indexSyncPending[sx]
     /\ ~engineActive[s]
     /\ liveStatus[s] = "Stopping"
-    /\ liveStatus' = [liveStatus EXCEPT ![s] =
-            IF engineTurn[s] = "WaitingForUser" THEN "WaitingForUser" ELSE "Stopped"]
+    /\ LET nextLive == IF engineTurn[s] = "WaitingForUser" THEN "WaitingForUser" ELSE "Stopped"
+       IN /\ liveStatus' = [liveStatus EXCEPT ![s] = nextLive]
+          /\ indexStatus' = [indexStatus EXCEPT ![s] = nextLive]
     /\ UNCHANGED <<
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         sqlStatus, sqlSlot, memSlot,
         engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
-        deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        indexSyncPending, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         turnPhase, turnRcpt, turnSub, turnSlot, turnOutcome, turnSqliteSettled,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
@@ -355,7 +370,7 @@ PostTurnFinishAccepted(s) ==
     /\ UNCHANGED <<
         rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub, memSlot,
         engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
-        liveStatus, deferredTerminal, activeDispatchRcpt,
+        liveStatus, indexStatus, indexSyncPending, deferredTerminal, activeDispatchRcpt,
         turnRcpt, turnSub, turnSlot, turnOutcome,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
@@ -378,13 +393,13 @@ PostTurnReleaseSlot(s) ==
     /\ UNCHANGED <<
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
-        liveStatus, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        liveStatus, indexStatus, indexSyncPending, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         turnRcpt, turnSub, turnSlot, turnOutcome, turnSqliteSettled,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
-(* DeferredTerminalGuard::drop -> flush_deferred_terminal_status (mod.rs:581-625)
- * + post-drop Router WaitingForUser sync (submit.rs:2440-2456). *)
+(* DeferredTerminalGuard::drop -> flush_deferred_terminal_status_for_generation (mod.rs:650-700)
+ * + post-drop Router WaitingForUser sync (submit.rs:2530-2554). *)
 FlushDeferredGuard(s) ==
     /\ turnPhase[s] = "PostTurnGuard"
     /\ LET staged == deferredTerminal[s]
@@ -409,7 +424,7 @@ FlushDeferredGuard(s) ==
         queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         sqlStatus, sqlSlot, memSlot,
         engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
-        activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        indexStatus, indexSyncPending, activeClaimSess, activeClaimSub, activeDispatchRcpt,
         cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
@@ -441,8 +456,8 @@ DoCancelSession(s, extraCancelRcpts) ==
             /\ sqlSlot' = [r \in Receipts |->
                     IF r \in extraCancelRcpts /\ canCancel(r) THEN 0 ELSE sqlSlot[r]]
             /\ UNCHANGED <<
-                engineTurn, engineCancelling, subOutcome, liveStatus, deferredTerminal,
-                activeClaimSess, activeClaimSub, cancelledTurn
+                engineTurn, engineCancelling, subOutcome, liveStatus, indexStatus, indexSyncPending,
+                deferredTerminal, activeClaimSess, activeClaimSub, cancelledTurn
                >>
        ELSE IF stillReaping
        THEN /\ engineCancelling' = [engineCancelling EXCEPT ![s] = TRUE]
@@ -456,8 +471,11 @@ DoCancelSession(s, extraCancelRcpts) ==
             /\ sqlStatus' = [r \in Receipts |-> IF r \in toCancel /\ canCancel(r) THEN "Cancelled" ELSE sqlStatus[r]]
             /\ sqlSlot' = [r \in Receipts |-> IF r \in toCancel /\ canCancel(r) THEN 0 ELSE sqlSlot[r]]
             /\ cancelledTurn' = [cancelledTurn EXCEPT ![s] = TRUE]
-            /\ UNCHANGED deferredTerminal
-       ELSE (* ~stillReaping: deferred-terminal window or non-fence busy record *)
+            /\ indexSyncPending' = [indexSyncPending EXCEPT ![s] = TRUE]
+            /\ UNCHANGED <<indexStatus, deferredTerminal>>
+       ELSE (* ~stillReaping: deferred-terminal window or non-fence busy record.
+             * lifecycle_runner.rs:337 persists history.json (engineTurn) BEFORE
+             * lifecycle_runner.rs:382 persists index.json (PersistCancelIndex). *)
             LET transitionedToStopped == liveBusy
                 removeDef == deferredTerminal[s] \in {"Armed", "Error", "Stopped"}
                 deferredErrorSettle == transitionedToStopped /\ engineTurn[s] = "Error"
@@ -485,9 +503,11 @@ DoCancelSession(s, extraCancelRcpts) ==
                /\ sqlStatus' = [r \in Receipts |-> IF r \in toCancel /\ canCancel(r) THEN "Cancelled" ELSE sqlStatus[r]]
                /\ sqlSlot' = [r \in Receipts |-> IF r \in toCancel /\ canCancel(r) THEN 0 ELSE sqlSlot[r]]
                /\ cancelledTurn' = [cancelledTurn EXCEPT ![s] = TRUE]
-               /\ UNCHANGED engineCancelling
+               /\ indexSyncPending' = [indexSyncPending EXCEPT ![s] = TRUE]
+               /\ UNCHANGED <<engineCancelling, indexStatus>>
 
 CancelSession(s) ==
+    /\ \A sx \in Sessions : ~indexSyncPending[sx]
     /\ (IsBusyStatus(liveStatus[s]) \/ IsBusyStatus(engineTurn[s]) \/ engineActive[s])
     /\ ~engineCancelling[s]
     /\ liveStatus[s] /= "Stopping"
@@ -497,6 +517,20 @@ CancelSession(s) ==
         engineActive, parkedCard, latestSub, activeDispatchRcpt,
         turnPhase, turnRcpt, turnSub, turnSlot, turnOutcome, turnSqliteSettled,
         ownershipViolation, nextSubIdx, crashes
+       >>
+
+(* lifecycle_runner.rs:382 persist_index(&self.state) after history.json cancel settlement. *)
+PersistCancelIndex(s) ==
+    /\ indexSyncPending[s]
+    /\ indexStatus' = [indexStatus EXCEPT ![s] = liveStatus[s]]
+    /\ indexSyncPending' = [indexSyncPending EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<
+        queueState, rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
+        sqlStatus, sqlSlot, memSlot,
+        engineTurn, engineActive, engineCancelling, parkedCard, latestSub, subOutcome,
+        liveStatus, deferredTerminal, activeClaimSess, activeClaimSub, activeDispatchRcpt,
+        turnPhase, turnRcpt, turnSub, turnSlot, turnOutcome, turnSqliteSettled,
+        cancelledTurn, rcptEverCancelled, ownershipViolation, nextSubIdx, crashes
        >>
 
 (* Independent ground-truth specification of when a non-active receipt `r`
@@ -514,6 +548,7 @@ ReceiptLegitimatelyOwnsSession(r, sid) ==
 (* AgentRuntime::cancel_receipt_locked (lifecycle_runner.rs:410-504)
  * with PR #694's exact 6-predicate ownership guard. *)
 CancelReceipt(r) ==
+    /\ \A sx \in Sessions : ~indexSyncPending[sx]
     /\ queueState[r] \notin {"Completed", "Dead", "Cancelled"}
     /\ IF activeClaimSess[r] /= "None"
        THEN /\ DoCancelSession(activeClaimSess[r], {r})
@@ -543,8 +578,8 @@ CancelReceipt(r) ==
                     /\ sqlStatus' = [sqlStatus EXCEPT ![r] = "Cancelled"]
                     /\ sqlSlot' = [sqlSlot EXCEPT ![r] = 0]
                     /\ UNCHANGED <<
-                        engineTurn, engineCancelling, subOutcome, liveStatus, deferredTerminal,
-                        activeClaimSess, activeClaimSub, cancelledTurn, ownershipViolation
+                        engineTurn, engineCancelling, subOutcome, liveStatus, indexStatus, indexSyncPending,
+                        deferredTerminal, activeClaimSess, activeClaimSub, cancelledTurn, ownershipViolation
                        >>
     /\ UNCHANGED <<
         rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub, memSlot,
@@ -554,7 +589,7 @@ CancelReceipt(r) ==
        >>
 
 (* --------------------------------------------------------------------------
- * 5. Cold crash & restart (boot.rs:434, 487-495, 806-818; observer.rs:1713-1754)
+ * 5. Cold crash & restart (boot.rs:305, 437-439, 490-498, 806-818; observer.rs:1937-1994)
  * -------------------------------------------------------------------------- *)
 
 ColdCrashAndRestart ==
@@ -565,6 +600,7 @@ ColdCrashAndRestart ==
     /\ activeClaimSess' = [r \in Receipts |-> "None"]
     /\ activeClaimSub' = [r \in Receipts |-> "None"]
     /\ deferredTerminal' = [s \in Sessions |-> "None"]
+    /\ indexSyncPending' = [s \in Sessions |-> FALSE]
     /\ engineActive' = [s \in Sessions |-> FALSE]
     /\ engineCancelling' = [s \in Sessions |-> FALSE]
     /\ turnPhase' = [s \in Sessions |-> "Idle"]
@@ -585,14 +621,25 @@ ColdCrashAndRestart ==
                 IF sqlStatus[r] = "Running"
                 THEN IF nextQueue[r] \in {"Queued", "Retrying", "Running"} THEN "Queued" ELSE "Failed"
                 ELSE sqlStatus[r]]
-           (* import_engine_sessions existing branch (observer.rs:1713-1754):
-            * Wave 2.9A fix reconciles live status strictly against durable `record.status`
-            * rather than forcing `WaitingForUser` whenever `!record.pending_cards.is_empty()`. *)
-           nextLive == [s \in Sessions |-> LiveStatusOf(engineTurn[s])]
+           (* boot.rs:305 loads persisted index.json (`indexStatus`) normalizing busy -> Stopped,
+            * then import_engine_sessions (observer.rs:1937-1994) + restore_existing_history_with_replies
+            * (observer.rs:2255-2337) reconciles against authoritative history.json (`engineTurn`).
+            * PR-3B fix reconciles durable Stopped (closing the crash window between
+            * lifecycle_runner.rs:337 and L382) and stale-Error Completed without clobbering
+            * host-only DeliveryFailed (outside model). *)
+           nextLive == [s \in Sessions |->
+                LET idx == LiveStatusOf(indexStatus[s])
+                    dur == engineTurn[s]
+                IN IF dur = "WaitingForUser" THEN "WaitingForUser"
+                   ELSE IF dur = "Error" THEN "Error"
+                   ELSE IF dur = "Stopped" THEN "Stopped"
+                   ELSE IF dur = "Completed" /\ idx \in {"Stopped", "WaitingForUser", "Error"} THEN "Completed"
+                   ELSE idx]
        IN /\ queueState' = nextQueue
           /\ sqlStatus' = nextSqlStatus
           /\ sqlSlot' = [r \in Receipts |-> IF sqlStatus[r] = "Running" THEN 0 ELSE sqlSlot[r]]
           /\ liveStatus' = nextLive
+          /\ indexStatus' = nextLive
     /\ UNCHANGED <<
         rcptHint, rcptAttempts, rcptBoundSession, rcptBoundSub,
         engineTurn, parkedCard, latestSub, subOutcome, activeDispatchRcpt,
@@ -601,7 +648,7 @@ ColdCrashAndRestart ==
 
 (* Terminal no-op so TLC NoDeadlock holds cleanly in settled end states. *)
 Done ==
-    /\ \A s \in Sessions : turnPhase[s] = "Idle" /\ deferredTerminal[s] = "None" /\ ~engineActive[s]
+    /\ \A s \in Sessions : turnPhase[s] = "Idle" /\ deferredTerminal[s] = "None" /\ ~engineActive[s] /\ ~indexSyncPending[s]
     /\ UNCHANGED vars
 
 Next ==
@@ -615,6 +662,7 @@ Next ==
     \/ \E s \in Sessions : PostTurnReleaseSlot(s)
     \/ \E s \in Sessions : FlushDeferredGuard(s)
     \/ \E s \in Sessions : CancelSession(s)
+    \/ \E s \in Sessions : PersistCancelIndex(s)
     \/ \E r \in Receipts : CancelReceipt(r)
     \/ ColdCrashAndRestart
     \/ Done
