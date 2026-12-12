@@ -38,7 +38,7 @@ Windows 编译/热补丁排坑见 [`docs/plans/windows-build-rebase-pitfalls.md`
 | 生产禁裸 `std::fs` / `File::{open,create,create_new}` / `OpenOptions::open`（强制走 `flowy_core::fs` 或 `flowy_core::persistence::atomic_write_durable`，仅豁免 `crates/flowy-core/src/fs.rs` 与 `crates/flowy-core/src/persistence.rs`） | [`scripts/check-ui-contracts.mjs`](scripts/check-ui-contracts.mjs)（`inspectRawStdFs`） |
 | 架构防膨胀（God Struct 扩散、层级 DAG、`flowy-desktop` 6 个热补丁直连 UI 依赖、顶层 `src/<mod>/mod.rs` `pub(super)`、`types.rs` `<=300` 行、`flowy-ui` 遗留 `pub fn render`、800 行非阻断 `[WARN]`） | [`scripts/lib/architecture-gates.mjs`](scripts/lib/architecture-gates.mjs) |
 | 模块/文件泛名拦截（`utils`/`helpers`/`misc`/`common`/`manager`/`data`/`part<N>`） | [`scripts/lib/module-naming.mjs`](scripts/lib/module-naming.mjs) |
-| 活文档路径 / `#L` 行号锚点 / BOM & CRLF / `a11y.*` 键命名 / 21-crate 三方账本 / DAG 分片 / `nextest.toml` 与 CI 过滤名防漂移 | [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs) |
+| 活文档路径 / `#L` 行号与 Markdown 章节锚点 / BOM & CRLF / `a11y.*` 键命名 / 21-crate 双方账本（`Cargo.toml` ↔ `flowy18-ui.yml`）/ DAG 分片 / `nextest.toml` 与 CI 过滤名防漂移 | [`scripts/check-docs-and-scroll.mjs`](scripts/check-docs-and-scroll.mjs) |
 | 并发测试分组串行化（`flowy-automation`、`flowy-agent` 高争用/Router 集成测试） | [`.config/nextest.toml`](.config/nextest.toml) |
 | `pre-push` 自动 2s 快检 + 推送 Rust/Cargo 改动时自动对直改 crate 跑 `--all-targets --no-deps` Clippy（全局配置改动 fail-closed 全仓；纯文档/脚本 0s Cargo），以及提 PR 前 DAG 全量测试收口（防假绿 `passed > 0`） | [`scripts/check-fast.mjs`](scripts/check-fast.mjs) · [`scripts/verify-touched.mjs`](scripts/verify-touched.mjs) · [`../scripts/pre-push-flowy18.mjs`](../scripts/pre-push-flowy18.mjs) |
 
