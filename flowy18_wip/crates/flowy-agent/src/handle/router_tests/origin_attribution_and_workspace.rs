@@ -2731,7 +2731,7 @@ fn w30a_inspect_file_stays_read_only_and_guards_conflicting_target_locks() {
             arguments: json!({
                 "title": "生成演示文稿",
                 "brief": "根据 notes.md 生成 demo_pitch.pptx",
-                "target_object_ids": [object_id.clone()],
+                "target_object_ids": [&object_id],
                 "expected_files": ["demo_pitch.pptx"],
                 "request_id": "req-conflict-lock"
             }),
