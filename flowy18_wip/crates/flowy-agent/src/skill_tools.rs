@@ -255,7 +255,9 @@ fn resolve_script(
         .map_err(|_| "Skill scripts directory is unavailable".to_owned())?;
     let resolved = flowy_core::fs::canonicalize(&candidate)
         .map_err(|_| "Skill script does not exist".to_owned())?;
-    if !resolved.starts_with(&scripts_root) || !resolved.is_file() {
+    if !resolved.starts_with(&scripts_root)
+        || !flowy_core::fs::is_file(&resolved)
+    {
         return Err(
             "script must resolve to a file under the Skill scripts/ directory"
                 .into(),

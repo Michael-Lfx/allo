@@ -867,14 +867,20 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
 
     // ComposerHost startup runs 7d orphan GC: deletes old_orphan only.
     let _host = host::ComposerHost::new(Some(&root));
-    assert!(!old_orphan.exists(), "8d unreferenced orphan must be GCd");
-    assert!(staged_file.exists(), "referenced old file must survive GC");
     assert!(
-        staged_art.exists(),
+        !flowy_core::fs::exists(&old_orphan).unwrap_or(false),
+        "8d unreferenced orphan must be GCd"
+    );
+    assert!(
+        flowy_core::fs::exists(&staged_file).unwrap_or(false),
+        "referenced old file must survive GC"
+    );
+    assert!(
+        flowy_core::fs::exists(&staged_art).unwrap_or(false),
         "referenced old staged art-*.png must survive 7d GC"
     );
     assert!(
-        fresh_orphan.exists(),
+        flowy_core::fs::exists(&fresh_orphan).unwrap_or(false),
         "fresh unreferenced file must survive"
     );
 
@@ -916,7 +922,10 @@ fn slice4_staged_storage_7d_gc_and_symlink_fail_closed() {
                 SystemTime::now(),
             );
             assert_eq!(deleted, 0);
-            assert!(keep.exists(), "GC must never delete through junction");
+            assert!(
+                flowy_core::fs::exists(&keep).unwrap_or(false),
+                "GC must never delete through junction"
+            );
         }
         let _ = std::fs::remove_dir_all(&junc_root);
     }
@@ -1173,7 +1182,9 @@ fn slice4_long_paste_fold_preview_raw_paste_and_clipboard_image(
         assert_eq!(items.len(), 1);
         assert!(items[0].attachment.staged);
         assert_eq!(items[0].attachment.mime, "image/png");
-        assert!(items[0].attachment.path.exists());
+        assert!(
+            flowy_core::fs::exists(&items[0].attachment.path).unwrap_or(false)
+        );
         let sub = view.compile_submission(None, None, cx);
         assert_eq!(sub.attachments.len(), 1);
         assert!(sub.attachments[0].staged);

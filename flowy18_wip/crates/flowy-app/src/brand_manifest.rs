@@ -25,7 +25,7 @@ pub struct BrandManifest {
 }
 
 pub fn load(dir: &Path) -> Result<BrandManifest, String> {
-    if !dir.is_dir() {
+    if !flowy_core::fs::is_dir(dir) {
         return Err(format!("{} is not a brand directory", dir.display()));
     }
     let text = flowy_core::fs::read_to_string(dir.join("brand.toml")).map_err(
@@ -61,10 +61,10 @@ pub fn load(dir: &Path) -> Result<BrandManifest, String> {
         ota_pubkey: optional(&fields, "ota_pubkey", DEFAULT_OTA_PUBKEY),
     };
     validate(&brand)?;
-    if !brand.icon.is_file() {
+    if !flowy_core::fs::is_file(&brand.icon) {
         return Err(format!("missing icon {}", brand.icon.display()));
     }
-    if !brand.logo.is_file() {
+    if !flowy_core::fs::is_file(&brand.logo) {
         return Err(format!("missing logo {}", brand.logo.display()));
     }
     Ok(brand)
@@ -234,8 +234,8 @@ mod tests {
         assert_eq!(brand.url_scheme, "flowy");
         assert_eq!(brand.ota_prefix, "allo");
         assert_eq!(brand.ota_github_repo, "Michael-Lfx/allo");
-        assert!(brand.logo.is_file());
-        assert!(brand.icon.is_file());
+        assert!(flowy_core::fs::is_file(&brand.logo));
+        assert!(flowy_core::fs::is_file(&brand.icon));
     }
 
     #[test]

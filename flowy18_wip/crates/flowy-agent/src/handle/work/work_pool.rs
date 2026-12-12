@@ -500,9 +500,8 @@ impl WorkPoolCoordinator {
         if cached.is_some() {
             return cached;
         }
-        self.root
-            .join("runtime.sqlite")
-            .exists()
+        flowy_core::fs::exists(self.root.join("runtime.sqlite"))
+            .unwrap_or(false)
             .then(|| self.ensure_store().ok())
             .flatten()
     }

@@ -1,7 +1,7 @@
 //! Seatbelt launch arguments and readiness probe for macOS Shell tools.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -19,7 +19,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 pub(super) fn availability() -> &'static SandboxAvailability {
     static AVAILABILITY: OnceLock<SandboxAvailability> = OnceLock::new();
     AVAILABILITY.get_or_init(|| {
-        let binary_detected = Path::new(SANDBOX_EXEC).is_file();
+        let binary_detected = flowy_core::fs::is_file(SANDBOX_EXEC);
         if binary_detected && probe() {
             SandboxAvailability::Enforced {
                 backend: SandboxBackend::MacOsSeatbelt,

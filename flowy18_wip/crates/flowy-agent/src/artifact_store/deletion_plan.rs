@@ -159,7 +159,7 @@ impl ArtifactStore {
             .root
             .join("sources-deleted")
             .join(format!("{session_id}.json"));
-        if !path.exists() {
+        if !fs::exists(&path)? {
             return Ok(false);
         }
         let marker =
@@ -238,7 +238,8 @@ impl ArtifactStore {
 
     pub(crate) fn has_active_deletion_plan(&self, session_id: &str) -> bool {
         validate_identifier(session_id).is_ok()
-            && self.session_deletion_path(session_id).exists()
+            && fs::exists(self.session_deletion_path(session_id))
+                .unwrap_or(false)
     }
 
     pub(crate) fn prepare_session_deletion(
@@ -311,7 +312,7 @@ impl ArtifactStore {
         }
 
         let path = self.session_deletion_path(session_id);
-        if path.exists() {
+        if fs::exists(&path)? {
             let mut plan = read_session_deletion_plan(&path, session_id)?;
             if plan.state == SessionDeletionState::Committed {
                 return Ok(());
@@ -361,7 +362,7 @@ impl ArtifactStore {
         validate_identifier(session_id)?;
         let _guard = self.lock();
         let path = self.session_deletion_path(session_id);
-        if !path.exists() {
+        if !fs::exists(&path)? {
             return Ok(());
         }
         let plan = read_session_deletion_plan(&path, session_id)?;
@@ -469,7 +470,7 @@ impl ArtifactStore {
         validate_identifier(session_id)?;
         let _guard = self.lock();
         let path = self.session_deletion_path(session_id);
-        if !path.exists() {
+        if !fs::exists(&path)? {
             return Ok(());
         }
         let plan = read_session_deletion_plan(&path, session_id)?;

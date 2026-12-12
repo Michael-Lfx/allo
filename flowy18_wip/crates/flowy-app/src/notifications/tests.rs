@@ -248,14 +248,17 @@ fn persistence_baseline_guard_corrupt_rebuild_and_account_isolation() {
     let rebuilt_b = store.load_or_init(&key_b, 12_000);
     assert_eq!(rebuilt_b.baseline_ms(), 12_000);
     assert!(
-        path_b
-            .with_file_name(format!("inbox-{key_b}.corrupt-12000.json"))
-            .exists()
+        flowy_core::fs::exists(
+            path_b.with_file_name(format!("inbox-{key_b}.corrupt-12000.json"))
+        )
+        .unwrap_or(false)
     );
     assert!(
-        path_b
-            .with_file_name(format!("inbox-{key_b}.corrupt-12000-1.json"))
-            .exists()
+        flowy_core::fs::exists(
+            path_b
+                .with_file_name(format!("inbox-{key_b}.corrupt-12000-1.json"))
+        )
+        .unwrap_or(false)
     );
 
     // Unreadable target (non-NotFound IO error) fails closed and refuses to
@@ -467,9 +470,12 @@ fn store_forward_compat_incompatible_future_and_quarantine_failure_fail_closed()
         "incompatible future file must stay intact and unquarantined"
     );
     assert!(
-        !path_future
-            .with_file_name(format!("inbox-{key_future}.corrupt-7000.json"))
-            .exists()
+        !flowy_core::fs::exists(
+            path_future.with_file_name(format!(
+                "inbox-{key_future}.corrupt-7000.json"
+            ))
+        )
+        .unwrap_or(false)
     );
 
     // 3. Corrupt JSON when all 64 quarantine slots are exhausted:

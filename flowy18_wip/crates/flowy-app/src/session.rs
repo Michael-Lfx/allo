@@ -380,7 +380,7 @@ mod tests {
         let root = test_dir("tmp");
         let dir = ensure_runtime_temp(&root).unwrap();
         assert_eq!(dir, runtime_temp_dir(&root));
-        assert!(dir.is_dir());
+        assert!(flowy_core::fs::is_dir(&dir));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -501,7 +501,7 @@ mod tests {
                 .unwrap(),
             s2_line
         );
-        assert!(kept[0].join("manifest.json").is_file());
+        assert!(flowy_core::fs::is_file(kept[0].join("manifest.json")));
 
         // Mutating archive/s2.jsonl changes the fingerprint and produces a second snapshot.
         fs::write(

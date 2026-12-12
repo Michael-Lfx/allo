@@ -230,7 +230,7 @@ fn save_picker_rejects_a_directory_destination_and_preserves_existing_data(
     cx.simulate_new_path_selection(|_| Some(selected.clone()));
     cx.run_until_parked();
     assert_export_failure(cx, &app);
-    assert!(selected.is_dir());
+    assert!(flowy_core::fs::is_dir(&selected));
     assert_eq!(
         fs::read(selected.join("keep.txt")).unwrap(),
         b"keep directory contents"

@@ -4,9 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use flowy_core::persistence::{
-    ensure_no_symlink_components, windows_extended_path,
-};
+use flowy_core::persistence::ensure_no_symlink_components;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -332,29 +330,30 @@ async fn execute_read_file(
             format!("refusing symlink component for {}: {err}", path.display()),
         );
     }
-    let os_path = windows_extended_path(&path);
-    match tokio::fs::symlink_metadata(&os_path).await {
-        Ok(meta)
-            if !meta.is_file()
-                || meta.file_type().is_symlink()
-                || is_windows_reparse_point(&meta) =>
-        {
-            return ToolExecutionResult::error(
-                "READ_FAILED",
-                format!("not a regular file: {}", path.display()),
-            );
+    let open_path = path.clone();
+    let std_file = match tokio::task::spawn_blocking(move || {
+        match flowy_core::fs::symlink_metadata(&open_path) {
+            Ok(meta)
+                if !meta.is_file()
+                    || meta.file_type().is_symlink()
+                    || is_windows_reparse_point(&meta) =>
+            {
+                Err(format!("not a regular file: {}", open_path.display()))
+            }
+            Err(err) => {
+                Err(format!("cannot read {}: {err}", open_path.display()))
+            }
+            Ok(_) => flowy_core::fs::open(&open_path).map_err(|err| {
+                format!("cannot read {}: {err}", open_path.display())
+            }),
         }
-        Err(err) => {
-            return ToolExecutionResult::error(
-                "READ_FAILED",
-                format!("cannot read {}: {err}", path.display()),
-            );
+    })
+    .await
+    {
+        Ok(Ok(file)) => file,
+        Ok(Err(message)) => {
+            return ToolExecutionResult::error("READ_FAILED", message);
         }
-        Ok(_) => {}
-    }
-
-    let file = match tokio::fs::File::open(&os_path).await {
-        Ok(file) => file,
         Err(err) => {
             return ToolExecutionResult::error(
                 "READ_FAILED",
@@ -362,6 +361,7 @@ async fn execute_read_file(
             );
         }
     };
+    let file = tokio::fs::File::from_std(std_file);
 
     let max_bytes = usize::try_from(MAX_READ_FILE_BYTES).unwrap_or(usize::MAX);
     let sliced_mode =

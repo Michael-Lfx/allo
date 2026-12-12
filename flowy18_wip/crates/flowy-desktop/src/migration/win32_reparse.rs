@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use super::invalid;
 
 pub(super) const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
-pub(super) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+pub(super) use flowy_core::fs::FILE_ATTRIBUTE_REPARSE_POINT;
 const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 const FILE_READ_DATA: u32 = 0x0001;
 pub(super) const FILE_SHARE_READ: u32 = 0x0001;

@@ -294,7 +294,7 @@ fn p0_scenario_1_storage_wal_concurrency_and_monotonic_clock() {
         if let Ok(entries) = fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_dir() {
+                if flowy_core::fs::is_dir(&p) {
                     stack.push(p);
                 } else if p.extension().and_then(|e| e.to_str())
                     == Some("jsonl")
@@ -659,8 +659,12 @@ fn p0_scenario_2_scope_handle_toctou_and_router_isolation() {
             .expect("valid plan landed on disk"),
         "# Q3 Plan\n"
     );
-    assert!(!biz_root.join("hijack.md").exists());
-    assert!(!outside.join("escape.xlsx").exists());
+    assert!(
+        !flowy_core::fs::exists(biz_root.join("hijack.md")).unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(outside.join("escape.xlsx")).unwrap_or(false)
+    );
     assert_eq!(
         fs::read(biz_root.join("a.xlsx")).expect("read biz a after"),
         biz_before,
@@ -1264,7 +1268,7 @@ fn p0_scenario_5_four_state_ooxml_verify_and_stale_invalidation() {
                 },
             )
             .expect("verify_and_bind_xlsx_report");
-        assert!(slot_path.exists());
+        assert!(flowy_core::fs::exists(&slot_path).unwrap_or(false));
         (path, tid, rid, rec)
     };
 

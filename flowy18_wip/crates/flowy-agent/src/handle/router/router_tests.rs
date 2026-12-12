@@ -126,7 +126,7 @@ fn router_managed_plan_write_succeeds_in_plan_root_and_hard_denies_business_esca
         );
     }
     assert!(
-        !abs_business.exists(),
+        !flowy_core::fs::exists(&abs_business).unwrap_or(false),
         "business directory must receive zero bytes"
     );
 
@@ -154,7 +154,10 @@ fn router_managed_plan_write_succeeds_in_plan_root_and_hard_denies_business_esca
         )
         .expect_err("symlink/junction into business dir must fail closed");
         assert_eq!(err.0, "BUSINESS_WRITE_FORBIDDEN");
-        assert!(!business_dir.join("hijack.md").exists());
+        assert!(
+            !flowy_core::fs::exists(business_dir.join("hijack.md"))
+                .unwrap_or(false)
+        );
     }
 
     let _ = std::fs::remove_dir_all(&root);

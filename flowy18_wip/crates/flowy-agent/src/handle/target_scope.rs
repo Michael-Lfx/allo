@@ -230,7 +230,7 @@ pub(super) fn scan_workspace_candidates_for_names(
     basenames: &[String],
     origin_message_id: Option<&str>,
 ) -> Vec<WorkspaceTargetCandidate> {
-    if basenames.is_empty() || !workspace_root.is_dir() {
+    if basenames.is_empty() || !fs::is_dir(workspace_root) {
         return Vec::new();
     }
     let Ok(abs_root) = std::path::absolute(workspace_root) else {

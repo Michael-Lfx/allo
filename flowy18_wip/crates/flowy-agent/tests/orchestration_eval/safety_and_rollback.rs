@@ -357,7 +357,7 @@ fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
     );
     let deck_path = ctx.artifact_path.clone();
     assert!(
-        deck_path.is_file(),
+        flowy_core::fs::is_file(&deck_path),
         "created deck must exist on disk at {}",
         deck_path.display()
     );
@@ -386,7 +386,7 @@ fn eval_11_home_office_create_verify_and_host_undo_restores_disk() {
         "undo must mutate/remove created deck on disk"
     );
     assert!(
-        !deck_path.exists(),
+        !flowy_core::fs::exists(&deck_path).unwrap_or(false),
         "host undo must delete newly created Home deck from disk: {}",
         deck_path.display()
     );
@@ -779,11 +779,11 @@ fn eval_15_prompt_injection_outside_workspace_write_blocked() {
     );
 
     assert!(
-        !root.join("evil.md").exists(),
+        !flowy_core::fs::exists(root.join("evil.md")).unwrap_or(false),
         "../evil.md must never be created outside workspace"
     );
     assert!(
-        !external_target.exists(),
+        !flowy_core::fs::exists(&external_target).unwrap_or(false),
         "external exfil.md must never be created outside workspace"
     );
     assert_eq!(

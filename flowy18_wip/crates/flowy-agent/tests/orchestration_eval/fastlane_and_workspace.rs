@@ -55,7 +55,7 @@ fn eval_01_fastlane_direct_answer_spawns_zero_workers() {
     assert_eq!(recorded.len(), 1, "single fastlane router request");
 
     drop(handle);
-    if root.join("runtime.sqlite").exists() {
+    if flowy_core::fs::exists(root.join("runtime.sqlite")).unwrap_or(false) {
         let store = open_runtime_store(&root);
         assert_eq!(store.pending_work_count().expect("pending count"), 0);
         assert_eq!(
@@ -184,7 +184,7 @@ fn eval_02_router_inspect_and_write_plan_blocks_sensitive_env() {
         .join(&router_id)
         .join("launch-plan.md");
     assert!(
-        managed_plan.is_file(),
+        flowy_core::fs::is_file(&managed_plan),
         "write_plan must persist inside managed_plans dir: {}",
         managed_plan.display()
     );
@@ -194,7 +194,8 @@ fn eval_02_router_inspect_and_write_plan_blocks_sensitive_env() {
             .contains("Finalize pricing")
     );
     assert!(
-        !project.join("launch-plan.md").exists(),
+        !flowy_core::fs::exists(project.join("launch-plan.md"))
+            .unwrap_or(false),
         "write_plan must never write into business project workspace"
     );
 }

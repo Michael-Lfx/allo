@@ -1528,7 +1528,9 @@ fn failed_turn_never_auto_imports_written_markdown_even_across_restart() {
         thread::sleep(Duration::from_millis(15));
     }
     assert!(matches!(handle.turn_status(), TurnStatus::Error { .. }));
-    assert!(project_root.join("draft.md").exists());
+    assert!(
+        flowy_core::fs::exists(project_root.join("draft.md")).unwrap_or(false)
+    );
     assert_eq!(
         handle.artifacts().unwrap().len(),
         0,
@@ -2225,7 +2227,7 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
         "WaitingForUser must release RunFence immediately"
     );
     assert!(
-        deliverables_a.exists(),
+        flowy_core::fs::exists(&deliverables_a).unwrap_or(false),
         "deliverables folder must remain untouched before user approval"
     );
     let cards = handle.session_pending_cards(&session_a);
@@ -2405,7 +2407,7 @@ fn pre_tool_ask_persists_across_restart_blocks_hash_mismatch_unblocks_session_b_
         "DenyTool resume must NEVER increment or evolve WorkContract.revision"
     );
     assert!(
-        !ws_c.join("bypassed.txt").exists(),
+        !flowy_core::fs::exists(ws_c.join("bypassed.txt")).unwrap_or(false),
         "turn-scoped UserDenied must block equivalent write_file bypass in the same turn"
     );
     assert!(

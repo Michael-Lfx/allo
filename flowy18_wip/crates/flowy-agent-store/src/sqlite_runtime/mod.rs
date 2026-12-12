@@ -105,7 +105,11 @@ impl RuntimeStore {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let open_path = windows_extended_path(&path);
-        let conn = Connection::open_with_flags(&open_path, flags)
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "RuntimeStore::open normalizes path via flowy_core::persistence::windows_extended_path"
+        )]
+        let conn = Connection::open_with_flags(open_path, flags)
             .map_err(StoreError::from_sqlite)?;
         Self::finish_init(conn, Some(path), boot_id, config)
     }

@@ -113,7 +113,7 @@ impl ArtifactStore {
                     ));
                 }
             }
-            let old_enough = if prepared_path.exists() {
+            let old_enough = if fs::exists(&prepared_path)? {
                 let manifest = read_manifest(&prepared_path)?;
                 if !matches!(
                     manifest.publication_state,
@@ -131,7 +131,7 @@ impl ArtifactStore {
                 now.saturating_sub(manifest.receipt.created_at_ms)
                     >= PREPARED_RETENTION_MS
             } else {
-                if directory.join("manifest.json").exists() {
+                if fs::exists(directory.join("manifest.json"))? {
                     return Err(invalid(
                         "unexpected final manifest inside staging",
                     ));
@@ -356,7 +356,7 @@ impl ArtifactStore {
         let views_dir = self.inner.root.join("views");
         let meta_dir = self.inner.root.join("views-meta");
         reject_link(&views_dir)?;
-        if meta_dir.exists() {
+        if fs::exists(&meta_dir)? {
             reject_link(&meta_dir)?;
         }
 
@@ -479,7 +479,7 @@ impl ArtifactStore {
             removed = removed.saturating_add(1);
         }
 
-        if meta_dir.exists() {
+        if fs::exists(&meta_dir)? {
             for entry in fs::read_dir(&meta_dir)? {
                 let entry = entry?;
                 let path = entry.path();

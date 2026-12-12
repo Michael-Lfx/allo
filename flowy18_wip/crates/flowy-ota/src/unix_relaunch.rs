@@ -163,7 +163,7 @@ mod tests {
                 .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(
-            !marker.exists(),
+            !flowy_core::fs::exists(&marker).unwrap_or(false),
             "target must not launch while parent pid is still alive"
         );
 
@@ -228,7 +228,7 @@ mod tests {
             "waiter must exit non-zero when parent stays alive past timeout"
         );
         assert!(
-            !marker.exists(),
+            !flowy_core::fs::exists(&marker).unwrap_or(false),
             "target must never run when PID wait times out"
         );
     }

@@ -99,7 +99,7 @@ impl Telemetry {
         let opt_out = if config.opt_out {
             true
         } else {
-            opt_out_marker.is_file()
+            fs::is_file(&opt_out_marker)
         };
         if config.opt_out
             && let Err(error) =
@@ -358,7 +358,7 @@ mod tests {
         let mut props = Map::new();
         props.insert("phase".into(), Value::String("ready".into()));
         telemetry.capture("update_funnel", props);
-        assert!(!dir.join("telemetry").join(OUTBOX_FILE).is_file());
+        assert!(!fs::is_file(dir.join("telemetry").join(OUTBOX_FILE)));
         let _ = fs::remove_dir_all(dir);
     }
 

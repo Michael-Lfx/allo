@@ -101,8 +101,13 @@ fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {
     }
     // `stage` is an exclusively owned staging copy, so open read-write
     // (without CREATE) to recover uncheckpointed `-wal` sidecars cleanly.
+    let open_path = flowy_core::persistence::windows_extended_path(path);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "validate_sqlite normalizes path via flowy_core::persistence::windows_extended_path"
+    )]
     let connection = rusqlite::Connection::open_with_flags(
-        path,
+        open_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )
     .map_err(invalid)?;
@@ -450,5 +455,61 @@ mod tests {
             assert!(!relocate(Some(&mut value), &roots, new));
             assert_eq!(value, external);
         }
+    }
+
+    #[test]
+    fn validate_sqlite_supports_windows_long_paths_past_265_chars() {
+        use std::io::ErrorKind;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-migration-long-sqlite-{}-{stamp}",
+            std::process::id()
+        ));
+        let mut deep_dir = root.clone();
+        for idx in 0..6 {
+            deep_dir.push(format!(
+                "segment_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ));
+        }
+        let db_path = deep_dir.join("runtime.sqlite");
+        assert!(
+            db_path.to_string_lossy().len() > 265,
+            "expected sqlite path > 265 chars, got {}",
+            db_path.to_string_lossy().len()
+        );
+        flowy_core::fs::create_dir_all(&deep_dir)
+            .expect("create >265-char dir");
+
+        let open_path =
+            flowy_core::persistence::windows_extended_path(&db_path);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "long-path regression test seeds SQLite via windows_extended_path"
+        )]
+        let conn = rusqlite::Connection::open(open_path)
+            .expect("seed long-path sqlite");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE check_long(id INTEGER PRIMARY KEY);
+             INSERT INTO check_long VALUES (1);",
+        )
+        .expect("populate long-path sqlite");
+        drop(conn);
+
+        super::validate_sqlite(&db_path, "runtime.sqlite")
+            .expect("validate_sqlite must succeed past 265 chars");
+
+        // Hostile: corrupt DB past 265 chars still fails closed.
+        flowy_core::fs::write(&db_path, b"not a valid sqlite database")
+            .expect("write corrupt long-path sqlite");
+        let err = super::validate_sqlite(&db_path, "runtime.sqlite")
+            .expect_err("corrupt long-path sqlite must fail closed");
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+
+        flowy_core::fs::remove_dir_all(&root).expect("cleanup long-path dir");
     }
 }

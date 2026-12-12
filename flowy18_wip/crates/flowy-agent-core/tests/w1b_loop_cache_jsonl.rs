@@ -1178,11 +1178,12 @@ fn legacy_history_migrates_once_and_single_session_append_touches_only_its_jsonl
     assert_eq!(engine.sessions().len(), 40);
     assert_eq!(engine.active().as_deref(), Some("sess-00"));
     assert!(
-        !legacy_path.exists(),
+        !flowy_core::fs::exists(&legacy_path).unwrap_or(false),
         "legacy history.json must be renamed after one-time migration"
     );
     assert!(
-        legacy_migrated_backup_path(&scratch.0).exists(),
+        flowy_core::fs::exists(legacy_migrated_backup_path(&scratch.0))
+            .unwrap_or(false),
         "history.json.migrated.bak backup must exist"
     );
 
@@ -1215,7 +1216,7 @@ fn legacy_history_migrates_once_and_single_session_append_touches_only_its_jsonl
         .unwrap();
     assert!(added);
     assert!(
-        !legacy_path.exists(),
+        !flowy_core::fs::exists(&legacy_path).unwrap_or(false),
         "zero dual-write: history.json must never be recreated"
     );
     assert!(fs::metadata(&target_log).unwrap().len() > target_len_before);
@@ -1497,7 +1498,7 @@ async fn run_turn_intercepts_length_truncated_tool_call_before_executing_tool()
         "truncated tool call must NEVER execute"
     );
     assert!(
-        !target_file.exists(),
+        !flowy_core::fs::exists(&target_file).unwrap_or(false),
         "truncated tool call must NEVER create or corrupt target file"
     );
     let err = res.error.as_deref().unwrap();
@@ -1819,8 +1820,13 @@ fn legacy_migration_recovers_from_0_byte_and_half_written_jsonl() {
         loaded.get("half-written").unwrap().messages[0].text(),
         "recovered half"
     );
-    assert!(!SessionIndex::legacy_history_path(&scratch.0).exists());
-    assert!(legacy_migrated_backup_path(&scratch.0).is_file());
+    assert!(
+        !flowy_core::fs::exists(SessionIndex::legacy_history_path(&scratch.0))
+            .unwrap_or(false)
+    );
+    assert!(flowy_core::fs::is_file(legacy_migrated_backup_path(
+        &scratch.0
+    )));
 }
 
 #[test]
@@ -1881,8 +1887,8 @@ fn engine_incremental_delta_prevents_quadratic_growth_and_wires_archive_gc_and_q
     engine.set_session_archived("linear-sess", true).unwrap();
     let archived_path =
         SessionIndex::archived_session_log_path(&scratch.0, "linear-sess");
-    assert!(archived_path.is_file());
-    assert!(!log_path.exists());
+    assert!(flowy_core::fs::is_file(&archived_path));
+    assert!(!flowy_core::fs::exists(&log_path).unwrap_or(false));
     let reopened_archived = SessionIndex::load(&scratch.0).unwrap();
     let rec = reopened_archived.get("linear-sess").unwrap();
     assert!(rec.archived);
@@ -1890,8 +1896,8 @@ fn engine_incremental_delta_prevents_quadratic_growth_and_wires_archive_gc_and_q
     assert_eq!(rec.messages.len(), 25);
 
     engine.set_session_archived("linear-sess", false).unwrap();
-    assert!(log_path.is_file());
-    assert!(!archived_path.exists());
+    assert!(flowy_core::fs::is_file(&log_path));
+    assert!(!flowy_core::fs::exists(&archived_path).unwrap_or(false));
 
     // Corrupt one session JSONL mid-file + corrupt manifest -> quarantine isolates corrupt files and keeps healthy sibling!
     fs::write(
@@ -2259,7 +2265,7 @@ fn quarantine_corrupt_storage_isolates_corrupt_jsonl_while_preserving_future_sch
     SessionIndex::quarantine_corrupt_storage(&scratch.0).unwrap();
 
     assert!(
-        !corrupt_jsonl.exists(),
+        !flowy_core::fs::exists(&corrupt_jsonl).unwrap_or(false),
         "corrupt mid-file .jsonl must be quarantined"
     );
     assert_eq!(

@@ -1941,15 +1941,16 @@ fn composer_structured_submission_propagates_skills_refs_and_readonly_attachment
 
     // Verify staged paste was promoted into session_attachments/<router_id>/.
     assert!(
-        !staged_paste.exists(),
+        !flowy_core::fs::exists(&staged_paste).unwrap_or(false),
         "staged paste must be moved out of composer_staged"
     );
     assert!(
-        data_root
-            .join("session_attachments")
-            .join(&router_id)
-            .join("paste-e2e.txt")
-            .is_file(),
+        flowy_core::fs::is_file(
+            data_root
+                .join("session_attachments")
+                .join(&router_id)
+                .join("paste-e2e.txt")
+        ),
         "promoted paste must live under session_attachments/<router_id>"
     );
     assert!(

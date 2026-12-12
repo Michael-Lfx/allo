@@ -619,7 +619,7 @@ mod wake_tests {
         vcx.run_until_parked();
 
         assert!(
-            !wake_file.exists(),
+            !flowy_core::fs::exists(&wake_file).unwrap_or(false),
             "startup drain_legacy_wake_once must consume wake.request"
         );
         assert_eq!(
@@ -647,7 +647,7 @@ mod wake_tests {
         vcx.run_until_parked();
 
         assert!(
-            wake_file.exists(),
+            flowy_core::fs::exists(&wake_file).unwrap_or(false),
             "250ms hot loop must leave legacy wake.request untouched"
         );
         assert_eq!(flowy_shell::take_wake(&root), None);

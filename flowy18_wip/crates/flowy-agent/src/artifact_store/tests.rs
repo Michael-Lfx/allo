@@ -627,7 +627,10 @@ fn permanent_deletion_rejects_active_files_and_late_confirmations_after_restore(
             .publication_state,
         PublicationState::Deleted
     );
-    assert!(!store.payload_path(&receipt.artifact_id).exists());
+    assert!(
+        !flowy_core::fs::exists(store.payload_path(&receipt.artifact_id))
+            .unwrap_or(false)
+    );
     store.permanently_delete(&receipt.artifact_id).unwrap();
     assert_eq!(fs::read(tombstone_path).unwrap(), tombstone);
 }
@@ -901,16 +904,16 @@ fn cleanup_requires_readable_history_retains_seven_days_and_protects_successful_
     store
         .cleanup_uncommitted(std::slice::from_ref(&proof), false)
         .unwrap();
-    assert!(old_dir.exists());
-    assert!(raw.exists());
+    assert!(flowy_core::fs::exists(&old_dir).unwrap_or(false));
+    assert!(flowy_core::fs::exists(&raw).unwrap_or(false));
     store
         .cleanup_uncommitted(std::slice::from_ref(&proof), true)
         .unwrap();
-    assert!(!old_dir.exists());
-    assert!(!raw.exists());
-    assert!(recent_dir.join("payload").is_file());
-    assert!(protected_dir.join("payload").is_file());
-    assert!(raw_protected.join("payload").is_file());
+    assert!(!flowy_core::fs::exists(&old_dir).unwrap_or(false));
+    assert!(!flowy_core::fs::exists(&raw).unwrap_or(false));
+    assert!(flowy_core::fs::is_file(recent_dir.join("payload")));
+    assert!(flowy_core::fs::is_file(protected_dir.join("payload")));
+    assert!(flowy_core::fs::is_file(raw_protected.join("payload")));
 }
 
 #[test]
@@ -990,7 +993,7 @@ fn corrupt_marker_isolates_its_group_but_blocks_cleanup_and_new_metadata() {
     assert!(store.read_payload(&bad.artifact_id).is_err());
     assert_ne!(store.diagnostics().unwrap().as_slice(), NO_DIAGNOSTICS);
     assert!(store.cleanup_uncommitted(&[], true).is_err());
-    assert!(raw.join("payload").is_file());
+    assert!(flowy_core::fs::is_file(raw.join("payload")));
     assert!(store.set_favorite(&healthy.artifact_id, true).is_err());
     assert_eq!(fs::read(marker_path).unwrap(), b"{broken marker");
 }
@@ -1018,7 +1021,7 @@ fn future_manifest_preflight_prevents_partial_cleanup() {
     fs::create_dir_all(&raw).unwrap();
     fs::write(raw.join("payload"), b"partial").unwrap();
     assert!(store.cleanup_uncommitted(&[], true).is_err());
-    assert!(raw.join("payload").is_file());
+    assert!(flowy_core::fs::is_file(raw.join("payload")));
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
@@ -1120,15 +1123,29 @@ fn session_deletion_hides_then_removes_all_managed_records() {
         .complete_session_deletion(&delivery.session_id)
         .unwrap();
 
-    assert!(!store.item_dir(&receipt.artifact_id).exists());
     assert!(
-        !store
-            .delivery_path(&delivery.session_id, &delivery.submission_id)
-            .exists()
+        !flowy_core::fs::exists(store.item_dir(&receipt.artifact_id))
+            .unwrap_or(false)
     );
-    assert!(!staging.exists());
-    assert!(!store.source_deletion_path(&delivery.session_id).exists());
-    assert!(!store.session_deletion_path(&delivery.session_id).exists());
+    assert!(
+        !flowy_core::fs::exists(
+            store.delivery_path(&delivery.session_id, &delivery.submission_id)
+        )
+        .unwrap_or(false)
+    );
+    assert!(!flowy_core::fs::exists(&staging).unwrap_or(false));
+    assert!(
+        !flowy_core::fs::exists(
+            store.source_deletion_path(&delivery.session_id)
+        )
+        .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(
+            store.session_deletion_path(&delivery.session_id)
+        )
+        .unwrap_or(false)
+    );
     assert_eq!(store.list().unwrap().as_slice(), []);
     assert!(store.preferences_locked().unwrap().is_empty());
 }
@@ -1167,7 +1184,10 @@ fn session_deletion_is_idempotent_and_survives_partial_cleanup() {
     store
         .complete_session_deletion(&delivery.session_id)
         .unwrap();
-    assert!(!store.item_dir(&receipt.artifact_id).exists());
+    assert!(
+        !flowy_core::fs::exists(store.item_dir(&receipt.artifact_id))
+            .unwrap_or(false)
+    );
     assert!(store.session_deletions().unwrap().is_empty());
     assert!(
         store
@@ -1236,17 +1256,21 @@ fn view_copy_gc_retains_newest_five_and_evicts_oldest_two() {
 
     for evicted in &copies[..2] {
         assert!(
-            !store
-                .root()
-                .join("views")
-                .join(&evicted.request_id)
-                .exists()
+            !flowy_core::fs::exists(
+                store.root().join("views").join(&evicted.request_id)
+            )
+            .unwrap_or(false)
         );
-        assert!(!store.view_meta_path(&evicted.request_id).exists());
+        assert!(
+            !flowy_core::fs::exists(store.view_meta_path(&evicted.request_id))
+                .unwrap_or(false)
+        );
     }
     for retained in &copies[2..] {
-        assert!(retained.path.is_file());
-        assert!(store.view_meta_path(&retained.request_id).is_file());
+        assert!(flowy_core::fs::is_file(&retained.path));
+        assert!(flowy_core::fs::is_file(
+            store.view_meta_path(&retained.request_id)
+        ));
     }
 
     let pending = store.pending_views().unwrap();
@@ -1295,10 +1319,22 @@ fn view_copy_gc_retains_newest_five_and_evicts_oldest_two() {
             .unwrap(),
         2
     );
-    assert!(!store.root().join("views/manual-old-1").exists());
-    assert!(!store.root().join("views/manual-old-2").exists());
-    assert!(!store.view_meta_path("manual-old-1").exists());
-    assert!(!store.view_meta_path("manual-old-2").exists());
+    assert!(
+        !flowy_core::fs::exists(store.root().join("views/manual-old-1"))
+            .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(store.root().join("views/manual-old-2"))
+            .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(store.view_meta_path("manual-old-1"))
+            .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(store.view_meta_path("manual-old-2"))
+            .unwrap_or(false)
+    );
     assert_eq!(
         store.pending_views().unwrap().len(),
         MAX_RETAINED_VIEW_COPIES
@@ -1327,8 +1363,8 @@ fn view_copy_gc_evicts_copies_at_or_beyond_three_days_under_cap() {
             .unwrap(),
         0
     );
-    assert!(first.path.is_file());
-    assert!(second.path.is_file());
+    assert!(flowy_core::fs::is_file(&first.path));
+    assert!(flowy_core::fs::is_file(&second.path));
 
     assert_eq!(
         store
@@ -1336,10 +1372,26 @@ fn view_copy_gc_evicts_copies_at_or_beyond_three_days_under_cap() {
             .unwrap(),
         2
     );
-    assert!(!store.root().join("views").join(&first.request_id).exists());
-    assert!(!store.root().join("views").join(&second.request_id).exists());
-    assert!(!store.view_meta_path(&first.request_id).exists());
-    assert!(!store.view_meta_path(&second.request_id).exists());
+    assert!(
+        !flowy_core::fs::exists(
+            store.root().join("views").join(&first.request_id)
+        )
+        .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(
+            store.root().join("views").join(&second.request_id)
+        )
+        .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(store.view_meta_path(&first.request_id))
+            .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(store.view_meta_path(&second.request_id))
+            .unwrap_or(false)
+    );
     assert_eq!(store.pending_views().unwrap().as_slice(), []);
 }
 
@@ -1365,15 +1417,19 @@ fn view_copy_gc_preserves_tampered_copies_even_when_stale() {
     // Oldest unmodified copy (others[0]) was evicted at rank 5, while the
     // older user-modified copy is preserved along with its sidecar.
     assert!(
-        !store
-            .root()
-            .join("views")
-            .join(&others[0].request_id)
-            .exists()
+        !flowy_core::fs::exists(
+            store.root().join("views").join(&others[0].request_id)
+        )
+        .unwrap_or(false)
     );
-    assert!(!store.view_meta_path(&others[0].request_id).exists());
+    assert!(
+        !flowy_core::fs::exists(store.view_meta_path(&others[0].request_id))
+            .unwrap_or(false)
+    );
     assert_eq!(fs::read(&edited.path).unwrap(), b"user modified bytes");
-    assert!(store.view_meta_path(&edited.request_id).is_file());
+    assert!(flowy_core::fs::is_file(
+        store.view_meta_path(&edited.request_id)
+    ));
 
     // Even past 3 days, the modified copy is preserved while the 5 remaining
     // unmodified copies are evicted.
@@ -1387,10 +1443,20 @@ fn view_copy_gc_preserves_tampered_copies_even_when_stale() {
         5
     );
     assert_eq!(fs::read(&edited.path).unwrap(), b"user modified bytes");
-    assert!(store.view_meta_path(&edited.request_id).is_file());
+    assert!(flowy_core::fs::is_file(
+        store.view_meta_path(&edited.request_id)
+    ));
     for copy in &others[1..] {
-        assert!(!store.root().join("views").join(&copy.request_id).exists());
-        assert!(!store.view_meta_path(&copy.request_id).exists());
+        assert!(
+            !flowy_core::fs::exists(
+                store.root().join("views").join(&copy.request_id)
+            )
+            .unwrap_or(false)
+        );
+        assert!(
+            !flowy_core::fs::exists(store.view_meta_path(&copy.request_id))
+                .unwrap_or(false)
+        );
     }
 }
 
@@ -1475,20 +1541,25 @@ fn view_copy_gc_preserves_legacy_and_corrupt_entries_and_runs_on_open() {
     let reopened = ArtifactStore::open(scratch.0.join("artifacts")).unwrap();
 
     assert!(
-        !reopened
-            .root()
-            .join("views")
-            .join(&expired.request_id)
-            .exists()
+        !flowy_core::fs::exists(
+            reopened.root().join("views").join(&expired.request_id)
+        )
+        .unwrap_or(false)
     );
-    assert!(!reopened.view_meta_path(&expired.request_id).exists());
-    assert!(!reopened.view_meta_path("orphan-copy").exists());
+    assert!(
+        !flowy_core::fs::exists(reopened.view_meta_path(&expired.request_id))
+            .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(reopened.view_meta_path("orphan-copy"))
+            .unwrap_or(false)
+    );
 
     assert_eq!(fs::read(&legacy_file).unwrap(), b"legacy view");
-    assert!(with_extra.path.is_file());
+    assert!(flowy_core::fs::is_file(&with_extra.path));
     assert_eq!(fs::read(&extra_file).unwrap(), b"extra user file");
-    assert!(corrupt_dir.join("artifact.md").is_file());
-    assert!(mismatch_dir.join("artifact.md").is_file());
+    assert!(flowy_core::fs::is_file(corrupt_dir.join("artifact.md")));
+    assert!(flowy_core::fs::is_file(mismatch_dir.join("artifact.md")));
 }
 
 #[test]
@@ -1503,8 +1574,10 @@ fn remove_view_copy_removes_dir_and_sidecar_and_pending_views_ignores_meta() {
     );
 
     let view = store.create_view_copy(&receipt.artifact_id).unwrap();
-    assert!(view.path.is_file());
-    assert!(store.view_meta_path(&view.request_id).is_file());
+    assert!(flowy_core::fs::is_file(&view.path));
+    assert!(flowy_core::fs::is_file(
+        store.view_meta_path(&view.request_id)
+    ));
 
     let pending = store.pending_views().unwrap();
     assert_eq!(pending.len(), 1);
@@ -1512,8 +1585,16 @@ fn remove_view_copy_removes_dir_and_sidecar_and_pending_views_ignores_meta() {
     assert_eq!(pending[0].path, view.path);
 
     store.remove_view_copy(&view.request_id).unwrap();
-    assert!(!store.root().join("views").join(&view.request_id).exists());
-    assert!(!store.view_meta_path(&view.request_id).exists());
+    assert!(
+        !flowy_core::fs::exists(
+            store.root().join("views").join(&view.request_id)
+        )
+        .unwrap_or(false)
+    );
+    assert!(
+        !flowy_core::fs::exists(store.view_meta_path(&view.request_id))
+            .unwrap_or(false)
+    );
     assert_eq!(store.pending_views().unwrap().as_slice(), []);
 
     // Idempotent second removal.
@@ -1550,16 +1631,19 @@ fn occupied_stale_view_copy_is_skipped_without_blocking_other_evictions() {
             .unwrap(),
         1
     );
-    assert!(locked.path.is_file());
-    assert!(store.view_meta_path(&locked.request_id).is_file());
+    assert!(flowy_core::fs::is_file(&locked.path));
+    assert!(flowy_core::fs::is_file(
+        store.view_meta_path(&locked.request_id)
+    ));
     assert!(
-        !store
-            .root()
-            .join("views")
-            .join(&unlocked.request_id)
-            .exists()
+        !flowy_core::fs::exists(
+            store.root().join("views").join(&unlocked.request_id)
+        )
+        .unwrap_or(false)
     );
-    assert!(!store.view_meta_path(&unlocked.request_id).is_file());
+    assert!(!flowy_core::fs::is_file(
+        store.view_meta_path(&unlocked.request_id)
+    ));
 
     drop(handle);
     assert_eq!(
@@ -1570,8 +1654,15 @@ fn occupied_stale_view_copy_is_skipped_without_blocking_other_evictions() {
             .unwrap(),
         1
     );
-    assert!(!store.root().join("views").join(&locked.request_id).exists());
-    assert!(!store.view_meta_path(&locked.request_id).is_file());
+    assert!(
+        !flowy_core::fs::exists(
+            store.root().join("views").join(&locked.request_id)
+        )
+        .unwrap_or(false)
+    );
+    assert!(!flowy_core::fs::is_file(
+        store.view_meta_path(&locked.request_id)
+    ));
 }
 
 #[test]

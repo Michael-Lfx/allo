@@ -81,7 +81,7 @@ fn reopening_keeps_data_and_unknown_databases_are_backed_up() {
 
     let unknown = temp_db();
     fs::create_dir_all(unknown.parent().unwrap()).unwrap();
-    let legacy = Connection::open(&unknown).unwrap();
+    let legacy = open_sqlite(&unknown).unwrap();
     legacy
         .execute_batch(
             "CREATE TABLE legacy (id TEXT); PRAGMA user_version = 1;",
@@ -158,7 +158,7 @@ fn a_version_2_database_is_migrated_in_place_without_losing_automations() {
     let disabled = AutomationId::generate();
     let run = RunId::generate();
     {
-        let old = Connection::open(&path).unwrap();
+        let old = open_sqlite(&path).unwrap();
         old.execute_batch(SCHEMA_V2).unwrap();
         let action = serde_json::to_string(&Action::AgentTask {
             prompt: "summarise".to_owned(),

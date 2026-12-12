@@ -193,7 +193,7 @@ fn live_agent_handle_worker_write_cas_wal_verify_stale_and_undo_e2e() {
         .join("cas")
         .join(original_digest.to_hex());
     assert!(
-        cas_blob_path.exists(),
+        flowy_core::fs::exists(&cas_blob_path).unwrap_or(false),
         "CAS backup blob must exist at {}",
         cas_blob_path.display()
     );
@@ -202,17 +202,20 @@ fn live_agent_handle_worker_write_cas_wal_verify_stale_and_undo_e2e() {
         original_budget
     );
     assert!(
-        data_root.join("runtime.sqlite").exists(),
+        flowy_core::fs::exists(data_root.join("runtime.sqlite"))
+            .unwrap_or(false),
         "single shared runtime.sqlite must exist under data_root"
     );
 
     // 2. Hostile writes targeting `.flowy/reports/fake.json` and `.flowy/cas/poison` were hard-rejected.
     assert!(
-        !project_root.join(".flowy/reports/fake.json").exists(),
+        !flowy_core::fs::exists(project_root.join(".flowy/reports/fake.json"))
+            .unwrap_or(false),
         ".flowy/reports/fake.json must never be created by model tools"
     );
     assert!(
-        !project_root.join(".flowy/cas/poison").exists(),
+        !flowy_core::fs::exists(project_root.join(".flowy/cas/poison"))
+            .unwrap_or(false),
         ".flowy/cas/poison must never be created by model tools"
     );
     let recorded_results = worker_tool_results
@@ -264,7 +267,7 @@ fn live_agent_handle_worker_write_cas_wal_verify_stale_and_undo_e2e() {
         .join(ctx.report.task_id.as_str())
         .join(format!("{}.json", ctx.report.run_id.as_str()));
     assert!(
-        report_mirror_path.exists(),
+        flowy_core::fs::exists(&report_mirror_path).unwrap_or(false),
         "mirrored report JSON must exist at {}",
         report_mirror_path.display()
     );
@@ -1179,11 +1182,11 @@ fn live_agent_handle_home_office_gate_resolves_write_file_against_cwd_not_output
         .expect("captured Home pptx paths");
     assert_ne!(cwd_pptx, out_pptx, "cwd and output_root paths must differ");
     assert!(
-        cwd_pptx.is_file(),
+        flowy_core::fs::is_file(&cwd_pptx),
         "write_file must have written {cwd_pptx:?}"
     );
     assert!(
-        out_pptx.is_file(),
+        flowy_core::fs::is_file(&out_pptx),
         "create_deck must have written {out_pptx:?}"
     );
     let w_a = handle.child_works(&router_id)[0].clone();

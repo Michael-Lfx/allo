@@ -79,7 +79,7 @@ mod tests {
 
     impl Drop for ScratchRoot {
         fn drop(&mut self) {
-            if self.0.exists() {
+            if flowy_core::fs::exists(&self.0).unwrap_or(false) {
                 let _ = fs::remove_dir_all(&self.0);
             }
         }
@@ -152,11 +152,12 @@ mod tests {
         let loaded_pretty = SessionIndex::load(&root.0).unwrap();
         assert_eq!(loaded_pretty, index);
         assert!(
-            !legacy_path.exists(),
+            !flowy_core::fs::exists(&legacy_path).unwrap_or(false),
             "legacy history.json must be renamed after one-time migration"
         );
         assert!(
-            legacy_migrated_backup_path(&root.0).exists(),
+            flowy_core::fs::exists(legacy_migrated_backup_path(&root.0))
+                .unwrap_or(false),
             "legacy backup history.json.migrated.bak must exist"
         );
 

@@ -64,7 +64,10 @@ fn session_workspace_folder_without_project_id_persists_through_cold_index_rebui
 
     // Force cold rebuild from history.json by deleting index.json.
     let index_path = crate::index::SessionIndex::path(&root);
-    assert!(index_path.is_file(), "index.json must exist before removal");
+    assert!(
+        flowy_core::fs::is_file(&index_path),
+        "index.json must exist before removal"
+    );
     std::fs::remove_file(&index_path).unwrap();
 
     let reopened = AgentHandle::with_config(root.clone(), LlmConfig::default());
@@ -88,7 +91,7 @@ fn session_workspace_folder_without_project_id_persists_through_cold_index_rebui
     // Deleting the session must never delete the user's local directory.
     reopened.delete_session(&sid).expect("delete bound session");
     assert!(
-        folder.is_dir(),
+        flowy_core::fs::is_dir(&folder),
         "deleting a session bound to a local folder must keep the user folder intact"
     );
 

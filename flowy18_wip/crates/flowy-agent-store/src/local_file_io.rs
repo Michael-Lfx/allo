@@ -178,20 +178,16 @@ pub fn is_unsafe_link_metadata(p: &Path, meta: &Metadata) -> bool {
         return true;
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x0400 != 0 {
-            return fs::read_link(p).map_or_else(
-                |e| {
-                    matches!(
-                        e.kind(),
-                        io::ErrorKind::PermissionDenied
-                            | io::ErrorKind::NotFound
-                    )
-                },
-                |_| true,
-            );
-        }
+    if fs::is_windows_reparse_point(meta) {
+        return fs::read_link(p).map_or_else(
+            |e| {
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                )
+            },
+            |_| true,
+        );
     }
     #[cfg(not(windows))]
     let _ = p;

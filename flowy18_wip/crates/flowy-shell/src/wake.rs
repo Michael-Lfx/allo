@@ -399,7 +399,7 @@ mod tests {
         let legacy = drain_legacy_wake_once(&root)
             .expect("legacy wake.request should drain on cold start");
         assert_eq!(legacy.urls, vec!["flowy://invite/LEGACY_1".to_owned()]);
-        assert!(!root.join(WAKE_FILE).exists());
+        assert!(!flowy_core::fs::exists(root.join(WAKE_FILE)).unwrap_or(false));
         assert_eq!(drain_legacy_wake_once(&root), None);
 
         let queued =
@@ -411,11 +411,11 @@ mod tests {
         // while continuing to drain `data_root/wake/`.
         fs::write(root.join(WAKE_FILE), "flowy://invite/IGNORED\n").unwrap();
         assert_eq!(take_wake(&root), None);
-        assert!(root.join(WAKE_FILE).exists());
+        assert!(flowy_core::fs::exists(root.join(WAKE_FILE)).unwrap_or(false));
         signal_wake(&root, &["flowy://invite/QUEUE_3".to_owned()]).unwrap();
         let queued = take_wake(&root).expect("wake/ should still drain");
         assert_eq!(queued.urls, vec!["flowy://invite/QUEUE_3".to_owned()]);
-        assert!(root.join(WAKE_FILE).exists());
+        assert!(flowy_core::fs::exists(root.join(WAKE_FILE)).unwrap_or(false));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -467,16 +467,16 @@ mod tests {
 
         // Hot-loop `take_wake` sweeps only `data_root/wake/`, not `data_root/`.
         assert_eq!(take_wake(&root), None);
-        assert!(!stale_tmp.exists());
-        assert!(!stale_claimed.exists());
-        assert!(legacy_tmp.exists());
-        assert!(legacy_claimed.exists());
+        assert!(!flowy_core::fs::exists(&stale_tmp).unwrap_or(false));
+        assert!(!flowy_core::fs::exists(&stale_claimed).unwrap_or(false));
+        assert!(flowy_core::fs::exists(&legacy_tmp).unwrap_or(false));
+        assert!(flowy_core::fs::exists(&legacy_claimed).unwrap_or(false));
 
         // Cold-start `drain_legacy_wake_once` sweeps stale `wake.request.*` files.
         assert_eq!(drain_legacy_wake_once(&root), None);
-        assert!(!legacy_tmp.exists());
-        assert!(!legacy_claimed.exists());
-        assert!(fresh_legacy_tmp.exists());
+        assert!(!flowy_core::fs::exists(&legacy_tmp).unwrap_or(false));
+        assert!(!flowy_core::fs::exists(&legacy_claimed).unwrap_or(false));
+        assert!(flowy_core::fs::exists(&fresh_legacy_tmp).unwrap_or(false));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -490,7 +490,7 @@ mod tests {
         let legacy_path = root.join(WAKE_FILE);
         fs::create_dir(&legacy_path).unwrap();
         assert_eq!(drain_legacy_wake_once(&root), None);
-        assert!(legacy_path.is_dir());
+        assert!(flowy_core::fs::is_dir(&legacy_path));
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir(&legacy_path).unwrap();
 
@@ -532,7 +532,7 @@ mod tests {
         let drained = drain_legacy_wake_once(&root)
             .expect("oversized wake.request should still drain bounded prefix");
         assert_eq!(drained.urls, vec!["flowy://invite/WITHIN_64K".to_owned()]);
-        assert!(!legacy_path.exists());
+        assert!(!flowy_core::fs::exists(&legacy_path).unwrap_or(false));
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -303,7 +303,7 @@ fn linux_bwrap_args_with_auth(
     if policy.allow_network
         && let Ok(resolver) = flowy_core::fs::canonicalize("/etc/resolv.conf")
         && resolver.starts_with("/run")
-        && resolver.is_file()
+        && flowy_core::fs::is_file(&resolver)
         && let Some(path) = resolver.to_str()
     {
         args.extend(["--ro-bind".to_owned(), path.to_owned(), path.to_owned()]);

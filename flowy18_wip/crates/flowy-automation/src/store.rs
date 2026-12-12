@@ -100,13 +100,21 @@ impl std::fmt::Debug for AutomationStore {
     }
 }
 
+fn open_sqlite(path: &Path) -> rusqlite::Result<Connection> {
+    let open_path = flowy_core::persistence::windows_extended_path(path);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "open_sqlite normalizes path via flowy_core::persistence::windows_extended_path"
+    )]
+    Connection::open(open_path)
+}
+
 impl AutomationStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let open_path = flowy_core::persistence::windows_extended_path(path);
-        let mut conn = Connection::open(&open_path)?;
+        let mut conn = open_sqlite(path)?;
         if user_version(&conn).ok() == Some(PREVIOUS_SCHEMA_VERSION)
             && migrate_v2_to_v3(&mut conn).is_ok()
         {
@@ -117,7 +125,7 @@ impl AutomationStore {
             drop(conn);
             let backup = backup_path(path);
             fs::rename(path, &backup)?;
-            conn = Connection::open(&open_path)?;
+            conn = open_sqlite(path)?;
         }
         Self::init(conn)
     }

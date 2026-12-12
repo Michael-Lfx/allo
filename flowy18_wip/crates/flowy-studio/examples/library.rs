@@ -145,11 +145,10 @@ fn main() {
                     for pair in
                         args.windows(2).filter(|pair| pair[0] == "--file")
                     {
-                        let path = std::path::PathBuf::from(&pair[1])
-                            .canonicalize()
+                        let path = flowy_core::fs::canonicalize(&pair[1])
                             .expect("preview file exists");
                         let id = format!("fixture-{}", file_items.len());
-                        let bytes = std::fs::read(&path)
+                        let bytes = flowy_core::fs::read(&path)
                             .expect("read explicit preview fixture");
                         file_payloads.insert(id.clone(), bytes);
                         let file_name = path
@@ -167,7 +166,9 @@ fn main() {
                             time: "12:00".into(),
                             pending: false,
                             preview: None,
-                            size_bytes: path.metadata().ok().map(|m| m.len()),
+                            size_bytes: flowy_core::fs::metadata(&path)
+                                .ok()
+                                .map(|m| m.len()),
                             extension: path
                                 .extension()
                                 .and_then(|value| value.to_str())

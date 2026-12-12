@@ -1199,7 +1199,7 @@ impl ArtifactStore {
         let _guard = self.lock();
         let marker_path =
             self.delivery_path(&commit.session_id, &commit.submission_id);
-        if marker_path.exists() {
+        if fs::exists(&marker_path)? {
             let marker = self.read_delivery_marker(&marker_path)?;
             if marker.commit.session_id == commit.session_id
                 && marker.commit.submission_id == commit.submission_id
@@ -1272,8 +1272,8 @@ impl ArtifactStore {
                 artifact_id,
             );
             let item = self.item_dir(artifact_id);
-            if item.exists() {
-                let manifest_path = if item.join("manifest.json").exists() {
+            if fs::exists(&item)? {
+                let manifest_path = if fs::exists(item.join("manifest.json"))? {
                     item.join("manifest.json")
                 } else {
                     item.join("prepared.json")
@@ -1357,7 +1357,7 @@ impl ArtifactStore {
         for artifact_id in &commit.artifact_ids {
             let manifest_path =
                 self.item_dir(artifact_id).join("manifest.json");
-            if !manifest_path.exists() {
+            if !fs::exists(&manifest_path)? {
                 continue;
             }
             let mut manifest = read_manifest(&manifest_path)?;
@@ -1658,7 +1658,7 @@ impl ArtifactStore {
         &self,
     ) -> io::Result<BTreeMap<String, ArtifactPreference>> {
         let path = self.inner.root.join("preferences.json");
-        if !path.exists() {
+        if !fs::exists(&path)? {
             return Ok(BTreeMap::new());
         }
         let file =

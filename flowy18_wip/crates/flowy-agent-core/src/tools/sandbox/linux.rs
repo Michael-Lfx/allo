@@ -1,7 +1,5 @@
 //! Bubblewrap launch arguments and readiness probe for Linux Shell tools.
 
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -19,7 +17,7 @@ const BWRAP: &str = "/usr/bin/bwrap";
 pub(super) fn availability() -> &'static SandboxAvailability {
     static AVAILABILITY: OnceLock<SandboxAvailability> = OnceLock::new();
     AVAILABILITY.get_or_init(|| {
-        let binary_detected = Path::new(BWRAP).is_file();
+        let binary_detected = flowy_core::fs::is_file(BWRAP);
         if binary_detected && probe() {
             SandboxAvailability::Enforced {
                 backend: SandboxBackend::LinuxBubblewrap,
@@ -51,11 +49,8 @@ pub(super) fn prepare_host_auth(
     path: &Path,
 ) -> Result<PathBuf, ExecutionError> {
     // The branded credential directory is managed by Flowy and survives sign-out.
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .and_then(|()| path.canonicalize())
+    flowy_core::fs::create_dir_all_private(path)
+        .and_then(|()| flowy_core::fs::canonicalize(path))
         .map_err(|error| {
             unix::setup_error(format!(
                 "prepare sandbox auth directory: {error}"

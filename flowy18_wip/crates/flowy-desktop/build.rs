@@ -26,7 +26,7 @@ fn embed_windows_icon() {
     let brand = std::env::var("FLOWY_BRAND").unwrap_or_else(|_| "flowy".into());
     let logo = root.join("brands").join(&brand).join("logo.png");
     println!("cargo:rerun-if-changed={}", logo.display());
-    if !logo.is_file() {
+    if !is_file(&logo) {
         println!(
             "cargo:warning=brand logo {} is missing; the executable keeps the default icon",
             logo.display()
@@ -178,7 +178,7 @@ fn dx_links_its_own_icon() -> bool {
     dx_winres_scripts().iter().any(|script| {
         script
             .parent()
-            .is_some_and(|dir| dir.join("resource.lib").is_file())
+            .is_some_and(|dir| is_file(&dir.join("resource.lib")))
     })
 }
 
@@ -205,7 +205,7 @@ fn collect_winres(dir: &Path, depth: u8, found: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if !is_dir(&path) {
             continue;
         }
         if path
@@ -216,7 +216,7 @@ fn collect_winres(dir: &Path, depth: u8, found: &mut Vec<PathBuf>) {
         }
         if path.file_name().is_some_and(|name| name == ".winres") {
             let script = path.join("resource.rc");
-            if script.is_file() {
+            if is_file(&script) {
                 found.push(script);
             }
             continue;
@@ -269,14 +269,22 @@ fn find_resource_compiler() -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter(|path| is_dir(path))
         .collect();
     versions.sort();
     versions
         .into_iter()
         .rev()
         .map(|version| version.join("x64").join("rc.exe"))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_file(candidate))
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+fn is_dir(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 #[cfg(test)]

@@ -670,7 +670,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
     drop(store);
 
     // Forward-compatible newer current_version with min_reader_version == 1 opens cleanly.
-    let raw = Connection::open(&db_path).expect("open raw sqlite");
+    let raw = open_raw_sqlite(&db_path);
     raw.execute(
         "UPDATE schema_meta SET current_version = 2, min_reader_version = 1 WHERE id = 1",
         [],
@@ -688,7 +688,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
     drop(forward_ok);
 
     // Bumping `min_reader_version` beyond binary support fails closed on open.
-    let raw = Connection::open(&db_path).expect("open raw sqlite");
+    let raw = open_raw_sqlite(&db_path);
     raw.execute(
         "UPDATE schema_meta SET min_reader_version = 99 WHERE id = 1",
         [],
@@ -711,7 +711,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
     ));
 
     // Overflowing `min_reader_version` (`(1 << 32) + 1`) must NOT truncate to 1.
-    let raw = Connection::open(&db_path).expect("open raw sqlite");
+    let raw = open_raw_sqlite(&db_path);
     raw.execute(
         "UPDATE schema_meta SET min_reader_version = ?1 WHERE id = 1",
         [(1_i64 << 32) + 1],
@@ -806,8 +806,19 @@ fn session_jsonl_recovers_truncated_tail_rejects_mid_corruption_and_prunes_archi
     )
     .expect("prune archive");
     assert_eq!(pruned, 1);
-    assert!(!archive.join("old.jsonl").exists());
-    assert!(archive.join("keep.txt").exists());
+    assert!(
+        !flowy_core::fs::exists(archive.join("old.jsonl")).unwrap_or(false)
+    );
+    assert!(flowy_core::fs::exists(archive.join("keep.txt")).unwrap_or(false));
+}
+
+fn open_raw_sqlite(path: &std::path::Path) -> Connection {
+    let open_path = flowy_core::persistence::windows_extended_path(path);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture normalizes SQLite path via windows_extended_path"
+    )]
+    Connection::open(open_path).expect("open raw sqlite")
 }
 
 #[test]
@@ -1252,8 +1263,14 @@ fn cas_collect_garbage_across_roots_reclaims_two_workspaces_and_keeps_live() {
 
     assert_eq!(cas_a.release_ref(&unref_a.digest).expect("rel a"), 0);
     assert_eq!(cas_b.release_ref(&unref_b.digest).expect("rel b"), 0);
-    assert!(cas_a.object_path(&unref_a.digest).exists());
-    assert!(cas_b.object_path(&unref_b.digest).exists());
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&unref_a.digest))
+            .unwrap_or(false)
+    );
+    assert!(
+        flowy_core::fs::exists(cas_b.object_path(&unref_b.digest))
+            .unwrap_or(false)
+    );
 
     let roots = vec![
         ws_a.join(".flowy").join("cas"),
@@ -1267,22 +1284,26 @@ fn cas_collect_garbage_across_roots_reclaims_two_workspaces_and_keeps_live() {
 
     assert!(
         cas_a.get_object(&unref_a.digest).expect("q").is_none()
-            && !cas_a.object_path(&unref_a.digest).exists(),
+            && !flowy_core::fs::exists(cas_a.object_path(&unref_a.digest))
+                .unwrap_or(false),
         "ws_a unreferenced blob must be reclaimed from SQLite and disk"
     );
     assert!(
         cas_b.get_object(&unref_b.digest).expect("q").is_none()
-            && !cas_b.object_path(&unref_b.digest).exists(),
+            && !flowy_core::fs::exists(cas_b.object_path(&unref_b.digest))
+                .unwrap_or(false),
         "ws_b unreferenced blob must be reclaimed from SQLite and disk (no leak!)"
     );
     assert!(
         cas_a.get_object(&live_a.digest).expect("q").is_some()
-            && cas_a.object_path(&live_a.digest).exists(),
+            && flowy_core::fs::exists(cas_a.object_path(&live_a.digest))
+                .unwrap_or(false),
         "ws_a live blob must survive GC"
     );
     assert!(
         cas_b.get_object(&live_b.digest).expect("q").is_some()
-            && cas_b.object_path(&live_b.digest).exists(),
+            && flowy_core::fs::exists(cas_b.object_path(&live_b.digest))
+                .unwrap_or(false),
         "ws_b live blob must survive GC"
     );
 }

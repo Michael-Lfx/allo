@@ -680,8 +680,8 @@ fn boot_archive_gc_prunes_expired_archive_without_zombie_resurrection() {
         &root,
         &fresh_archived_id,
     );
-    assert!(expired_log.is_file());
-    assert!(fresh_log.is_file());
+    assert!(flowy_core::fs::is_file(&expired_log));
+    assert!(flowy_core::fs::is_file(&fresh_log));
 
     // Backdate only `expired_id`'s archived JSONL mtime to 31 days (744 hours) ago.
     let old_mtime = SystemTime::now() - Duration::from_hours(31 * 24);
@@ -698,12 +698,17 @@ fn boot_archive_gc_prunes_expired_archive_without_zombie_resurrection() {
         crate::LlmConfig::default(),
     );
     assert!(
-        !expired_log.exists(),
+        !flowy_core::fs::exists(&expired_log).unwrap_or(false),
         "expired archived JSONL must be removed"
     );
     assert!(
-        !flowy_agent_core::SessionIndex::session_log_path(&root, &expired_id)
-            .exists(),
+        !flowy_core::fs::exists(
+            flowy_agent_core::SessionIndex::session_log_path(
+                &root,
+                &expired_id
+            )
+        )
+        .unwrap_or(false),
         "expired archived session must not be resurrected as active JSONL"
     );
     let live_ids: Vec<String> =
@@ -977,7 +982,9 @@ fn boot_skips_rehydrating_archived_record_already_pruned_before_index_crash() {
             &root, &pruned_id,
         );
     std::fs::remove_file(&archived_log).unwrap();
-    assert!(flowy_agent_core::SessionIndex::path(&root).is_file());
+    assert!(flowy_core::fs::is_file(
+        flowy_agent_core::SessionIndex::path(&root)
+    ));
     assert!(
         std::fs::read_to_string(root.join("sessions/index.json"))
             .unwrap()
@@ -995,14 +1002,18 @@ fn boot_skips_rehydrating_archived_record_already_pruned_before_index_crash() {
     assert!(!live_ids.contains(&pruned_id));
     assert!(live_ids.contains(&active_id));
     assert!(
-        !flowy_agent_core::SessionIndex::archived_session_log_path(
-            &root, &pruned_id
+        !flowy_core::fs::exists(
+            flowy_agent_core::SessionIndex::archived_session_log_path(
+                &root, &pruned_id
+            )
         )
-        .exists()
+        .unwrap_or(false)
     );
     assert!(
-        !flowy_agent_core::SessionIndex::session_log_path(&root, &pruned_id)
-            .exists()
+        !flowy_core::fs::exists(
+            flowy_agent_core::SessionIndex::session_log_path(&root, &pruned_id)
+        )
+        .unwrap_or(false)
     );
     drop(reopened);
     let _ = std::fs::remove_dir_all(&root);
@@ -1156,7 +1167,10 @@ fn agent_handle_boot_resumes_incomplete_rollback_plan_and_collects_cas_garbage()
             )
             .expect("store unref blob");
         assert_eq!(cas.release_ref(&unref.digest).expect("release ref"), 0);
-        assert!(cas.object_path(&unref.digest).exists());
+        assert!(
+            flowy_core::fs::exists(cas.object_path(&unref.digest))
+                .unwrap_or(false)
+        );
 
         let live = cas
             .store_bytes(
@@ -1164,7 +1178,10 @@ fn agent_handle_boot_resumes_incomplete_rollback_plan_and_collects_cas_garbage()
                 flowy_agent_store::QuotaReservationKind::Regular,
             )
             .expect("store live blob");
-        assert!(cas.object_path(&live.digest).exists());
+        assert!(
+            flowy_core::fs::exists(cas.object_path(&live.digest))
+                .unwrap_or(false)
+        );
 
         (plan.plan_id, unref.digest, live.digest)
     };
@@ -1202,12 +1219,14 @@ fn agent_handle_boot_resumes_incomplete_rollback_plan_and_collects_cas_garbage()
         cas.get_object(&unref_digest)
             .expect("query unref")
             .is_none()
-            && !cas.object_path(&unref_digest).exists(),
+            && !flowy_core::fs::exists(cas.object_path(&unref_digest))
+                .unwrap_or(false),
         "boot housekeeping must reclaim ref_count=0 CAS blobs from SQLite and disk"
     );
     assert!(
         cas.get_object(&live_digest).expect("query live").is_some()
-            && cas.object_path(&live_digest).exists(),
+            && flowy_core::fs::exists(cas.object_path(&live_digest))
+                .unwrap_or(false),
         "boot housekeeping must never evict still-referenced CAS blobs"
     );
 
@@ -1395,7 +1414,7 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
 
     // Delete `ws_deleted` completely before reboot -> boot must NEVER resurrect it!
     std::fs::remove_dir_all(&ws_deleted).expect("remove ws_deleted");
-    assert!(!ws_deleted.exists());
+    assert!(!flowy_core::fs::exists(&ws_deleted).unwrap_or(false));
 
     // Also test a symlinked/junctioned workspace root pointing outside -> boot
     // recovery must reject it fail-closed without touching the outside target!
@@ -1487,7 +1506,7 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
         crate::LlmConfig::default(),
     );
     assert!(
-        !ws_deleted.exists(),
+        !flowy_core::fs::exists(&ws_deleted).unwrap_or(false),
         "boot recovery must skip deleted workspace without resurrecting it via create_dir_all"
     );
     if link_created {
@@ -1497,7 +1516,7 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
             "boot recovery must never follow a symlink/junction workspace root"
         );
         assert!(
-            !ws_outside.join(".flowy").exists(),
+            !flowy_core::fs::exists(ws_outside.join(".flowy")).unwrap_or(false),
             "boot recovery must never create .flowy inside a symlink/junction target"
         );
     }
@@ -1559,15 +1578,18 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
     // Both workspaces' unreferenced CAS blobs must be reclaimed while live survives.
     assert!(
         cas_a.get_object(&unref_a_digest).expect("q").is_none()
-            && !cas_a.object_path(&unref_a_digest).exists()
+            && !flowy_core::fs::exists(cas_a.object_path(&unref_a_digest))
+                .unwrap_or(false)
     );
     assert!(
         cas_b.get_object(&unref_b_digest).expect("q").is_none()
-            && !cas_b.object_path(&unref_b_digest).exists()
+            && !flowy_core::fs::exists(cas_b.object_path(&unref_b_digest))
+                .unwrap_or(false)
     );
     assert!(
         cas_b.get_object(&live_b_digest).expect("q").is_some()
-            && cas_b.object_path(&live_b_digest).exists()
+            && flowy_core::fs::exists(cas_b.object_path(&live_b_digest))
+                .unwrap_or(false)
     );
 
     drop(reopened);

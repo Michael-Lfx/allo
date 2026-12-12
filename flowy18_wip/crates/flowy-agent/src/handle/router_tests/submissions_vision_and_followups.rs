@@ -215,9 +215,16 @@ fn submission_and_message_ids_persist_across_live_reload_and_cold_rebuild() {
         let sd = h.att_dir(&rid);
         let (pp, pt) = (sd.join("quote_shot.png"), sd.join("paste-p2.txt"));
         assert!(
-            pp.is_file() && pt.is_file() && !png.exists() && !paste.exists()
+            flowy_core::fs::is_file(&pp)
+                && flowy_core::fs::is_file(&pt)
+                && !flowy_core::fs::exists(&png).unwrap_or(false)
+                && !flowy_core::fs::exists(&paste).unwrap_or(false)
         );
-        assert!(doc.is_file() && !sd.join("user_brief.txt").exists());
+        assert!(
+            flowy_core::fs::is_file(&doc)
+                && !flowy_core::fs::exists(sd.join("user_brief.txt"))
+                    .unwrap_or(false)
+        );
         let rec = Phase2Harness::eng(&ha).session(&rid).unwrap();
         assert_eq!(rec.messages.len(), 2);
         let ps = rec.messages[0].submission.clone().unwrap();
@@ -322,7 +329,10 @@ fn submission_persists_across_disambiguation_pending_followup_and_acceptance_que
         };
         ha.inner.submit_request_locked(req).unwrap();
         let pro = h.att_dir(&hid).join("disambig.png");
-        assert!(!dpng.exists() && pro.is_file());
+        assert!(
+            !flowy_core::fs::exists(&dpng).unwrap_or(false)
+                && flowy_core::fs::is_file(&pro)
+        );
         let cards = ha.session_pending_cards(&hid);
         let PendingCard::Disambiguation {
             card_id,
@@ -374,7 +384,7 @@ fn submission_persists_across_disambiguation_pending_followup_and_acceptance_que
             ..Default::default()
         };
         Phase2Harness::sub(&ha, 7802, Some(&rid), fsub).unwrap();
-        assert!(!fpng.exists());
+        assert!(!flowy_core::fs::exists(&fpng).unwrap_or(false));
         let q = Phase2Harness::eng(&ha).pending_router_followups(&rid);
         let qsub = q[0].submission.as_ref().unwrap();
         assert!(
@@ -462,10 +472,10 @@ fn delete_session_attachment_cleanup_positive_and_hostile() {
     );
     ha.delete_session(&r_ok).unwrap();
     assert!(
-        !pr.parent().unwrap().exists()
-            && !pc.parent().unwrap().exists()
-            && po.is_file()
-            && ext.is_file()
+        !flowy_core::fs::exists(pr.parent().unwrap()).unwrap_or(false)
+            && !flowy_core::fs::exists(pc.parent().unwrap()).unwrap_or(false)
+            && flowy_core::fs::is_file(&po)
+            && flowy_core::fs::is_file(&ext)
     );
 
     let rf = ha.create_router_session().unwrap();
@@ -480,13 +490,17 @@ fn delete_session_attachment_cleanup_positive_and_hostile() {
     })));
     assert_eq!(ha.delete_session(&rf), Err("notice.session_storage_failed"));
     ha.set_after_first_child_deleted_hook(None);
-    assert!(prf.is_file() && pw1.is_file() && pw2.is_file());
+    assert!(
+        flowy_core::fs::is_file(&prf)
+            && flowy_core::fs::is_file(&pw1)
+            && flowy_core::fs::is_file(&pw2)
+    );
 
     let rb = ha.create_router_session().unwrap();
     let pb = mk(&rb, "busy.png");
     Phase2Harness::chat(&ha, 7901, &rb, "hold busy");
     h.wait_hold();
-    assert!(ha.delete_session(&rb).is_err() && pb.is_file());
+    assert!(ha.delete_session(&rb).is_err() && flowy_core::fs::is_file(&pb));
     h.release();
     wait_idle(&ha, &rb, "busy router released");
 }
@@ -511,7 +525,7 @@ fn failed_submit_and_new_session_rollback_preserve_composer_staged_drafts() {
         ..Default::default()
     };
     assert!(Phase2Harness::sub(&ha, 92001, None, bad).is_err());
-    assert!(ha.list_sessions().is_empty() && png.is_file());
+    assert!(ha.list_sessions().is_empty() && flowy_core::fs::is_file(&png));
 
     let rid = ha.create_router_session().unwrap();
     Phase2Harness::chat(&ha, 92002, &rid, "hold full");
@@ -530,17 +544,21 @@ fn failed_submit_and_new_session_rollback_preserve_composer_staged_drafts() {
         Err("notice.router_queue_full")
     );
     let adir = h.att_dir(&rid);
-    assert!(png.is_file() && paste.is_file() && !adir.exists());
+    assert!(
+        flowy_core::fs::is_file(&png)
+            && flowy_core::fs::is_file(&paste)
+            && !flowy_core::fs::exists(&adir).unwrap_or(false)
+    );
 
     h.release();
     Phase2Harness::drain(&ha, &rid, 0);
     Phase2Harness::sub(&ha, 92100, Some(&rid), retry).unwrap();
     wait_idle(&ha, &rid, "retried turn settled");
     assert!(
-        !png.exists()
-            && !paste.exists()
-            && adir.join("rollback.png").is_file()
-            && adir.join("paste-rb.txt").is_file()
+        !flowy_core::fs::exists(&png).unwrap_or(false)
+            && !flowy_core::fs::exists(&paste).unwrap_or(false)
+            && flowy_core::fs::is_file(adir.join("rollback.png"))
+            && flowy_core::fs::is_file(adir.join("paste-rb.txt"))
     );
 }
 

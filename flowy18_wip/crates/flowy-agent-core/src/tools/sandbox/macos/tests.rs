@@ -18,14 +18,21 @@ fn seatbelt_profile_file_is_private_and_removed() {
     ))
     .unwrap();
     let path = profile.path().to_path_buf();
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        flowy_core::fs::metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     assert!(
         std::fs::read_to_string(&path)
             .unwrap()
             .starts_with("(version 1)")
     );
     drop(profile);
-    assert!(!path.exists());
+    assert!(!flowy_core::fs::exists(&path).unwrap_or(false));
 }
 
 #[test]
