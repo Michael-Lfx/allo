@@ -1777,3 +1777,197 @@ fn invalid_cas_lock_fails_closed_and_discards_staging() {
     cas.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)
         .expect("retry");
 }
+
+#[test]
+fn wal_cap_257th_entry_atomic_rollback_leaves_zero_quota_and_no_cas_blob() {
+    let ws = ScratchWorkspace::new("pr4c1-wal-cap-atomic");
+    let task = TaskId::new("task-cap-atomic").expect("valid task id");
+    let path = ws.path("doc.txt");
+    let payload = b"v0-original";
+    let digest = ContentDigest::from_bytes(payload);
+    {
+        let (store, cas, exec) = ws.open_stack("cap-atomic-boot");
+        for _ in 0..256 {
+            let w = exec
+                .record_prepared_mutation(&task, &path, None)
+                .expect("fill empty wal slot");
+            exec.abort_prepared_mutation(&task, w.wal_seq)
+                .expect("abort empty wal slot");
+        }
+        assert_eq!(cas.quota_snapshot().expect("quota").used_rollback_bytes, 0);
+
+        fs::write(&path, payload).expect("seed existing file");
+        let err = exec
+            .record_prepared_mutation(&task, &path, None)
+            .expect_err("257th WAL entry must fail with WalCapReached");
+        assert!(
+            matches!(
+                err,
+                RollbackError::Store(StoreError::WalCapReached { .. })
+            ),
+            "expected WalCapReached, got {err:?}"
+        );
+
+        let wal = store.list_mutation_wal(&task).expect("list wal");
+        assert_eq!(wal.len(), 256);
+        assert!(wal.iter().all(|entry| entry.before_sha256.is_none()));
+        assert_eq!(
+            cas.quota_snapshot().expect("quota").used_rollback_bytes,
+            0,
+            "failed 257th WAL must leave zero rollback quota charged"
+        );
+        assert!(
+            cas.get_object(&digest).expect("get object").is_none(),
+            "failed 257th WAL must roll back cas_objects insert"
+        );
+        assert!(
+            cas.get_root_ref(&digest).expect("get root").is_none(),
+            "failed 257th WAL must roll back cas_object_roots insert"
+        );
+        assert!(
+            !flowy_core::fs::exists(cas.object_path(&digest)).unwrap_or(false),
+            "newly published CAS disk blob must be removed on tx rollback"
+        );
+    }
+
+    let (_, cas, _) = ws.open_stack("cap-atomic-reopen");
+    cas.collect_garbage(0).expect("gc after reopen");
+    assert_eq!(
+        cas.quota_snapshot()
+            .expect("quota after reopen")
+            .used_rollback_bytes,
+        0
+    );
+}
+
+#[test]
+fn wal_cap_257th_entry_reverts_regular_promotion_and_preserves_disk_blob() {
+    let ws = ScratchWorkspace::new("pr4c1-cap-regular-promo");
+    let task = TaskId::new("task-cap-promo").expect("valid task id");
+    let path = ws.path("shared.txt");
+    let payload = b"regular-shared-payload-bytes";
+    let digest = ContentDigest::from_bytes(payload);
+
+    let (_, cas, exec) = ws.open_stack("cap-promo-boot");
+    let regular = cas
+        .store_bytes(payload, QuotaReservationKind::Regular)
+        .expect("store regular object");
+    assert_eq!(regular.digest, digest);
+    assert_eq!(regular.ref_count, 1);
+    assert!(!regular.pinned_for_rollback);
+
+    for _ in 0..256 {
+        let w = exec
+            .record_prepared_mutation(&task, &path, None)
+            .expect("fill empty wal slot");
+        exec.abort_prepared_mutation(&task, w.wal_seq)
+            .expect("abort empty wal slot");
+    }
+
+    fs::write(&path, payload).expect("seed file matching regular digest");
+    let err = exec
+        .record_prepared_mutation(&task, &path, None)
+        .expect_err("257th WAL entry must fail with WalCapReached");
+    assert!(
+        matches!(err, RollbackError::Store(StoreError::WalCapReached { .. })),
+        "expected WalCapReached, got {err:?}"
+    );
+
+    let obj = cas
+        .get_object(&digest)
+        .expect("get object")
+        .expect("existing regular object must survive tx rollback");
+    assert_eq!(obj.ref_count, 1);
+    assert!(
+        !obj.pinned_for_rollback,
+        "Regular -> RollbackPinned promotion must roll back cleanly"
+    );
+    let root = cas
+        .get_root_ref(&digest)
+        .expect("get root")
+        .expect("existing regular root row must survive tx rollback");
+    assert_eq!(root.ref_count, 1);
+    assert_eq!(root.rollback_pin_count, 0);
+
+    let snap = cas.quota_snapshot().expect("quota");
+    assert_eq!(snap.used_regular_bytes, payload.len() as u64);
+    assert_eq!(snap.used_rollback_bytes, 0);
+    assert_eq!(
+        cas.verify_object(&digest)
+            .expect("existing ReusedHealthy disk blob must remain intact"),
+        payload.len() as u64
+    );
+}
+
+#[test]
+fn public_release_rollback_pin_respects_live_wal_voucher_floor() {
+    let ws = ScratchWorkspace::new("pr4c1-voucher-floor");
+    let task = TaskId::new("task-voucher-floor").expect("valid task id");
+    let path = ws.path("guarded.txt");
+    let payload = b"guarded-by-wal-voucher";
+    let digest = ContentDigest::from_bytes(payload);
+    fs::write(&path, payload).expect("seed guarded file");
+
+    let (_, cas, exec) = ws.open_stack("voucher-floor-boot");
+    let wal = exec
+        .record_prepared_mutation(&task, &path, None)
+        .expect("record prepared mutation with v4 voucher");
+    assert_eq!(wal.before_sha256, Some(digest));
+
+    // Public release_rollback_pin MUST NOT steal a pin backed by a live WAL voucher.
+    assert!(
+        !cas.release_rollback_pin(&digest)
+            .expect("public release must not error on FK")
+    );
+    let root_after_blocked = cas
+        .get_root_ref(&digest)
+        .expect("get root")
+        .expect("root row must remain protected");
+    assert_eq!(root_after_blocked.ref_count, 1);
+    assert_eq!(root_after_blocked.rollback_pin_count, 1);
+    assert_eq!(
+        cas.quota_snapshot().expect("quota").used_rollback_bytes,
+        payload.len() as u64
+    );
+    assert_eq!(
+        cas.verify_object(&digest)
+            .expect("disk blob must stay readable"),
+        payload.len() as u64
+    );
+
+    // Adding one manual unvouchered rollback pin allows public release to decrement ONLY that manual pin.
+    let manual = cas
+        .store_bytes(payload, QuotaReservationKind::RollbackPinned)
+        .expect("store manual rollback pin");
+    assert_eq!(manual.ref_count, 2);
+    assert_eq!(
+        cas.get_root_ref(&digest)
+            .expect("get root")
+            .expect("root")
+            .rollback_pin_count,
+        2
+    );
+
+    assert!(
+        !cas.release_rollback_pin(&digest)
+            .expect("release manual pin only")
+    );
+    let root_after_manual =
+        cas.get_root_ref(&digest).expect("get root").expect("root");
+    assert_eq!(root_after_manual.ref_count, 1);
+    assert_eq!(root_after_manual.rollback_pin_count, 1);
+
+    // A second public release hits the live WAL voucher floor and is a strict no-op.
+    assert!(
+        !cas.release_rollback_pin(&digest)
+            .expect("second public release blocked by voucher floor")
+    );
+    let root_final =
+        cas.get_root_ref(&digest).expect("get root").expect("root");
+    assert_eq!(root_final.ref_count, 1);
+    assert_eq!(root_final.rollback_pin_count, 1);
+    assert_eq!(
+        cas.verify_object(&digest).expect("blob still intact"),
+        payload.len() as u64
+    );
+}

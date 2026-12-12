@@ -1639,7 +1639,10 @@ fn legacy_v1_and_v2_databases_upgrade_to_v3_preserving_rows_and_legacy_blobs() {
             )
             .expect("upgrade legacy store to v3"),
         );
-        assert_eq!(store.schema_metadata().current_version, 3);
+        assert_eq!(
+            store.schema_metadata().current_version,
+            flowy_agent_store::CURRENT_SCHEMA_VERSION
+        );
         assert_eq!(store.schema_metadata().min_reader_version, 1);
 
         // Existing rows across work_queue, mutation_wal, rollback_plans, verify_reports, and cas_objects survive intact.
@@ -1820,7 +1823,10 @@ fn legacy_v1_and_v2_databases_upgrade_to_v3_preserving_rows_and_legacy_blobs() {
             HostImmutableConfig::default(),
         )
         .expect("reopen upgraded store");
-        assert_eq!(reopened.schema_metadata().current_version, 3);
+        assert_eq!(
+            reopened.schema_metadata().current_version,
+            flowy_agent_store::CURRENT_SCHEMA_VERSION
+        );
         drop(reopened);
 
         let verify_conn = open_raw_sqlite(&db_path);
@@ -1834,7 +1840,10 @@ fn legacy_v1_and_v2_databases_upgrade_to_v3_preserving_rows_and_legacy_blobs() {
             .expect("query migs")
             .map(|r| r.expect("ver"))
             .collect();
-        assert_eq!(mig_versions, vec![1, 2, 3]);
+        let expected_migs: Vec<i64> =
+            (1..=i64::from(flowy_agent_store::CURRENT_SCHEMA_VERSION))
+                .collect();
+        assert_eq!(mig_versions, expected_migs);
     }
 }
 
@@ -2428,7 +2437,10 @@ fn v3_migration_is_idempotent_on_reentry_and_never_backfills_post_v3_rows() {
         )
         .expect("reentering apply_migrations on v3 DB must succeed"),
     );
-    assert_eq!(reopened.schema_metadata().current_version, 3);
+    assert_eq!(
+        reopened.schema_metadata().current_version,
+        flowy_agent_store::CURRENT_SCHEMA_VERSION
+    );
     let cas_after =
         CasStore::for_workspace(&ws, Arc::clone(&reopened)).expect("cas after");
     let root_after = cas_after
@@ -3884,4 +3896,144 @@ fn distinct_os_cas_roots_survive_reopen_swapped_gc_order_and_shared_hash_legacy_
     let snap = ca.quota_snapshot().expect("final quota");
     assert_eq!(snap.used_regular_bytes, 0);
     assert_eq!(snap.used_rollback_bytes, shared_legacy.len() as u64);
+}
+
+#[test]
+fn v4_migration_creates_wal_rollback_pins_from_v3_and_enforces_fks() {
+    let dir = ScratchDir::new("v4-wal-rollback-pins");
+    let db_path = dir.path("runtime.sqlite3");
+
+    // Seed an authentic v3 database (with existing cas_objects, cas_object_roots, and mutation_wal)
+    // before opening RuntimeStore to prove append-only v3 -> v4 upgrade preserves all rows cleanly.
+    let raw_v3 = open_raw_sqlite(&db_path);
+    raw_v3
+        .execute_batch(include_str!("../src/schema/v1_initial.sql"))
+        .expect("apply v1");
+    raw_v3
+        .execute_batch(
+            "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+        )
+        .expect("apply v2");
+    raw_v3
+        .execute_batch(include_str!(
+            "../src/schema/v3_cas_roots_and_indexes.sql"
+        ))
+        .expect("apply v3");
+    raw_v3
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES
+                 (1, 'v1_initial', 1000),
+                 (2, 'v2_verify_report_target_path', 1000),
+                 (3, 'v3_cas_roots_and_indexes', 1000);
+             INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                 VALUES (1, 3, 1, 1000);
+             INSERT INTO quota_ledger (
+                 ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                 used_regular_bytes, used_rollback_bytes, updated_at_ms
+             ) VALUES (1, 1073741824, 134217728, 0, 12, 1000);
+             INSERT INTO cas_objects (sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms)
+                 VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 12, 1, 1, 1000);
+             INSERT INTO cas_object_roots (sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms)
+                 VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/v3/ws/.flowy/cas', 1, 1, 1000, 1000);
+             INSERT INTO mutation_wal (task_id, wal_seq, target_path, before_sha256, after_sha256, intent_state, recorded_at_ms)
+                 VALUES ('task-v3', 1, '/v3/ws/a.txt', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', NULL, 'prepared', 1000);",
+        )
+        .expect("seed v3 data");
+    drop(raw_v3);
+
+    let store = RuntimeStore::open(
+        &db_path,
+        BootId::new("boot-v4-upgrade").expect("valid boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect("upgrade v3 -> v4");
+    assert_eq!(store.schema_metadata().current_version, 4);
+    assert_eq!(store.schema_metadata().min_reader_version, 1);
+    drop(store);
+
+    let conn = open_raw_sqlite(&db_path);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("enable foreign keys");
+
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .expect("integrity check");
+    assert_eq!(integrity, "ok");
+
+    let fk_errors: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check;", [], |r| {
+            r.get(0)
+        })
+        .expect("fk check");
+    assert_eq!(fk_errors, 0);
+
+    let v4_name: String = conn
+        .query_row(
+            "SELECT name FROM schema_migrations WHERE version = 4",
+            [],
+            |r| r.get(0),
+        )
+        .expect("v4 migration recorded");
+    assert_eq!(v4_name, "v4_wal_rollback_pins");
+
+    let pin_indexes = sqlite_table_indexes(&conn, "wal_rollback_pins");
+    assert!(
+        pin_indexes.iter().any(|(_, cols)| cols
+            == &vec!["sha256".to_owned(), "cas_root".to_owned()]),
+        "expected index on wal_rollback_pins(sha256, cas_root), got {pin_indexes:?}"
+    );
+
+    // Pre-v4 rows remain intact and unbackfilled (zero auto-guessing).
+    let existing_vouchers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM wal_rollback_pins", [], |r| r.get(0))
+        .expect("count vouchers");
+    assert_eq!(existing_vouchers, 0);
+
+    // Inserting a voucher referencing missing mutation_wal or cas_object_roots fails FK.
+    assert!(
+        conn.execute(
+            "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms)
+             VALUES ('missing-task', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/v3/ws/.flowy/cas', 2000)",
+            [],
+        )
+        .is_err(),
+        "voucher without matching mutation_wal must fail FK"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms)
+             VALUES ('task-v3', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/other/ws/.flowy/cas', 2000)",
+            [],
+        )
+        .is_err(),
+        "voucher without matching cas_object_roots must fail FK"
+    );
+
+    // Valid voucher insert succeeds, and blocks deleting cas_object_roots via ON DELETE RESTRICT.
+    conn.execute(
+        "INSERT INTO wal_rollback_pins (task_id, wal_seq, sha256, cas_root, created_at_ms)
+         VALUES ('task-v3', 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/v3/ws/.flowy/cas', 2000)",
+        [],
+    )
+    .expect("valid voucher insert");
+    assert!(
+        conn.execute(
+            "DELETE FROM cas_object_roots WHERE sha256 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AND cas_root = '/v3/ws/.flowy/cas'",
+            [],
+        )
+        .is_err(),
+        "deleting cas_object_roots while live voucher exists must fail ON DELETE RESTRICT"
+    );
+
+    // Deleting mutation_wal cascades voucher cleanup via ON DELETE CASCADE.
+    conn.execute(
+        "DELETE FROM mutation_wal WHERE task_id = 'task-v3' AND wal_seq = 1",
+        [],
+    )
+    .expect("delete wal cascades voucher");
+    let remaining_vouchers: i64 = conn
+        .query_row("SELECT COUNT(*) FROM wal_rollback_pins", [], |r| r.get(0))
+        .expect("count vouchers after cascade");
+    assert_eq!(remaining_vouchers, 0);
 }
