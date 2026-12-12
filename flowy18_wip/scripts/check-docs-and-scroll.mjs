@@ -64,7 +64,12 @@ const MERMAID_RUST_PATH_RE =
 // workspace crates are covered by both full cargo test and --all-targets clippy.
 export const CI_CRATE_EXEMPTIONS = new Set();
 
-const CI_FULL_COVERAGE_JOBS = new Set(["windows-core-agent", "windows-ui-foundation", "windows-ui-app"]);
+const CI_FULL_COVERAGE_JOB_OUTPUTS = new Map([
+  ["windows-core-agent", "run_windows_core"],
+  ["windows-ui-foundation", "run_windows_ui_foundation"],
+  ["windows-ui-app", "run_windows_ui_app"],
+]);
+const CI_FULL_COVERAGE_JOBS = new Set(CI_FULL_COVERAGE_JOB_OUTPUTS.keys());
 const YAML_BLOCK_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?$/;
 const CARGO_VALUE_FLAGS = new Set(["--manifest-path", "--target", "--target-dir", "--profile", "--features", "-F", "--color", "--jobs", "-j", "--message-format", "--config"]);
 const CARGO_TEST_SINGLE_TARGET_FLAGS = new Set(["--lib", "--bins", "--bin", "--tests", "--test", "--examples", "--example", "--benches", "--bench", "--doc", "--no-run", "--ignored"]);
@@ -284,19 +289,6 @@ function parseWorkspaceCrateMembers(cargoTomlText) {
   return members;
 }
 
-function parseAgentsMdCrateTable(agentsMdText) {
-  const crates = new Set();
-  let openFence = null;
-  for (const line of agentsMdText.split(/\r?\n/)) {
-    const fence = updateFenceState(line, openFence);
-    openFence = fence.openFence;
-    if (fence.handled || openFence) continue;
-    const m = line.match(/^\|\s*`(flowy-[a-z0-9-]+)`\s*\|/);
-    if (m) crates.add(m[1]);
-  }
-  return crates;
-}
-
 function unquoteYamlScalar(rhs) {
   if (rhs.length >= 2 && rhs[0] === '"') {
     const m = rhs.match(/^"((?:\\.|[^"\\])*)"(?:\s+#.*)?$/);
@@ -329,15 +321,18 @@ function unwrapActionsExpr(expr) {
   return (m ? m[1] : scalar).trim();
 }
 
-function isAllowedFullCoverageJobIf(expr) {
-  if (!expr) return true;
+function isAllowedFullCoverageJobIf(expr, jobName) {
+  if (expr === null) return true;
   const inner = unwrapActionsExpr(expr);
   if (!inner) return false;
-  return /^!cancelled\(\)\s*&&\s*needs\.dag-plan\.outputs\.run_windows_(?:core|ui_foundation|ui_app)\s*!=\s*['"]false['"]$/.test(inner);
+  const expectedOutput = CI_FULL_COVERAGE_JOB_OUTPUTS.get(jobName);
+  if (!expectedOutput) return false;
+  const m = inner.match(/^!cancelled\(\)\s*&&\s*needs\.dag-plan\.outputs\.([a-z0-9_]+)\s*!=\s*['"]false['"]$/);
+  return m?.[1] === expectedOutput;
 }
 
 function isAllowedFullMatrixStepIf(expr) {
-  if (!expr) return true;
+  if (expr === null) return true;
   const inner = unwrapActionsExpr(expr);
   if (!inner) return false;
   return (
@@ -347,12 +342,23 @@ function isAllowedFullMatrixStepIf(expr) {
 }
 
 function extractJobRunScripts(workflowYmlText, targetJobs) {
-  const scripts = [];
-  let inJobs = false, jobIndent = null, jobKeyIndent = null, currentJob = null, jobIfExpr = "";
+  const jobScriptsByJob = new Map();
+  const foundJobs = new Set();
+  const activeJobs = new Set();
+  const duplicateJobs = new Set();
+  let inJobs = false, jobIndent = null, jobKeyIndent = null, currentJob = null, jobIfExpr = null;
+  let jobScripts = [];
   let stepsIndent = null, stepItemIndent = null, stepKeyIndent = null;
   let currentStep = null;
   let block = null;
+  let plainScalar = null;
 
+  const flushPlainScalar = () => {
+    if (!plainScalar) return;
+    const { value, commit } = plainScalar;
+    plainScalar = null;
+    commit(value);
+  };
   const flushBlock = () => {
     if (!block) return;
     if (block.collect && currentStep) {
@@ -362,25 +368,58 @@ function extractJobRunScripts(workflowYmlText, targetJobs) {
   };
   const flushStep = () => {
     flushBlock();
+    flushPlainScalar();
     if (!currentStep) return;
-    if (
-      currentJob
-      && targetJobs.has(currentJob)
-      && isAllowedFullCoverageJobIf(jobIfExpr)
-      && isAllowedFullMatrixStepIf(currentStep.ifExpr)
-    ) {
-      scripts.push(...currentStep.scripts);
+    if (currentJob && targetJobs.has(currentJob) && isAllowedFullMatrixStepIf(currentStep.ifExpr)) {
+      jobScripts.push(...currentStep.scripts);
     }
     currentStep = null;
+  };
+  const flushJob = () => {
+    flushStep();
+    if (currentJob && targetJobs.has(currentJob)) {
+      if (foundJobs.has(currentJob)) {
+        duplicateJobs.add(currentJob);
+        activeJobs.delete(currentJob);
+        jobScriptsByJob.delete(currentJob);
+      } else {
+        foundJobs.add(currentJob);
+        if (isAllowedFullCoverageJobIf(jobIfExpr, currentJob)) {
+          activeJobs.add(currentJob);
+          jobScriptsByJob.set(currentJob, jobScripts);
+        }
+      }
+    }
+    jobScripts = [];
   };
   const openBlock = (parentIndent, ind, collect) => {
     const explicit = Number(ind[3] ?? ind[4] ?? 0);
     block = { parentIndent, contentIndent: explicit > 0 ? parentIndent + explicit : null, folded: ind[1] === ">", lines: [], collect };
   };
-  const handleRunRhs = (parentIndent, rhs, collect) => {
+  const startIfScalar = (keyIndent, rhs, assign) => {
     const ind = rhs.match(YAML_BLOCK_HEADER_RE);
-    if (ind) openBlock(parentIndent, ind, collect);
-    else if (collect && rhs && currentStep) currentStep.scripts.push(unquoteYamlScalar(rhs));
+    if (ind) {
+      assign(rhs);
+      openBlock(keyIndent, ind, false);
+    } else {
+      plainScalar = { keyIndent, value: rhs, commit: assign };
+    }
+  };
+  const handleRunRhs = (keyIndent, rhs, collect) => {
+    const ind = rhs.match(YAML_BLOCK_HEADER_RE);
+    if (ind) {
+      openBlock(keyIndent, ind, collect);
+    } else if (collect && currentStep) {
+      const step = currentStep;
+      plainScalar = {
+        keyIndent,
+        value: rhs,
+        commit: (v) => {
+          const script = unquoteYamlScalar(v).trim();
+          if (script) step.scripts.push(script);
+        },
+      };
+    }
   };
   const maybeOpenNonRunBlock = (parentIndent, text) => {
     const ind = text.match(/^[A-Za-z0-9_-]+\s*:\s*(.+)$/)?.[1].match(YAML_BLOCK_HEADER_RE);
@@ -391,8 +430,8 @@ function extractJobRunScripts(workflowYmlText, targetJobs) {
     if (runM) { handleRunRhs(keyIndent, runM[1].trim(), collect); return; }
     const ifM = text.match(/^if\s*:(.*)$/);
     if (ifM && currentStep) {
-      currentStep.ifExpr = ifM[1].trim();
-      maybeOpenNonRunBlock(keyIndent, text);
+      const step = currentStep;
+      startIfScalar(keyIndent, ifM[1].trim(), (v) => { step.ifExpr = step.ifExpr === null ? v : ""; });
       return;
     }
     maybeOpenNonRunBlock(keyIndent, text);
@@ -408,22 +447,29 @@ function extractJobRunScripts(workflowYmlText, targetJobs) {
       flushBlock();
     }
     if (!trimmed || trimmed.startsWith("#")) continue;
+    if (plainScalar) {
+      if (indent > plainScalar.keyIndent) {
+        plainScalar.value = plainScalar.value ? `${plainScalar.value} ${trimmed}` : trimmed;
+        continue;
+      }
+      flushPlainScalar();
+    }
     if (!inJobs) { if (indent === 0 && /^jobs\s*:\s*(?:#.*)?$/.test(trimmed)) inJobs = true; continue; }
     if (indent === 0) break;
 
     if (jobIndent === null) jobIndent = indent;
     if (indent === jobIndent) {
-      flushStep();
+      flushJob();
       currentJob = trimmed.match(/^([A-Za-z0-9_-]+)\s*:\s*(?:#.*)?$/)?.[1] ?? null;
       jobKeyIndent = stepsIndent = stepItemIndent = stepKeyIndent = null;
-      jobIfExpr = "";
+      jobIfExpr = null;
       continue;
     }
     if (!currentJob) continue;
     if (jobKeyIndent === null) jobKeyIndent = indent;
     const collect = targetJobs.has(currentJob);
 
-    if (stepsIndent !== null && (indent < stepsIndent || (indent === stepsIndent && !trimmed.startsWith("-")))) {
+    if (stepsIndent !== null && (indent < stepsIndent || (indent === stepsIndent && !/^-(?:\s+|$)/.test(trimmed)))) {
       flushStep();
       stepsIndent = stepItemIndent = stepKeyIndent = null;
     }
@@ -431,22 +477,31 @@ function extractJobRunScripts(workflowYmlText, targetJobs) {
       if (indent === jobKeyIndent && /^steps\s*:\s*(?:#.*)?$/.test(trimmed)) {
         stepsIndent = indent;
       } else if (indent === jobKeyIndent && /^if\s*:/.test(trimmed)) {
-        jobIfExpr = trimmed.slice(trimmed.indexOf(":") + 1).trim();
-        maybeOpenNonRunBlock(indent, trimmed);
+        startIfScalar(indent, trimmed.slice(trimmed.indexOf(":") + 1).trim(), (v) => {
+          jobIfExpr = jobIfExpr === null ? v : "";
+        });
       } else {
         maybeOpenNonRunBlock(indent, trimmed);
       }
       continue;
     }
 
-    const itemMatch = rawLine.match(/^( *)(-\s+)(.*)$/);
+    const itemMatch = rawLine.match(/^( *)(-(?:\s+|$))(.*)$/);
     if (itemMatch && (stepItemIndent === null || indent === stepItemIndent)) {
       flushStep();
       stepItemIndent = indent;
-      stepKeyIndent = itemMatch[1].length + itemMatch[2].length;
-      currentStep = { ifExpr: "", scripts: [] };
-      handleStepKeyLine(stepKeyIndent, itemMatch[3].trim(), collect);
+      const rest = itemMatch[3].trim();
+      currentStep = { ifExpr: null, scripts: [] };
+      if (!rest || rest.startsWith("#")) {
+        stepKeyIndent = null;
+      } else {
+        stepKeyIndent = itemMatch[1].length + itemMatch[2].length;
+        handleStepKeyLine(stepKeyIndent, rest, collect);
+      }
       continue;
+    }
+    if (currentStep && stepKeyIndent === null && indent > stepItemIndent) {
+      stepKeyIndent = indent;
     }
     if (stepKeyIndent !== null && indent === stepKeyIndent && currentStep) {
       handleStepKeyLine(indent, trimmed, collect);
@@ -454,8 +509,8 @@ function extractJobRunScripts(workflowYmlText, targetJobs) {
     }
     maybeOpenNonRunBlock(indent, trimmed);
   }
-  flushStep();
-  return scripts;
+  flushJob();
+  return { scripts: [...jobScriptsByJob.values()].flat(), foundJobs, activeJobs, duplicateJobs };
 }
 
 /** Single-pass shell lexer/splitter: strips `#` comments, joins `\` continuations, splits `;`/`&&`/newlines, and taints `|`/`||`. */
@@ -555,28 +610,36 @@ function recordCargoCoverage({ tokens, tainted }, testedCrates, clippyCrates) {
 }
 
 /**
- * Verify 3-way consistency across `flowy18_wip/Cargo.toml` [workspace].members,
- * `flowy18_wip/AGENTS.md` crate table, and full-coverage CI jobs (`windows-core-agent`,
- * `windows-ui-foundation`, and `windows-ui-app`) in `.github/workflows/flowy18-ui.yml`.
+ * Verify 2-way consistency between `flowy18_wip/Cargo.toml` [workspace].members
+ * and full-coverage CI jobs (`windows-core-agent`, `windows-ui-foundation`, and
+ * `windows-ui-app`) in `.github/workflows/flowy18-ui.yml`.
  */
-export function inspectCrateLedger(cargoTomlText, agentsMdText, workflowYmlText, ciExemptions = CI_CRATE_EXEMPTIONS) {
+export function inspectCrateLedger(cargoTomlText, workflowYmlText, ciExemptions = CI_CRATE_EXEMPTIONS) {
   const issues = [];
   const workspaceCrates = parseWorkspaceCrateMembers(cargoTomlText);
   if (workspaceCrates.size === 0) return ["Cargo.toml: failed to parse any crates/* members under [workspace]"];
 
-  const agentsCrates = parseAgentsMdCrateTable(agentsMdText);
-  for (const name of [...workspaceCrates].sort()) {
-    if (!agentsCrates.has(name)) issues.push(`AGENTS.md: workspace crate '${name}' from Cargo.toml is missing from the crate table`);
-  }
-  for (const name of [...agentsCrates].sort()) {
-    if (!workspaceCrates.has(name)) issues.push(`AGENTS.md: ghost crate '${name}' in crate table is not listed in Cargo.toml [workspace].members`);
+  const { scripts, foundJobs, activeJobs, duplicateJobs } = extractJobRunScripts(workflowYmlText, CI_FULL_COVERAGE_JOBS);
+  for (const job of [...CI_FULL_COVERAGE_JOBS].sort()) {
+    if (duplicateJobs.has(job)) {
+      issues.push(`.github/workflows/flowy18-ui.yml: duplicate full-coverage job '${job}'`);
+    } else if (!foundJobs.has(job)) {
+      issues.push(`.github/workflows/flowy18-ui.yml: required full-coverage job '${job}' is missing`);
+    } else if (!activeJobs.has(job)) {
+      issues.push(`.github/workflows/flowy18-ui.yml: required full-coverage job '${job}' has a disallowed job-level 'if' condition`);
+    }
   }
 
   const testedCrates = new Set(), clippyCrates = new Set();
-  for (const script of extractJobRunScripts(workflowYmlText, CI_FULL_COVERAGE_JOBS)) {
+  for (const script of scripts) {
     for (const cmd of lexShellCommands(script)) recordCargoCoverage(cmd, testedCrates, clippyCrates);
   }
 
+  for (const name of [...new Set([...testedCrates, ...clippyCrates])].sort()) {
+    if (!workspaceCrates.has(name)) {
+      issues.push(`.github/workflows/flowy18-ui.yml: ghost crate '${name}' in full-coverage CI jobs is not listed in Cargo.toml [workspace].members`);
+    }
+  }
   for (const exempt of [...ciExemptions].sort()) {
     if (!workspaceCrates.has(exempt)) {
       issues.push(`CI_CRATE_EXEMPTIONS: '${exempt}' does not exist in Cargo.toml [workspace].members — remove it from scripts/check-docs-and-scroll.mjs`);
@@ -1157,6 +1220,9 @@ export function inspectTestFilterDrift(root = defaultRoot) {
 
 export function runChecks(root = defaultRoot) {
   const issues = [];
+  if (!existsSync(join(root, "AGENTS.md"))) {
+    issues.push("AGENTS.md: required living doc is missing");
+  }
   const mdFiles = [
     ...["AGENTS.md", "README.md", "DESIGN.md", "PRODUCT.md", "BLOCKED.md", "PROGRESS.md"]
       .map((name) => join(root, name))
@@ -1189,15 +1255,14 @@ export function runChecks(root = defaultRoot) {
 
   const ledgerFiles = [
     ["Cargo.toml", join(root, "Cargo.toml")],
-    ["AGENTS.md", join(root, "AGENTS.md")],
     [".github/workflows/flowy18-ui.yml", resolve(root, "..", ".github", "workflows", "flowy18-ui.yml")],
   ];
   const missingLedger = ledgerFiles.filter(([, p]) => !existsSync(p));
   if (missingLedger.length) {
     for (const [label] of missingLedger) issues.push(`${label}: required crate-ledger file is missing`);
   } else {
-    const [cargoText, agentsText, workflowText] = ledgerFiles.map(([, p]) => readFileSync(p, "utf8"));
-    issues.push(...inspectCrateLedger(cargoText, agentsText, workflowText));
+    const [cargoText, workflowText] = ledgerFiles.map(([, p]) => readFileSync(p, "utf8"));
+    issues.push(...inspectCrateLedger(cargoText, workflowText));
     issues.push(...inspectDagPartitions(cargoText));
   }
   issues.push(...inspectTestFilterDrift(root));
@@ -1263,9 +1328,17 @@ export function selfTest() {
   check(() => assert.deepEqual(mdCheck(archDoc, "```rust\n// crates/flowy-ui/src/deleted.rs\n```\n"), []));
   check(() => assert.deepEqual(mdCheck("docs/plans/historical.md", "```mermaid\nflowchart TD\n    A[\"flowy-ui/src/deleted.rs\"]\n```\n"), []));
 
-  // Crate ledger 3-way consistency & anti-fake-green CI fixtures
+  // AGENTS.md crate-table decoupling + preserved existence/link/anchor/encoding checks
+  check(() => assert.deepEqual(mdCheck("AGENTS.md", "# Flowy\n\nSee [ok](crates/flowy-ui/src/ok.rs#L1-L10).\n"), [], "AGENTS.md without crate table passes"));
+  check(() => assert.deepEqual(mdCheck("AGENTS.md", "- `flowy-ui`: primitives\n- `flowy-core`: fs gateway\n"), [], "AGENTS.md with reformatted bullet list passes"));
+  check(() => assert.match(mdCheck("AGENTS.md", "[bad](crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/, "AGENTS.md #L line-anchor check stays intact"));
+  check(() => assert.equal(mdCheck("AGENTS.md", "[broken](./missing.md)\n").length, 1, "AGENTS.md relative link check stays intact"));
+  check(() => assert.equal(inspectMarkdownContent("AGENTS.md", Buffer.from([0xef, 0xbb, 0xbf, 0x23]), "/repo", memRepoExists, "/repo", memLines).length, 1, "AGENTS.md UTF-8 BOM check stays intact"));
+  check(() => assert.equal(inspectMarkdownContent("AGENTS.md", Buffer.from("a\r\nb\n", "utf8"), "/repo", memRepoExists, "/repo", memLines).length, 1, "AGENTS.md CRLF check stays intact"));
+  check(() => assert.ok(runChecks("/nonexistent-flowy18-root").includes("AGENTS.md: required living doc is missing"), "missing AGENTS.md fails closed"));
+
+  // Crate ledger Cargo <-> CI 2-way consistency & anti-fake-green CI fixtures
   const sampleCargo = `[workspace]\nresolver = "3"\nmembers = [\n  "crates/flowy-core",\n  "crates/flowy-agent",\n  "crates/flowy-ui",\n  "crates/flowy-studio",\n  "crates/flowy-mcp",\n  # "crates/flowy-commented",\n]\n[workspace.dependencies]\nmembers = ["crates/flowy-ghost"]`;
-  const sampleAgents = `| Crate | Role | API |\n| --- | --- | --- |\n| \`flowy-core\` | core | atomic |\n| \`flowy-agent\` | agent | handle |\n| \`flowy-ui\` | ui | theme |\n| \`flowy-studio\` | studio | panel |\n| \`flowy-mcp\` | mcp | client |`;
   const sampleWorkflow = [
     "jobs:",
     "  linux-core-agent:",
@@ -1306,12 +1379,26 @@ export function selfTest() {
     "          cargo nextest run -p flowy-studio --locked",
     "          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
   ].join("\n");
-  const ledger = (wf = sampleWorkflow, agents = sampleAgents, exempt = new Set(["flowy-mcp"])) =>
-    inspectCrateLedger(sampleCargo, agents, wf, exempt);
+  const ledger = (wf = sampleWorkflow, exempt = new Set(["flowy-mcp"])) =>
+    inspectCrateLedger(sampleCargo, wf, exempt);
 
   check(() => assert.deepEqual(ledger(), [], "aligned ledger with |2-, folded >, \\ continuation, cargo nextest run, --package=/-p=, comments passes"));
-  check(() => assert.match(ledger(sampleWorkflow, sampleAgents.replace("| `flowy-ui` | ui | theme |\n", ""))[0] ?? "", /AGENTS\.md: workspace crate 'flowy-ui'.*missing/));
-  check(() => assert.match(ledger(sampleWorkflow, `${sampleAgents}\n| \`flowy-ghost\` | g | n |`)[0] ?? "", /AGENTS\.md: ghost crate 'flowy-ghost'/));
+  check(() => assert.match(inspectCrateLedger("[workspace]\nmembers = []\n", sampleWorkflow, new Set())[0] ?? "", /failed to parse any crates\/\* members/, "empty workspace member list must fail"));
+  check(() => assert.match(inspectCrateLedger("[package]\nname = \"x\"\n", sampleWorkflow, new Set())[0] ?? "", /failed to parse any crates\/\* members/, "missing [workspace] must fail"));
+  check(() => {
+    const droppedJobIssues = ledger(sampleWorkflow.replace(/\n  windows-ui-app:[\s\S]*$/, ""));
+    assert.ok(droppedJobIssues.some((m) => m.includes("required full-coverage job 'windows-ui-app' is missing")), "deleting a required CI job must report missing job");
+    assert.ok(droppedJobIssues.some((m) => m.includes("'flowy-studio' is missing full cargo test")), "deleting a required CI job must also report uncovered crates");
+  });
+  check(() => {
+    const movedAndDeletedJobWf = sampleWorkflow
+      .replace("-p=flowy-ui --locked --test-threads=1", "-p=flowy-ui -p flowy-studio --locked --test-threads=1")
+      .replace("-p flowy-ui --all-targets", "-p flowy-ui -p flowy-studio --all-targets")
+      .replace(/\n  windows-ui-app:[\s\S]*$/, "");
+    assert.match(ledger(movedAndDeletedJobWf)[0] ?? "", /required full-coverage job 'windows-ui-app' is missing/, "deleting a required CI job fails even if crates move to another job");
+  });
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p flowy-studio --locked", "-p flowy-studio -p flowy-ghost --locked")).join("\n"), /ghost crate 'flowy-ghost' in full-coverage CI jobs/, "ghost crate in workflow cargo test must fail"));
+  check(() => assert.match(ledger(sampleWorkflow.replace("-p flowy-studio --all-targets", "-p flowy-studio -p flowy-ghost --all-targets")).join("\n"), /ghost crate 'flowy-ghost' in full-coverage CI jobs/, "ghost crate in workflow cargo clippy must fail"));
   check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-core \\", "")).join("\n"), /'flowy-core' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("cargo test \\\n            --package=flowy-core \\\n            --package flowy-agent \\\n            --locked -- --test-threads=1", "cargo test -p flowy-core --locked --lib linux_bwrap_ -- --ignored --test-threads=1\n          cargo test -p flowy-agent --locked -- --test-threads=1")).join("\n"), /'flowy-core' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("--package=flowy-agent ", "")).join("\n"), /'flowy-agent' is missing --all-targets cargo clippy/));
@@ -1327,9 +1414,9 @@ export function selfTest() {
   check(() => assert.match(ledger(sampleWorkflow.replace("-p=flowy-ui --locked --test-threads=1", "-p flowy-ui --locked --list")).join("\n"), /'flowy-ui' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("cargo nextest run -p flowy-studio --locked", "cargo nextest run -p flowy-studio --locked || true")).join("\n"), /'flowy-studio' is missing full cargo test/));
   check(() => assert.match(ledger(sampleWorkflow.replace("      - name: UI folded scalar nextest and clippy\n        run: >\n          cargo nextest run\n          -p=flowy-ui --locked --test-threads=1\n\n          cargo clippy\n          -p flowy-ui --all-targets --locked -- -D warnings", "      - uses: actions/demo@v1\n        with:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n      - name: Env decoy\n        env:\n          run: cargo test -p flowy-ui --locked && cargo clippy -p flowy-ui --all-targets --locked\n        run: echo ok")).join("\n"), /'flowy-ui' is missing full cargo test/));
-  check(() => assert.equal(ledger(sampleWorkflow, sampleAgents, new Set()).length, 2, "commented-out commands cannot satisfy coverage"));
-  check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-ui"]))[0] ?? "", /stale exemption 'flowy-ui'/));
-  check(() => assert.match(ledger(sampleWorkflow, sampleAgents, new Set(["flowy-mcp", "flowy-nonexistent"]))[0] ?? "", /'flowy-nonexistent' does not exist/));
+  check(() => assert.equal(ledger(sampleWorkflow, new Set()).length, 2, "commented-out commands cannot satisfy coverage"));
+  check(() => assert.match(ledger(sampleWorkflow, new Set(["flowy-mcp", "flowy-ui"]))[0] ?? "", /stale exemption 'flowy-ui'/));
+  check(() => assert.match(ledger(sampleWorkflow, new Set(["flowy-mcp", "flowy-nonexistent"]))[0] ?? "", /'flowy-nonexistent' does not exist/));
   check(() => assert.equal(CI_CRATE_EXEMPTIONS.size, 0, "CI_CRATE_EXEMPTIONS must stay permanently empty"));
 
   // Full-matrix fail-closed allowlist checks: only unconditional or explicit full-matrix / job-gate expressions satisfy coverage
@@ -1343,18 +1430,32 @@ export function selfTest() {
     "allowlisted job gate + full_matrix != 'false' step satisfies full-matrix coverage",
   ));
   for (const badJobIf of [
+    "",
+    "\n      false",
     "false",
     "${{ !true }}",
     "${{ github.ref != 'refs/heads/main' }}",
+    "${{ !cancelled() && needs.dag-plan.outputs.run_windows_core != 'false' }}",
+    "${{ !cancelled() && needs.dag-plan.outputs.run_windows_ui_app != 'false' }}\n      && false",
     ">\n      false",
   ]) {
-    check(() => assert.match(
-      ledger(sampleWorkflow.replace("  windows-ui-app:\n", `  windows-ui-app:\n    if: ${badJobIf}\n`)).join("\n"),
-      /'flowy-studio' is missing full cargo test/,
-      `job if (${badJobIf}) must be rejected`,
-    ));
+    check(() => {
+      const joined = ledger(sampleWorkflow.replace("  windows-ui-app:\n", `  windows-ui-app:\n    if: ${badJobIf}\n`)).join("\n");
+      assert.match(joined, /required full-coverage job 'windows-ui-app' has a disallowed job-level 'if' condition/, `job if (${JSON.stringify(badJobIf)}) must report disallowed job if`);
+      assert.match(joined, /'flowy-studio' is missing full cargo test/, `job if (${JSON.stringify(badJobIf)}) must be rejected`);
+    });
+  }
+  for (const postStepsIf of ["    if: false", "    if:\n      false", "    if:"]) {
+    check(() => {
+      const joined = ledger(`${sampleWorkflow}\n${postStepsIf}`).join("\n");
+      assert.match(joined, /required full-coverage job 'windows-ui-app' has a disallowed job-level 'if' condition/, `post-steps (${JSON.stringify(postStepsIf)}) must be rejected`);
+      assert.match(joined, /'flowy-studio' is missing full cargo test/, `post-steps (${JSON.stringify(postStepsIf)}) must not count coverage`);
+    });
   }
   for (const badStepIf of [
+    "",
+    "\n          false",
+    "${{ needs.dag-plan.outputs.full_matrix != 'false' }}\n          && false",
     "${{ needs.dag-plan.outputs.full_matrix == 'false' }}",
     "${{ needs.dag-plan.outputs.full_matrix != 'true' }}",
     "${{ 'false' == needs.dag-plan.outputs.full_matrix }}",
@@ -1366,18 +1467,62 @@ export function selfTest() {
     check(() => assert.match(
       ledger(sampleWorkflow.replace("      - name: Studio nextest and clippy", `      - name: Studio nextest and clippy\n        if: ${badStepIf}`)).join("\n"),
       /'flowy-studio' is missing full cargo test/,
-      `step if (${badStepIf}) must be rejected`,
+      `step if (${JSON.stringify(badStepIf)}) must be rejected`,
     ));
   }
+  // Multiline plain-scalar `run:` continuation, duplicate full-coverage job, and bare `-` YAML step item guards
+  check(() => assert.match(
+    ledger(sampleWorkflow.replace(
+      "      - name: Studio nextest and clippy\n        run: |\n          cargo nextest run -p flowy-studio --locked\n          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
+      "      - name: Studio nextest\n        run: cargo nextest run -p flowy-studio --locked\n          --lib\n      - name: Studio clippy\n        run: cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
+    )).join("\n"),
+    /'flowy-studio' is missing full cargo test/,
+    "multiline plain-scalar run continuation with --lib must be rejected",
+  ));
+  check(() => assert.match(
+    ledger(sampleWorkflow.replace(
+      "      - name: Studio nextest and clippy\n        run: |\n          cargo nextest run -p flowy-studio --locked\n          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
+      "      - name: Studio nextest\n        run: cargo nextest run -p flowy-studio --locked\n          -p flowy-ghost\n      - name: Studio clippy\n        run: cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
+    )).join("\n"),
+    /ghost crate 'flowy-ghost' in full-coverage CI jobs/,
+    "multiline plain-scalar run continuation with ghost crate must be caught",
+  ));
+  for (const dupTail of [
+    "  windows-ui-app:\n    steps:\n      - run: echo noop",
+    "  windows-ui-app:\n    if: false\n    steps:\n      - run: echo noop",
+  ]) {
+    check(() => {
+      const joined = ledger(`${sampleWorkflow}\n${dupTail}`).join("\n");
+      assert.match(joined, /duplicate full-coverage job 'windows-ui-app'/, "duplicate required job must be flagged");
+      assert.match(joined, /'flowy-studio' is missing full cargo test/, "duplicate required job must drop earlier copy's scripts");
+    });
+  }
+  check(() => {
+    const bareDashWf = sampleWorkflow.replace(
+      "      - name: Studio nextest and clippy\n        run: |\n          cargo nextest run -p flowy-studio --locked\n          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
+      [
+        "      - name: Studio nextest",
+        "        run: cargo nextest run -p flowy-studio --locked",
+        "      -",
+        "          if: false",
+        "          run: cargo clippy -p flowy-studio --all-targets --locked -- -D warnings",
+      ].join("\n"),
+    );
+    const issues = ledger(bareDashWf);
+    assert.equal(issues.length, 1, "bare '-' step must flush previous step and enforce its own if: false");
+    assert.match(issues[0] ?? "", /'flowy-studio' is missing --all-targets cargo clippy/);
+  });
   check(() => assert.match(
     ledger(sampleWorkflow.replace("          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings", "          cargo clippy -p flowy-studio --all-targets --locked -- -D warnings\n        if: ${{ needs.dag-plan.outputs.full_matrix != 'true' }}")).join("\n"),
     /'flowy-studio' is missing --all-targets cargo clippy/,
   ));
   const fullSampleSet = new Set(["flowy-core", "flowy-agent", "flowy-ui", "flowy-studio", "flowy-mcp"]);
   check(() => assert.deepEqual(inspectDagPartitions(sampleCargo, fullSampleSet, fullSampleSet), []));
+  check(() => assert.match(inspectDagPartitions("[workspace]\nmembers = []\n", fullSampleSet, fullSampleSet)[0] ?? "", /failed to parse any crates\/\* members/));
   check(() => assert.match(inspectDagPartitions(sampleCargo, new Set(["flowy-core", "flowy-agent", "flowy-ui", "flowy-studio"]), fullSampleSet)[0] ?? "", /'flowy-mcp' is missing from Windows JOB_PARTITIONS/));
   check(() => assert.match(inspectDagPartitions(sampleCargo, fullSampleSet, new Set(["flowy-core", "flowy-agent", "flowy-ui", "flowy-studio"]))[0] ?? "", /'flowy-mcp' is missing from Linux JOB_PARTITIONS/));
-  check(() => assert.match(inspectDagPartitions(sampleCargo, new Set([...fullSampleSet, "flowy-ghost"]), fullSampleSet)[0] ?? "", /ghost crate 'flowy-ghost'/));
+  check(() => assert.match(inspectDagPartitions(sampleCargo, new Set([...fullSampleSet, "flowy-ghost"]), fullSampleSet)[0] ?? "", /ghost crate 'flowy-ghost' in Windows JOB_PARTITIONS/));
+  check(() => assert.match(inspectDagPartitions(sampleCargo, fullSampleSet, new Set([...fullSampleSet, "flowy-ghost"]))[0] ?? "", /ghost crate 'flowy-ghost' in Linux JOB_PARTITIONS/));
 
   check(() => assert.deepEqual(inspectLocaleNaming("zh-CN.json", { "a11y.scroll_dock": "导航滚动区" }), []));
   check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));
