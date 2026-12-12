@@ -11,12 +11,14 @@
  *
  * Usage:
  *   bun flowy18_wip/scripts/verify-touched.mjs
+ *   bun flowy18_wip/scripts/verify-touched.mjs --clippy-only
  *   bun flowy18_wip/scripts/verify-touched.mjs --crates flowy-ui,flowy-agent
  *   bun flowy18_wip/scripts/verify-touched.mjs --dry-run
  *   bun flowy18_wip/scripts/verify-touched.mjs --self-test
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -35,22 +37,33 @@ export function parseCliArgs(argv) {
   let crates = null;
   let baseRef = "origin/main";
   let dryRun = false;
+  let clippyOnly = false;
+  let noFast = false;
+  let pathsStdin = false;
   let selfTestMode = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--dry-run") {
       dryRun = true;
+    } else if (arg === "--clippy-only") {
+      clippyOnly = true;
+    } else if (arg === "--no-fast") {
+      noFast = true;
+    } else if (arg === "--paths-stdin") {
+      pathsStdin = true;
     } else if (arg === "--self-test") {
       selfTestMode = true;
     } else if (arg === "--crates") {
       const value = argv[++i];
       if (!value) throw new Error("--crates requires a comma-separated list of crate names");
       crates = value.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean).map(assertSafeCrateName);
+      if (crates.length === 0) throw new Error("--crates requires at least one crate name");
     } else if (arg.startsWith("--crates=")) {
       const value = arg.slice("--crates=".length);
       if (!value) throw new Error("--crates= requires a comma-separated list of crate names");
       crates = value.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean).map(assertSafeCrateName);
+      if (crates.length === 0) throw new Error("--crates= requires at least one crate name");
     } else if (arg === "--base") {
       baseRef = argv[++i] ?? "";
       if (!baseRef) throw new Error("--base requires a git ref");
@@ -61,7 +74,31 @@ export function parseCliArgs(argv) {
       throw new Error(`unknown argument: ${arg}`);
     }
   }
-  return { crates, baseRef, dryRun, selfTestMode };
+  if (crates && pathsStdin) {
+    throw new Error("--crates and --paths-stdin are mutually exclusive");
+  }
+  return { crates, baseRef, dryRun, clippyOnly, noFast, pathsStdin, selfTestMode };
+}
+
+export function parsePathsText(text) {
+  const paths = new Set();
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const normalized = line.replaceAll("\\", "/").trim();
+    if (normalized) paths.add(normalized);
+  }
+  return [...paths].sort();
+}
+
+export function selectCratesForPlan(plan, { clippyOnly = false } = {}) {
+  if (
+    clippyOnly &&
+    !plan.fullMatrix &&
+    Array.isArray(plan.directSeeds) &&
+    plan.directSeeds.length > 0
+  ) {
+    return plan.directSeeds;
+  }
+  return plan.affectedCrates;
 }
 
 /**
@@ -119,59 +156,69 @@ export function collectChangedPaths(baseRef, run = defaultGitRun) {
   return [...paths].sort();
 }
 
-export function buildVerificationSteps({ crates, dag, hasNextest, runtime = process.execPath }) {
+export function buildVerificationSteps({
+  crates,
+  dag,
+  hasNextest,
+  clippyOnly = false,
+  includeFast = true,
+  runtime = process.execPath,
+}) {
   const uniqueCrates = [...new Set(crates)].map(assertSafeCrateName).sort();
-  const steps = [
-    {
+  const steps = [];
+  if (includeFast) {
+    steps.push({
       label: "Fast static contracts & diff check",
       cmd: runtime,
       args: ["flowy18_wip/scripts/check-fast.mjs", "--diff"],
       cwd: repoRoot,
       assertTests: false,
-    },
-  ];
+    });
+  }
   if (uniqueCrates.length === 0) {
     return steps;
   }
 
-  const regularCrates = uniqueCrates.filter((c) => c !== "flowy-automation" && c !== "flowy-agent");
-  if (regularCrates.length > 0) {
-    const pkgArgs = regularCrates.flatMap((c) => ["-p", c]);
-    steps.push({
-      label: `Tests (${regularCrates.join(", ")})`,
-      cmd: "cargo",
-      args: ["test", "--manifest-path", manifestPath, ...pkgArgs, "--locked"],
-      cwd: repoRoot,
-      assertTests: true,
-    });
-  }
-  if (uniqueCrates.includes("flowy-automation")) {
-    steps.push({
-      label: "Tests (flowy-automation, single-threaded)",
-      cmd: "cargo",
-      args: ["test", "--manifest-path", manifestPath, "-p", "flowy-automation", "--locked", "--", "--test-threads=1"],
-      cwd: repoRoot,
-      assertTests: true,
-    });
-  }
-  if (uniqueCrates.includes("flowy-agent")) {
-    steps.push(
-      hasNextest
-        ? {
-            label: "Tests (flowy-agent via nextest)",
-            cmd: "cargo",
-            args: ["nextest", "run", "--manifest-path", manifestPath, "-p", "flowy-agent", "--locked", "--no-tests=fail"],
-            cwd: repoRoot,
-            assertTests: true,
-          }
-        : {
-            label: "Tests (flowy-agent, single-threaded fallback)",
-            cmd: "cargo",
-            args: ["test", "--manifest-path", manifestPath, "-p", "flowy-agent", "--locked", "--", "--test-threads=1"],
-            cwd: repoRoot,
-            assertTests: true,
-          },
-    );
+  if (!clippyOnly) {
+    const regularCrates = uniqueCrates.filter((c) => c !== "flowy-automation" && c !== "flowy-agent");
+    if (regularCrates.length > 0) {
+      const pkgArgs = regularCrates.flatMap((c) => ["-p", c]);
+      steps.push({
+        label: `Tests (${regularCrates.join(", ")})`,
+        cmd: "cargo",
+        args: ["test", "--manifest-path", manifestPath, ...pkgArgs, "--locked"],
+        cwd: repoRoot,
+        assertTests: true,
+      });
+    }
+    if (uniqueCrates.includes("flowy-automation")) {
+      steps.push({
+        label: "Tests (flowy-automation, single-threaded)",
+        cmd: "cargo",
+        args: ["test", "--manifest-path", manifestPath, "-p", "flowy-automation", "--locked", "--", "--test-threads=1"],
+        cwd: repoRoot,
+        assertTests: true,
+      });
+    }
+    if (uniqueCrates.includes("flowy-agent")) {
+      steps.push(
+        hasNextest
+          ? {
+              label: "Tests (flowy-agent via nextest)",
+              cmd: "cargo",
+              args: ["nextest", "run", "--manifest-path", manifestPath, "-p", "flowy-agent", "--locked", "--no-tests=fail"],
+              cwd: repoRoot,
+              assertTests: true,
+            }
+          : {
+              label: "Tests (flowy-agent, single-threaded fallback)",
+              cmd: "cargo",
+              args: ["test", "--manifest-path", manifestPath, "-p", "flowy-agent", "--locked", "--", "--test-threads=1"],
+              cwd: repoRoot,
+              assertTests: true,
+            },
+      );
+    }
   }
 
   const clippyPkgArgs = uniqueCrates.flatMap((c) => ["-p", c]);
@@ -183,17 +230,19 @@ export function buildVerificationSteps({ crates, dag, hasNextest, runtime = proc
     assertTests: false,
   });
 
-  const needsTrailingDesktopCheck =
-    !uniqueCrates.includes("flowy-desktop") &&
-    reverseClosure(uniqueCrates, dag.reverseDeps).has("flowy-desktop");
-  if (needsTrailingDesktopCheck) {
-    steps.push({
-      label: "Desktop entry check (flowy-desktop)",
-      cmd: "cargo",
-      args: ["check", "--manifest-path", manifestPath, "-p", "flowy-desktop", "--locked"],
-      cwd: repoRoot,
-      assertTests: false,
-    });
+  if (!clippyOnly) {
+    const needsTrailingDesktopCheck =
+      !uniqueCrates.includes("flowy-desktop") &&
+      reverseClosure(uniqueCrates, dag.reverseDeps).has("flowy-desktop");
+    if (needsTrailingDesktopCheck) {
+      steps.push({
+        label: "Desktop entry check (flowy-desktop)",
+        cmd: "cargo",
+        args: ["check", "--manifest-path", manifestPath, "-p", "flowy-desktop", "--locked"],
+        cwd: repoRoot,
+        assertTests: false,
+      });
+    }
   }
 
   return steps;
@@ -260,12 +309,71 @@ export function selfTest() {
   };
 
   // 1. CLI parsing
-  check(() => assert.deepEqual(parseCliArgs([]), { crates: null, baseRef: "origin/main", dryRun: false, selfTestMode: false }));
-  check(() => assert.deepEqual(parseCliArgs(["--crates", "flowy-ui,flowy-agent", "--dry-run"]), { crates: ["flowy-ui", "flowy-agent"], baseRef: "origin/main", dryRun: true, selfTestMode: false }));
-  check(() => assert.deepEqual(parseCliArgs(["--crates", "flowy-ui flowy-library"]), { crates: ["flowy-ui", "flowy-library"], baseRef: "origin/main", dryRun: false, selfTestMode: false }));
-  check(() => assert.deepEqual(parseCliArgs(["--crates=flowy-core", "--base=main"]), { crates: ["flowy-core"], baseRef: "main", dryRun: false, selfTestMode: false }));
+  check(() =>
+    assert.deepEqual(parseCliArgs([]), {
+      crates: null,
+      baseRef: "origin/main",
+      dryRun: false,
+      clippyOnly: false,
+      noFast: false,
+      pathsStdin: false,
+      selfTestMode: false,
+    }),
+  );
+  check(() =>
+    assert.deepEqual(parseCliArgs(["--crates", "flowy-ui,flowy-agent", "--dry-run"]), {
+      crates: ["flowy-ui", "flowy-agent"],
+      baseRef: "origin/main",
+      dryRun: true,
+      clippyOnly: false,
+      noFast: false,
+      pathsStdin: false,
+      selfTestMode: false,
+    }),
+  );
+  check(() =>
+    assert.deepEqual(parseCliArgs(["--clippy-only", "--no-fast", "--paths-stdin"]), {
+      crates: null,
+      baseRef: "origin/main",
+      dryRun: false,
+      clippyOnly: true,
+      noFast: true,
+      pathsStdin: true,
+      selfTestMode: false,
+    }),
+  );
+  check(() =>
+    assert.deepEqual(parseCliArgs(["--crates", "flowy-ui flowy-library", "--clippy-only"]), {
+      crates: ["flowy-ui", "flowy-library"],
+      baseRef: "origin/main",
+      dryRun: false,
+      clippyOnly: true,
+      noFast: false,
+      pathsStdin: false,
+      selfTestMode: false,
+    }),
+  );
+  check(() =>
+    assert.deepEqual(parseCliArgs(["--crates=flowy-core", "--base=main"]), {
+      crates: ["flowy-core"],
+      baseRef: "main",
+      dryRun: false,
+      clippyOnly: false,
+      noFast: false,
+      pathsStdin: false,
+      selfTestMode: false,
+    }),
+  );
   check(() => assert.throws(() => parseCliArgs(["--crates=flowy-ui;rm"]), /unsafe or invalid/));
+  check(() => assert.throws(() => parseCliArgs(["--crates", " , "]), /at least one crate name/));
+  check(() => assert.throws(() => parseCliArgs(["--crates=flowy-ui", "--paths-stdin"]), /mutually exclusive/));
   check(() => assert.throws(() => parseCliArgs(["--unknown"]), /unknown argument/));
+  check(() =>
+    assert.deepEqual(
+      parsePathsText("flowy18_wip\\crates\\flowy-agent\\src\\lib.rs\r\n\nflowy18_wip/crates/flowy-agent/src/lib.rs\nflowy18_wip/AGENTS.md\n"),
+      ["flowy18_wip/AGENTS.md", "flowy18_wip/crates/flowy-agent/src/lib.rs"],
+    ),
+  );
 
   // 2. Anti-fake-green test count parser (cargo test + cargo nextest + 0-test rejection)
   check(() => assert.deepEqual(parseExecutedTestCount("running 3 tests\ntest result: ok. 3 passed; 0 failed;\nrunning 2 tests\ntest result: ok. 2 passed; 0 failed;\n"), { ran: 5, passed: 5, hasSummary: true }));
@@ -312,6 +420,48 @@ export function selfTest() {
   });
   check(() => assert.ok(fallbackSteps.some((s) => s.args[0] === "test" && s.args.includes("flowy-agent") && s.args.includes("--test-threads=1"))));
 
+  // --clippy-only skips tests and trailing desktop check; --no-fast skips check-fast
+  const clippyOnlySteps = buildVerificationSteps({
+    crates: ["flowy-agent", "flowy-ui"],
+    dag,
+    hasNextest: true,
+    clippyOnly: true,
+    includeFast: true,
+    runtime: "bun",
+  });
+  check(() => assert.equal(clippyOnlySteps.length, 2));
+  check(() => assert.equal(clippyOnlySteps[1].args[0], "clippy"));
+  check(() => assert.ok(clippyOnlySteps[1].args.includes("--all-targets") && clippyOnlySteps[1].args.includes("--no-deps")));
+
+  const prePushClippySteps = buildVerificationSteps({
+    crates: ["flowy-agent"],
+    dag,
+    hasNextest: true,
+    clippyOnly: true,
+    includeFast: false,
+    runtime: "bun",
+  });
+  check(() => assert.equal(prePushClippySteps.length, 1));
+  check(() => assert.equal(prePushClippySteps[0].args[0], "clippy"));
+
+  const emptyNoFastSteps = buildVerificationSteps({
+    crates: [],
+    dag,
+    hasNextest: true,
+    clippyOnly: true,
+    includeFast: false,
+    runtime: "bun",
+  });
+  check(() => assert.equal(emptyNoFastSteps.length, 0));
+
+  // selectCratesForPlan narrows --clippy-only to directSeeds on normal crate edits
+  // (avoiding feature-unification thrash) while failing closed on global configs
+  const agentPlan = planFromPaths(["flowy18_wip/crates/flowy-agent/src/lib.rs"], dag);
+  check(() => assert.deepEqual(selectCratesForPlan(agentPlan, { clippyOnly: true }), ["flowy-agent"]));
+  check(() => assert.ok(selectCratesForPlan(agentPlan, { clippyOnly: false }).length > 1));
+  const clippyCfgPlan = planFromPaths(["flowy18_wip/clippy.toml"], dag);
+  check(() => assert.equal(selectCratesForPlan(clippyCfgPlan, { clippyOnly: true }).length, dag.crates.length));
+
   // 4. Changed paths collector merges diff + staged + unstaged + untracked cleanly and fails closed on bad baseRef
   const fakeGit = (args) => {
     if (args[0] === "merge-base") return "abc123\n";
@@ -353,16 +503,27 @@ function main() {
     targetCrates = opts.crates;
     reason = `explicit --crates override (${targetCrates.join(", ")})`;
   } else {
-    const changed = collectChangedPaths(opts.baseRef);
+    const changed = opts.pathsStdin
+      ? parsePathsText(readFileSync(0, "utf8"))
+      : collectChangedPaths(opts.baseRef);
+    const emptyReason = opts.pathsStdin
+      ? "no changed paths provided on stdin"
+      : "no changed paths detected vs base";
     const plan = changed.length === 0
-      ? { affectedCrates: [], reason: "no changed paths detected vs base" }
+      ? { fullMatrix: false, directSeeds: [], affectedCrates: [], reason: emptyReason }
       : planFromPaths(changed, dag);
-    targetCrates = plan.affectedCrates;
+    targetCrates = selectCratesForPlan(plan, { clippyOnly: opts.clippyOnly });
     reason = plan.reason;
   }
 
-  const hasNextest = detectNextest();
-  const steps = buildVerificationSteps({ crates: targetCrates, dag, hasNextest });
+  const hasNextest = opts.clippyOnly ? false : detectNextest();
+  const steps = buildVerificationSteps({
+    crates: targetCrates,
+    dag,
+    hasNextest,
+    clippyOnly: opts.clippyOnly,
+    includeFast: !opts.noFast,
+  });
   console.log(`[verify-touched] ${reason}`);
   console.log(`[verify-touched] target crates (${targetCrates.length}): ${targetCrates.join(", ") || "(none)"}`);
   if (opts.dryRun) {
