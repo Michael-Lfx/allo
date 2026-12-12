@@ -2409,7 +2409,13 @@ fn diagnostics_renders_llm_telemetry_detail_and_provider_reported_context(
 
     let (panel, root, cx) = build_harness_at_root(cx, root, true);
     let sid = panel.update(cx, |panel, cx| {
+        let init_deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(20);
         while panel.agent.is_initializing() {
+            assert!(
+                std::time::Instant::now() < init_deadline,
+                "panel agent initialization did not finish within 20s"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let sid = "router-telemetry-diag".to_owned();
@@ -3352,7 +3358,13 @@ fn refresh_active_context_reports_ignores_stale_board_snapshot(
         )
     });
     panel.update(vcx, |panel, cx| {
+        let init_deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(20);
         while panel.agent.is_initializing() {
+            assert!(
+                std::time::Instant::now() < init_deadline,
+                "panel agent initialization did not finish within 20s"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panel.open_session("router-stale", cx);

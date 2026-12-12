@@ -2483,8 +2483,13 @@ fn log_storage_io_error(
 fn next_stamp() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(0);
-    let stamp = now_ms().saturating_mul(1000);
-    stamp + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    let pid = u64::from(std::process::id());
+    let pid_bucket = (if cfg!(windows) { pid >> 2 } else { pid }) % 1_000;
+    let pid_salt = pid_bucket * 1_000;
+    let stamp = now_ms().saturating_mul(1_000_000);
+    stamp
+        .saturating_add(pid_salt)
+        .saturating_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 pub fn now_ms() -> u64 {

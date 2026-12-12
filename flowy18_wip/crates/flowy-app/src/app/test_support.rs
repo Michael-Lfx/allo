@@ -126,15 +126,10 @@ pub(super) fn assert_selector_centered(
     panel
 }
 
-const fn effective_wait_timeout(
-    timeout: std::time::Duration,
-) -> std::time::Duration {
-    #[cfg(windows)]
-    {
-        const FLOOR: std::time::Duration = std::time::Duration::from_secs(20);
-        if timeout.as_nanos() < FLOOR.as_nanos() {
-            return FLOOR;
-        }
+fn effective_wait_timeout(timeout: std::time::Duration) -> std::time::Duration {
+    const FLOOR: std::time::Duration = std::time::Duration::from_secs(20);
+    if cfg!(windows) || std::env::var_os("CI").is_some() {
+        return timeout.max(FLOOR);
     }
     timeout
 }

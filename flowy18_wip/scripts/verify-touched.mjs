@@ -538,7 +538,14 @@ function main() {
   console.log("[verify-touched] all verification steps passed");
 }
 
+const scriptPath = fileURLToPath(import.meta.url);
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
-if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+if (isDirectRun) {
   main();
 }

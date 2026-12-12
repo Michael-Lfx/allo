@@ -1,4 +1,6 @@
-use super::router_tests::common::{MockReply, PromptGate, RouterMockServer};
+use super::router_tests::common::{
+    MockReply, PromptGate, RouterMockServer, effective_wait_timeout,
+};
 use super::*;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -74,7 +76,7 @@ fn wait_receipt_state(
     expected: ReceiptState,
     timeout: Duration,
 ) {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + effective_wait_timeout(timeout);
     while Instant::now() < deadline {
         if handle.receipt_state(receipt_id) == Some(expected) {
             return;
@@ -556,14 +558,16 @@ fn immediate_follow_up_submit_after_completed_queued_turn_never_fails_agent_busy
         // Wait until the queued turn actually entered `submit_message_targeted`
         // (projected its User row), NOT merely `queue.take()`, before polling
         // for `!is_busy()`.
-        let started = Instant::now() + Duration::from_secs(5);
+        let started =
+            Instant::now() + effective_wait_timeout(Duration::from_secs(5));
         while !handle.session_lines(&sid).iter().any(|line| {
             matches!(line, ChatLine::User { text, .. } if text == &queued_prompt)
         }) && Instant::now() < started
         {
             thread::sleep(Duration::from_millis(2));
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline =
+            Instant::now() + effective_wait_timeout(Duration::from_secs(5));
         while handle.session_status(&sid).is_busy() && Instant::now() < deadline
         {
             thread::sleep(Duration::from_millis(2));
@@ -579,7 +583,8 @@ fn immediate_follow_up_submit_after_completed_queued_turn_never_fails_agent_busy
                     "round {round} back-to-back submit must never fail with spurious busy: {err}"
                 )
             });
-        let deadline2 = Instant::now() + Duration::from_secs(5);
+        let deadline2 =
+            Instant::now() + effective_wait_timeout(Duration::from_secs(5));
         while handle.session_status(&sid).is_busy()
             && Instant::now() < deadline2
         {
@@ -678,7 +683,8 @@ fn archive_blocks_busy_s4_session_search_redacts_secrets_and_manual_rename_keeps
     );
 
     gate.release_all();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now()
+        + effective_wait_timeout(Duration::from_secs(5));
     while handle.session_status(&sid).is_busy() {
         assert!(
             std::time::Instant::now() < deadline,

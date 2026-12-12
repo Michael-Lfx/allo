@@ -40,6 +40,7 @@ url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+flowy-agent = { path = ".", features = ["test-support"] }
 flowy-net = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]

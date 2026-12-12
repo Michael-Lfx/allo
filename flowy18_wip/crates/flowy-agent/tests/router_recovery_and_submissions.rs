@@ -299,7 +299,7 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
 
     // Controlled local slow-response HTTP server:
     //   - /slow-ok sleeps 320ms then responds 200 JSON
-    //   - /stall sleeps 3500ms without responding (triggers timeout or cancel)
+    //   - /stall holds until shutdown (up to 30s safety cap) so cancel/timeout is deterministic
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let http_port = listener.local_addr().unwrap().port();
     let shutdown_srv = Arc::new(AtomicBool::new(false));
@@ -309,10 +309,15 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
         while !shutdown_srv_c.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let stop_conn = Arc::clone(&shutdown_srv_c);
                     std::thread::spawn(move || {
                         stream.set_nonblocking(false).unwrap();
                         stream
-                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .set_read_timeout(Some(
+                                common::effective_wait_timeout(
+                                    Duration::from_secs(5),
+                                ),
+                            ))
                             .unwrap();
                         let mut request_line = String::new();
                         let _ = BufReader::new(&mut stream)
@@ -328,7 +333,13 @@ fn step5_slow_network_correlated_timeline_and_timeout_isolation() {
                             );
                             let _ = stream.write_all(resp.as_bytes());
                         } else {
-                            std::thread::sleep(Duration::from_millis(3500));
+                            let deadline =
+                                Instant::now() + Duration::from_secs(30);
+                            while !stop_conn.load(Ordering::Acquire)
+                                && Instant::now() < deadline
+                            {
+                                std::thread::sleep(Duration::from_millis(50));
+                            }
                         }
                     });
                 }

@@ -1,18 +1,19 @@
 # cargo-nextest 配置（flowy18_wip 独立工作区）。
 #
-# Windows NTFS 下仅有少数时序/租约/fsync 压测与 flowy-automation 需要严格单线程
-# （serial-storage = 1），RouterMockServer/AgentHandle 集成测试收口为低争用并发
-# （router-bounded = 2，避免 4-vCPU Windows CI 上 SQLite WAL fsync 争抢），
-# 其余纯单测保持默认高并发运行。
+# Windows/Linux CI 4-vCPU 下，重度 SQLite/WAL fsync/租约/4 槽饱和压测与
+# flowy-automation 必须全局独占（threads-required = "num-test-threads"，避免
+# router-bounded 或默认组并发踩爆盘 IO）；RouterMockServer/AgentHandle/feed
+# 集成测试收口为低争用并发（router-bounded = 2）；其余纯单测保持默认高并发。
 
 [test-groups]
 serial-storage = { max-threads = 1 }
 router-bounded = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = 'package(flowy-automation) | (package(flowy-agent) & (test(contention_2_) | test(long_running_accepted_turn_renews_lease_past_initial_expiry) | test(queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_after_deny) | test(slow_worker_provider_registration_does_not_block_concurrent_router_submit) | test(backoff_receipt_in_free_workspace_wakes_while_long_task_holds_other_slot) | test(stage_b_gate2_bounded_16_queue_rejects_21st_and_memory_pressure_throttles_slots) | test(stage_b_l2_delete_session_frees_sqlite_capacity_and_revise_prechecks_full_queue) | test(stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_delivery_retry) | test(chat_history_multi_router_and_active_workers_zero_clone_benchmark) | test(eval_14_bounded_queue_enforces_16_capacity_backpressure)))'
+filter = 'package(flowy-automation) | (package(flowy-agent-store) & test(concurrent_router_and_four_work_connections_have_zero_sqlite_busy)) | (package(flowy-agent) & (test(contention_1_sqlite_router_plus_four_works_zero_busy) | test(contention_2_) | test(contention_4_) | test(long_running_accepted_turn_renews_lease_past_initial_expiry) | test(queued_receipt_completes_when_turn_pauses_at_tool_approval_and_never_reruns_after_deny) | test(slow_worker_provider_registration_does_not_block_concurrent_router_submit) | test(backoff_receipt_in_free_workspace_wakes_while_long_task_holds_other_slot) | test(stage_b_gate1_and_gate3_fast_lane_runs_under_4_slot_saturation_and_blocks_business_writes) | test(stage_b_gate2_bounded_16_queue_rejects_21st_and_memory_pressure_throttles_slots) | test(stage_b_gate4_similar_tasks_run_in_parallel_without_cross_dir_leakage_and_followup_pins) | test(stage_b_l2_delete_session_frees_sqlite_capacity_and_revise_prechecks_full_queue) | test(stage3_mutating_timeout_verifies_first_blocks_blind_replay_and_reuses_delivery_retry) | test(chat_history_multi_router_and_active_workers_zero_clone_benchmark) | test(eval_14_bounded_queue_enforces_16_capacity_backpressure)))'
 test-group = 'serial-storage'
+threads-required = 'num-test-threads'
 
 [[profile.default.overrides]]
-filter = 'package(flowy-agent) & (binary(fake_model_harness) | binary(orchestration_eval) | binary(router_artifacts_and_delivery) | binary(router_cards_and_revision) | binary(router_dispatch_and_concurrency) | binary(router_recovery_and_submissions) | test(artifact_integration_tests::) | test(handle::) | test(/^tests::/))'
+filter = '(package(flowy-agent) & (binary(fake_model_harness) | binary(orchestration_eval) | binary(router_artifacts_and_delivery) | binary(router_cards_and_revision) | binary(router_dispatch_and_concurrency) | binary(router_recovery_and_submissions) | test(artifact_integration_tests::) | test(automation_tools::tests::) | test(handle::) | test(/^tests::/))) | (package(flowy-studio) & test(feed::tests::))'
 test-group = 'router-bounded'

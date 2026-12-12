@@ -129,7 +129,7 @@ async fn macos_seatbelt_requests_through_safe_proxy() {
         .expect("curl reached the local proxy");
         socket.set_nonblocking(false).unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut reader = BufReader::new(&socket);
         let mut line = String::new();
@@ -173,12 +173,12 @@ async fn macos_seatbelt_reaps_on_cancel_and_timeout() {
             "sleep 30 & printf '%s\\n' \"$!\" > child.pid; wait",
             ShellExecOptions {
                 cancel: Some(&cancel),
-                timeout: Some(if cancel_requested { 12.0 } else { 5.0 }),
+                timeout: Some(if cancel_requested { 15.0 } else { 12.0 }),
                 ..ShellExecOptions::default()
             },
         );
         let observe = async {
-            let pid = tokio::time::timeout(Duration::from_secs(4), async {
+            let pid = tokio::time::timeout(Duration::from_secs(6), async {
                 loop {
                     if let Ok(value) =
                         std::fs::read_to_string(cwd.join("child.pid"))

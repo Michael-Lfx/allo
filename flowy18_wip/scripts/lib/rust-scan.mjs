@@ -116,15 +116,104 @@ export function testItemEnd(masked, attrStart) {
   return masked.length;
 }
 
-/** Blank only `#[cfg(test)]`-gated items/fields/blocks while preserving newlines and offsets. */
+function splitTopLevelCfgArgs(inner) {
+  const args = [];
+  let depth = 0;
+  let inStr = false;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inStr) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      const part = inner.slice(start, i).trim();
+      if (part) args.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) args.push(tail);
+  return args;
+}
+
+function extractBalancedCallInner(expr, fnName) {
+  const m = expr.match(new RegExp(`^${fnName}\\s*\\(`));
+  if (!m) return null;
+  const openIdx = m[0].length - 1;
+  const closeIdx = closing(expr, openIdx);
+  if (closeIdx !== expr.length - 1) return null;
+  return expr.slice(openIdx + 1, closeIdx);
+}
+
+/** Extracts the inner expression of a single `#[cfg(...)]` attribute, or null. */
+export function extractCfgExprFromAttr(attrRaw) {
+  const trimmed = attrRaw.trim();
+  const m = trimmed.match(/^#\s*\[\s*cfg\s*\(/);
+  if (!m || !trimmed.endsWith("]")) return null;
+  const openIdx = m[0].length - 1;
+  const closeIdx = closing(trimmed, openIdx);
+  if (closeIdx >= trimmed.length - 1) return null;
+  if (trimmed.slice(closeIdx + 1, -1).trim() !== "") return null;
+  return trimmed.slice(openIdx + 1, closeIdx);
+}
+
+/** True iff `expr` is strictly test-only (`test` or `all(..., test, ...)` with arbitrary nesting). */
+export function isTestOnlyCfgExpr(expr) {
+  const trimmed = expr.trim();
+  if (trimmed === "test") return true;
+  const allInner = extractBalancedCallInner(trimmed, "all");
+  if (allInner === null) return false;
+  return splitTopLevelCfgArgs(allInner).some((arg) => isTestOnlyCfgExpr(arg));
+}
+
+/** True iff `expr` is strictly Windows-only (`windows`, `target_os = "windows"`, or `all(...)` containing one). */
+export function isWindowsOnlyCfgExpr(expr) {
+  const trimmed = expr.trim();
+  if (trimmed === "windows" || /^target_os\s*=\s*"windows"$/.test(trimmed)) return true;
+  const allInner = extractBalancedCallInner(trimmed, "all");
+  if (allInner === null) return false;
+  return splitTopLevelCfgArgs(allInner).some((arg) => isWindowsOnlyCfgExpr(arg));
+}
+
+export function isTestOnlyCfgAttr(attrRaw) {
+  const expr = extractCfgExprFromAttr(attrRaw);
+  return expr !== null && isTestOnlyCfgExpr(expr);
+}
+
+export function isWindowsOnlyCfgAttr(attrRaw) {
+  const expr = extractCfgExprFromAttr(attrRaw);
+  return expr !== null && isWindowsOnlyCfgExpr(expr);
+}
+
+/** Finds all balanced `#[...]` attribute ranges matching `predicate(rawAttrText)`. */
+export function findMatchingCfgAttrRanges(masked, rawSource, predicate) {
+  const ranges = [];
+  for (const m of masked.matchAll(/#\s*\[/g)) {
+    const bracketStart = m.index + m[0].length - 1;
+    const bracketEnd = closing(masked, bracketStart);
+    const attrRaw = rawSource.slice(m.index, bracketEnd + 1);
+    if (predicate(attrRaw)) {
+      ranges.push({ start: m.index, end: bracketEnd + 1 });
+    }
+  }
+  return ranges;
+}
+
+/** Blank only test-only `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` items/fields/blocks while preserving newlines and offsets. */
 export function stripTestCode(source) {
   const masked = codeOnly(source);
   const out = source.split("");
   let coveredUntil = 0;
-  for (const match of masked.matchAll(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g)) {
-    if (match.index < coveredUntil) continue;
-    const end = testItemEnd(masked, match.index + match[0].length);
-    for (let i = match.index; i < end; i++) {
+  for (const range of findMatchingCfgAttrRanges(masked, source, isTestOnlyCfgAttr)) {
+    if (range.start < coveredUntil) continue;
+    const end = testItemEnd(masked, range.end);
+    for (let i = range.start; i < end; i++) {
       if (out[i] !== "\n") out[i] = " ";
     }
     coveredUntil = end;
@@ -135,14 +224,41 @@ export function stripTestCode(source) {
 /** Parses out-of-line `mod name;` and `#[path = "..."] mod name;` declarations. */
 export function parseModDecls(filePath, source) {
   const masked = codeOnly(source);
+  const attrRanges = [];
+  for (const m of masked.matchAll(/#\s*\[/g)) {
+    const bracketStart = m.index + m[0].length - 1;
+    const bracketEnd = closing(masked, bracketStart);
+    const attrRaw = source.slice(m.index, bracketEnd + 1);
+    attrRanges.push({
+      start: m.index,
+      end: bracketEnd + 1,
+      raw: attrRaw,
+      isCfgTest: isTestOnlyCfgAttr(attrRaw),
+      isCfgWindows: isWindowsOnlyCfgAttr(attrRaw),
+    });
+  }
+  const attrByEnd = new Map(attrRanges.map((a) => [a.end, a]));
+
   const decls = [];
-  const attrModRe = /((?:#\s*\[[^\]]*\]\s*)*)(?:\bpub(?:\s*\([^)]*\))?\s+)?\bmod\s+(\w+)\s*;/g;
-  for (const match of masked.matchAll(attrModRe)) {
-    const attrRaw = source.slice(match.index, match.index + match[1].length);
-    const attrMasked = match[1];
-    const isCfgTest = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(attrMasked);
-    const pathMatch = attrRaw.match(/#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]/);
-    const modName = match[2];
+  const modRe = /\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;/g;
+  for (const match of masked.matchAll(modRe)) {
+    let cursor = match.index;
+    let isCfgTest = false;
+    let isCfgWindows = false;
+    let pathMatch = null;
+    while (cursor > 0) {
+      while (cursor > 0 && /\s/.test(masked[cursor - 1])) cursor--;
+      const attr = attrByEnd.get(cursor);
+      if (!attr) break;
+      if (attr.isCfgTest) isCfgTest = true;
+      if (attr.isCfgWindows) isCfgWindows = true;
+      if (!pathMatch) {
+        const pm = attr.raw.match(/#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]/);
+        if (pm) pathMatch = pm;
+      }
+      cursor = attr.start;
+    }
+    const modName = match[1];
     const dir = posix.dirname(filePath);
     const base = posix.basename(filePath);
     const subDir = (base === "lib.rs" || base === "main.rs" || base === "mod.rs" || base === "build.rs")
@@ -151,7 +267,7 @@ export function parseModDecls(filePath, source) {
     const targets = pathMatch
       ? [posix.normalize(posix.join(dir, pathMatch[1]))]
       : [posix.join(subDir, `${modName}.rs`), posix.join(subDir, modName, "mod.rs")];
-    decls.push({ isCfgTest, modName, hasExplicitPath: Boolean(pathMatch), targets });
+    decls.push({ isCfgTest, isCfgWindows, modName, hasExplicitPath: Boolean(pathMatch), targets });
   }
   return decls;
 }
@@ -208,6 +324,60 @@ export function resolveTestOnlyPaths(crateName, entries) {
     }
   }
   return testOnly;
+}
+
+/** Computes `.rs` files in a crate reachable only under a Windows-only `#[cfg(...)]` module edge. */
+export function resolveWindowsOnlyPaths(crateName, entries) {
+  const byPath = new Map(entries.map((entry) => [entry.relPath, entry.source]));
+  const parsed = new Map(entries.map((entry) => [entry.relPath, parseModDecls(entry.relPath, entry.source)]));
+
+  const reachableCrossOs = new Set();
+  const crossQueue = [
+    `${crateName}/src/lib.rs`,
+    `${crateName}/src/main.rs`,
+    `${crateName}/build.rs`,
+    ...entries.map((e) => e.relPath).filter((p) => p.startsWith(`${crateName}/src/bin/`) && p.endsWith(".rs")),
+  ].filter((p) => byPath.has(p));
+  for (const p of crossQueue) reachableCrossOs.add(p);
+
+  while (crossQueue.length) {
+    const current = crossQueue.shift();
+    for (const decl of parsed.get(current) ?? []) {
+      if (decl.isCfgWindows) continue;
+      for (const target of decl.targets) {
+        if (byPath.has(target) && !reachableCrossOs.has(target)) {
+          reachableCrossOs.add(target);
+          crossQueue.push(target);
+        }
+      }
+    }
+  }
+
+  const winOnly = new Set();
+  const winQueue = [];
+  for (const decls of parsed.values()) {
+    for (const decl of decls) {
+      if (!decl.isCfgWindows) continue;
+      for (const target of decl.targets) {
+        if (byPath.has(target) && !reachableCrossOs.has(target) && !winOnly.has(target)) {
+          winOnly.add(target);
+          winQueue.push(target);
+        }
+      }
+    }
+  }
+  while (winQueue.length) {
+    const current = winQueue.shift();
+    for (const decl of parsed.get(current) ?? []) {
+      for (const target of decl.targets) {
+        if (byPath.has(target) && !reachableCrossOs.has(target) && !winOnly.has(target)) {
+          winOnly.add(target);
+          winQueue.push(target);
+        }
+      }
+    }
+  }
+  return winOnly;
 }
 
 /** Collect all `.rs` files recursively under `directory`. */

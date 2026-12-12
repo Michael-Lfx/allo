@@ -391,9 +391,11 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
     drop(handle);
     let reopened =
         AgentHandle::with_config(root.to_path_buf(), server.config());
-    while reopened.is_initializing() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until(
+        Duration::from_secs(5),
+        || !reopened.is_initializing(),
+        "reopened handle finishes initializing",
+    );
     reopened.select_session(&router_id).unwrap();
     assert_after_revise(&reopened);
 
@@ -402,9 +404,11 @@ fn router_timeline_anchors_child_cards_by_dispatch_and_revise_turn_across_restar
     std::fs::remove_file(root.join("sessions").join("index.json"))
         .expect("remove index.json for cold rebuild");
     let rebuilt = AgentHandle::with_config(root.to_path_buf(), server.config());
-    while rebuilt.is_initializing() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until(
+        Duration::from_secs(5),
+        || !rebuilt.is_initializing(),
+        "cold-rebuilt handle finishes initializing",
+    );
     rebuilt.select_session(&router_id).unwrap();
     assert_after_revise(&rebuilt);
 }
@@ -440,9 +444,11 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
     let root = temp_dir("m1-bench-zero-clone");
     let handle =
         AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
-    while handle.is_initializing() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until(
+        Duration::from_secs(5),
+        || !handle.is_initializing(),
+        "benchmark handle finishes initializing",
+    );
     let engine = lock(&handle.inner.engine)
         .clone()
         .expect("engine initialized");
@@ -509,9 +515,11 @@ fn chat_history_multi_router_and_active_workers_zero_clone_benchmark() {
 
     let reopened =
         AgentHandle::with_config(root.to_path_buf(), LlmConfig::default());
-    while reopened.is_initializing() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_until(
+        Duration::from_secs(5),
+        || !reopened.is_initializing(),
+        "reopened benchmark handle finishes initializing",
+    );
     reopened.select_session(&active_router).unwrap();
     let mut router_lines = vec![
         ChatLine::User {

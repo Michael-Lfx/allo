@@ -417,6 +417,13 @@ impl AgentHandle {
         self.inner.state.work_pool.set_memory_probe(probe);
     }
 
+    /// Re-attaches the live OS `HostMemoryPressureProbe` in tests that
+    /// explicitly opt into real host memory telemetry.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn use_host_memory_pressure_probe_for_test(&self) {
+        self.inner.state.work_pool.use_host_memory_probe();
+    }
+
     #[cfg(test)]
     pub(super) fn work_pool(
         &self,

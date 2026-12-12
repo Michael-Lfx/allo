@@ -485,7 +485,10 @@ fn startup_completes_a_prepared_session_deletion_after_crash() {
     drop(engine);
 
     let handle = AgentHandle::with_config(root.clone(), config);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now()
+        + super::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(5),
+        );
     while handle.is_initializing() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -593,7 +596,10 @@ fn background_initialization_restores_sessions_and_announces_readiness() {
             ..LlmConfig::default()
         })
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now()
+        + super::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(5),
+        );
     while handle.is_initializing() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
     }

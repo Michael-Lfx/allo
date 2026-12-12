@@ -39,6 +39,7 @@ jobs:
       linux_core_lib_clippy_crates: ${{ steps.plan.outputs.linux_core_lib_clippy_crates }}
       run_linux_ui: ${{ steps.plan.outputs.run_linux_ui }}
       linux_ui_crates: ${{ steps.plan.outputs.linux_ui_crates }}
+      linux_ui_check_desktop: ${{ steps.plan.outputs.linux_ui_check_desktop }}
       run_sandbox: ${{ steps.plan.outputs.run_sandbox }}
       run_windows_core: ${{ steps.plan.outputs.run_windows_core }}
       windows_core_non_agent_crates: ${{ steps.plan.outputs.windows_core_non_agent_crates }}
@@ -83,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           bun flowy18_wip/scripts/check-fast.mjs
-          node flowy18_wip/scripts/ci-cache-gc.mjs --self-test
+          bun scripts/check-process-runtime-boundary.mjs
           test -f flowy18_wip/patches/accesskit_windows/Cargo.toml
           git ls-files --error-unmatch -- flowy18_wip/patches/accesskit_windows/Cargo.toml >/dev/null
 
@@ -107,12 +108,13 @@ jobs:
         with:
           toolchain: "1.100"
           components: clippy
+      - uses: taiki-e/install-action@nextest
       - name: Use crates.io from GitHub
         working-directory: .
         run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-linux-core
           workspaces: "flowy18_wip -> build.noindex"
@@ -141,16 +143,25 @@ jobs:
               read -r -a lib_clippy <<< "${LIB_CLIPPY_CRATES}"
             fi
           fi
-          if [[ ${#non_auto[@]} -gt 0 ]]; then
+          all_crates=("${non_auto[@]}")
+          if [[ "${has_auto}" == "true" ]]; then
+            all_crates+=(flowy-automation)
+          fi
+          if [[ ${#all_crates[@]} -gt 0 ]]; then
             pkg_args=()
-            for c in "${non_auto[@]}"; do
+            has_agent_store="false"
+            for c in "${all_crates[@]}"; do
               [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
               pkg_args+=(-p "$c")
+              if [[ "$c" == "flowy-agent-store" ]]; then
+                has_agent_store="true"
+              fi
             done
-            cargo test "${pkg_args[@]}" --locked
-          fi
-          if [[ "${has_auto}" == "true" ]]; then
-            cargo test -p flowy-automation --locked -- --test-threads=1
+            cargo nextest run "${pkg_args[@]}" --locked
+            if [[ "${has_agent_store}" == "true" ]]; then
+              cargo test -p flowy-agent-store --doc --locked
+            fi
+            cargo clippy "${pkg_args[@]}" --all-targets --locked -- -D warnings
           fi
           if [[ ${#lib_clippy[@]} -gt 0 ]]; then
             clippy_args=()
@@ -206,7 +217,7 @@ jobs:
             libvulkan-dev
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-linux-ui
           workspaces: "flowy18_wip -> build.noindex"
@@ -216,27 +227,31 @@ jobs:
         env:
           FULL_MATRIX: ${{ needs.dag-plan.outputs.full_matrix }}
           PLAN_CRATES: ${{ needs.dag-plan.outputs.linux_ui_crates }}
+          CHECK_DESKTOP: ${{ needs.dag-plan.outputs.linux_ui_check_desktop }}
         run: |
           set -euo pipefail
           if [[ "${FULL_MATRIX}" != "false" ]]; then
             crates=(flowy-ui flowy-i18n flowy-shell flowy-library flowy-composer flowy-board flowy-studio flowy-app)
+            check_desktop="true"
           else
             crates=()
             if [[ -n "${PLAN_CRATES}" ]]; then
               read -r -a crates <<< "${PLAN_CRATES}"
             fi
+            check_desktop="${CHECK_DESKTOP}"
           fi
-          if [[ ${#crates[@]} -eq 0 ]]; then
-            echo "No cross-platform UI crates affected; skipping."
-            exit 0
+          if [[ ${#crates[@]} -gt 0 ]]; then
+            pkg_args=()
+            for c in "${crates[@]}"; do
+              [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
+              pkg_args+=(-p "$c")
+            done
+            cargo nextest run "${pkg_args[@]}" --locked
+            cargo clippy "${pkg_args[@]}" --all-targets --locked -- -D warnings
           fi
-          pkg_args=()
-          for c in "${crates[@]}"; do
-            [[ "$c" =~ ^flowy-[a-z0-9-]+$ ]] || { echo "Invalid crate name: $c" >&2; exit 1; }
-            pkg_args+=(-p "$c")
-          done
-          cargo nextest run "${pkg_args[@]}" --locked
-          cargo clippy "${pkg_args[@]}" --all-targets --locked -- -D warnings
+          if [[ "${check_desktop}" == "true" ]]; then
+            cargo check -p flowy-desktop --locked
+          fi
 
   linux-sandbox:
     name: Flowy Linux Bubblewrap integration
@@ -258,21 +273,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100"
+          components: clippy
       - name: Use crates.io from GitHub
         working-directory: .
         run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-linux-sandbox
           workspaces: "flowy18_wip -> build.noindex"
           env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Bubblewrap for sandbox integration
+        working-directory: .
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
+          node --input-type=module -e 'import { installAptPackages, parseCliArgs } from "./scripts/ci-apt-install.mjs"; installAptPackages(parseCliArgs(process.argv.slice(1)));' -- \
+            --verify-bin bwrap -- \
+            bubblewrap
       - name: Verify nonprivileged Bubblewrap namespace support
         run: |
           /usr/bin/bwrap --version
@@ -281,8 +299,11 @@ jobs:
           env -i /usr/bin/bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc \
             --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run \
             --unshare-net --chdir / -- /bin/bash -c "exit 0"
-      - name: Nonprivileged Linux sandbox integration
-        run: cargo test -p flowy-agent-core --locked --lib linux_bwrap_ -- --ignored --test-threads=1
+      - name: Nonprivileged Linux sandbox integration and clippy
+        run: |
+          set -euo pipefail
+          cargo test -p flowy-agent-core --locked --lib linux_bwrap_ -- --ignored --test-threads=1
+          cargo clippy -p flowy-agent-core --all-targets --locked -- -D warnings
 
   macos-sandbox:
     name: Flowy macOS Seatbelt integration
@@ -309,7 +330,7 @@ jobs:
         run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-macos-sandbox
           workspaces: "flowy18_wip -> build.noindex"
@@ -373,7 +394,7 @@ jobs:
         run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-windows-core
           workspaces: "flowy18_wip -> build.noindex"
@@ -445,7 +466,11 @@ jobs:
               'test(deferred_skill_and_attachment_only_submissions)',
               'test(composer_structured_submission_propagates_skills)',
               'test(rejects_traversal_and_symlinked_sources)',
-              'test(eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied)'
+              'test(eval_06_powershell_readonly_colon_allowed_and_ads_escape_denied)',
+              'test(host_memory_pressure_probe_returns_real_os_percentage)',
+              'test(pre_write_hook_records_real_os_file_identity_surviving_rename_and_none_for_new_files)',
+              'test(boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_two_workspaces)',
+              'test(volume_probe_rejects_exfat_fat32_smb_unc_and_accepts_local_fs)'
             ) -join ' | '
             & cargo nextest run -p flowy-agent --locked --no-tests=fail -E $winAgentFilter
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -501,7 +526,7 @@ jobs:
         run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-windows-ui-foundation
           workspaces: "flowy18_wip -> build.noindex"
@@ -593,7 +618,7 @@ jobs:
         run: node scripts/ci-use-crates-io.mjs
       - uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: ${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-windows-ui-app
           workspaces: "flowy18_wip -> build.noindex"
@@ -669,8 +694,9 @@ jobs:
   # Windows jobs (~8–13 min) are still compiling. Pruning superseded Unix caches
   # mid-run keeps full-matrix Cargo.toml/Cargo.lock rotation peaks below GitHub's
   # 10 GiB cap (~9.4 GiB vs 11.9 GiB) without granting actions:write to build jobs.
-  # Note: FLOWY18_WORKSPACE_MANIFEST_HASH hashes both flowy18_wip/Cargo.toml and
-  # flowy18_wip/patches/*/Cargo.toml so workspace or patch manifest updates rotate cleanly.
+  # Note: FLOWY18_WORKSPACE_MANIFEST_HASH hashes flowy18_wip/Cargo.toml,
+  # flowy18_wip/patches/*/Cargo.toml, and flowy18_wip/patches/*/src/** so workspace
+  # or patch changes rotate caches cleanly.
   cache-gc-unix:
     name: Prune superseded Flowy 1.8 Unix main caches
     needs:
@@ -678,7 +704,7 @@ jobs:
       - linux-ui-headless
       - linux-sandbox
       - macos-sandbox
-    if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -705,7 +731,7 @@ jobs:
       - windows-core-agent
       - windows-ui-foundation
       - windows-ui-app
-    if: ${{ always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -1918,8 +1918,7 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
             let wg = Arc::clone(&wg);
             let ra = Arc::clone(&ra);
             std::thread::spawn(move || {
-                let _ = sock
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let _ = sock.set_read_timeout(Some(feed_wait_secs(5)));
                 let mut buf = Vec::new();
                 let mut tmp = [0_u8; 4096];
                 let hdr_end = loop {
@@ -2059,14 +2058,18 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
         ..flowy_agent::LlmConfig::default()
     };
     let handle = flowy_agent::AgentHandle::with_config(root.clone(), cfg);
+    let cleanup = S2MockCleanup {
+        stopped: Arc::clone(&stopped),
+        gates: vec![Arc::clone(&gate_pair), Arc::clone(&worker_gate)],
+        srv: Some(srv),
+    };
     handle.set_autonomous_drain(true);
     let rid = handle.create_router_session().unwrap();
 
     handle
         .submit_router_message(&rid, 50601, "请派发后台任务 A")
         .unwrap();
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + feed_wait_secs(5);
     while (!reached_a.load(Ordering::SeqCst)
         || !handle.chat_history().rows.iter().any(|l| {
             matches!(l, ChatLine::Assistant { text, .. } if text.contains("正在安排 A"))
@@ -2090,8 +2093,7 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
         *lk.lock().unwrap() = true;
         cv.notify_all();
     }
-    let deadline2 =
-        std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let deadline2 = std::time::Instant::now() + feed_wait_secs(6);
     while (!handle.session_lines(&rid).iter().any(|l| {
         matches!(l, ChatLine::Assistant { text, .. } if text.contains("INPUT_B_OK"))
     }) || handle.session_status(&rid).is_busy())
@@ -2139,15 +2141,18 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
         assert!(feed.expanded_rows.is_empty());
     });
 
-    {
-        let (lk, cv) = &*worker_gate;
-        *lk.lock().unwrap() = true;
-        cv.notify_all();
-    }
-    stopped.store(true, Ordering::SeqCst);
-    let _ = srv.join();
+    drop(cleanup);
     drop(handle);
     let _ = std::fs::remove_dir_all(root);
+}
+
+fn feed_wait_secs(base_secs: u64) -> std::time::Duration {
+    let secs = if cfg!(windows) || std::env::var_os("CI").is_some() {
+        base_secs.max(20)
+    } else {
+        base_secs
+    };
+    std::time::Duration::from_secs(secs)
 }
 
 struct S2MockCleanup {
@@ -2274,7 +2279,7 @@ fn read_http_json_request(
 ) -> Option<serde_json::Value> {
     use std::io::Read;
     let _ = sock.set_nonblocking(false);
-    let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let _ = sock.set_read_timeout(Some(feed_wait_secs(5)));
     let mut buf = Vec::new();
     let mut tmp = [0_u8; 4096];
     let hdr_end = loop {
@@ -2450,7 +2455,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
             let mut first_public_body_ms = None;
             let mut first_public_frame = None;
             let mut frame = 0usize;
-            let deadline = t0 + Duration::from_secs(6);
+            let deadline = t0 + feed_wait_secs(6);
             loop {
                 let h = handle.chat_history();
                 feed.update(cx, |feed, cx| {
@@ -2518,7 +2523,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
     let mut l_pub = None;
     let mut l_pub_frame = None;
     let mut l_frames = 0usize;
-    let deadline_long = t_long_0 + Duration::from_secs(6);
+    let deadline_long = t_long_0 + feed_wait_secs(6);
     let l_settled = loop {
         let h = handle.chat_history();
         feed.update(cx, |feed, cx| {
@@ -2557,7 +2562,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
     handle
         .submit_router_message(&rid_tool, 61003, "帮我查一下深圳今天的天气")
         .unwrap();
-    let deadline_pt = t_tool_0 + Duration::from_secs(5);
+    let deadline_pt = t_tool_0 + feed_wait_secs(5);
     while !reached_pre_tool.load(Ordering::SeqCst)
         || !handle.chat_history().rows.iter().any(|l| match l {
             ChatLine::Assistant { text, .. }
@@ -2589,7 +2594,7 @@ fn s2_t0_baseline_timings_short_long_and_pre_tool_repro(
     let mut t_tool_req_ms = None;
     let mut t_receipt_ms = None;
     let mut t_final_pub_ms = None;
-    let deadline_done = t_tool_0 + Duration::from_secs(8);
+    let deadline_done = t_tool_0 + feed_wait_secs(8);
     let t_tool_settled_ms = loop {
         let h = handle.chat_history();
         feed.update(cx, |feed, cx| {
@@ -2808,7 +2813,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     );
 
     // Wait pre-tool delta while dispatch_gate is still locked.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + feed_wait_secs(5);
     while !reached_pre_tool.load(Ordering::SeqCst)
         || !handle.chat_history().rows.iter().any(|l| {
             matches!(l, ChatLine::Assistant { text, .. } | ChatLine::Reasoning { text, .. } if text.contains("适合户外出行"))
@@ -2858,7 +2863,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
         *lk.lock().unwrap() = true;
         cv.notify_all();
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + feed_wait_secs(5);
     while !reached_worker.load(Ordering::SeqCst) {
         assert!(Instant::now() < deadline, "timeout waiting worker");
         std::thread::sleep(Duration::from_millis(5));
@@ -2884,7 +2889,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
     handle
         .submit_router_message(&rid_b, 62002, "CSV 是什么？")
         .unwrap();
-    let deadline_b = Instant::now() + Duration::from_secs(5);
+    let deadline_b = Instant::now() + feed_wait_secs(5);
     loop {
         let hb = handle.chat_history();
         feed.update(cx, |feed, cx| {
@@ -2918,7 +2923,7 @@ fn s2_t1_ux01_ux02_status_identity_switch_reopen_and_legacy_history(
         *lk.lock().unwrap() = true;
         cv.notify_all();
     }
-    let deadline_done = Instant::now() + Duration::from_secs(6);
+    let deadline_done = Instant::now() + feed_wait_secs(6);
     loop {
         let idle = !handle.has_busy_session();
         let ha = handle.chat_history();
@@ -3334,7 +3339,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
     handle
         .submit_router_message(&rid, 64001, "检索今天要闻并整理简报")
         .unwrap();
-    let dl1 = Instant::now() + Duration::from_secs(10);
+    let dl1 = Instant::now() + feed_wait_secs(45);
     while handle.has_busy_session()
         || handle
             .child_works(&rid)
@@ -3361,7 +3366,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
     handle
         .submit_router_message(&rid, 64002, "现在进展怎么样了？")
         .unwrap();
-    let dl2 = Instant::now() + Duration::from_secs(6);
+    let dl2 = Instant::now() + feed_wait_secs(6);
     while handle.has_busy_session()
         || !handle.session_lines(&rid).iter().any(|l| {
             matches!(l, ChatLine::Assistant { text, .. } if text.contains("_scratch_note.txt"))
@@ -3374,7 +3379,7 @@ fn s2_t0_repro_news_brief_two_followups_and_tool_failures(
     handle
         .submit_router_message(&rid, 64003, "把刚才简报全文贴出来")
         .unwrap();
-    let dl3 = Instant::now() + Duration::from_secs(8);
+    let dl3 = Instant::now() + feed_wait_secs(8);
     while handle.has_busy_session()
         || cls2_err.lock().unwrap().is_none()
         || !w2_ran.load(Ordering::SeqCst)
@@ -3660,7 +3665,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
     handle
         .submit_router_message(&rid, 67001, "生成早报")
         .unwrap();
-    let dl1 = Instant::now() + Duration::from_secs(6);
+    let dl1 = Instant::now() + feed_wait_secs(6);
     while handle.has_busy_session()
         || !handle
             .child_works(&rid)
@@ -3674,7 +3679,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
     handle
         .submit_router_message(&rid, 67002, "查看进度")
         .unwrap();
-    let dl2 = Instant::now() + Duration::from_secs(6);
+    let dl2 = Instant::now() + feed_wait_secs(6);
     while handle.has_busy_session()
         || handle
             .child_works(&rid)
@@ -3698,7 +3703,7 @@ fn s2_t2c_multi_candidate_preview_cards_and_localized_paste_rendering(
     handle
         .submit_router_message(&rid, 67003, "把刚才简报全文贴出来")
         .unwrap();
-    let dl3 = Instant::now() + Duration::from_secs(6);
+    let dl3 = Instant::now() + feed_wait_secs(6);
     while handle.has_busy_session() || paste_mode.lock().unwrap().is_none() {
         assert!(Instant::now() < dl3);
         std::thread::sleep(Duration::from_millis(5));
@@ -4002,7 +4007,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
     handle
         .submit_router_message(&rid, 71001, "查一下日报并核对结果")
         .unwrap();
-    let dl1 = Instant::now() + Duration::from_secs(6);
+    let dl1 = Instant::now() + feed_wait_secs(6);
     while handle.has_busy_session() || obs_ann_err.lock().unwrap().is_none() {
         assert!(Instant::now() < dl1);
         std::thread::sleep(Duration::from_millis(5));
@@ -4036,7 +4041,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
     handle
         .submit_router_message(&rid, 71002, "查一下空目录并恢复给出结论")
         .unwrap();
-    let dl_gate = Instant::now() + Duration::from_secs(6);
+    let dl_gate = Instant::now() + feed_wait_secs(6);
     while !router_err_reached.load(Ordering::SeqCst) {
         assert!(Instant::now() < dl_gate);
         std::thread::sleep(Duration::from_millis(5));
@@ -4081,7 +4086,7 @@ fn s2_t3a_auto_announce_and_recovered_tool_errors_never_flash_alert_in_zh_and_en
             let (lock, cv) = &*router_err_gate;
             *lock.lock().unwrap() = true;
             cv.notify_all();
-            let dl_settle = Instant::now() + Duration::from_secs(6);
+            let dl_settle = Instant::now() + feed_wait_secs(6);
             while handle.has_busy_session() {
                 assert!(Instant::now() < dl_settle);
                 std::thread::sleep(Duration::from_millis(5));

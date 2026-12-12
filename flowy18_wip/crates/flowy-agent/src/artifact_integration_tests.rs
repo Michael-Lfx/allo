@@ -409,7 +409,10 @@ fn tool_delta(
 }
 
 fn read_request(socket: &mut TcpStream) -> Option<Value> {
-    socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let timeout = crate::handle::router_tests::common::effective_wait_timeout(
+        Duration::from_secs(5),
+    );
+    socket.set_read_timeout(Some(timeout)).ok()?;
     let mut bytes = Vec::new();
     let header_end = loop {
         if let Some(index) =
@@ -478,7 +481,10 @@ fn wait_for_completion(
     root: &std::path::Path,
     session: &str,
 ) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(15),
+        );
     while handle.turn_status().is_busy() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -524,7 +530,7 @@ fn artifact_ids(handle: &AgentHandle) -> Vec<String> {
 /// open. The test edits files the turn just delivered, so retry the two
 /// user-simulation operations instead of making the suite timing-sensitive.
 fn write_with_retry(path: &std::path::Path, bytes: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match fs::write(path, bytes) {
             Ok(()) => return,
@@ -539,7 +545,7 @@ fn write_with_retry(path: &std::path::Path, bytes: &[u8]) {
 }
 
 fn remove_with_retry(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match fs::remove_file(path) {
             Ok(()) => return,
@@ -693,7 +699,10 @@ fn completed_project_turn_imports_successful_write_file() {
         .submit_chat(0x2345, "Write the project note.")
         .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(15),
+        );
     while handle.turn_status().is_busy() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -1021,7 +1030,10 @@ fn concurrent_session_switch_between_bind_and_submit_keeps_work_on_session_a() {
         "background dispatch must never hijack the user's active session B"
     );
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(15),
+        );
     while handle.has_busy_session() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -1107,7 +1119,10 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
     };
 
     gate.wait_for_key("lease-renew", Duration::from_secs(5));
-    let renewal_deadline = Instant::now() + Duration::from_secs(5);
+    let renewal_deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(5),
+        );
     let mut renewed_past_initial = false;
     while Instant::now() < renewal_deadline {
         let past_initial = now_ms() > initial_lease_until_ms;
@@ -1140,7 +1155,10 @@ fn long_running_accepted_turn_renews_lease_past_initial_expiry() {
     );
 
     gate.release("lease-renew");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(15),
+        );
     while handle.has_busy_session() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -1590,15 +1608,26 @@ fn duplicate_override_deliver_artifact_is_idempotent_without_duplicate_audit() {
 
 #[test]
 fn cancel_task_stops_background_session_a_while_ui_focus_stays_on_b() {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer, wait_until,
+    };
     use crate::{CancelOutcome, TaskTarget};
 
     let scratch = Scratch::new();
-    let provider = ProviderFixture::start_delayed_text(3_000, "slow reply");
+    let gate = PromptGate::new();
+    let provider = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(|_req, gate| {
+            gate.enter_and_wait("cancel-session-a");
+            MockReply::Text("slow reply".into())
+        }),
+    );
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
     let session_a = handle.create_home_session().unwrap();
     let session_b = handle.create_home_session().unwrap();
     handle.select_session(&session_a).unwrap();
     handle.submit_chat(0xC001, "long task in A").unwrap();
+    gate.wait_for_key("cancel-session-a", Duration::from_secs(5));
     // User switches UI focus to Session B while A is still running.
     handle.select_session(&session_b).unwrap();
     assert_eq!(
@@ -1612,13 +1641,13 @@ fn cancel_task_stops_background_session_a_while_ui_focus_stays_on_b() {
             .unwrap(),
         CancelOutcome::Cancelled
     );
+    gate.release_all();
     // Cancellation can return while the background turn is still reaping.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while handle.session_status(&session_a).is_busy()
-        && Instant::now() < deadline
-    {
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_until(
+        Duration::from_secs(5),
+        || !handle.session_status(&session_a).is_busy(),
+        "cancelled background session A settles",
+    );
     assert_eq!(handle.session_status(&session_a), TurnStatus::Stopped);
     assert!(!handle.busy_session_ids().contains(&session_a));
     assert_eq!(
@@ -2016,40 +2045,50 @@ fn autonomous_drain_processes_multiple_receipts_without_ui_polling() {
 #[test]
 fn revise_active_contract_cancels_redispatches_with_new_revision_and_persists_stop_handoff()
  {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer, wait_until,
+    };
+
     let scratch = Scratch::new();
-    let provider = ProviderFixture::start_delayed_text(1_500, "rev-reply");
+    let gate = PromptGate::new();
+    let provider = RouterMockServer::start(
+        Arc::clone(&gate),
+        Arc::new(|req, gate| {
+            if req.last_user.contains("2026-11-27") {
+                gate.enter_and_wait("rev1-hold");
+            }
+            MockReply::Text("rev-reply".into())
+        }),
+    );
     let handle = AgentHandle::with_config(scratch.0.clone(), provider.config());
     let session = handle.create_home_session().unwrap();
 
-    // Turn 1 starts at contract_revision = 1 against a slow provider.
+    // Turn 1 starts at contract_revision = 1 against a deterministically gated provider.
     handle
         .submit_chat(
             901,
             "请做一份三页青禾项目报价汇报.pptx，报价 30 万元，汇报日期 2026-11-27",
         )
         .unwrap();
-    let busy_deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < busy_deadline
-        && !handle.session_status(&session).is_busy()
-    {
-        thread::sleep(Duration::from_millis(10));
-    }
+    gate.wait_for_key("rev1-hold", Duration::from_secs(5));
     assert!(handle.session_status(&session).is_busy());
 
     // Simulate a passing report recorded under revision = 1.
-    let gate = crate::delivery::DeliveryStore::new(scratch.0.join("delivery"));
+    let gate_store =
+        crate::delivery::DeliveryStore::new(scratch.0.join("delivery"));
     let deck = scratch.0.join("青禾项目报价汇报.pptx");
     let deck_bytes = b"PK\x03\x04rev1-deck";
     fs::write(&deck, deck_bytes).unwrap();
-    gate.record_report_bytes_with_revision(
-        &deck,
-        deck_bytes,
-        Vec::new(),
-        Some(1),
-        100,
-    )
-    .unwrap();
-    assert_eq!(gate.check_for_revision(&deck, Some(1)).unwrap(), None);
+    gate_store
+        .record_report_bytes_with_revision(
+            &deck,
+            deck_bytes,
+            Vec::new(),
+            Some(1),
+            100,
+        )
+        .unwrap();
+    assert_eq!(gate_store.check_for_revision(&deck, Some(1)).unwrap(), None);
 
     // Mid-flight contract mutation cancels rev=1 via RunFence, waits to settle,
     // and submits rev=2 through the production cancel_task + submit_chat flow.
@@ -2059,12 +2098,12 @@ fn revise_active_contract_cancels_redispatches_with_new_revision_and_persists_st
             .expect("cancel active rev=1 turn"),
         crate::CancelOutcome::Cancelled
     );
-    let stop_deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < stop_deadline
-        && handle.session_status(&session).is_busy()
-    {
-        thread::sleep(Duration::from_millis(20));
-    }
+    gate.release_all();
+    wait_until(
+        Duration::from_secs(5),
+        || !handle.session_status(&session).is_busy(),
+        "cancelled rev=1 turn settles",
+    );
     assert_eq!(handle.session_status(&session), TurnStatus::Stopped);
 
     // Cancelled rev=1 left a durable 5-element StopHandoffManifest.
@@ -2090,17 +2129,16 @@ fn revise_active_contract_cancels_redispatches_with_new_revision_and_persists_st
 
     // Old rev=1 report is now hard-blocked against rev=2.
     assert_eq!(
-        gate.check_for_revision(&deck, Some(2)).unwrap(),
+        gate_store.check_for_revision(&deck, Some(2)).unwrap(),
         Some(crate::delivery::BlockReason::ContractRevisionMismatch)
     );
 
     // Wait for rev=2 turn to finish cleanly, then verify manifest survives restart.
-    let done_deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < done_deadline
-        && handle.session_status(&session).is_busy()
-    {
-        thread::sleep(Duration::from_millis(20));
-    }
+    wait_until(
+        Duration::from_secs(5),
+        || !handle.session_status(&session).is_busy(),
+        "rev=2 turn completes",
+    );
     assert_eq!(handle.session_status(&session), TurnStatus::Completed);
     drop(handle);
 
@@ -2435,11 +2473,11 @@ fn override_deliver_artifact_audits_stale_ok_report_after_contract_revision_bump
         )
         .unwrap();
     let wait_idle = |h: &AgentHandle| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && h.session_status(&session).is_busy()
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
+        crate::handle::router_tests::common::wait_until(
+            Duration::from_secs(5),
+            || !h.session_status(&session).is_busy(),
+            "contract revision turn settles",
+        );
     };
     wait_idle(&handle);
     handle

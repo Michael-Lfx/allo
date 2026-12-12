@@ -152,7 +152,7 @@ mod tests {
         fs::set_permissions(&script, perms).unwrap();
 
         let mut parent = Command::new("/bin/sh")
-            .args(["-c", "sleep 0.4"])
+            .args(["-c", "sleep 0.6"])
             .spawn()
             .unwrap();
         let parent_pid = parent.id();
@@ -161,7 +161,7 @@ mod tests {
         let mut waiter =
             spawn_unix_relaunch(parent_pid, &script, 50, "linux-exec", true)
                 .unwrap();
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(100));
         assert!(
             !marker.exists(),
             "target must not launch while parent pid is still alive"

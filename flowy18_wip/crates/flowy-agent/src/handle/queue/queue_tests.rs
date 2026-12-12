@@ -177,13 +177,11 @@ fn pr4_historical_receipt_without_draft_target_keeps_legacy_standard_replay_and_
         .expect("drain historical receipt")
         .expect("historical receipt claimed");
     assert_eq!(hist_run.receipt_id, historical.id);
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while handle.session_status(&hist_run.session_id).is_busy()
-        && std::time::Instant::now() < deadline
-    {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || !handle.session_status(&hist_run.session_id).is_busy(),
+        "historical receipt settles",
+    );
     let _ = handle.finish_accepted(true).expect("finish historical");
     assert_eq!(
         handle.session_role(&hist_run.session_id),
@@ -234,13 +232,11 @@ fn pr4_historical_receipt_without_draft_target_keeps_legacy_standard_replay_and_
         .expect("drain new intake")
         .expect("new intake claimed");
     assert_eq!(new_run.receipt_id, new_receipt.id);
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while handle.session_status(&new_run.session_id).is_busy()
-        && std::time::Instant::now() < deadline
-    {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || !handle.session_status(&new_run.session_id).is_busy(),
+        "new router receipt settles",
+    );
     let _ = handle.finish_accepted(true).expect("finish new intake");
     assert_eq!(
         handle.session_role(&new_run.session_id),
@@ -279,13 +275,11 @@ fn pr4_startup_replay_restores_persisted_standard_history_and_settles_inflight_w
         first
             .submit_chat(101, "first legacy message")
             .expect("submit initial legacy turn");
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while first.session_status(&legacy_id).is_busy()
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        crate::handle::router_tests::common::wait_until(
+            std::time::Duration::from_secs(5),
+            || !first.session_status(&legacy_id).is_busy(),
+            "initial legacy turn settles",
+        );
         assert_eq!(first.session_status(&legacy_id), TurnStatus::Completed);
 
         // Simulate crash while a later legacy turn targeting `legacy_id`
@@ -360,13 +354,11 @@ fn pr4_startup_replay_restores_persisted_standard_history_and_settles_inflight_w
         .expect("legacy receipt claimed");
     assert_eq!(run.receipt_id, receipt_id);
     assert_eq!(run.session_id, legacy_id);
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while reopened.session_status(&legacy_id).is_busy()
-        && std::time::Instant::now() < deadline
-    {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    crate::handle::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || !reopened.session_status(&legacy_id).is_busy(),
+        "replayed legacy receipt settles",
+    );
     let gave_up = reopened
         .finish_accepted(true)
         .expect("settle replayed legacy receipt");

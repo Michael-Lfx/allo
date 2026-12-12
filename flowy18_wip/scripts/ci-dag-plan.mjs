@@ -252,6 +252,7 @@ function buildPlanOutputs(affectedSet, { fullMatrix, reason, directSeeds = [] })
   const linuxCoreHasAuto = affectedSet.has("flowy-automation");
   const linuxCoreLibClippy = selectCrates(JOB_PARTITIONS.linuxCoreLibClippy, affectedSet);
   const linuxUi = selectCrates(JOB_PARTITIONS.linuxUi, affectedSet);
+  const linuxUiCheckDesktop = fullMatrix || affectedSet.has("flowy-desktop");
   const runSandbox = fullMatrix || JOB_PARTITIONS.sandbox.some((c) => affectedSet.has(c));
 
   const winCoreNonAgent = selectCrates(JOB_PARTITIONS.windowsCoreNonAgent, affectedSet);
@@ -276,8 +277,9 @@ function buildPlanOutputs(affectedSet, { fullMatrix, reason, directSeeds = [] })
       linux_core_non_auto_crates: linuxCoreNonAuto.join(" "),
       linux_core_has_automation: String(fullMatrix || linuxCoreHasAuto),
       linux_core_lib_clippy_crates: linuxCoreLibClippy.join(" "),
-      run_linux_ui: String(fullMatrix || linuxUi.length > 0),
+      run_linux_ui: String(fullMatrix || linuxUi.length > 0 || linuxUiCheckDesktop),
       linux_ui_crates: linuxUi.join(" "),
+      linux_ui_check_desktop: String(linuxUiCheckDesktop),
       run_sandbox: String(runSandbox),
       run_windows_core: String(fullMatrix || winCoreClippy.length > 0),
       windows_core_non_agent_crates: winCoreNonAgent.join(" "),
@@ -598,9 +600,16 @@ export function selfTest(manifestPath) {
     assert.deepEqual([...reverseClosure(["flowy-a"], synthetic.reverseDeps)].sort(), ["flowy-a", "flowy-b"]);
   });
 
-  // 11. Crate name injection defense
+  // 11. Crate name injection defense & desktop-only Linux check
   check(() => assert.throws(() => assertSafeCrateName("flowy-ui; rm -rf /"), /unsafe or invalid/));
   check(() => assert.throws(() => assertSafeCrateName("$(whoami)"), /unsafe or invalid/));
+  check(() => {
+    const rDesktop = planFromPaths(["flowy18_wip/crates/flowy-desktop/src/main.rs"], dag);
+    assert.equal(rDesktop.fullMatrix, false);
+    assert.equal(rDesktop.outputs.run_linux_ui, "true");
+    assert.equal(rDesktop.outputs.linux_ui_crates, "");
+    assert.equal(rDesktop.outputs.linux_ui_check_desktop, "true");
+  });
 
   console.log(`Flowy 1.8 CI DAG planner: ${count} contract assertions passed`);
 }
@@ -648,7 +657,14 @@ function main() {
   }
 }
 
+const scriptPath = fileURLToPath(import.meta.url);
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
-if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+if (isDirectRun) {
   main();
 }

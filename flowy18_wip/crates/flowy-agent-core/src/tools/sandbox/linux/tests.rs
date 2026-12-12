@@ -260,12 +260,12 @@ async fn linux_bwrap_reaps_on_cancel_and_timeout() {
             READY_COMMAND,
             ShellExecOptions {
                 cancel: Some(&cancel),
-                timeout: Some(if cancel_requested { 10.0 } else { 4.0 }),
+                timeout: Some(if cancel_requested { 15.0 } else { 10.0 }),
                 ..ShellExecOptions::default()
             },
         );
         let observe = async {
-            tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
                 while !cwd.join("ready").is_file() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }

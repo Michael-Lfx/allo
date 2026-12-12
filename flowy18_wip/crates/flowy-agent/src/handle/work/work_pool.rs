@@ -18,6 +18,8 @@ use flowy_agent_store::{
 
 use super::memory_probe::HostMemoryPressureProbe;
 pub(in crate::handle) use super::memory_probe::MemoryPressureProbe;
+#[cfg(any(test, feature = "test-support"))]
+use super::memory_probe::StaticHealthyMemoryProbe;
 #[cfg(test)]
 pub(super) use super::memory_probe::parse_linux_meminfo_available_percent;
 
@@ -258,11 +260,17 @@ impl Drop for WorkSlotLease {
 
 impl WorkPoolCoordinator {
     fn from_store(root: PathBuf, store: Option<Arc<RuntimeStore>>) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        let default_probe: Arc<dyn MemoryPressureProbe> =
+            Arc::new(StaticHealthyMemoryProbe);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let default_probe: Arc<dyn MemoryPressureProbe> =
+            Arc::new(HostMemoryPressureProbe);
         Self {
             root,
             store: Mutex::new(store),
             slots: Mutex::new(std::array::from_fn(|_| None)),
-            memory_probe: Mutex::new(Arc::new(HostMemoryPressureProbe)),
+            memory_probe: Mutex::new(default_probe),
             last_enqueue_ts_ms: std::sync::atomic::AtomicI64::new(0),
             teardown_count: std::sync::atomic::AtomicU64::new(0),
         }
@@ -299,6 +307,11 @@ impl WorkPoolCoordinator {
         probe: Arc<dyn MemoryPressureProbe>,
     ) {
         *lock(&self.memory_probe) = probe;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::handle) fn use_host_memory_probe(&self) {
+        *lock(&self.memory_probe) = Arc::new(HostMemoryPressureProbe);
     }
 
     /// Lazily opens or returns the persistent Wave 0 `RuntimeStore` (`runtime.sqlite`).

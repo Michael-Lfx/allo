@@ -205,10 +205,10 @@ impl FlowyApp {
         #[cfg(target_os = "macos")]
         {
             bar = bar
-                .leading_inset(if !self.dock_visible {
-                    gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET)
-                } else {
+                .leading_inset(if self.dock_visible {
                     gpui::px(0.)
+                } else {
+                    gpui::px(theme::MACOS_TRAFFIC_LIGHT_INSET)
                 })
                 .draggable(true);
         }

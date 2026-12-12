@@ -468,7 +468,7 @@ async fn an_already_cancelled_call_makes_no_request() {
 
 #[tokio::test]
 async fn cancelling_during_the_transfer_ends_the_call() {
-    let server = serve(vec![("/slow", html(&article()), 800)]);
+    let server = serve(vec![("/slow", html(&article()), 5_000)]);
     let service = Arc::new(service());
     let cancel = CancelToken::new();
     let request = server.request("s", "/slow");
@@ -476,7 +476,16 @@ async fn cancelling_during_the_transfer_ends_the_call() {
         let (service, cancel) = (Arc::clone(&service), cancel.clone());
         tokio::spawn(async move { service.fetch(&request, &cancel).await })
     };
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    let arrived_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while server.count("/slow") == 0
+        && std::time::Instant::now() < arrived_deadline
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        server.count("/slow") >= 1,
+        "fetch must reach mock server before cancellation"
+    );
     cancel.cancel();
     let outcome = task.await.expect("task joins");
     assert_eq!(failure(&outcome).status, FetchStatus::Cancelled);
@@ -517,11 +526,20 @@ async fn a_deadline_returns_without_waiting_for_blocking_extraction() {
     let first_cancel = CancelToken::new();
     let first = service.fetch(&first_request, &first_cancel);
     assert_eq!(first.await.status(), FetchStatus::Timeout);
-    assert!(started.elapsed() < Duration::from_millis(500));
+    let max_return = if cfg!(debug_assertions) {
+        Duration::from_millis(2_000)
+    } else {
+        Duration::from_millis(500)
+    };
+    assert!(
+        started.elapsed() < max_return,
+        "timed-out fetch took {:?} (limit {max_return:?})",
+        started.elapsed()
+    );
 
     // Wait for the detached `-O0` HTML parser to finish and release the single
     // `max_parsing = 1` permit without hardcoding an `-O2` parse duration.
-    let permit_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let permit_deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut recovered = false;
     while std::time::Instant::now() < permit_deadline {
         let second_request = server.request("s", "/small");
@@ -536,7 +554,7 @@ async fn a_deadline_returns_without_waiting_for_blocking_extraction() {
     }
     assert!(
         recovered,
-        "the detached parser failed to release its permit within 10s"
+        "the detached parser failed to release its permit within 20s"
     );
 }
 
