@@ -75,6 +75,10 @@ pub enum StoreError {
     #[error("invalid capability path: {reason}")]
     InvalidCapabilityPath { reason: String },
 
+    /// A CAS object on disk failed non-following integrity or safety validation.
+    #[error("CAS integrity check failed for {digest}: {reason}")]
+    CasIntegrityFailed { digest: String, reason: String },
+
     /// A session JSONL log contains corruption before the trailing line.
     #[error("corrupted session jsonl at line {line}: {reason}")]
     CorruptedSessionLog { line: usize, reason: String },

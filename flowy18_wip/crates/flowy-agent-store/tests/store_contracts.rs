@@ -672,10 +672,11 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
     drop(store);
 
     // Forward-compatible newer current_version with min_reader_version == 1 opens cleanly.
+    let newer_version = flowy_agent_store::CURRENT_SCHEMA_VERSION + 1;
     let raw = open_raw_sqlite(&db_path);
     raw.execute(
-        "UPDATE schema_meta SET current_version = 2, min_reader_version = 1 WHERE id = 1",
-        [],
+        "UPDATE schema_meta SET current_version = ?1, min_reader_version = 1 WHERE id = 1",
+        [i64::from(newer_version)],
     )
     .expect("bump current_version only");
     drop(raw);
@@ -686,7 +687,7 @@ fn wal_cap_verify_invalidation_quota_isolation_and_schema_guard() {
         HostImmutableConfig::default(),
     )
     .expect("forward-compatible DB opens cleanly");
-    assert_eq!(forward_ok.schema_metadata().current_version, 2);
+    assert_eq!(forward_ok.schema_metadata().current_version, newer_version);
     drop(forward_ok);
 
     // Bumping `min_reader_version` beyond binary support fails closed on open.
@@ -1309,4 +1310,2578 @@ fn cas_collect_garbage_across_roots_reclaims_two_workspaces_and_keeps_live() {
                 .unwrap_or(false),
         "ws_b live blob must survive GC"
     );
+}
+
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn sqlite_index_columns(conn: &Connection, index_name: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA index_info('{index_name}')"))
+        .expect("prepare index_info");
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(2))
+        .expect("query index_info");
+    rows.map(|row| row.expect("index column")).collect()
+}
+
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn sqlite_table_indexes(
+    conn: &Connection,
+    table_name: &str,
+) -> Vec<(String, Vec<String>)> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA index_list('{table_name}')"))
+        .expect("prepare index_list");
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("query index_list")
+        .map(|row| row.expect("index name"))
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let cols = sqlite_index_columns(conn, &name);
+            (name, cols)
+        })
+        .collect()
+}
+
+#[test]
+fn v3_migration_creates_three_performance_indexes_and_cas_object_roots_table() {
+    let dir = ScratchDir::new("v3-indexes-and-roots");
+    let db_path = dir.path("runtime.sqlite3");
+    let store = RuntimeStore::open(
+        &db_path,
+        BootId::new("boot-v3-schema").expect("valid boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect("open runtime store");
+
+    assert!(
+        store.schema_metadata().current_version >= 3,
+        "expected schema v3+, got {:?}",
+        store.schema_metadata()
+    );
+    assert_eq!(store.schema_metadata().min_reader_version, 1);
+    drop(store);
+
+    let conn = open_raw_sqlite(&db_path);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("enable foreign keys");
+
+    let wq_indexes = sqlite_table_indexes(&conn, "work_queue");
+    assert!(
+        wq_indexes.iter().any(|(_, cols)| {
+            cols.iter()
+                .map(String::as_str)
+                .eq(["session_id", "updated_at_ms"])
+        }),
+        "missing work_queue(session_id, updated_at_ms) index: {wq_indexes:?}"
+    );
+
+    let rb_indexes = sqlite_table_indexes(&conn, "rollback_plans");
+    assert!(
+        rb_indexes.iter().any(|(_, cols)| {
+            cols.iter().map(String::as_str).eq(["task_id", "state"])
+        }),
+        "missing rollback_plans(task_id, state) index: {rb_indexes:?}"
+    );
+
+    let cas_indexes = sqlite_table_indexes(&conn, "cas_objects");
+    assert!(
+        cas_indexes.iter().any(|(_, cols)| {
+            cols.iter()
+                .map(String::as_str)
+                .eq(["ref_count", "created_at_ms"])
+        }),
+        "missing cas_objects(ref_count, created_at_ms) index: {cas_indexes:?}"
+    );
+
+    let root_indexes = sqlite_table_indexes(&conn, "cas_object_roots");
+    assert!(
+        root_indexes.iter().any(|(_, cols)| {
+            cols.iter().map(String::as_str).eq([
+                "cas_root",
+                "ref_count",
+                "updated_at_ms",
+            ])
+        }),
+        "missing cas_object_roots(cas_root, ref_count, updated_at_ms) index: {root_indexes:?}"
+    );
+
+    // Verify `cas_object_roots` exists and enforces FK + CHECK constraints.
+    let valid_sha = ContentDigest::from_bytes(b"schema-v3-check").to_hex();
+    // Missing parent `cas_objects` row must fail FK constraint.
+    assert!(
+        conn.execute(
+            "INSERT INTO cas_object_roots (
+                sha256, cas_root, ref_count, rollback_pin_count,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, 1, 0, 100, 100)",
+            rusqlite::params![&valid_sha, "/tmp/ws-a/.flowy/cas"],
+        )
+        .is_err(),
+        "orphan cas_object_roots insert without parent cas_objects row must fail FK"
+    );
+
+    conn.execute(
+        "INSERT INTO cas_objects (
+            sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+         ) VALUES (?1, 15, 1, 0, 100)",
+        rusqlite::params![&valid_sha],
+    )
+    .expect("seed parent cas_objects row");
+
+    // Hostile constraint checks: blank cas_root, negative ref_count, rollback_pin_count > ref_count.
+    assert!(
+        conn.execute(
+            "INSERT INTO cas_object_roots (
+                sha256, cas_root, ref_count, rollback_pin_count,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, '   ', 1, 0, 100, 100)",
+            rusqlite::params![&valid_sha],
+        )
+        .is_err(),
+        "blank cas_root must violate CHECK constraint"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO cas_object_roots (
+                sha256, cas_root, ref_count, rollback_pin_count,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, '/tmp/ws-neg/.flowy/cas', -1, 0, 100, 100)",
+            rusqlite::params![&valid_sha],
+        )
+        .is_err(),
+        "negative ref_count must violate CHECK constraint"
+    );
+    assert!(
+        conn.execute(
+            "INSERT INTO cas_object_roots (
+                sha256, cas_root, ref_count, rollback_pin_count,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, '/tmp/ws-pin/.flowy/cas', 1, 2, 100, 100)",
+            rusqlite::params![&valid_sha],
+        )
+        .is_err(),
+        "rollback_pin_count > ref_count must violate CHECK constraint"
+    );
+
+    // Valid row inserts and cascades on parent deletion.
+    conn.execute(
+        "INSERT INTO cas_object_roots (
+            sha256, cas_root, ref_count, rollback_pin_count,
+            created_at_ms, updated_at_ms
+         ) VALUES (?1, '/tmp/ws-ok/.flowy/cas', 1, 1, 100, 100)",
+        rusqlite::params![&valid_sha],
+    )
+    .expect("insert valid cas_object_roots row");
+    conn.execute(
+        "DELETE FROM cas_objects WHERE sha256 = ?1",
+        rusqlite::params![&valid_sha],
+    )
+    .expect("delete parent cas_objects row");
+    let remaining_roots: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM cas_object_roots WHERE sha256 = ?1",
+            rusqlite::params![&valid_sha],
+            |row| row.get(0),
+        )
+        .expect("count remaining roots");
+    assert_eq!(remaining_roots, 0);
+}
+
+#[test]
+fn legacy_v1_and_v2_databases_upgrade_to_v3_preserving_rows_and_legacy_blobs() {
+    use flowy_agent_store::CasStore;
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    for legacy_version in [1_i64, 2_i64] {
+        let dir = ScratchDir::new(&format!("legacy-v{legacy_version}-upgrade"));
+        let db_path = dir.path("runtime.sqlite3");
+        let ws = dir.path("workspace");
+        let cas_dir = ws.join(".flowy").join("cas");
+        fs::create_dir_all(&cas_dir).expect("create legacy cas dir");
+
+        let live_bytes = b"legacy-pinned-rollback-snapshot";
+        let dead_bytes = b"legacy-unreferenced-regular-blob";
+        let reg_live_bytes = b"legacy-live-regular-blob";
+        let live_digest = ContentDigest::from_bytes(live_bytes);
+        let dead_digest = ContentDigest::from_bytes(dead_bytes);
+        let reg_live_digest = ContentDigest::from_bytes(reg_live_bytes);
+        let live_hex = live_digest.to_hex();
+        let dead_hex = dead_digest.to_hex();
+        let reg_live_hex = reg_live_digest.to_hex();
+
+        fs::write(cas_dir.join(&live_hex), live_bytes)
+            .expect("seed legacy live blob");
+        fs::write(cas_dir.join(&dead_hex), dead_bytes)
+            .expect("seed legacy dead blob");
+        fs::write(cas_dir.join(&reg_live_hex), reg_live_bytes)
+            .expect("seed legacy live regular blob");
+
+        // Build an authentic legacy v1 or v2 SQLite database directly.
+        {
+            let raw = open_raw_sqlite(&db_path);
+            raw.execute_batch(V1_SQL).expect("apply v1_initial.sql");
+            raw.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                 VALUES (1, 'v1_initial', 100)",
+                [],
+            )
+            .expect("record v1 migration");
+            if legacy_version == 2 {
+                raw.execute_batch(
+                    "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+                )
+                .expect("apply v2 migration");
+                raw.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                     VALUES (2, 'v2_verify_report_target_path', 101)",
+                    [],
+                )
+                .expect("record v2 migration");
+            }
+            raw.execute(
+                "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                 VALUES (1, ?1, 1, 102)",
+                [legacy_version],
+            )
+            .expect("seed legacy schema_meta");
+            raw.execute(
+                "INSERT INTO quota_ledger (
+                    ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                    used_regular_bytes, used_rollback_bytes, updated_at_ms
+                 ) VALUES (1, ?1, ?2, ?3, ?4, 103)",
+                rusqlite::params![
+                    i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES).expect("total"),
+                    i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES)
+                        .expect("reserve"),
+                    i64::try_from(dead_bytes.len() + reg_live_bytes.len())
+                        .expect("reg len"),
+                    i64::try_from(live_bytes.len()).expect("live len"),
+                ],
+            )
+            .expect("seed legacy quota_ledger");
+            raw.execute(
+                "INSERT INTO cas_objects (
+                    sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                 ) VALUES (?1, ?2, 1, 1, 104)",
+                rusqlite::params![
+                    &live_hex,
+                    i64::try_from(live_bytes.len()).expect("len"),
+                ],
+            )
+            .expect("seed legacy live cas_objects row");
+            raw.execute(
+                "INSERT INTO cas_objects (
+                    sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                 ) VALUES (?1, ?2, 0, 0, 105)",
+                rusqlite::params![
+                    &dead_hex,
+                    i64::try_from(dead_bytes.len()).expect("len"),
+                ],
+            )
+            .expect("seed legacy unref cas_objects row");
+            raw.execute(
+                "INSERT INTO cas_objects (
+                    sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                 ) VALUES (?1, ?2, 1, 0, 105)",
+                rusqlite::params![
+                    &reg_live_hex,
+                    i64::try_from(reg_live_bytes.len()).expect("len"),
+                ],
+            )
+            .expect("seed legacy live regular cas_objects row");
+            raw.execute(
+                "INSERT INTO work_queue (
+                    task_id, session_id, task_scope_id, status, priority,
+                    assigned_slot, payload_json, created_at_ms, updated_at_ms
+                 ) VALUES ('task-legacy', 'sess-legacy', NULL, 'completed', 0, NULL, '{}', 106, 107)",
+                [],
+            )
+            .expect("seed legacy work_queue");
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-legacy', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 108)",
+                rusqlite::params![
+                    ws.join("doc.txt").to_string_lossy().as_ref(),
+                    &live_hex,
+                ],
+            )
+            .expect("seed legacy mutation_wal");
+            raw.execute(
+                "INSERT INTO rollback_plans (
+                    plan_id, task_id, target_wal_seq, current_wal_seq,
+                    state, last_error, updated_at_ms
+                 ) VALUES ('rb-legacy', 'task-legacy', 0, 1, 'completed', NULL, 109)",
+                [],
+            )
+            .expect("seed legacy rollback_plans");
+            raw.execute(
+                "INSERT INTO verify_reports (
+                    run_id, task_id, artifact_sha256, wal_seq,
+                    outcomes_json, stale_reason_json, created_at_ms
+                 ) VALUES ('run-legacy', 'task-legacy', ?1, 1, '[]', NULL, 110)",
+                rusqlite::params![&live_hex],
+            )
+            .expect("seed legacy verify_reports");
+        }
+
+        // Open via upgraded RuntimeStore -> seamless upgrade to v3.
+        let store = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new("boot-legacy-upgrade").expect("valid boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("upgrade legacy store to v3"),
+        );
+        assert_eq!(store.schema_metadata().current_version, 3);
+        assert_eq!(store.schema_metadata().min_reader_version, 1);
+
+        // Existing rows across work_queue, mutation_wal, rollback_plans, verify_reports, and cas_objects survive intact.
+        let legacy_task = TaskId::new("task-legacy").expect("valid task");
+        assert!(store.get_work_item(&legacy_task).expect("q work").is_some());
+        assert_eq!(
+            store.list_mutation_wal(&legacy_task).expect("q wal").len(),
+            1
+        );
+        let legacy_run = RunId::new("run-legacy").expect("valid run");
+        assert!(
+            store
+                .get_verify_report(&legacy_run)
+                .expect("q verify report")
+                .is_some()
+        );
+
+        let cas =
+            CasStore::for_workspace(&ws, Arc::clone(&store)).expect("open cas");
+        let exec = flowy_agent_store::RollbackExecutor::new(cas.clone());
+        assert!(exec.get_plan("rb-legacy").expect("q legacy plan").is_some());
+        let live_rec = cas
+            .get_object(&live_digest)
+            .expect("q live")
+            .expect("legacy live row preserved");
+        assert_eq!(live_rec.ref_count, 1);
+        assert!(live_rec.pinned_for_rollback);
+
+        // Before explicit exhaustive-root reconciliation, live pre-v3 rows remain
+        // unattributed fail-closed (no migration-time guessing) while dead ref_count=0
+        // legacy rows still reclaim immediately via GC.
+        assert!(cas.get_root_ref(&live_digest).expect("q root").is_none());
+        assert!(
+            cas.get_root_ref(&reg_live_digest)
+                .expect("q reg root")
+                .is_none()
+        );
+        assert!(
+            !cas.release_rollback_pin(&live_digest)
+                .expect("unreconciled legacy pin must fail closed")
+        );
+        assert_eq!(
+            cas.release_ref(&reg_live_digest)
+                .expect("unreconciled legacy reg must fail closed"),
+            1
+        );
+
+        // GC reclaims legacy unreferenced row only and NEVER falsely deletes live legacy blobs.
+        let gc = cas.collect_garbage(0).expect("gc after upgrade");
+        assert_eq!(gc.unreferenced_reclaimed, 1);
+        assert_eq!(gc.reclaimed_bytes, dead_bytes.len() as u64);
+        assert!(
+            !flowy_core::fs::exists(cas.object_path(&dead_digest))
+                .unwrap_or(false)
+        );
+        assert!(cas.get_object(&dead_digest).expect("q dead").is_none());
+        assert!(
+            flowy_core::fs::exists(cas.object_path(&live_digest))
+                .unwrap_or(false)
+        );
+        assert_eq!(
+            cas.verify_object(&live_digest).expect("verify legacy live"),
+            live_bytes.len() as u64
+        );
+        assert_eq!(
+            cas.verify_object(&reg_live_digest)
+                .expect("verify legacy reg"),
+            reg_live_bytes.len() as u64
+        );
+
+        // Host supplies exhaustive local CAS root list to reconcile provable single-ref legacy rows.
+        let recon = CasStore::reconcile_unique_legacy_roots(
+            &store,
+            std::slice::from_ref(&cas_dir),
+        )
+        .expect("reconcile unique legacy roots");
+        assert_eq!(
+            recon,
+            flowy_agent_store::LegacyCasAttributionReport {
+                attributed: 2,
+                skipped_ambiguous: 0,
+                skipped_multi_ref: 0,
+                skipped_missing_or_corrupt: 0,
+            }
+        );
+        // Second call is a pure idempotent no-op.
+        assert_eq!(
+            CasStore::reconcile_unique_legacy_roots(
+                &store,
+                std::slice::from_ref(&cas_dir),
+            )
+            .expect("idempotent second reconcile"),
+            flowy_agent_store::LegacyCasAttributionReport::default()
+        );
+
+        // Non-pinned legacy Regular row must NOT be decremented by release_rollback_pin.
+        assert!(
+            !cas.release_rollback_pin(&reg_live_digest)
+                .expect("release_rollback_pin on legacy regular must no-op")
+        );
+        assert_eq!(
+            cas.get_object(&reg_live_digest)
+                .expect("q legacy reg")
+                .expect("legacy reg preserved")
+                .ref_count,
+            1
+        );
+        assert_eq!(
+            cas.release_ref(&reg_live_digest)
+                .expect("release legacy reg"),
+            0
+        );
+        let gc_reg = cas.collect_garbage(0).expect("gc legacy reg");
+        assert_eq!(gc_reg.unreferenced_reclaimed, 1);
+        assert!(
+            !flowy_core::fs::exists(cas.object_path(&reg_live_digest))
+                .unwrap_or(false)
+        );
+
+        // Storing identical bytes as Regular on v3 then releasing (even twice!)
+        // must keep the legacy rollback pin & disk blob alive while legacy ref_count=1.
+        let bumped_reg = cas
+            .store_bytes(live_bytes, QuotaReservationKind::Regular)
+            .expect("store regular over legacy pinned row");
+        assert_eq!(bumped_reg.ref_count, 2);
+        assert_eq!(cas.release_ref(&live_digest).expect("rel v3 reg ref"), 1);
+        assert_eq!(
+            cas.release_ref(&live_digest)
+                .expect("dup rel_ref must not erode legacy rollback pin"),
+            1
+        );
+        let gc_mid = cas.collect_garbage(0).expect("gc while legacy ref live");
+        assert_eq!(gc_mid.unreferenced_reclaimed, 0);
+        assert!(
+            flowy_core::fs::exists(cas.object_path(&live_digest))
+                .unwrap_or(false),
+            "legacy live blob must NOT be unlinked while legacy ref_count=1"
+        );
+
+        // Storing identical bytes as RollbackPinned on v3 then releasing the v3 pin
+        // must also preserve the disk blob while the legacy pin remains unattributed!
+        let bumped_pin = cas
+            .store_bytes(live_bytes, QuotaReservationKind::RollbackPinned)
+            .expect("store rollback pin over legacy pinned row");
+        assert_eq!(bumped_pin.ref_count, 2);
+        assert!(
+            !cas.release_rollback_pin(&live_digest)
+                .expect("rel v3 pin while legacy pin live")
+        );
+        let gc_pin_mid = cas.collect_garbage(0).expect("gc after v3 pin rel");
+        assert_eq!(gc_pin_mid.unreferenced_reclaimed, 0);
+        assert!(
+            flowy_core::fs::exists(cas.object_path(&live_digest))
+                .unwrap_or(false)
+        );
+
+        // Releasing the remaining legacy ref frees disk blob and rollback quota cleanly.
+        assert!(
+            cas.release_rollback_pin(&live_digest)
+                .expect("release remaining legacy rollback pin")
+        );
+        assert!(
+            !flowy_core::fs::exists(cas.object_path(&live_digest))
+                .unwrap_or(false)
+        );
+        assert!(cas.get_object(&live_digest).expect("q final").is_none());
+        let snap = cas.quota_snapshot().expect("final quota");
+        assert_eq!(snap.used_regular_bytes, 0);
+        assert_eq!(snap.used_rollback_bytes, 0);
+
+        drop(cas);
+        drop(store);
+
+        // Idempotent reopen on already-upgraded v3 DB preserves version and migrations.
+        let reopened = RuntimeStore::open(
+            &db_path,
+            BootId::new("boot-legacy-reopen").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("reopen upgraded store");
+        assert_eq!(reopened.schema_metadata().current_version, 3);
+        drop(reopened);
+
+        let verify_conn = open_raw_sqlite(&db_path);
+        let mut mig_stmt = verify_conn
+            .prepare(
+                "SELECT version FROM schema_migrations ORDER BY version ASC",
+            )
+            .expect("prep migs");
+        let mig_versions: Vec<i64> = mig_stmt
+            .query_map([], |row| row.get(0))
+            .expect("query migs")
+            .map(|r| r.expect("ver"))
+            .collect();
+        assert_eq!(mig_versions, vec![1, 2, 3]);
+    }
+}
+
+#[test]
+fn legacy_plus_v3_cross_workspace_gc_cleans_both_roots_with_zero_orphans() {
+    use flowy_agent_store::CasStore;
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    let dir = ScratchDir::new("legacy-v3-cross-ws-gc");
+    let db_path = dir.path("shared_runtime.sqlite3");
+    let ws_a = dir.path("ws_a");
+    let ws_b = dir.path("ws_b");
+    let cas_a_dir = ws_a.join(".flowy").join("cas");
+    fs::create_dir_all(&cas_a_dir).expect("create ws_a cas");
+    fs::create_dir_all(&ws_b).expect("create ws_b");
+
+    let shared_bytes = b"legacy-ws-a-plus-v3-ws-b-shared-payload";
+    let digest = ContentDigest::from_bytes(shared_bytes);
+    let hex = digest.to_hex();
+    fs::write(cas_a_dir.join(&hex), shared_bytes)
+        .expect("seed legacy ws_a blob");
+
+    // Seed legacy v2 DB with `cas_objects(X): ref_count = 1` and zero `cas_object_roots`.
+    {
+        let raw = open_raw_sqlite(&db_path);
+        raw.execute_batch(V1_SQL).expect("apply v1");
+        raw.execute_batch(
+            "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+        )
+        .expect("apply v2");
+        raw.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms)
+             VALUES (1, 'v1_initial', 100), (2, 'v2_verify_report_target_path', 101)",
+            [],
+        )
+        .expect("record migrations");
+        raw.execute(
+            "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+             VALUES (1, 2, 1, 102)",
+            [],
+        )
+        .expect("seed schema_meta");
+        raw.execute(
+            "INSERT INTO quota_ledger (
+                ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                used_regular_bytes, used_rollback_bytes, updated_at_ms
+             ) VALUES (1, ?1, ?2, ?3, 0, 103)",
+            rusqlite::params![
+                i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES).expect("total"),
+                i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES).expect("reserve"),
+                i64::try_from(shared_bytes.len()).expect("len"),
+            ],
+        )
+        .expect("seed quota_ledger");
+        raw.execute(
+            "INSERT INTO cas_objects (
+                sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+             ) VALUES (?1, ?2, 1, 0, 104)",
+            rusqlite::params![
+                &hex,
+                i64::try_from(shared_bytes.len()).expect("len")
+            ],
+        )
+        .expect("seed legacy cas_objects row");
+    }
+
+    let store = Arc::new(
+        RuntimeStore::open(
+            &db_path,
+            BootId::new("boot-legacy-v3-xws").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("upgrade to v3"),
+    );
+    let cas_a =
+        CasStore::for_workspace(&ws_a, Arc::clone(&store)).expect("cas_a");
+    let cas_b =
+        CasStore::for_workspace(&ws_b, Arc::clone(&store)).expect("cas_b");
+
+    let roots = vec![
+        ws_a.join(".flowy").join("cas"),
+        ws_b.join(".flowy").join("cas"),
+    ];
+    let recon = CasStore::reconcile_unique_legacy_roots(&store, &roots)
+        .expect("reconcile unique legacy ws_a owner");
+    assert_eq!(recon.attributed, 1);
+
+    // Workspace B stores identical X on v3 (creating a `cas_object_roots` row for B too).
+    let rec_b = cas_b
+        .store_bytes(shared_bytes, QuotaReservationKind::Regular)
+        .expect("store X in ws_b");
+    assert_eq!(rec_b.digest, digest);
+    assert_eq!(rec_b.ref_count, 2);
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&digest)).unwrap_or(false)
+    );
+    assert!(
+        flowy_core::fs::exists(cas_b.object_path(&digest)).unwrap_or(false)
+    );
+
+    // Release B's v3 ref and A's reconciled legacy ref, then run multi-root GC across both roots.
+    assert_eq!(cas_b.release_ref(&digest).expect("rel b"), 1);
+    assert_eq!(cas_a.release_ref(&digest).expect("rel a legacy"), 0);
+
+    let gc = CasStore::collect_garbage_across_roots(&store, &roots, 0)
+        .expect("multi-root gc");
+    assert_eq!(gc.unreferenced_reclaimed, 1);
+    assert_eq!(gc.reclaimed_bytes, shared_bytes.len() as u64);
+    assert!(
+        !flowy_core::fs::exists(cas_a.object_path(&digest)).unwrap_or(false),
+        "legacy ws_a disk blob must be cleaned with zero orphan leak"
+    );
+    assert!(
+        !flowy_core::fs::exists(cas_b.object_path(&digest)).unwrap_or(false),
+        "v3 ws_b disk blob must be cleaned"
+    );
+    assert!(cas_a.get_object(&digest).expect("q final").is_none());
+    assert_eq!(cas_a.quota_snapshot().expect("snap").used_regular_bytes, 0);
+}
+
+#[test]
+fn legacy_v1_v2_plain_ref_mixed_with_v3_rollback_pin_blocks_wrong_workspace_and_preserves_quota()
+ {
+    use flowy_agent_store::CasStore;
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    for legacy_version in [1_i64, 2_i64] {
+        // Part A: Legacy plain ref (`pinned_for_rollback = 0`) + v3 RollbackPinned on same hash.
+        let dir = ScratchDir::new(&format!("legacy-mix-v{legacy_version}"));
+        let db_path = dir.path("shared_runtime.sqlite3");
+        let ws_legacy = dir.path("ws_legacy");
+        let ws_a = dir.path("ws_a");
+        let ws_b = dir.path("ws_b");
+        let ws_c = dir.path("ws_c");
+        let cas_legacy_dir = ws_legacy.join(".flowy").join("cas");
+        fs::create_dir_all(&cas_legacy_dir).expect("create ws_legacy cas");
+        fs::create_dir_all(&ws_a).expect("create ws_a");
+        fs::create_dir_all(&ws_b).expect("create ws_b");
+        fs::create_dir_all(&ws_c).expect("create ws_c");
+
+        let plain_bytes =
+            b"legacy-plain-ref-mixed-with-v3-rollback-pin-same-hash";
+        let plain_digest = ContentDigest::from_bytes(plain_bytes);
+        let plain_hex = plain_digest.to_hex();
+        fs::write(cas_legacy_dir.join(&plain_hex), plain_bytes)
+            .expect("seed legacy plain blob");
+
+        let legacy_pin_bytes =
+            b"genuine-legacy-rollback-pin-cross-ws-protected";
+        let legacy_pin_digest = ContentDigest::from_bytes(legacy_pin_bytes);
+        let legacy_pin_hex = legacy_pin_digest.to_hex();
+        fs::write(cas_legacy_dir.join(&legacy_pin_hex), legacy_pin_bytes)
+            .expect("seed legacy pin blob");
+
+        {
+            let raw = open_raw_sqlite(&db_path);
+            raw.execute_batch(V1_SQL).expect("apply v1");
+            if legacy_version == 2 {
+                raw.execute_batch(
+                    "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+                )
+                .expect("apply v2");
+                raw.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                     VALUES (1, 'v1_initial', 100), (2, 'v2_verify_report_target_path', 101)",
+                    [],
+                )
+                .expect("record v2 migrations");
+            } else {
+                raw.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                     VALUES (1, 'v1_initial', 100)",
+                    [],
+                )
+                .expect("record v1 migration");
+            }
+            raw.execute(
+                "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                 VALUES (1, ?1, 1, 102)",
+                [legacy_version],
+            )
+            .expect("seed schema_meta");
+            raw.execute(
+                "INSERT INTO quota_ledger (
+                    ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                    used_regular_bytes, used_rollback_bytes, updated_at_ms
+                 ) VALUES (1, ?1, ?2, ?3, ?4, 103)",
+                rusqlite::params![
+                    i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES).expect("total"),
+                    i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES)
+                        .expect("reserve"),
+                    i64::try_from(plain_bytes.len()).expect("plain len"),
+                    i64::try_from(legacy_pin_bytes.len()).expect("pin len"),
+                ],
+            )
+            .expect("seed quota_ledger");
+            raw.execute(
+                "INSERT INTO cas_objects (
+                    sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                 ) VALUES (?1, ?2, 1, 0, 104)",
+                rusqlite::params![
+                    &plain_hex,
+                    i64::try_from(plain_bytes.len()).expect("plain len"),
+                ],
+            )
+            .expect("seed legacy plain cas_objects");
+            raw.execute(
+                "INSERT INTO cas_objects (
+                    sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                 ) VALUES (?1, ?2, 1, 1, 105)",
+                rusqlite::params![
+                    &legacy_pin_hex,
+                    i64::try_from(legacy_pin_bytes.len()).expect("pin len"),
+                ],
+            )
+            .expect("seed legacy pinned cas_objects");
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-pin-legacy', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 108)",
+                rusqlite::params![
+                    ws_legacy.join("pinned.txt").to_string_lossy().as_ref(),
+                    &legacy_pin_hex,
+                ],
+            )
+            .expect("seed legacy pin mutation_wal");
+        }
+
+        let store = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new(format!("boot-legacy-mix-v{legacy_version}"))
+                    .expect("valid boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("upgrade to v3"),
+        );
+        let cas_legacy =
+            CasStore::for_workspace(&ws_legacy, Arc::clone(&store))
+                .expect("cas_legacy");
+        let cas_a =
+            CasStore::for_workspace(&ws_a, Arc::clone(&store)).expect("cas_a");
+        let cas_b =
+            CasStore::for_workspace(&ws_b, Arc::clone(&store)).expect("cas_b");
+        let cas_c =
+            CasStore::for_workspace(&ws_c, Arc::clone(&store)).expect("cas_c");
+
+        let all_known_roots = vec![
+            ws_legacy.join(".flowy").join("cas"),
+            ws_a.join(".flowy").join("cas"),
+            ws_b.join(".flowy").join("cas"),
+            ws_c.join(".flowy").join("cas"),
+        ];
+        let recon =
+            CasStore::reconcile_unique_legacy_roots(&store, &all_known_roots)
+                .expect("reconcile unique legacy owner");
+        assert_eq!(recon.attributed, 2);
+
+        // Workspace A adds a v3 RollbackPinned ref for the exact same hash as the legacy plain ref.
+        let rec_a = cas_a
+            .store_bytes(plain_bytes, QuotaReservationKind::RollbackPinned)
+            .expect("ws_a store rollback pin over legacy plain ref");
+        assert_eq!(rec_a.digest, plain_digest);
+        assert_eq!(rec_a.ref_count, 2);
+        assert!(rec_a.pinned_for_rollback);
+        let snap_after_promote =
+            cas_a.quota_snapshot().expect("quota after promote");
+        assert_eq!(snap_after_promote.used_regular_bytes, 0);
+        assert_eq!(
+            snap_after_promote.used_rollback_bytes,
+            (plain_bytes.len() + legacy_pin_bytes.len()) as u64
+        );
+
+        // Wrong workspace B (no root row, no local blob) MUST NOT enter the legacy release branch.
+        assert!(
+            !cas_b
+                .release_rollback_pin(&plain_digest)
+                .expect("ws_b wrong-workspace release_rollback_pin must no-op")
+        );
+        assert_eq!(
+            cas_a
+                .get_object(&plain_digest)
+                .expect("q plain after ws_b")
+                .expect("row preserved")
+                .ref_count,
+            2,
+            "wrong workspace B must not decrement legacy plain ref on v{legacy_version}"
+        );
+        assert_eq!(
+            cas_a
+                .get_root_ref(&plain_digest)
+                .expect("q root a")
+                .expect("root a preserved")
+                .rollback_pin_count,
+            1
+        );
+        assert!(
+            flowy_core::fs::exists(cas_legacy.object_path(&plain_digest))
+                .unwrap_or(false)
+        );
+        assert!(
+            flowy_core::fs::exists(cas_a.object_path(&plain_digest))
+                .unwrap_or(false)
+        );
+
+        // Workspace C adds a v3 Regular ref on the same hash and tries release_rollback_pin -> must no-op.
+        let rec_c = cas_c
+            .store_bytes(plain_bytes, QuotaReservationKind::Regular)
+            .expect("ws_c store regular");
+        assert_eq!(rec_c.ref_count, 3);
+        assert!(
+            !cas_c
+                .release_rollback_pin(&plain_digest)
+                .expect("ws_c regular-only root must not release rollback pin")
+        );
+        assert_eq!(
+            cas_a
+                .get_object(&plain_digest)
+                .expect("q plain after ws_c")
+                .expect("row preserved")
+                .ref_count,
+            3
+        );
+
+        // Workspace A releases its v3 rollback pin once (3 -> 2, vacating A's own blob);
+        // duplicate release must be a no-op and preserve ws_legacy + ws_c!
+        assert!(
+            cas_a
+                .release_rollback_pin(&plain_digest)
+                .expect("ws_a release own v3 pin vacates local blob")
+        );
+        assert!(
+            !flowy_core::fs::exists(cas_a.object_path(&plain_digest))
+                .unwrap_or(false)
+        );
+        assert!(cas_legacy.verify_object(&plain_digest).is_ok());
+        assert!(cas_c.verify_object(&plain_digest).is_ok());
+        assert_eq!(
+            cas_a
+                .get_object(&plain_digest)
+                .expect("q after ws_a rel 1")
+                .expect("row preserved")
+                .ref_count,
+            2
+        );
+        assert!(
+            !cas_a
+                .release_rollback_pin(&plain_digest)
+                .expect("ws_a duplicate release_rollback_pin must no-op")
+        );
+        assert!(
+            !cas_b
+                .release_rollback_pin(&plain_digest)
+                .expect("ws_b release after ws_a unpin must still no-op")
+        );
+        assert_eq!(
+            cas_a
+                .get_object(&plain_digest)
+                .expect("q after dup/wrong releases")
+                .expect("legacy plain + ws_c refs preserved")
+                .ref_count,
+            2
+        );
+
+        // Release ws_c Regular ref (2 -> 1), then release legacy plain ref (1 -> 0; must NOT be wedged!).
+        assert_eq!(
+            cas_c.release_ref(&plain_digest).expect("ws_c release_ref"),
+            1
+        );
+        assert_eq!(
+            cas_legacy
+                .release_ref(&plain_digest)
+                .expect("legacy plain ref must remain releasable after v3 rollback promotion"),
+            0
+        );
+
+        // Multi-root GC reclaims all 3 roots and restores rollback quota cleanly.
+        let roots_plain = vec![
+            ws_legacy.join(".flowy").join("cas"),
+            ws_a.join(".flowy").join("cas"),
+            ws_c.join(".flowy").join("cas"),
+        ];
+        let gc_plain =
+            CasStore::collect_garbage_across_roots(&store, &roots_plain, 0)
+                .expect("gc plain mix");
+        assert_eq!(gc_plain.unreferenced_reclaimed, 1);
+        assert_eq!(gc_plain.reclaimed_bytes, plain_bytes.len() as u64);
+        assert!(
+            !flowy_core::fs::exists(cas_legacy.object_path(&plain_digest))
+                .unwrap_or(false)
+        );
+        assert!(
+            !flowy_core::fs::exists(cas_a.object_path(&plain_digest))
+                .unwrap_or(false)
+        );
+        assert!(
+            !flowy_core::fs::exists(cas_c.object_path(&plain_digest))
+                .unwrap_or(false)
+        );
+        assert!(
+            cas_a
+                .get_object(&plain_digest)
+                .expect("q plain gone")
+                .is_none()
+        );
+
+        // Part B: Genuine legacy rollback pin (`legacy_pinned_for_rollback = 1`) must reject
+        // unrelated workspace B (no disk blob) and stay idempotent on duplicate release when
+        // mixed with a v3 Regular ref in workspace A.
+        assert!(!cas_b.release_rollback_pin(&legacy_pin_digest).expect(
+            "unrelated ws_b without blob must not release genuine legacy pin"
+        ));
+        assert_eq!(
+            cas_legacy
+                .get_object(&legacy_pin_digest)
+                .expect("q legacy pin after ws_b")
+                .expect("genuine legacy pin preserved")
+                .ref_count,
+            1
+        );
+        assert!(
+            flowy_core::fs::exists(cas_legacy.object_path(&legacy_pin_digest))
+                .unwrap_or(false)
+        );
+
+        let rec_a_reg = cas_a
+            .store_bytes(legacy_pin_bytes, QuotaReservationKind::Regular)
+            .expect("ws_a store regular over genuine legacy pin");
+        assert_eq!(rec_a_reg.ref_count, 2);
+
+        // Release genuine proven legacy pin once (2 -> 1, vacating ws_legacy's own blob);
+        // duplicate release must NOT erode ws_a Regular ref!
+        assert!(
+            cas_legacy
+                .release_rollback_pin(&legacy_pin_digest)
+                .expect("release genuine proven legacy pin vacates ws_legacy")
+        );
+        assert!(
+            !flowy_core::fs::exists(cas_legacy.object_path(&legacy_pin_digest))
+                .unwrap_or(false)
+        );
+        assert!(cas_a.verify_object(&legacy_pin_digest).is_ok());
+        assert_eq!(
+            cas_legacy
+                .get_object(&legacy_pin_digest)
+                .expect("q legacy pin after rel 1")
+                .expect("ws_a ref preserved")
+                .ref_count,
+            1
+        );
+        assert!(
+            !cas_legacy
+                .release_rollback_pin(&legacy_pin_digest)
+                .expect("duplicate legacy release_rollback_pin must no-op")
+        );
+        assert_eq!(
+            cas_legacy
+                .get_object(&legacy_pin_digest)
+                .expect("q legacy pin after dup rel")
+                .expect("ws_a ref still preserved")
+                .ref_count,
+            1
+        );
+        assert!(
+            flowy_core::fs::exists(cas_a.object_path(&legacy_pin_digest))
+                .unwrap_or(false)
+        );
+
+        // Release ws_a Regular ref (1 -> 0) and verify GC cleans both roots & zeroes quota.
+        assert_eq!(
+            cas_a
+                .release_ref(&legacy_pin_digest)
+                .expect("release ws_a regular"),
+            0
+        );
+        let gc_pin = CasStore::collect_garbage_across_roots(
+            &store,
+            &[
+                ws_legacy.join(".flowy").join("cas"),
+                ws_a.join(".flowy").join("cas"),
+            ],
+            0,
+        )
+        .expect("gc genuine legacy pin");
+        assert_eq!(gc_pin.unreferenced_reclaimed, 1);
+        assert_eq!(gc_pin.reclaimed_bytes, legacy_pin_bytes.len() as u64);
+        assert!(
+            !flowy_core::fs::exists(cas_legacy.object_path(&legacy_pin_digest))
+                .unwrap_or(false)
+        );
+        assert!(
+            !flowy_core::fs::exists(cas_a.object_path(&legacy_pin_digest))
+                .unwrap_or(false)
+        );
+        assert!(
+            cas_a
+                .get_object(&legacy_pin_digest)
+                .expect("q legacy pin gone")
+                .is_none()
+        );
+
+        let snap_final = cas_a.quota_snapshot().expect("final quota snapshot");
+        assert_eq!(snap_final.used_regular_bytes, 0);
+        assert_eq!(snap_final.used_rollback_bytes, 0);
+    }
+}
+
+#[test]
+fn v3_migration_is_idempotent_on_reentry_and_never_backfills_post_v3_rows() {
+    use flowy_agent_store::CasStore;
+
+    let dir = ScratchDir::new("v3-reentry-idempotent");
+    let db_path = dir.path("runtime.sqlite3");
+    let ws = dir.path("ws");
+    fs::create_dir_all(&ws).expect("create ws");
+
+    let store = Arc::new(
+        RuntimeStore::open(
+            &db_path,
+            BootId::new("boot-v3-reentry-1").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("open v3 store"),
+    );
+    let cas = CasStore::for_workspace(&ws, Arc::clone(&store)).expect("cas");
+    let rec = cas
+        .store_bytes(
+            b"post-v3-rollback-pinned-row-must-stay-unchanged",
+            QuotaReservationKind::RollbackPinned,
+        )
+        .expect("store post-v3 rollback pin");
+    let hex = rec.digest.to_hex();
+    let root_before = cas
+        .get_root_ref(&rec.digest)
+        .expect("query root before")
+        .expect("root exists before");
+    assert_eq!(root_before.ref_count, 1);
+    assert_eq!(root_before.rollback_pin_count, 1);
+    drop(cas);
+    drop(store);
+
+    // Simulate a future v4 migration re-entering `apply_migrations` on an already-v3 DB
+    // by lowering `schema_meta.current_version` while `schema_migrations(version=3)` exists,
+    // and seed a post-v3 `mutation_wal` row + an unattributed row to prove backfill does NOT re-run.
+    let unattributed_bytes = b"post-v3-unattributed-reentry-sentinel";
+    let unattributed_digest = ContentDigest::from_bytes(unattributed_bytes);
+    let unattributed_hex = unattributed_digest.to_hex();
+    fs::write(
+        ws.join(".flowy").join("cas").join(&unattributed_hex),
+        unattributed_bytes,
+    )
+    .expect("seed sentinel blob");
+    {
+        let raw = open_raw_sqlite(&db_path);
+        raw.execute(
+            "INSERT INTO cas_objects (
+                sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+             ) VALUES (?1, ?2, 1, 1, 200)",
+            rusqlite::params![
+                &unattributed_hex,
+                i64::try_from(unattributed_bytes.len()).expect("len"),
+            ],
+        )
+        .expect("seed sentinel cas_objects");
+        raw.execute(
+            "INSERT INTO mutation_wal (
+                task_id, wal_seq, target_path, before_sha256, after_sha256,
+                intent_state, volume_id, file_id_hex, recorded_at_ms
+             ) VALUES ('task-post-v3', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 201)",
+            rusqlite::params![
+                ws.join("post.txt").to_string_lossy().as_ref(),
+                &unattributed_hex,
+            ],
+        )
+        .expect("seed post-v3 wal");
+        raw.execute(
+            "UPDATE schema_meta SET current_version = 2 WHERE id = 1",
+            [],
+        )
+        .expect("simulate migration reentry");
+    }
+
+    let reopened = Arc::new(
+        RuntimeStore::open(
+            &db_path,
+            BootId::new("boot-v3-reentry-2").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("reentering apply_migrations on v3 DB must succeed"),
+    );
+    assert_eq!(reopened.schema_metadata().current_version, 3);
+    let cas_after =
+        CasStore::for_workspace(&ws, Arc::clone(&reopened)).expect("cas after");
+    let root_after = cas_after
+        .get_root_ref(&rec.digest)
+        .expect("query root after")
+        .expect("root preserved after");
+    assert_eq!(root_after.ref_count, 1);
+    assert_eq!(root_after.rollback_pin_count, 1);
+    assert!(
+        cas_after
+            .get_root_ref(&unattributed_digest)
+            .expect("query sentinel root")
+            .is_none(),
+        "reentering apply_migrations must never re-run v3 legacy backfill when version 3 is already applied"
+    );
+    assert_eq!(
+        cas_after
+            .list_object_roots(&rec.digest)
+            .expect("list roots")
+            .len(),
+        1
+    );
+    assert_eq!(
+        open_raw_sqlite(&db_path)
+            .query_row(
+                "SELECT ref_count FROM cas_objects WHERE sha256 = ?1",
+                [&hex],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("query cas_objects ref_count"),
+        1
+    );
+}
+
+#[test]
+fn legacy_reconcile_fails_closed_for_ambiguous_multi_ref_corrupt_nested_and_witness_conflicts_across_reopen()
+ {
+    use flowy_agent_store::{CasStore, LegacyCasAttributionReport};
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    for legacy_version in [1_i64, 2_i64] {
+        let dir = ScratchDir::new(&format!("legacy-recon-v{legacy_version}"));
+        let db_path = dir.path("shared_runtime.sqlite3");
+        let ws_legacy = dir.path("ws_legacy");
+        let ws_other = dir.path("ws_other");
+        let ws_witness = dir.path("ws_witness");
+        let ws_nested = ws_legacy.join("nested_child");
+        let ws_v3 = dir.path("ws_v3");
+        let cas_legacy_dir = ws_legacy.join(".flowy").join("cas");
+        let cas_other_dir = ws_other.join(".flowy").join("cas");
+        let cas_witness_dir = ws_witness.join(".flowy").join("cas");
+        let cas_nested_dir = ws_nested.join(".flowy").join("cas");
+        fs::create_dir_all(&cas_legacy_dir).expect("create ws_legacy cas");
+        fs::create_dir_all(&cas_other_dir).expect("create ws_other cas");
+        fs::create_dir_all(&cas_witness_dir).expect("create ws_witness cas");
+        fs::create_dir_all(&cas_nested_dir).expect("create ws_nested cas");
+        fs::create_dir_all(&ws_v3).expect("create ws_v3");
+
+        // 1. Trigger A': shared rollback pin on disk in BOTH ws_legacy & ws_other even with
+        //    a 'committed' mutation_wal.before_sha256 row pointing to ws_other -> must fail closed!
+        let shared_pin = b"trigger-a-shared-pin-with-committed-wal-in-other";
+        let shared_pin_d = ContentDigest::from_bytes(shared_pin);
+        let shared_pin_hex = shared_pin_d.to_hex();
+        fs::write(cas_legacy_dir.join(&shared_pin_hex), shared_pin)
+            .expect("seed shared pin legacy");
+        fs::write(cas_other_dir.join(&shared_pin_hex), shared_pin)
+            .expect("seed shared pin other");
+
+        // 2. Non-CAS table attack: verify_reports + mutation_wal.after_sha256 on ws_other with
+        //    residual disk copy while ws_legacy owns the live Regular ref -> must fail closed!
+        let verify_decoy_reg =
+            b"verify-report-and-wal-after-must-never-steal-regular";
+        let verify_decoy_reg_d = ContentDigest::from_bytes(verify_decoy_reg);
+        let verify_decoy_reg_hex = verify_decoy_reg_d.to_hex();
+        fs::write(cas_legacy_dir.join(&verify_decoy_reg_hex), verify_decoy_reg)
+            .expect("seed verify decoy reg legacy");
+        fs::write(cas_other_dir.join(&verify_decoy_reg_hex), verify_decoy_reg)
+            .expect("seed verify decoy reg other");
+
+        // 3. Hidden DB-known witness workspace (ws_witness recorded in task_scopes, OMITTED from
+        //    known_cas_roots) also holds the blob -> witness conflict must fail closed!
+        let witness_pin = b"hidden-db-witness-workspace-coexisting-blob-pin";
+        let witness_pin_d = ContentDigest::from_bytes(witness_pin);
+        let witness_pin_hex = witness_pin_d.to_hex();
+        fs::write(cas_legacy_dir.join(&witness_pin_hex), witness_pin)
+            .expect("seed witness pin legacy");
+        fs::write(cas_witness_dir.join(&witness_pin_hex), witness_pin)
+            .expect("seed witness pin witness");
+
+        // 4. Trigger B: ref_count = 2, pinned_for_rollback = 1 (mixed pin + regular) ->
+        //    skipped_multi_ref, NEVER over-attributed as (2, 2)!
+        let multi_ref_pin = b"trigger-b-multi-ref-mixed-pin-and-regular-legacy";
+        let multi_ref_pin_d = ContentDigest::from_bytes(multi_ref_pin);
+        let multi_ref_pin_hex = multi_ref_pin_d.to_hex();
+        fs::write(cas_legacy_dir.join(&multi_ref_pin_hex), multi_ref_pin)
+            .expect("seed multi ref pin");
+
+        // 5. Same-length corrupted decoy blob on disk -> must fail full SHA-256 verification!
+        let corrupt_pin = b"same-length-corrupted-blob-must-fail-sha256-chk";
+        let corrupt_pin_d = ContentDigest::from_bytes(corrupt_pin);
+        let corrupt_pin_hex = corrupt_pin_d.to_hex();
+        let corrupt_bytes = b"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
+        assert_eq!(corrupt_bytes.len(), corrupt_pin.len());
+        fs::write(cas_legacy_dir.join(&corrupt_pin_hex), corrupt_bytes)
+            .expect("seed same-length corrupted decoy");
+
+        // 6. Nested workspace boundary: WAL targets ws_legacy/nested_child/doc.txt while only
+        //    outer parent ws_legacy/.flowy/cas holds the blob -> must NOT cross inner .flowy/cas!
+        let nested_wal_pin =
+            b"nested-workspace-boundary-must-not-climb-to-parent";
+        let nested_wal_pin_d = ContentDigest::from_bytes(nested_wal_pin);
+        let nested_wal_pin_hex = nested_wal_pin_d.to_hex();
+        fs::write(cas_legacy_dir.join(&nested_wal_pin_hex), nested_wal_pin)
+            .expect("seed nested wal pin in outer parent only");
+
+        // 7. Multi-scope nested task (task has both ws_legacy & ws_nested containing target) -> fail closed!
+        let multi_scope_pin =
+            b"multi-scope-nested-task-must-fail-closed-ambiguous";
+        let multi_scope_pin_d = ContentDigest::from_bytes(multi_scope_pin);
+        let multi_scope_pin_hex = multi_scope_pin_d.to_hex();
+        fs::write(cas_nested_dir.join(&multi_scope_pin_hex), multi_scope_pin)
+            .expect("seed multi-scope pin in nested");
+
+        // 8. Legitimate uniquely provable legacy RollbackPinned (single root, SHA-256 + WAL match).
+        let provable_pin = b"provable-unique-owner-legacy-rollback-pin-ok";
+        let provable_pin_d = ContentDigest::from_bytes(provable_pin);
+        let provable_pin_hex = provable_pin_d.to_hex();
+        fs::write(cas_legacy_dir.join(&provable_pin_hex), provable_pin)
+            .expect("seed provable pin");
+
+        // 9. Legitimate uniquely provable legacy Regular (single root, SHA-256 verified, zero conflicts).
+        let provable_reg = b"provable-unique-owner-legacy-regular-ref-ok";
+        let provable_reg_d = ContentDigest::from_bytes(provable_reg);
+        let provable_reg_hex = provable_reg_d.to_hex();
+        fs::write(cas_legacy_dir.join(&provable_reg_hex), provable_reg)
+            .expect("seed provable reg");
+
+        let total_rb_bytes = (shared_pin.len()
+            + witness_pin.len()
+            + multi_ref_pin.len()
+            + corrupt_pin.len()
+            + nested_wal_pin.len()
+            + multi_scope_pin.len()
+            + provable_pin.len()) as u64;
+        let total_reg_bytes =
+            (verify_decoy_reg.len() + provable_reg.len()) as u64;
+
+        {
+            let raw = open_raw_sqlite(&db_path);
+            raw.execute_batch(V1_SQL).expect("apply v1");
+            if legacy_version == 2 {
+                raw.execute_batch(
+                    "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+                )
+                .expect("apply v2");
+                raw.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                     VALUES (1, 'v1_initial', 100), (2, 'v2_verify_report_target_path', 101)",
+                    [],
+                )
+                .expect("record v2");
+            } else {
+                raw.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                     VALUES (1, 'v1_initial', 100)",
+                    [],
+                )
+                .expect("record v1");
+            }
+            raw.execute(
+                "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                 VALUES (1, ?1, 1, 102)",
+                [legacy_version],
+            )
+            .expect("seed schema_meta");
+            raw.execute(
+                "INSERT INTO quota_ledger (
+                    ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                    used_regular_bytes, used_rollback_bytes, updated_at_ms
+                 ) VALUES (1, ?1, ?2, ?3, ?4, 103)",
+                rusqlite::params![
+                    i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES).expect("total"),
+                    i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES)
+                        .expect("reserve"),
+                    i64::try_from(total_reg_bytes).expect("reg"),
+                    i64::try_from(total_rb_bytes).expect("rb"),
+                ],
+            )
+            .expect("seed quota_ledger");
+
+            for (hex, len, refs, pin) in [
+                (&shared_pin_hex, shared_pin.len(), 1_i64, 1_i64),
+                (&verify_decoy_reg_hex, verify_decoy_reg.len(), 1_i64, 0_i64),
+                (&witness_pin_hex, witness_pin.len(), 1_i64, 1_i64),
+                (&multi_ref_pin_hex, multi_ref_pin.len(), 2_i64, 1_i64),
+                (&corrupt_pin_hex, corrupt_pin.len(), 1_i64, 1_i64),
+                (&nested_wal_pin_hex, nested_wal_pin.len(), 1_i64, 1_i64),
+                (&multi_scope_pin_hex, multi_scope_pin.len(), 1_i64, 1_i64),
+                (&provable_pin_hex, provable_pin.len(), 1_i64, 1_i64),
+                (&provable_reg_hex, provable_reg.len(), 1_i64, 0_i64),
+            ] {
+                raw.execute(
+                    "INSERT INTO cas_objects (
+                        sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, 104)",
+                    rusqlite::params![
+                        hex,
+                        i64::try_from(len).expect("len"),
+                        refs,
+                        pin,
+                    ],
+                )
+                .expect("seed cas_objects");
+            }
+
+            // Trigger A': committed WAL row in ws_other for shared_pin.
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-trig-a', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 105)",
+                rusqlite::params![
+                    ws_other.join("a.txt").to_string_lossy().as_ref(),
+                    &shared_pin_hex,
+                ],
+            )
+            .expect("seed trigger-a wal");
+
+            // Non-CAS decoy tables on ws_other for verify_decoy_reg.
+            raw.execute(
+                "INSERT INTO task_scopes (
+                    scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
+                 ) VALUES ('scope-decoy-other', 'task-decoy-other', 'fs', ?1, '[]', 106)",
+                rusqlite::params![ws_other.to_string_lossy().as_ref()],
+            )
+            .expect("seed decoy scope");
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-decoy-other', 1, ?1, NULL, ?2, 'committed', NULL, NULL, 107)",
+                rusqlite::params![
+                    ws_other.join("out.txt").to_string_lossy().as_ref(),
+                    &verify_decoy_reg_hex,
+                ],
+            )
+            .expect("seed decoy after wal");
+            raw.execute(
+                "INSERT INTO verify_reports (
+                    run_id, task_id, artifact_sha256, wal_seq,
+                    outcomes_json, stale_reason_json, created_at_ms
+                 ) VALUES ('run-decoy-other', 'task-decoy-other', ?1, 1, '[]', NULL, 108)",
+                rusqlite::params![&verify_decoy_reg_hex],
+            )
+            .expect("seed decoy verify report");
+
+            // Hidden witness workspace recorded in task_scopes (NOT passed in known_cas_roots!).
+            raw.execute(
+                "INSERT INTO task_scopes (
+                    scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
+                 ) VALUES ('scope-hidden-witness', 'task-hidden-witness', 'fs', ?1, '[]', 109)",
+                rusqlite::params![ws_witness.to_string_lossy().as_ref()],
+            )
+            .expect("seed hidden witness scope");
+
+            // Trigger B: 2 WAL rows matching ref_count = 2.
+            for seq in [1_i64, 2_i64] {
+                raw.execute(
+                    "INSERT INTO mutation_wal (
+                        task_id, wal_seq, target_path, before_sha256, after_sha256,
+                        intent_state, volume_id, file_id_hex, recorded_at_ms
+                     ) VALUES ('task-trig-b', ?1, ?2, ?3, NULL, 'committed', NULL, NULL, 110)",
+                    rusqlite::params![
+                        seq,
+                        ws_legacy.join("b.txt").to_string_lossy().as_ref(),
+                        &multi_ref_pin_hex,
+                    ],
+                )
+                .expect("seed trigger-b wal");
+            }
+
+            // Nested workspace WAL pointing inside ws_nested while only ws_legacy holds the blob.
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-nested', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 111)",
+                rusqlite::params![
+                    ws_nested.join("doc.txt").to_string_lossy().as_ref(),
+                    &nested_wal_pin_hex,
+                ],
+            )
+            .expect("seed nested wal");
+
+            // Multi-scope nested task with 2 overlapping fs scopes containing target_path.
+            raw.execute(
+                "INSERT INTO task_scopes (
+                    scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
+                 ) VALUES ('scope-ms-1', 'task-multi-scope', 'fs', ?1, '[]', 112)",
+                rusqlite::params![ws_legacy.to_string_lossy().as_ref()],
+            )
+            .expect("seed ms scope 1");
+            raw.execute(
+                "INSERT INTO task_scopes (
+                    scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
+                 ) VALUES ('scope-ms-2', 'task-multi-scope', 'fs', ?1, '[]', 113)",
+                rusqlite::params![ws_nested.to_string_lossy().as_ref()],
+            )
+            .expect("seed ms scope 2");
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-multi-scope', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 114)",
+                rusqlite::params![
+                    ws_nested.join("ms.txt").to_string_lossy().as_ref(),
+                    &multi_scope_pin_hex,
+                ],
+            )
+            .expect("seed multi-scope wal");
+
+            // Legitimate provable rollback pin WAL under ws_legacy.
+            raw.execute(
+                "INSERT INTO mutation_wal (
+                    task_id, wal_seq, target_path, before_sha256, after_sha256,
+                    intent_state, volume_id, file_id_hex, recorded_at_ms
+                 ) VALUES ('task-prov-pin', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 115)",
+                rusqlite::params![
+                    ws_legacy.join("prov_pin.txt").to_string_lossy().as_ref(),
+                    &provable_pin_hex,
+                ],
+            )
+            .expect("seed prov pin wal");
+        }
+
+        // First open upgrades legacy DB to v3 (0 automatic guesses), validates fail-closed root args,
+        // reconciles with known roots (intentionally omitting ws_witness to prove DB witness check),
+        // seeds mixed v3 refs, then drops & reopens!
+        let known_roots = vec![
+            cas_legacy_dir.clone(),
+            cas_other_dir.clone(),
+            cas_nested_dir.clone(),
+            ws_v3.join(".flowy").join("cas"),
+        ];
+        {
+            let first_store = Arc::new(
+                RuntimeStore::open(
+                    &db_path,
+                    BootId::new(format!("boot-recon-1-v{legacy_version}"))
+                        .expect("valid boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("upgrade to v3"),
+            );
+            // Invalid relative root in known_cas_roots MUST fail closed with Err (never skipped).
+            let bad_roots = vec![
+                cas_legacy_dir.clone(),
+                PathBuf::from("relative/unsafe/cas"),
+            ];
+            let err = CasStore::reconcile_unique_legacy_roots(
+                &first_store,
+                &bad_roots,
+            )
+            .expect_err("relative known_cas_root must fail closed");
+            assert!(matches!(err, StoreError::InvalidCapabilityPath { .. }));
+
+            // Reconcile with valid known_roots (including duplicate ws_legacy entry to test dedup).
+            let mut dedup_roots = known_roots.clone();
+            dedup_roots.push(ws_legacy.join(".").join(".flowy").join("cas"));
+            let recon = CasStore::reconcile_unique_legacy_roots(
+                &first_store,
+                &dedup_roots,
+            )
+            .expect("reconcile unique legacy roots");
+            assert_eq!(
+                recon,
+                LegacyCasAttributionReport {
+                    attributed: 2,                 // provable_pin + provable_reg
+                    skipped_ambiguous: 5, // shared_pin + verify_decoy_reg + witness_pin + nested_wal_pin + multi_scope_pin
+                    skipped_multi_ref: 1, // multi_ref_pin (ref_count = 2)
+                    skipped_missing_or_corrupt: 1, // corrupt_pin (same-length SHA-256 mismatch)
+                }
+            );
+
+            // Seed shared v3 Regular + RollbackPinned copies in ws_v3 before reopen.
+            let cas_v3_pre =
+                CasStore::for_workspace(&ws_v3, Arc::clone(&first_store))
+                    .expect("cas_v3_pre");
+            cas_v3_pre
+                .store_bytes(provable_pin, QuotaReservationKind::Regular)
+                .expect("v3 regular over provable pin");
+            cas_v3_pre
+                .store_bytes(provable_reg, QuotaReservationKind::RollbackPinned)
+                .expect("v3 pin over provable reg");
+            cas_v3_pre
+                .store_bytes(shared_pin, QuotaReservationKind::Regular)
+                .expect("v3 regular over shared pin");
+        }
+
+        // Reopen database cleanly and verify all persisted attribution & fail-closed invariants.
+        let store = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new(format!("boot-recon-2-v{legacy_version}"))
+                    .expect("valid boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("reopen upgraded v3 DB"),
+        );
+        // Re-running reconciliation after reopen must be idempotent (0 new attributions).
+        let recon_reopen =
+            CasStore::reconcile_unique_legacy_roots(&store, &known_roots)
+                .expect("re-reconcile after reopen");
+        assert_eq!(recon_reopen.attributed, 0);
+
+        let cas_legacy =
+            CasStore::for_workspace(&ws_legacy, Arc::clone(&store))
+                .expect("cas_legacy");
+        let cas_other = CasStore::for_workspace(&ws_other, Arc::clone(&store))
+            .expect("cas_other");
+        let cas_nested =
+            CasStore::for_workspace(&ws_nested, Arc::clone(&store))
+                .expect("cas_nested");
+        let cas_v3 = CasStore::for_workspace(&ws_v3, Arc::clone(&store))
+            .expect("cas_v3");
+        let all_gc_roots = vec![
+            cas_legacy_dir,
+            cas_other_dir,
+            cas_witness_dir,
+            cas_nested_dir,
+            ws_v3.join(".flowy").join("cas"),
+        ];
+
+        // All 7 unattributed fail-closed digests have zero root rows for ws_legacy/ws_other/ws_nested
+        // and reject every unauthorized release!
+        for d in [
+            &shared_pin_d,
+            &witness_pin_d,
+            &multi_ref_pin_d,
+            &corrupt_pin_d,
+            &nested_wal_pin_d,
+            &multi_scope_pin_d,
+        ] {
+            assert!(cas_legacy.get_root_ref(d).expect("q leg").is_none());
+            assert!(cas_other.get_root_ref(d).expect("q oth").is_none());
+            assert!(cas_nested.get_root_ref(d).expect("q nes").is_none());
+            assert!(!cas_legacy.release_rollback_pin(d).expect("leg noop"));
+            assert!(!cas_other.release_rollback_pin(d).expect("oth noop"));
+            assert!(!cas_nested.release_rollback_pin(d).expect("nes noop"));
+            assert!(!cas_v3.release_rollback_pin(d).expect("v3 noop"));
+        }
+        assert_eq!(
+            cas_other
+                .release_ref(&verify_decoy_reg_d)
+                .expect("other decoy reg must no-op"),
+            1
+        );
+        assert_eq!(
+            cas_legacy
+                .release_ref(&verify_decoy_reg_d)
+                .expect("unattributed reg must no-op"),
+            1
+        );
+
+        // Release ws_v3's Regular ref on shared_pin (2 -> 1); duplicate release must no-op!
+        assert_eq!(cas_v3.release_ref(&shared_pin_d).expect("v3 rel"), 1);
+        assert_eq!(cas_v3.release_ref(&shared_pin_d).expect("v3 dup rel"), 1);
+
+        // Wrong workspaces cannot release provable_pin or provable_reg even after reopen.
+        assert!(!cas_other.release_rollback_pin(&provable_pin_d).expect("no"));
+        assert!(!cas_v3.release_rollback_pin(&provable_pin_d).expect("no"));
+        assert_eq!(
+            cas_other
+                .release_ref(&provable_reg_d)
+                .expect("other reg no"),
+            2
+        );
+        assert_eq!(cas_v3.release_ref(&provable_reg_d).expect("v3 reg no"), 2);
+
+        // ws_v3 releases its own Regular ref on provable_pin & own RollbackPinned on provable_reg;
+        // duplicate releases must NOT erode ws_legacy!
+        assert_eq!(cas_v3.release_ref(&provable_pin_d).expect("v3 rel pin"), 1);
+        assert_eq!(
+            cas_v3.release_ref(&provable_pin_d).expect("v3 dup rel pin"),
+            1
+        );
+        assert!(
+            cas_v3
+                .release_rollback_pin(&provable_reg_d)
+                .expect("v3 rel own pin on reg")
+        );
+        assert!(
+            !cas_v3
+                .release_rollback_pin(&provable_reg_d)
+                .expect("v3 dup rel own pin on reg")
+        );
+
+        // Multi-root GC cleans ws_v3's released copy of provable_pin while preserving all ws_legacy blobs!
+        let gc_mid =
+            CasStore::collect_garbage_across_roots(&store, &all_gc_roots, 0)
+                .expect("mid gc");
+        assert_eq!(gc_mid.reclaimed_bytes, 0);
+        for d in [
+            &shared_pin_d,
+            &verify_decoy_reg_d,
+            &witness_pin_d,
+            &multi_ref_pin_d,
+            &nested_wal_pin_d,
+            &provable_pin_d,
+            &provable_reg_d,
+        ] {
+            assert!(
+                cas_legacy.verify_object(d).is_ok(),
+                "ws_legacy blob must remain readable after wrong/v3 releases and GC"
+            );
+        }
+        assert!(cas_nested.verify_object(&multi_scope_pin_d).is_ok());
+        assert!(
+            !flowy_core::fs::exists(cas_v3.object_path(&provable_pin_d))
+                .unwrap_or(false),
+            "ws_v3 unreferenced copy of provable_pin should be cleaned when ws_legacy is attributed"
+        );
+
+        // Legitimate owner ws_legacy releases its provable pin & provable regular ref (duplicates no-op).
+        assert!(
+            cas_legacy
+                .release_rollback_pin(&provable_pin_d)
+                .expect("ws_legacy releases own provable pin")
+        );
+        assert!(
+            !cas_legacy
+                .release_rollback_pin(&provable_pin_d)
+                .expect("ws_legacy dup pin release no-op")
+        );
+        assert_eq!(
+            cas_legacy
+                .release_ref(&provable_reg_d)
+                .expect("ws_legacy releases own provable reg"),
+            0
+        );
+        assert_eq!(
+            cas_legacy
+                .release_ref(&provable_reg_d)
+                .expect("ws_legacy dup reg release no-op"),
+            0
+        );
+
+        let gc_final =
+            CasStore::collect_garbage_across_roots(&store, &all_gc_roots, 0)
+                .expect("final gc");
+        assert_eq!(gc_final.unreferenced_reclaimed, 1);
+        assert_eq!(gc_final.reclaimed_bytes, provable_reg.len() as u64);
+        assert!(cas_legacy.get_object(&provable_pin_d).expect("q").is_none());
+        assert!(cas_legacy.get_object(&provable_reg_d).expect("q").is_none());
+
+        // All fail-closed unattributed objects remain readable & accounted in exact quotas!
+        for d in [
+            &shared_pin_d,
+            &verify_decoy_reg_d,
+            &witness_pin_d,
+            &nested_wal_pin_d,
+        ] {
+            assert!(cas_legacy.verify_object(d).is_ok());
+            assert_eq!(
+                cas_legacy
+                    .get_object(d)
+                    .expect("q")
+                    .expect("preserved")
+                    .ref_count,
+                1
+            );
+        }
+        assert!(cas_legacy.verify_object(&multi_ref_pin_d).is_ok());
+        assert_eq!(
+            cas_legacy
+                .get_object(&multi_ref_pin_d)
+                .expect("q")
+                .expect("preserved")
+                .ref_count,
+            2
+        );
+        assert!(cas_nested.verify_object(&multi_scope_pin_d).is_ok());
+        assert_eq!(
+            cas_legacy
+                .get_object(&corrupt_pin_d)
+                .expect("q")
+                .expect("corrupt ledger row preserved")
+                .ref_count,
+            1
+        );
+
+        let snap = cas_legacy.quota_snapshot().expect("final quota");
+        assert_eq!(snap.used_regular_bytes, verify_decoy_reg.len() as u64);
+        assert_eq!(
+            snap.used_rollback_bytes,
+            (shared_pin.len()
+                + witness_pin.len()
+                + multi_ref_pin.len()
+                + corrupt_pin.len()
+                + nested_wal_pin.len()
+                + multi_scope_pin.len()) as u64
+        );
+    }
+}
+
+#[test]
+fn review_legacy_pin_shared_blob() {
+    use flowy_agent_store::CasStore;
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    let mut bad = 0;
+    for duplicate in [false, true] {
+        for legacy_version in [1_i64, 2_i64] {
+            // Part A: Legacy plain ref (`pinned_for_rollback = 0`) + v3 RollbackPinned on same hash.
+            let dir = ScratchDir::new(&format!("review-mix-v{legacy_version}"));
+            let db_path = dir.path("shared_runtime.sqlite3");
+            let ws_legacy = dir.path("ws_legacy");
+            let ws_a = dir.path("ws_a");
+            let ws_b = dir.path("ws_b");
+            let ws_c = dir.path("ws_c");
+            let cas_legacy_dir = ws_legacy.join(".flowy").join("cas");
+            fs::create_dir_all(&cas_legacy_dir).expect("create ws_legacy cas");
+            fs::create_dir_all(&ws_a).expect("create ws_a");
+            fs::create_dir_all(&ws_b).expect("create ws_b");
+            fs::create_dir_all(&ws_c).expect("create ws_c");
+
+            let plain_bytes =
+                b"legacy-plain-ref-mixed-with-v3-rollback-pin-same-hash";
+            let plain_digest = ContentDigest::from_bytes(plain_bytes);
+            let plain_hex = plain_digest.to_hex();
+            fs::write(cas_legacy_dir.join(&plain_hex), plain_bytes)
+                .expect("seed legacy plain blob");
+
+            let legacy_pin_bytes =
+                b"genuine-legacy-rollback-pin-cross-ws-protected";
+            let legacy_pin_digest = ContentDigest::from_bytes(legacy_pin_bytes);
+            let legacy_pin_hex = legacy_pin_digest.to_hex();
+            fs::write(cas_legacy_dir.join(&legacy_pin_hex), legacy_pin_bytes)
+                .expect("seed legacy pin blob");
+
+            {
+                let raw = open_raw_sqlite(&db_path);
+                raw.execute_batch(V1_SQL).expect("apply v1");
+                if legacy_version == 2 {
+                    raw.execute_batch(
+                        "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+                    )
+                    .expect("apply v2");
+                    raw.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                         VALUES (1, 'v1_initial', 100), (2, 'v2_verify_report_target_path', 101)",
+                        [],
+                    )
+                    .expect("record v2 migrations");
+                } else {
+                    raw.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                         VALUES (1, 'v1_initial', 100)",
+                        [],
+                    )
+                    .expect("record v1 migration");
+                }
+                raw.execute(
+                    "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                     VALUES (1, ?1, 1, 102)",
+                    [legacy_version],
+                )
+                .expect("seed schema_meta");
+                raw.execute(
+                    "INSERT INTO quota_ledger (
+                        ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                        used_regular_bytes, used_rollback_bytes, updated_at_ms
+                     ) VALUES (1, ?1, ?2, ?3, ?4, 103)",
+                    rusqlite::params![
+                        i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES)
+                            .expect("total"),
+                        i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES)
+                            .expect("reserve"),
+                        i64::try_from(plain_bytes.len()).expect("plain len"),
+                        i64::try_from(legacy_pin_bytes.len()).expect("pin len"),
+                    ],
+                )
+                .expect("seed quota_ledger");
+                raw.execute(
+                    "INSERT INTO cas_objects (
+                        sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                     ) VALUES (?1, ?2, 1, 0, 104)",
+                    rusqlite::params![
+                        &plain_hex,
+                        i64::try_from(plain_bytes.len()).expect("plain len"),
+                    ],
+                )
+                .expect("seed legacy plain cas_objects");
+                raw.execute(
+                    "INSERT INTO cas_objects (
+                        sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                     ) VALUES (?1, ?2, 1, 1, 105)",
+                    rusqlite::params![
+                        &legacy_pin_hex,
+                        i64::try_from(legacy_pin_bytes.len()).expect("pin len"),
+                    ],
+                )
+                .expect("seed legacy pinned cas_objects");
+            }
+
+            let store = Arc::new(
+                RuntimeStore::open(
+                    &db_path,
+                    BootId::new(format!("boot-review-mix-v{legacy_version}"))
+                        .expect("valid boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("upgrade to v3"),
+            );
+            let cas_legacy =
+                CasStore::for_workspace(&ws_legacy, Arc::clone(&store))
+                    .expect("cas_legacy");
+            let cas_a = CasStore::for_workspace(&ws_a, Arc::clone(&store))
+                .expect("cas_a");
+            let cas_b = CasStore::for_workspace(&ws_b, Arc::clone(&store))
+                .expect("cas_b");
+            let cas_c = CasStore::for_workspace(&ws_c, Arc::clone(&store))
+                .expect("cas_c");
+
+            let roots = [
+                ws_legacy.join(".flowy").join("cas"),
+                ws_a.join(".flowy").join("cas"),
+                ws_b.join(".flowy").join("cas"),
+            ];
+            let _ = (&cas_b, &cas_c);
+            let h = &legacy_pin_digest;
+            if duplicate {
+                cas_a
+                    .store_bytes(
+                        legacy_pin_bytes,
+                        QuotaReservationKind::RollbackPinned,
+                    )
+                    .expect("ws_a store pin");
+                let _ = cas_a
+                    .release_rollback_pin(h)
+                    .expect("legitimate v3 release");
+            } else {
+                cas_a
+                    .store_bytes(
+                        legacy_pin_bytes,
+                        QuotaReservationKind::Regular,
+                    )
+                    .expect("ws_a store reg");
+            }
+            let before = cas_legacy
+                .get_object(h)
+                .expect("q before")
+                .expect("row before")
+                .ref_count;
+            let pins = cas_a
+                .get_root_ref(h)
+                .expect("q root")
+                .expect("root row")
+                .rollback_pin_count;
+            assert_eq!(pins, 0);
+            let returned = cas_a
+                .release_rollback_pin(h)
+                .expect("no local pin to release");
+            let after = cas_legacy
+                .get_object(h)
+                .expect("q after")
+                .map_or(0, |o| o.ref_count);
+            if !duplicate {
+                cas_a.release_ref(h).expect("release ws_a regular");
+            }
+            let gc = CasStore::collect_garbage_across_roots(&store, &roots, 0)
+                .expect("multi-root gc");
+            let legacy_readable = cas_legacy.verify_object(h).is_ok();
+            let quota = cas_legacy
+                .quota_snapshot()
+                .expect("quota")
+                .used_rollback_bytes;
+            eprintln!(
+                "OBS v{legacy_version} duplicate={duplicate} local_pins={pins} refs={before}->{after} returned={returned} gc_bytes={} legacy_readable={legacy_readable} rollback_quota={quota}",
+                gc.reclaimed_bytes
+            );
+            if before != after
+                || !legacy_readable
+                || quota != legacy_pin_bytes.len() as u64
+            {
+                bad += 1;
+            }
+        }
+    }
+    assert_eq!(
+        bad, 0,
+        "unreleased legacy pins must survive a different root's no-op release and GC"
+    );
+}
+
+#[test]
+fn review_legacy_regular_shared_blob() {
+    use flowy_agent_store::CasStore;
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    let mut bad = 0;
+    for duplicate in [false, true] {
+        for legacy_version in [1_i64, 2_i64] {
+            // Part A: Legacy plain ref (`pinned_for_rollback = 0`) + v3 RollbackPinned on same hash.
+            let dir = ScratchDir::new(&format!("review-mix-v{legacy_version}"));
+            let db_path = dir.path("shared_runtime.sqlite3");
+            let ws_legacy = dir.path("ws_legacy");
+            let ws_a = dir.path("ws_a");
+            let ws_b = dir.path("ws_b");
+            let ws_c = dir.path("ws_c");
+            let cas_legacy_dir = ws_legacy.join(".flowy").join("cas");
+            fs::create_dir_all(&cas_legacy_dir).expect("create ws_legacy cas");
+            fs::create_dir_all(&ws_a).expect("create ws_a");
+            fs::create_dir_all(&ws_b).expect("create ws_b");
+            fs::create_dir_all(&ws_c).expect("create ws_c");
+
+            let plain_bytes =
+                b"legacy-plain-ref-mixed-with-v3-rollback-pin-same-hash";
+            let plain_digest = ContentDigest::from_bytes(plain_bytes);
+            let plain_hex = plain_digest.to_hex();
+            fs::write(cas_legacy_dir.join(&plain_hex), plain_bytes)
+                .expect("seed legacy plain blob");
+
+            let legacy_pin_bytes =
+                b"genuine-legacy-rollback-pin-cross-ws-protected";
+            let legacy_pin_digest = ContentDigest::from_bytes(legacy_pin_bytes);
+            let legacy_pin_hex = legacy_pin_digest.to_hex();
+            fs::write(cas_legacy_dir.join(&legacy_pin_hex), legacy_pin_bytes)
+                .expect("seed legacy pin blob");
+
+            {
+                let raw = open_raw_sqlite(&db_path);
+                raw.execute_batch(V1_SQL).expect("apply v1");
+                if legacy_version == 2 {
+                    raw.execute_batch(
+                        "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+                    )
+                    .expect("apply v2");
+                    raw.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                         VALUES (1, 'v1_initial', 100), (2, 'v2_verify_report_target_path', 101)",
+                        [],
+                    )
+                    .expect("record v2 migrations");
+                } else {
+                    raw.execute(
+                        "INSERT INTO schema_migrations (version, name, applied_at_ms)
+                         VALUES (1, 'v1_initial', 100)",
+                        [],
+                    )
+                    .expect("record v1 migration");
+                }
+                raw.execute(
+                    "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+                     VALUES (1, ?1, 1, 102)",
+                    [legacy_version],
+                )
+                .expect("seed schema_meta");
+                raw.execute(
+                    "INSERT INTO quota_ledger (
+                        ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                        used_regular_bytes, used_rollback_bytes, updated_at_ms
+                     ) VALUES (1, ?1, ?2, ?3, ?4, 103)",
+                    rusqlite::params![
+                        i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES)
+                            .expect("total"),
+                        i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES)
+                            .expect("reserve"),
+                        i64::try_from(plain_bytes.len()).expect("plain len"),
+                        i64::try_from(legacy_pin_bytes.len()).expect("pin len"),
+                    ],
+                )
+                .expect("seed quota_ledger");
+                raw.execute(
+                    "INSERT INTO cas_objects (
+                        sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                     ) VALUES (?1, ?2, 1, 0, 104)",
+                    rusqlite::params![
+                        &plain_hex,
+                        i64::try_from(plain_bytes.len()).expect("plain len"),
+                    ],
+                )
+                .expect("seed legacy plain cas_objects");
+                raw.execute(
+                    "INSERT INTO cas_objects (
+                        sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                     ) VALUES (?1, ?2, 1, 1, 105)",
+                    rusqlite::params![
+                        &legacy_pin_hex,
+                        i64::try_from(legacy_pin_bytes.len()).expect("pin len"),
+                    ],
+                )
+                .expect("seed legacy pinned cas_objects");
+            }
+
+            let store = Arc::new(
+                RuntimeStore::open(
+                    &db_path,
+                    BootId::new(format!("boot-review-mix-v{legacy_version}"))
+                        .expect("valid boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("upgrade to v3"),
+            );
+            let cas_legacy =
+                CasStore::for_workspace(&ws_legacy, Arc::clone(&store))
+                    .expect("cas_legacy");
+            let cas_a = CasStore::for_workspace(&ws_a, Arc::clone(&store))
+                .expect("cas_a");
+            let cas_b = CasStore::for_workspace(&ws_b, Arc::clone(&store))
+                .expect("cas_b");
+            let cas_c = CasStore::for_workspace(&ws_c, Arc::clone(&store))
+                .expect("cas_c");
+
+            let roots = [
+                ws_legacy.join(".flowy").join("cas"),
+                ws_a.join(".flowy").join("cas"),
+                ws_b.join(".flowy").join("cas"),
+            ];
+            let _ = (&cas_b, &cas_c);
+            let h = &plain_digest;
+            if duplicate {
+                cas_a
+                    .store_bytes(plain_bytes, QuotaReservationKind::Regular)
+                    .expect("ws_a store reg");
+                assert_eq!(cas_a.release_ref(h).expect("ws_a release reg"), 1);
+            }
+            let before = cas_legacy
+                .get_object(h)
+                .expect("q before")
+                .expect("row before")
+                .ref_count;
+            let pins = cas_a
+                .get_root_ref(h)
+                .expect("q root")
+                .map_or(0, |r| r.ref_count);
+            assert_eq!(pins, 0);
+            let returned =
+                cas_a.release_ref(h).expect("no local regular reference");
+            let after = cas_legacy
+                .get_object(h)
+                .expect("q after")
+                .map_or(0, |o| o.ref_count);
+
+            let gc = CasStore::collect_garbage_across_roots(&store, &roots, 0)
+                .expect("multi-root gc");
+            let legacy_readable = cas_legacy.verify_object(h).is_ok();
+            let quota = cas_legacy
+                .quota_snapshot()
+                .expect("quota")
+                .used_regular_bytes;
+            eprintln!(
+                "OBS v{legacy_version} duplicate={duplicate} local_refs={pins} refs={before}->{after} returned={returned} gc_bytes={} legacy_readable={legacy_readable} regular_quota={quota}",
+                gc.reclaimed_bytes
+            );
+            if before != after
+                || !legacy_readable
+                || quota != plain_bytes.len() as u64
+            {
+                bad += 1;
+            }
+        }
+    }
+    assert_eq!(
+        bad, 0,
+        "unreleased legacy regular references must survive a different root's no-op release and GC"
+    );
+}
+
+#[test]
+fn r3_distinct_workspace_keys() {
+    use flowy_agent_store::CasStore;
+    let dir = ScratchDir::new("r3-keys");
+    let store = Arc::new(
+        RuntimeStore::open(
+            dir.path("db.sqlite3"),
+            BootId::new("r3-keys").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("open store"),
+    );
+    let mut failures = 0;
+    for special in [false, true] {
+        #[cfg(windows)]
+        let pair = ("team-\u{0130}", "team-i\u{0307}");
+        #[cfg(not(windows))]
+        let pair = ("team\\client", "team/client");
+        let (a, b) = if special { pair } else { ("team-A", "team-B") };
+        let wa = dir.path(a);
+        let wb = dir.path(b);
+        fs::create_dir_all(&wa).expect("create wa");
+        fs::create_dir_all(&wb).expect("create wb");
+        fs::write(wa.join("marker"), b"first").expect("write marker");
+        assert!(
+            !flowy_core::fs::exists(wb.join("marker")).expect("check marker"),
+            "requires distinct physical directories"
+        );
+        let ca = CasStore::for_workspace(&wa, Arc::clone(&store)).expect("ca");
+        let cb = CasStore::for_workspace(&wb, Arc::clone(&store)).expect("cb");
+        let bytes = if special { b"first1" } else { b"first2" };
+        let h = ca
+            .store_bytes(bytes, QuotaReservationKind::Regular)
+            .expect("store regular")
+            .digest;
+        assert!(ca.verify_object(&h).is_ok());
+        assert!(cb.verify_object(&h).is_err());
+        let wrong = cb.release_ref(&h).expect("wrong release_ref");
+        let roots =
+            [wa.join(".flowy").join("cas"), wb.join(".flowy").join("cas")];
+        let gc = CasStore::collect_garbage_across_roots(&store, &roots, 0)
+            .expect("gc");
+        let ok = ca.verify_object(&h).is_ok();
+        let same = ca.cas_root_key() == cb.cas_root_key();
+        eprintln!(
+            "OBS distinct regular special={special} same_key={same} remaining={wrong} reclaimed={} owner_readable={ok}",
+            gc.reclaimed_bytes
+        );
+        if !ok || wrong != 1 || same {
+            failures += 1;
+        }
+        let h = ca
+            .store_bytes(
+                if special { b"pinned1" } else { b"pinned2" },
+                QuotaReservationKind::RollbackPinned,
+            )
+            .expect("store pinned")
+            .digest;
+        assert!(ca.verify_object(&h).is_ok());
+        assert!(cb.verify_object(&h).is_err());
+        let released = cb
+            .release_rollback_pin(&h)
+            .expect("wrong release_rollback_pin");
+        let count = ca
+            .get_object(&h)
+            .expect("get obj")
+            .map_or(0, |r| r.ref_count);
+        let ok = ca.verify_object(&h).is_ok();
+        eprintln!(
+            "OBS distinct pinned special={special} same_key={same} released={released} remaining={count} owner_readable={ok}"
+        );
+        if released || count != 1 || !ok {
+            failures += 1;
+        }
+    }
+    assert_eq!(failures, 0);
+}
+
+#[test]
+fn r3_wal_conflict() {
+    use flowy_agent_store::CasStore;
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+    for conflict in [false, true] {
+        let dir = ScratchDir::new("r3-wal");
+        let db = dir.path("db.sqlite3");
+        let (wa, wb) = (dir.path("one"), dir.path("two"));
+        let roots =
+            [wa.join(".flowy").join("cas"), wb.join(".flowy").join("cas")];
+        for root in &roots {
+            fs::create_dir_all(root).expect("create root");
+        }
+        let bytes = b"wal-legacy";
+        let digest = ContentDigest::from_bytes(bytes);
+        let h = digest.to_hex();
+        fs::write(roots[0].join(&h), bytes).expect("seed blob");
+        {
+            let raw = open_raw_sqlite(&db);
+            raw.execute_batch(V1_SQL).expect("apply v1");
+            raw.execute("INSERT INTO schema_meta VALUES (1,1,1,111)", [])
+                .expect("seed meta");
+            raw.execute(
+                "INSERT INTO schema_migrations VALUES (1,'v1_initial',111)",
+                [],
+            )
+            .expect("seed mig");
+            raw.execute("INSERT INTO cas_objects VALUES (?1,10,1,1,111)", [&h])
+                .expect("seed cas");
+            raw.execute(
+                "INSERT INTO quota_ledger VALUES (1,1073741824,134217728,0,10,111)",
+                [],
+            )
+            .expect("seed quota");
+            for (i, base) in
+                [&wa, if conflict { &wb } else { &wa }].iter().enumerate()
+            {
+                let p = base.join("doc.txt").to_string_lossy().into_owned();
+                let seq = i64::try_from(i + 1).expect("wal seq");
+                raw.execute(
+                    "INSERT INTO mutation_wal(task_id,wal_seq,target_path,before_sha256,intent_state,recorded_at_ms) VALUES ('r3',?1,?2,?3,'committed',111)",
+                    rusqlite::params![seq, p, &h],
+                )
+                .expect("seed wal");
+            }
+        }
+        let open = || {
+            Arc::new(
+                RuntimeStore::open(
+                    &db,
+                    BootId::new("r3-wal").expect("valid boot"),
+                    HostImmutableConfig::default(),
+                )
+                .expect("open store"),
+            )
+        };
+        let report = {
+            let store = open();
+            CasStore::reconcile_unique_legacy_roots(&store, &roots)
+                .expect("reconcile")
+        };
+        let store = open();
+        let a = CasStore::for_workspace(&wa, Arc::clone(&store)).expect("a");
+        let b = CasStore::for_workspace(&wb, Arc::clone(&store)).expect("b");
+        assert!(!b.release_rollback_pin(&digest).expect("b rel"));
+        let vacated = a.release_rollback_pin(&digest).expect("a rel");
+        CasStore::collect_garbage_across_roots(&store, &roots, 0).expect("gc");
+        let readable = a.verify_object(&digest).is_ok();
+        eprintln!(
+            "OBS wal conflict={conflict} attributed={} skipped={} released={vacated} readable={readable}",
+            report.attributed, report.skipped_ambiguous
+        );
+        assert_eq!(report.attributed, usize::from(!conflict));
+        assert_eq!(report.skipped_ambiguous, usize::from(conflict));
+        assert_eq!(readable, conflict);
+        assert_eq!(vacated, !conflict);
+    }
+}
+
+#[test]
+fn distinct_os_cas_roots_survive_reopen_swapped_gc_order_and_shared_hash_legacy_reconcile()
+ {
+    use flowy_agent_store::{CasStore, LegacyCasAttributionReport};
+
+    const V1_SQL: &str = include_str!("../src/schema/v1_initial.sql");
+
+    let dir = ScratchDir::new("os-distinct-roots-full");
+    let db_path = dir.path("shared_runtime.sqlite3");
+
+    // 1. OS-distinct physical directories that naive text folding or Unix `\`->`/` would collide.
+    #[cfg(windows)]
+    let (name_a, name_b) = ("ws-team-\u{0130}", "ws-team-i\u{0307}");
+    #[cfg(not(windows))]
+    let (name_a, name_b) = ("ws-team\\client", "ws-team/client");
+
+    let wa = dir.path(name_a);
+    let wb = dir.path(name_b);
+    let cas_a_dir = wa.join(".flowy").join("cas");
+    let cas_b_dir = wb.join(".flowy").join("cas");
+    fs::create_dir_all(&cas_a_dir).expect("create wa cas");
+    fs::create_dir_all(&cas_b_dir).expect("create wb cas");
+    fs::write(wa.join("identity.marker"), b"alpha").expect("write marker");
+    assert!(
+        !flowy_core::fs::exists(wb.join("identity.marker"))
+            .expect("probe marker"),
+        "wa and wb must be physically distinct directories"
+    );
+
+    // On Unix, also verify backslash+dot literal filename boundary (e.g. `team\..` and `team\.`)
+    // is accepted as a legal directory name and stays distinct from sibling paths.
+    #[cfg(not(windows))]
+    {
+        let unix_bs_dir = dir.path("team\\..");
+        let unix_bs_dot = dir.path("team\\.");
+        fs::create_dir_all(&unix_bs_dir).expect("create unix team\\..");
+        fs::create_dir_all(&unix_bs_dot).expect("create unix team\\.");
+        let mem_store = Arc::new(
+            RuntimeStore::open_in_memory(
+                BootId::new("boot-unix-bs").expect("boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open mem store"),
+        );
+        let c1 = CasStore::for_workspace(&unix_bs_dir, Arc::clone(&mem_store))
+            .expect("unix dir containing literal backslash+dotdot must open");
+        let c2 = CasStore::for_workspace(&unix_bs_dot, Arc::clone(&mem_store))
+            .expect("unix dir containing literal backslash+dot must open");
+        assert_ne!(c1.cas_root_key(), c2.cas_root_key());
+        let rec = c1
+            .store_bytes(b"unix-bs-payload", QuotaReservationKind::Regular)
+            .expect("store in team\\..");
+        assert_eq!(c2.release_ref(&rec.digest).expect("wrong rel"), 1);
+        let gc = CasStore::collect_garbage_across_roots(
+            &mem_store,
+            &[
+                unix_bs_dot.join(".flowy").join("cas"),
+                unix_bs_dir.join(".flowy").join("cas"),
+            ],
+            0,
+        )
+        .expect("gc unix bs roots");
+        assert_eq!(gc.reclaimed_bytes, 0);
+        assert!(c1.verify_object(&rec.digest).is_ok());
+    }
+
+    // On Windows, verify genuine same-directory Unicode case alias (`Team-Übung` vs `team-übung`)
+    // unifies cleanly while distinct Unicode directories (`team-İ` vs `team-i̇`) stay separate.
+    #[cfg(windows)]
+    {
+        let u_dir = dir.path("Team-\u{00dc}bung");
+        fs::create_dir_all(&u_dir).expect("create unicode dir");
+        let u_lower = dir.path("team-\u{00fc}bung");
+        let mem_store = Arc::new(
+            RuntimeStore::open_in_memory(
+                BootId::new("boot-win-uni-alias").expect("boot"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open mem"),
+        );
+        let cu1 = CasStore::for_workspace(&u_dir, Arc::clone(&mem_store))
+            .expect("open Team-Übung");
+        let cu2 = CasStore::for_workspace(&u_lower, Arc::clone(&mem_store))
+            .expect("open team-übung alias");
+        assert_eq!(
+            cu1.cas_root_key(),
+            cu2.cas_root_key(),
+            "same NTFS directory under Unicode case alias must share one canonical key"
+        );
+    }
+
+    // 2. Seed legacy v2 DB with two single-ref objects:
+    //    - `shared_legacy`: identical bytes on disk in BOTH distinct roots `wa` AND `wb` -> MUST fail closed!
+    //    - `unique_a_legacy`: present ONLY in `wa`, with WAL under `wa` and task_scopes listing BOTH `wa` and `wb` -> MUST attribute to `wa` only!
+    let shared_legacy = b"legacy-shared-across-two-distinct-special-roots";
+    let shared_legacy_d = ContentDigest::from_bytes(shared_legacy);
+    let shared_legacy_hex = shared_legacy_d.to_hex();
+    fs::write(cas_a_dir.join(&shared_legacy_hex), shared_legacy)
+        .expect("seed shared in wa");
+    fs::write(cas_b_dir.join(&shared_legacy_hex), shared_legacy)
+        .expect("seed shared in wb");
+
+    let unique_a_legacy = b"legacy-unique-to-special-root-wa-only";
+    let unique_a_legacy_d = ContentDigest::from_bytes(unique_a_legacy);
+    let unique_a_legacy_hex = unique_a_legacy_d.to_hex();
+    fs::write(cas_a_dir.join(&unique_a_legacy_hex), unique_a_legacy)
+        .expect("seed unique in wa");
+
+    let initial_rb_quota = (shared_legacy.len() + unique_a_legacy.len()) as u64;
+    {
+        let raw = open_raw_sqlite(&db_path);
+        raw.execute_batch(V1_SQL).expect("v1");
+        raw.execute_batch(
+            "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;",
+        )
+        .expect("v2");
+        raw.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms)
+             VALUES (1, 'v1_initial', 100), (2, 'v2_verify_report_target_path', 101)",
+            [],
+        )
+        .expect("migs");
+        raw.execute(
+            "INSERT INTO schema_meta (id, current_version, min_reader_version, updated_at_ms)
+             VALUES (1, 2, 1, 102)",
+            [],
+        )
+        .expect("meta");
+        raw.execute(
+            "INSERT INTO quota_ledger (
+                ledger_id, total_limit_bytes, rollback_reserve_bytes,
+                used_regular_bytes, used_rollback_bytes, updated_at_ms
+             ) VALUES (1, ?1, ?2, 0, ?3, 103)",
+            rusqlite::params![
+                i64::try_from(DEFAULT_TOTAL_QUOTA_BYTES).expect("total"),
+                i64::try_from(DEFAULT_ROLLBACK_RESERVE_BYTES).expect("res"),
+                i64::try_from(initial_rb_quota).expect("rb"),
+            ],
+        )
+        .expect("quota");
+        for (hex, len) in [
+            (&shared_legacy_hex, shared_legacy.len()),
+            (&unique_a_legacy_hex, unique_a_legacy.len()),
+        ] {
+            raw.execute(
+                "INSERT INTO cas_objects (
+                    sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms
+                 ) VALUES (?1, ?2, 1, 1, 104)",
+                rusqlite::params![hex, i64::try_from(len).expect("len")],
+            )
+            .expect("seed cas");
+        }
+        // Task has BOTH wa and wb as fs scopes; WAL targets wa/doc.txt.
+        // Scope matching must NOT collide wa and wb!
+        raw.execute(
+            "INSERT INTO task_scopes (
+                scope_id, task_id, resource_kind, root_locator, members_json, created_at_ms
+             ) VALUES ('scope-a', 'task-special', 'fs', ?1, '[]', 105),
+                      ('scope-b', 'task-special', 'fs', ?2, '[]', 106)",
+            rusqlite::params![
+                wa.to_string_lossy().as_ref(),
+                wb.to_string_lossy().as_ref(),
+            ],
+        )
+        .expect("seed scopes");
+        raw.execute(
+            "INSERT INTO mutation_wal (
+                task_id, wal_seq, target_path, before_sha256, after_sha256,
+                intent_state, volume_id, file_id_hex, recorded_at_ms
+             ) VALUES ('task-special', 1, ?1, ?2, NULL, 'committed', NULL, NULL, 107)",
+            rusqlite::params![
+                wa.join("doc.txt").to_string_lossy().as_ref(),
+                &unique_a_legacy_hex,
+            ],
+        )
+        .expect("seed wal");
+    }
+
+    let roots_ab = [cas_a_dir.clone(), cas_b_dir.clone()];
+    let roots_ba = [cas_b_dir.clone(), cas_a_dir.clone()];
+    let dotted_a = wa.join(".").join(".flowy").join("cas");
+
+    // 3. Upgrade DB, reconcile with both distinct roots (+ dotted duplicate of wa),
+    //    and store v3 Regular + RollbackPinned blobs before closing DB.
+    let v3_reg_bytes = b"v3-regular-isolated-across-reopen";
+    let v3_pin_bytes = b"v3-pinned-isolated-across-reopen";
+    let v3_shared_bytes = b"v3-shared-hash-two-distinct-roots";
+    let (v3_reg_d, v3_pin_d, v3_shared_d);
+    {
+        let store1 = Arc::new(
+            RuntimeStore::open(
+                &db_path,
+                BootId::new("boot-os-keys-1").expect("boot1"),
+                HostImmutableConfig::default(),
+            )
+            .expect("open store1"),
+        );
+        let recon = CasStore::reconcile_unique_legacy_roots(
+            &store1,
+            &[cas_a_dir.clone(), dotted_a.clone(), cas_b_dir.clone()],
+        )
+        .expect("reconcile special roots");
+        assert_eq!(
+            recon,
+            LegacyCasAttributionReport {
+                attributed: 1,        // unique_a_legacy -> wa ONLY
+                skipped_ambiguous: 1, // shared_legacy in BOTH wa & wb must NOT collapse to 1 root!
+                skipped_multi_ref: 0,
+                skipped_missing_or_corrupt: 0,
+            }
+        );
+
+        let ca = CasStore::for_workspace(&wa, Arc::clone(&store1)).expect("ca");
+        let cb = CasStore::for_workspace(&wb, Arc::clone(&store1)).expect("cb");
+        assert_ne!(ca.cas_root_key(), cb.cas_root_key());
+        v3_reg_d = ca
+            .store_bytes(v3_reg_bytes, QuotaReservationKind::Regular)
+            .expect("store v3 reg")
+            .digest;
+        v3_pin_d = ca
+            .store_bytes(v3_pin_bytes, QuotaReservationKind::RollbackPinned)
+            .expect("store v3 pin")
+            .digest;
+        v3_shared_d = ca
+            .store_bytes(v3_shared_bytes, QuotaReservationKind::Regular)
+            .expect("store shared in wa")
+            .digest;
+        let rec_b = cb
+            .store_bytes(v3_shared_bytes, QuotaReservationKind::Regular)
+            .expect("store shared in wb");
+        assert_eq!(rec_b.ref_count, 2);
+        assert_eq!(ca.list_object_roots(&v3_shared_d).expect("roots").len(), 2);
+    }
+
+    // 4. Reopen DB cleanly: verify wrong-root isolation, swapped GC root order [A, B] & [B, A],
+    //    cross-workspace same-hash release, and legitimate legacy release + quota consistency.
+    let store2 = Arc::new(
+        RuntimeStore::open(
+            &db_path,
+            BootId::new("boot-os-keys-2").expect("boot2"),
+            HostImmutableConfig::default(),
+        )
+        .expect("reopen store2"),
+    );
+    let ca = CasStore::for_workspace(&wa, Arc::clone(&store2)).expect("ca2");
+    let cb = CasStore::for_workspace(&wb, Arc::clone(&store2)).expect("cb2");
+    let ca_dotted =
+        CasStore::open(dotted_a.clone(), Arc::clone(&store2)).expect("dotted");
+    assert_eq!(ca.cas_root_key(), ca_dotted.cas_root_key());
+    assert_ne!(ca.cas_root_key(), cb.cas_root_key());
+
+    // Wrong workspace `cb` attempts release on all of `wa`'s blobs after reopen -> all no-op!
+    assert_eq!(cb.release_ref(&v3_reg_d).expect("cb reg noop"), 1);
+    assert!(!cb.release_rollback_pin(&v3_pin_d).expect("cb pin noop"));
+    assert!(
+        !cb.release_rollback_pin(&unique_a_legacy_d)
+            .expect("cb unique legacy noop")
+    );
+    assert!(
+        !cb.release_rollback_pin(&shared_legacy_d)
+            .expect("cb shared legacy noop")
+    );
+    assert!(
+        !ca.release_rollback_pin(&shared_legacy_d)
+            .expect("ca shared legacy fail-closed noop")
+    );
+
+    // Swap GC order ([A, B] AND [B, A] AND with dotted alias): all `wa` blobs & shared legacy survive!
+    for gc_roots in [
+        roots_ab.as_slice(),
+        roots_ba.as_slice(),
+        &[dotted_a, cas_b_dir, cas_a_dir],
+    ] {
+        let gc = CasStore::collect_garbage_across_roots(&store2, gc_roots, 0)
+            .expect("swapped gc");
+        assert_eq!(gc.reclaimed_bytes, 0);
+        for d in [
+            &v3_reg_d,
+            &v3_pin_d,
+            &v3_shared_d,
+            &unique_a_legacy_d,
+            &shared_legacy_d,
+        ] {
+            assert!(ca.verify_object(d).is_ok());
+        }
+        assert!(cb.verify_object(&v3_shared_d).is_ok());
+        assert!(cb.verify_object(&shared_legacy_d).is_ok());
+    }
+
+    // Release ONLY `cb`'s copy of `v3_shared_d` (2 -> 1), then run GC in swapped order [B, A] and [A, B]:
+    // `cb`'s disk copy is reclaimed while `ca`'s copy stays 100% readable!
+    assert_eq!(cb.release_ref(&v3_shared_d).expect("cb rel own shared"), 1);
+    let gc_ba = CasStore::collect_garbage_across_roots(&store2, &roots_ba, 0)
+        .expect("gc [B, A]");
+    assert_eq!(gc_ba.reclaimed_bytes, 0);
+    assert!(ca.verify_object(&v3_shared_d).is_ok());
+    assert!(
+        !flowy_core::fs::exists(cb.object_path(&v3_shared_d)).unwrap_or(false),
+        "wb unreferenced copy must be cleaned while wa copy stays alive"
+    );
+    let gc_ab = CasStore::collect_garbage_across_roots(&store2, &roots_ab, 0)
+        .expect("gc [A, B]");
+    assert_eq!(gc_ab.reclaimed_bytes, 0);
+    assert!(ca.verify_object(&v3_shared_d).is_ok());
+
+    // Legitimate owner `ca` releases `unique_a_legacy`, `v3_pin_d`, `v3_reg_d`, `v3_shared_d`;
+    // only `shared_legacy` remains preserved fail-closed with exact quota!
+    assert!(
+        ca.release_rollback_pin(&unique_a_legacy_d)
+            .expect("rel unique")
+    );
+    assert!(ca.release_rollback_pin(&v3_pin_d).expect("rel v3 pin"));
+    assert_eq!(ca.release_ref(&v3_reg_d).expect("rel v3 reg"), 0);
+    assert_eq!(ca.release_ref(&v3_shared_d).expect("rel v3 shared"), 0);
+    let gc_final =
+        CasStore::collect_garbage_across_roots(&store2, &roots_ba, 0)
+            .expect("final gc");
+    assert_eq!(
+        gc_final.reclaimed_bytes,
+        (v3_reg_bytes.len() + v3_shared_bytes.len()) as u64
+    );
+    assert!(ca.verify_object(&shared_legacy_d).is_ok());
+    assert!(cb.verify_object(&shared_legacy_d).is_ok());
+    let snap = ca.quota_snapshot().expect("final quota");
+    assert_eq!(snap.used_regular_bytes, 0);
+    assert_eq!(snap.used_rollback_bytes, shared_legacy.len() as u64);
 }
