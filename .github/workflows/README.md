@@ -27,7 +27,7 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
 `bun install --frozen-lockfile`):
 
 - **Linux APT isolation (`scripts/ci-apt-install.mjs`)** — shared by `ci.yml`,
-  `flowy18-ui.yml` (`linux-ui-headless`, invoked directly via preinstalled `node`
+  `flowy18-ui.yml` (`linux-ui-headless` and `linux-sandbox`, invoked directly via preinstalled `node`
   without `setup-bun`), and `release-modelscope.yml`. Checks `dpkg-query` first so jobs whose tools
   are already preinstalled on `ubuntu-24.04` (such as `repo-gates`'s
   `squashfs-tools` and `7zip`) skip APT network calls while still verifying the
@@ -47,7 +47,9 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
 - **rust-compile** — `cargo check --workspace --tests --locked`. Compiles every
   crate *and* every test target; it does not run them. A cold run is slow (the
   workspace includes the vendored sherpa/onnx build scripts), which is what the
-  cache and the 120-minute timeout are for. Skipped only when
+  cache (`save-if: ${{ github.ref == 'refs/heads/main' }}` on both `rust-compile`
+  and `tests` so PRs/failed builds never pollute the 10 GiB repo cache budget)
+  and the 120-minute timeout are for. Skipped only when
   `rust_needed == 'false'` (all changed paths are docs or Flowy 1.8 UI).
 - **repo-gates** — the gates that are green today, one per line so a failure
   names the offender: `check:i18n`, `check:theme`, `check:icons`,

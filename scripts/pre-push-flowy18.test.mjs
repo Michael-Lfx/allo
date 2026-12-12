@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   filterFlowy18RustPaths,
   parsePushLines,
@@ -20,10 +22,13 @@ describe("pre-push flowy18 trigger logic", () => {
     expect(parsed[0].localRef).toBe("refs/heads/feat");
   });
 
-  test("triggers only for flowy18_wip or flowy18-ui workflow changes", () => {
+  test("triggers for flowy18_wip, workflow, .cargo, and shared CI helper changes", () => {
     expect(touchesFlowy18Paths(["scripts/prune-build.mjs", "README.md"])).toBe(false);
     expect(touchesFlowy18Paths(["flowy18_wip/crates/flowy-app/src/lib.rs"])).toBe(true);
     expect(touchesFlowy18Paths([".github/workflows/flowy18-ui.yml"])).toBe(true);
+    expect(touchesFlowy18Paths([".cargo/config.toml"])).toBe(true);
+    expect(touchesFlowy18Paths(["scripts/ci-apt-install.mjs"])).toBe(true);
+    expect(touchesFlowy18Paths(["scripts/ci-use-crates-io.mjs"])).toBe(true);
     expect(
       shouldTriggerFlowy18Check({
         updates: [{ localRef: "a", localOid: "111", remoteRef: "b", remoteOid: "000" }],
@@ -93,7 +98,7 @@ describe("pre-push flowy18 trigger logic", () => {
 
   test("filters only Rust/Cargo/embedded-asset inputs and normalizes Windows separators", () => {
     expect(touchesFlowy18Paths(["flowy18_wip\\crates\\flowy-ui\\src\\lib.rs"])).toBe(true);
-    expect(touchesFlowy18Paths([".cargo/config.toml"])).toBe(false);
+    expect(touchesFlowy18Paths([".cargo\\config.toml"])).toBe(true);
 
     const mixed = [
       "flowy18_wip/AGENTS.md",
@@ -280,5 +285,104 @@ describe("pre-push flowy18 trigger logic", () => {
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
+  });
+
+  test("triggers verify-touched clippy for .cargo/config.toml and fast-only for shared CI helpers", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "pre-push-flowy18-cargo-"));
+    try {
+      const scriptsDir = join(sandbox, "flowy18_wip", "scripts");
+      const fastPath = join(scriptsDir, "check-fast.mjs");
+      const verifyPath = join(scriptsDir, "verify-touched.mjs");
+      mkdirSync(scriptsDir, { recursive: true });
+      writeFileSync(fastPath, "console.log('fast')\n");
+      writeFileSync(verifyPath, "console.log('verify')\n");
+
+      const pushLine = `refs/heads/feat ${"a".repeat(40)} refs/heads/feat ${"1".repeat(40)}\n`;
+
+      const cargoCalls = [];
+      const cargoCode = runPrePushCheck({
+        repoRoot: sandbox,
+        remoteName: "origin",
+        stdinText: pushLine,
+        env: {},
+        listChangedFiles: () => [".cargo/config.toml"],
+        runner: (scriptPath, args = [], opts = {}) => {
+          cargoCalls.push({ scriptPath, args, input: opts.input ?? null });
+          return 0;
+        },
+      });
+      expect(cargoCode).toBe(0);
+      expect(cargoCalls).toEqual([
+        { scriptPath: fastPath, args: [], input: null },
+        {
+          scriptPath: verifyPath,
+          args: ["--clippy-only", "--no-fast", "--paths-stdin"],
+          input: ".cargo/config.toml\n",
+        },
+      ]);
+
+      const helperCalls = [];
+      const helperCode = runPrePushCheck({
+        repoRoot: sandbox,
+        remoteName: "origin",
+        stdinText: pushLine,
+        env: {},
+        listChangedFiles: () => ["scripts/ci-apt-install.mjs", "scripts/ci-use-crates-io.mjs"],
+        runner: (scriptPath, args = []) => {
+          helperCalls.push({ scriptPath, args });
+          return 0;
+        },
+      });
+      expect(helperCode).toBe(0);
+      expect(helperCalls).toEqual([{ scriptPath: fastPath, args: [] }]);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("fails closed when git rev-list fails unless FLOWY_SKIP_PREPUSH_CHECK=1", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "pre-push-flowy18-gitfail-"));
+    try {
+      const scriptsDir = join(sandbox, "flowy18_wip", "scripts");
+      mkdirSync(scriptsDir, { recursive: true });
+      writeFileSync(join(scriptsDir, "check-fast.mjs"), "process.exit(0);\n");
+
+      const pushLine = `refs/heads/feat ${"deadbeef".repeat(5)} refs/heads/feat ${"0".repeat(40)}\n`;
+      const failCode = runPrePushCheck({
+        repoRoot: sandbox,
+        remoteName: "origin",
+        stdinText: pushLine,
+        env: {},
+      });
+      expect(failCode).toBe(1);
+
+      const skipCode = runPrePushCheck({
+        repoRoot: sandbox,
+        remoteName: "origin",
+        stdinText: pushLine,
+        env: { FLOWY_SKIP_PREPUSH_CHECK: "1" },
+      });
+      expect(skipCode).toBe(0);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("executes direct CLI entrypoint under Node even with alternate Windows drive-letter casing", () => {
+    const rawScriptPath = resolve(fileURLToPath(new URL("./pre-push-flowy18.mjs", import.meta.url)));
+    const invokedScriptPath =
+      process.platform === "win32" && /^[A-Z]:/.test(rawScriptPath)
+        ? `${rawScriptPath[0].toLowerCase()}${rawScriptPath.slice(1)}`
+        : rawScriptPath;
+    const badPushLine = `refs/heads/feat ${"deadbeef".repeat(5)} refs/heads/feat ${"0".repeat(40)}\n`;
+    const res = spawnSync("node", [invokedScriptPath, "origin"], {
+      input: badPushLine,
+      env: { ...process.env, FLOWY_SKIP_PREPUSH_CHECK: "" },
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    expect(res.error).toBeUndefined();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("[pre-push] ERROR:");
   });
 });

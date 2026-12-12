@@ -29,6 +29,8 @@
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Paths whose changes cannot affect the Rust build. Deliberately narrow: a
@@ -420,7 +422,16 @@ function selfTest() {
   console.log(`ci-changed-paths: ${assertions} assertions passed`);
 }
 
-if (import.meta.main) {
+const scriptPath = fileURLToPath(import.meta.url);
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+
+if (isDirectRun) {
   if (process.argv.slice(2).includes("--self-test")) {
     selfTest();
   } else {

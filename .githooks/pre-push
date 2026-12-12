@@ -15,5 +15,8 @@ if [ -n "$stdin_refs" ]; then
     printf '%s\n' "$stdin_refs" | bun "$repo_root/scripts/pre-push-flowy18.mjs" "$@"
   elif command -v node >/dev/null 2>&1; then
     printf '%s\n' "$stdin_refs" | node "$repo_root/scripts/pre-push-flowy18.mjs" "$@"
+  else
+    echo "[pre-push] ERROR: neither bun nor node is on PATH; cannot run flowy18 pre-push check." >&2
+    exit 1
   fi
 fi

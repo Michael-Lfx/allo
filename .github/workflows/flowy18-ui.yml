@@ -199,7 +199,7 @@ jobs:
       - name: Install Linux GPUI build dependencies
         working-directory: .
         run: |
-          node --input-type=module -e 'import { installAptPackages, parseCliArgs } from "./scripts/ci-apt-install.mjs"; installAptPackages(parseCliArgs(process.argv.slice(1)));' -- \
+          node scripts/ci-apt-install.mjs \
             --verify-bin pkg-config -- \
             pkg-config \
             libxkbcommon-dev \
@@ -288,7 +288,7 @@ jobs:
       - name: Install Bubblewrap for sandbox integration
         working-directory: .
         run: |
-          node --input-type=module -e 'import { installAptPackages, parseCliArgs } from "./scripts/ci-apt-install.mjs"; installAptPackages(parseCliArgs(process.argv.slice(1)));' -- \
+          node scripts/ci-apt-install.mjs \
             --verify-bin bwrap -- \
             bubblewrap
       - name: Verify nonprivileged Bubblewrap namespace support
