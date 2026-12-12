@@ -484,8 +484,8 @@ fn non_user_invocable_installed_skill_disables_try_out_in_shelf_and_detail_dialo
 
     let root = test_root("skills-non-user-invocable-dialogs");
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(5));
     while std::time::Instant::now() < deadline {
         vcx.run_until_parked();
         let ready = app.read_with(&vcx, |app, cx| {
@@ -632,8 +632,8 @@ fn sync_studio_skills_event_updates_agent_catalog_and_composer_chips(
 
     let root = test_root("skills-sync-catalog");
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(5));
     while std::time::Instant::now() < deadline {
         vcx.run_until_parked();
         if app.read_with(&vcx, |app, cx| {

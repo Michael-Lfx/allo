@@ -107,7 +107,7 @@ fn system_proxy_config() -> Option<SystemProxyConfig> {
     let now = Instant::now();
     let cached = SYSTEM_PROXY_CACHE
         .lock()
-        .expect("system proxy cache lock")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .as_ref()
         .filter(|entry| {
             now.duration_since(entry.detected_at) < SYSTEM_PROXY_CACHE_TTL
@@ -117,7 +117,9 @@ fn system_proxy_config() -> Option<SystemProxyConfig> {
         return entry.config;
     }
     let config = detect_platform_proxy();
-    *SYSTEM_PROXY_CACHE.lock().expect("system proxy cache lock") =
+    *SYSTEM_PROXY_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
         Some(CachedSystemProxyConfig {
             detected_at: now,
             config: config.clone(),
@@ -435,5 +437,18 @@ mod tests {
             Some("http://127.0.0.1:7890")
         );
         assert_eq!(config.no_proxy.as_deref(), Some("localhost"));
+    }
+
+    #[test]
+    fn system_proxy_config_recovers_after_poisoned_cache_mutex() {
+        let handle = std::thread::spawn(|| {
+            let _guard = SYSTEM_PROXY_CACHE.lock();
+            panic!("intentional poison for recovery test");
+        });
+        assert!(handle.join().is_err());
+
+        let _ = system_proxy_config();
+        let _ = system_proxy_config();
+        SYSTEM_PROXY_CACHE.clear_poison();
     }
 }

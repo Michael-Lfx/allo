@@ -3,6 +3,7 @@
 //! minimal OOXML `.xlsx` archive builder.
 
 #![allow(dead_code)]
+#![expect(clippy::expect_used, reason = "integration test fixture helpers")]
 
 use std::collections::VecDeque;
 use std::fs;

@@ -116,6 +116,7 @@ impl Render for SplitModalHarness {
     }
 }
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn open_sized_window<V: Render + 'static>(
     cx: &TestAppContext,
     width: f32,

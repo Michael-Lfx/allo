@@ -692,7 +692,7 @@ mod tests {
             "q3.pptx",
             &shapes,
             &CancelToken::new(),
-            Duration::from_secs(5),
+            flowy_core::test_wait_timeout(Duration::from_secs(5)),
         )
         .await;
         let _ = ok_srv.await;
@@ -750,7 +750,7 @@ mod tests {
             "q3.pptx",
             &shapes,
             &CancelToken::new(),
-            Duration::from_secs(5),
+            flowy_core::test_wait_timeout(Duration::from_secs(5)),
         )
         .await;
         let _ = err_srv.await;
@@ -939,7 +939,7 @@ mod tests {
             "q3.pptx",
             &shapes,
             &CancelToken::new(),
-            Duration::from_secs(5),
+            flowy_core::test_wait_timeout(Duration::from_secs(5)),
         )
         .await;
         let _ = server.await;

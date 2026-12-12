@@ -73,54 +73,55 @@ impl DeliveryStore {
             read_regular_file_bounded(artifact, crate::MAX_ARTIFACT_BYTES)?;
         let artifact_hash = hash_bytes(&bytes);
         let path_display = artifact.display().to_string();
-        let report = self.latest_report(artifact)?;
-        let hard_block = match &report {
-            None => Some(BlockReason::MissingReport),
+        let report = match self.latest_report(artifact)? {
             Some(r)
-                if expected_report_id.trim().is_empty()
-                    || r.id != expected_report_id
-                    || r.artifact_hash != artifact_hash =>
+                if !expected_report_id.trim().is_empty()
+                    && r.id == expected_report_id
+                    && r.artifact_hash == artifact_hash =>
             {
-                Some(BlockReason::HashMismatch)
+                r
             }
-            Some(_) => None,
-        };
-        let issues =
-            report.as_ref().map_or_else(Vec::new, |r| r.issues.clone());
-        let report_id = report.as_ref().map(|r| r.id.clone());
-        if let Some(reason) = hard_block {
-            self.append_blocked_event(
-                &delivery_id,
-                &path_display,
-                &artifact_hash,
-                reason.code(),
-                issues,
-                now_ms,
-            )?;
-            tracing::info!(
-                target: "flowy.delivery",
-                delivery_id = %delivery_id,
-                artifact_hash = %artifact_hash,
-                outcome = "blocked",
-                code = reason.code(),
-                "override delivery rejected: report missing, empty, or artifact changed"
-            );
-            return Ok((
-                DeliveryResult {
-                    outcome: DeliveryOutcome {
-                        delivery_id,
-                        delivered: false,
-                        blocked: Some(reason),
-                        report_id,
-                        override_used: false,
-                        exemption_code: None,
+            other => {
+                let (reason, issues, report_id) = match other {
+                    None => (BlockReason::MissingReport, Vec::new(), None),
+                    Some(r) => {
+                        (BlockReason::HashMismatch, r.issues, Some(r.id))
+                    }
+                };
+                self.append_blocked_event(
+                    &delivery_id,
+                    &path_display,
+                    &artifact_hash,
+                    reason.code(),
+                    issues,
+                    now_ms,
+                )?;
+                tracing::info!(
+                    target: "flowy.delivery",
+                    delivery_id = %delivery_id,
+                    artifact_hash = %artifact_hash,
+                    outcome = "blocked",
+                    code = reason.code(),
+                    "override delivery rejected: report missing, empty, or artifact changed"
+                );
+                return Ok((
+                    DeliveryResult {
+                        outcome: DeliveryOutcome {
+                            delivery_id,
+                            delivered: false,
+                            blocked: Some(reason),
+                            report_id,
+                            override_used: false,
+                            exemption_code: None,
+                        },
+                        value: None,
                     },
-                    value: None,
-                },
-                artifact_hash,
-            ));
-        }
-        let report = report.expect("report checked above");
+                    artifact_hash,
+                ));
+            }
+        };
+        let issues = report.issues;
+        let report_id = Some(report.id);
         let blocked = if !report.ok {
             Some(BlockReason::VerificationFailed)
         } else if contract_revision_mismatched(

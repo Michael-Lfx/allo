@@ -17,7 +17,9 @@ const CARD_MIN_WIDTH: f32 = 320.0;
 
 impl LibraryPanel {
     pub(super) fn content(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let query = self.query_state().read(cx).value().to_string();
+        let query = self.query_state().map_or_else(String::new, |state| {
+            state.read(cx).value().to_string()
+        });
         let groups = self.model.groups(&query);
         let mut column = div().w_full().flex().flex_col().gap(px(24.));
         if groups.is_empty() {
@@ -89,9 +91,11 @@ impl LibraryPanel {
                     .variant(theme::ControlVariant::Secondary)
                     .on_click(cx.listener(
                         |panel, _, window, cx| {
-                            panel.query_state().update(cx, |state, cx| {
-                                state.set_value("", window, cx);
-                            });
+                            if let Some(query) = panel.query_state() {
+                                query.update(cx, |state, cx| {
+                                    state.set_value("", window, cx);
+                                });
+                            }
                             panel.model.category = Category::All;
                             panel.model.favorites_only = false;
                             cx.emit(LibraryEvent::ClearFiltersRequested);

@@ -530,7 +530,8 @@ fn artifact_ids(handle: &AgentHandle) -> Vec<String> {
 /// open. The test edits files the turn just delivered, so retry the two
 /// user-simulation operations instead of making the suite timing-sensitive.
 fn write_with_retry(path: &std::path::Path, bytes: &[u8]) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(5));
     loop {
         match fs::write(path, bytes) {
             Ok(()) => return,
@@ -545,7 +546,8 @@ fn write_with_retry(path: &std::path::Path, bytes: &[u8]) {
 }
 
 fn remove_with_retry(path: &std::path::Path) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(5));
     loop {
         match fs::remove_file(path) {
             Ok(()) => return,

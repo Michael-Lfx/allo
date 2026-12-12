@@ -132,11 +132,7 @@ async fn wait_runs(
     id: AutomationId,
     done: impl Fn(&[Run]) -> bool,
 ) -> Vec<Run> {
-    let limit = if cfg!(windows) || std::env::var_os("CI").is_some() {
-        Duration::from_secs(20)
-    } else {
-        Duration::from_secs(5)
-    };
+    let limit = flowy_core::test_wait_timeout(Duration::from_secs(5));
     let deadline = tokio::time::Instant::now() + limit;
     while tokio::time::Instant::now() < deadline {
         let runs = service.history(id, 10).unwrap();
@@ -149,11 +145,7 @@ async fn wait_runs(
 }
 
 async fn wait_executor_calls(executor: &FakeExecutor, min_calls: usize) {
-    let limit = if cfg!(windows) || std::env::var_os("CI").is_some() {
-        Duration::from_secs(20)
-    } else {
-        Duration::from_secs(5)
-    };
+    let limit = flowy_core::test_wait_timeout(Duration::from_secs(5));
     let deadline = tokio::time::Instant::now() + limit;
     while tokio::time::Instant::now() < deadline {
         if executor.calls.load(Ordering::SeqCst) >= min_calls {
@@ -646,7 +638,8 @@ async fn deleting_a_conversation_cancels_runs_and_removes_runs_and_automations()
     h.service.delete_conversation("r-1").unwrap();
     assert_eq!(h.service.list().unwrap(), vec![kept]);
     assert_eq!(h.service.run(run.id).unwrap(), None);
-    let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let cancel_deadline = tokio::time::Instant::now()
+        + flowy_core::test_wait_timeout(Duration::from_secs(5));
     while h.service.cancel(run.id)
         && tokio::time::Instant::now() < cancel_deadline
     {

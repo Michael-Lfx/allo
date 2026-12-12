@@ -2,6 +2,8 @@
 //! settling waiters, disambiguation option parsing, scripted `ModelProvider`,
 //! and local skill fixture builders.
 
+#![expect(clippy::expect_used, reason = "integration test harness helpers")]
+
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};

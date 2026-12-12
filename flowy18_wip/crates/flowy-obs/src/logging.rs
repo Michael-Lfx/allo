@@ -12,8 +12,16 @@ const NOISE_SUPPRESSIONS: &[&str] =
 
 /// Hold for the process lifetime so non-blocking appenders and Sentry flush.
 pub struct LogGuards {
-    _file: tracing_appender::non_blocking::WorkerGuard,
+    file: Option<tracing_appender::non_blocking::WorkerGuard>,
     _sentry: sentry::ClientInitGuard,
+}
+
+impl LogGuards {
+    /// Returns whether the rolling file appender initialized successfully.
+    #[must_use]
+    pub const fn has_file_appender(&self) -> bool {
+        self.file.is_some()
+    }
 }
 
 impl std::fmt::Debug for LogGuards {
@@ -107,20 +115,31 @@ pub fn init_tracing(log_dir: &Path, log_level: Option<&str>) -> LogGuards {
         .with_filter(build_env_filter(log_level));
 
     let log_dir_os = rolling_log_dir_path(log_dir);
-    let file_appender =
-        tracing_appender::rolling::RollingFileAppender::builder()
+    let (file_layer, file_guard) =
+        match tracing_appender::rolling::RollingFileAppender::builder()
             .rotation(tracing_appender::rolling::Rotation::DAILY)
             .filename_suffix("flowy.log")
             .build(log_dir_os)
-            .expect("failed to create Flowy log appender");
-    let (non_blocking, file_guard) =
-        tracing_appender::non_blocking(file_appender);
-    let file_layer = fmt::layer()
-        .json()
-        .with_writer(non_blocking)
-        .with_ansi(false)
-        .with_target(true)
-        .with_filter(build_env_filter(log_level));
+        {
+            Ok(file_appender) => {
+                let (non_blocking, guard) =
+                    tracing_appender::non_blocking(file_appender);
+                let layer = fmt::layer()
+                    .json()
+                    .with_writer(non_blocking)
+                    .with_ansi(false)
+                    .with_target(true)
+                    .with_filter(build_env_filter(log_level));
+                (Some(layer), Some(guard))
+            }
+            Err(error) => {
+                eprintln!(
+                    "[flowy-obs] failed to create Flowy log appender at {}: {error}; continuing with console logging only",
+                    log_dir.display()
+                );
+                (None, None)
+            }
+        };
 
     if let Err(error) = tracing_subscriber::registry()
         .with(console_layer)
@@ -161,7 +180,7 @@ pub fn init_tracing(log_dir: &Path, log_level: Option<&str>) -> LogGuards {
     }
 
     LogGuards {
-        _file: file_guard,
+        file: file_guard,
         _sentry: sentry_guard,
     }
 }
@@ -285,6 +304,7 @@ mod tests {
         );
 
         let guards = init_tracing(&deep_dir, None);
+        assert!(guards.has_file_appender());
         drop(guards);
 
         let log_files: Vec<_> = flowy_core::fs::read_dir(&deep_dir)
@@ -297,6 +317,30 @@ mod tests {
             }),
             "expected dated flowy.log inside >265-char log dir"
         );
+
+        let _ = flowy_core::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn init_tracing_degrades_to_console_when_log_dir_is_unwritable() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-obs-unwritable-{}-{stamp}",
+            std::process::id()
+        ));
+        flowy_core::fs::create_dir_all(&root)
+            .expect("create unwritable log test root");
+        let blocker = root.join("not-a-directory");
+        flowy_core::fs::write(&blocker, b"blocker")
+            .expect("write regular file blocking log_dir");
+
+        let guards = init_tracing(&blocker, None);
+        assert!(!guards.has_file_appender());
+        drop(guards);
 
         let _ = flowy_core::fs::remove_dir_all(&root);
     }

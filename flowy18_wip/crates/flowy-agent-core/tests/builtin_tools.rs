@@ -160,6 +160,7 @@ impl Drop for TempDir {
     }
 }
 
+#[expect(clippy::panic, reason = "integration test assertion helper")]
 fn unwrap_success_value(result: ToolExecutionResult) -> serde_json::Value {
     match result {
         ToolExecutionResult::Success { value, .. } => value,

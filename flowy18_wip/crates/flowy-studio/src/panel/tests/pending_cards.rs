@@ -949,8 +949,8 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
             cx,
         );
     });
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
         vcx.run_until_parked();
         let done = vcx.read_entity(&panel, |panel, _| {
@@ -1026,8 +1026,8 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
             panel.send_prompt(cx);
         });
     });
-    let b_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let b_deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
         vcx.run_until_parked();
         let ready =

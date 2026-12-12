@@ -1323,7 +1323,10 @@ impl ArtifactStore {
                 ));
             }
             Self::verify_payload(&staged.join("payload"), &prepared.receipt)?;
-            fs::create_dir_all(item.parent().expect("item path has parent"))?;
+            let Some(parent) = item.parent() else {
+                return Err(invalid("artifact item path has no parent"));
+            };
+            fs::create_dir_all(parent)?;
             fs::rename(&staged, &item)?;
             let manifest_path = item.join("prepared.json");
             let mut manifest = read_manifest(&manifest_path)?;
@@ -1605,13 +1608,10 @@ impl ArtifactStore {
                     scan.diagnostics
                         .push(format!("{}: {error}", path.display()));
                 }
-                if entry.file_name() == "manifest.json"
-                    || entry.file_name() == "prepared.json"
+                if (entry.file_name() == "manifest.json"
+                    || entry.file_name() == "prepared.json")
+                    && let Some(parent) = path.parent().map(Path::to_path_buf)
                 {
-                    let parent = path
-                        .parent()
-                        .expect("managed file has parent")
-                        .to_path_buf();
                     match manifests.get(&parent) {
                         Some(_) if entry.file_name() == "prepared.json" => {}
                         _ => {

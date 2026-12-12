@@ -188,54 +188,86 @@ fn shell_key_binding<A: Action>(
     action: A,
     context: Option<&str>,
     cx: &App,
-) -> KeyBinding {
-    let predicate = context.map(|expr| {
-        Rc::new(
-            KeyBindingContextPredicate::parse(expr)
-                .expect("valid keybinding context predicate"),
-        )
-    });
+) -> Option<KeyBinding> {
+    let predicate = match context {
+        Some(expr) => match KeyBindingContextPredicate::parse(expr) {
+            Ok(parsed) => Some(Rc::new(parsed)),
+            Err(error) => {
+                tracing::error!(
+                    target: "flowy.boot",
+                    keystrokes,
+                    context = expr,
+                    ?error,
+                    "skipping invalid shell keybinding context predicate"
+                );
+                return None;
+            }
+        },
+        None => None,
+    };
     // `KeyBinding::new` calls `Keystroke::parse` with `os: None` and rejects
     // `secondary-`; `KeyBinding::load` resolves `secondary-` to Cmd on macOS
     // and Ctrl on Windows/Linux using `cx.platform_info().os`.
-    KeyBinding::load(keystrokes, Box::new(action), predicate, false, None, cx)
-        .expect("valid shell keybinding")
+    match KeyBinding::load(
+        keystrokes,
+        Box::new(action),
+        predicate,
+        false,
+        None,
+        cx,
+    ) {
+        Ok(binding) => Some(binding),
+        Err(error) => {
+            tracing::error!(
+                target: "flowy.boot",
+                keystrokes,
+                ?context,
+                ?error,
+                "skipping invalid shell keybinding"
+            );
+            None
+        }
+    }
 }
 
 fn global_key_bindings(cx: &App) -> Vec<KeyBinding> {
-    vec![
-        KeyBinding::new("enter", SignIn, Some("Login")),
+    [
+        Some(KeyBinding::new("enter", SignIn, Some("Login"))),
         // The composer submits on Enter; Shift+Enter reaches the editor's own
         // Enter action, which keeps inserting newlines.
-        KeyBinding::new("enter", flowy_studio::SubmitComposer, Some("Input")),
-        KeyBinding::new(
+        Some(KeyBinding::new(
+            "enter",
+            flowy_studio::SubmitComposer,
+            Some("Input"),
+        )),
+        Some(KeyBinding::new(
             "shift-enter",
             Enter {
                 secondary: false,
                 shift: true,
             },
             Some("Input"),
-        ),
+        )),
         // Tab moves focus instead of inserting an indent in a field.
-        KeyBinding::new("tab", FocusNext, Some("Input")),
-        KeyBinding::new("shift-tab", FocusPrevious, Some("Input")),
-        KeyBinding::new("tab", FocusNext, None),
-        KeyBinding::new("shift-tab", FocusPrevious, None),
+        Some(KeyBinding::new("tab", FocusNext, Some("Input"))),
+        Some(KeyBinding::new("shift-tab", FocusPrevious, Some("Input"))),
+        Some(KeyBinding::new("tab", FocusNext, None)),
+        Some(KeyBinding::new("shift-tab", FocusPrevious, None)),
         // Registered after the two above, at the same depth, so it wins:
         // same-depth bindings resolve last-registered-first. The outer key
         // context of a multi-line field sits on an ancestor and therefore
         // loses to the editor's own "Input", which is why this cannot live
         // there. The handler moves focus itself when no multi-line field holds
         // it, so single-line fields keep their old behaviour.
-        KeyBinding::new("tab", InsertIndent, Some("Input")),
+        Some(KeyBinding::new("tab", InsertIndent, Some("Input"))),
         // Cursor / VS Code: toggle primary side bar (`Cmd+B` on macOS, `Ctrl+B` on Windows/Linux)
         shell_key_binding("secondary-b", ToggleDock, None, cx),
         // Cursor / VS Code: navigate back / forward
-        KeyBinding::new("ctrl--", NavigateBack, None),
-        KeyBinding::new("alt-left", NavigateBack, None),
+        Some(KeyBinding::new("ctrl--", NavigateBack, None)),
+        Some(KeyBinding::new("alt-left", NavigateBack, None)),
         shell_key_binding("secondary-[", NavigateBack, None, cx),
-        KeyBinding::new("ctrl-shift--", NavigateForward, None),
-        KeyBinding::new("alt-right", NavigateForward, None),
+        Some(KeyBinding::new("ctrl-shift--", NavigateForward, None)),
+        Some(KeyBinding::new("alt-right", NavigateForward, None)),
         shell_key_binding("secondary-]", NavigateForward, None, cx),
         // Global quick search (`Cmd/Ctrl+K` and `Cmd/Ctrl+Shift+F`), also reachable from inputs.
         shell_key_binding("secondary-k", OpenSearch, None, cx),
@@ -248,6 +280,9 @@ fn global_key_bindings(cx: &App) -> Vec<KeyBinding> {
         // context, so a focused field still copies its caret selection first.
         shell_key_binding("secondary-c", Copy, None, cx),
     ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 pub fn run(cx: &mut App, data_root: PathBuf) {
@@ -299,7 +334,7 @@ pub fn run(cx: &mut App, data_root: PathBuf) {
     );
 }
 
-fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
+fn open_main_window(cx: &mut App) -> Option<gpui::WindowHandle<FlowyApp>> {
     tracing::debug!(
         target: "flowy.boot",
         stage = "open_main_window",
@@ -328,21 +363,31 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
         root = %store.root().display(),
         "session store"
     );
-    let window = cx
-        .open_window(options, |window, cx| {
-            let dark = matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            );
-            tracing::debug!(
+    let window = match cx.open_window(options, |window, cx| {
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        tracing::debug!(
+            target: "flowy.boot",
+            stage = "open_main_window::open_window",
+            dark,
+            "→ FlowyApp::new"
+        );
+        cx.new(|cx| FlowyApp::new(store, dark, window, cx))
+    }) {
+        Ok(window) => window,
+        Err(error) => {
+            tracing::error!(
                 target: "flowy.boot",
                 stage = "open_main_window::open_window",
-                dark,
-                "→ FlowyApp::new"
+                ?error,
+                "failed to open main window; quitting application"
             );
-            cx.new(|cx| FlowyApp::new(store, dark, window, cx))
-        })
-        .expect("open main window");
+            cx.quit();
+            return None;
+        }
+    };
     bind_shell_main_window(window, cx);
     window
         .update(cx, |app, window, cx| {
@@ -372,7 +417,7 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<FlowyApp> {
             );
         })
         .ok();
-    window
+    Some(window)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,8 +579,9 @@ fn ensure_shell_main_window(cx: &mut App) {
         );
         return;
     };
-    let _window = open_main_window(cx);
-    cx.activate(true);
+    if open_main_window(cx).is_some() {
+        cx.activate(true);
+    }
 }
 
 fn enqueue_wake_signal(signal: Option<flowy_shell::WakeSignal>) -> bool {

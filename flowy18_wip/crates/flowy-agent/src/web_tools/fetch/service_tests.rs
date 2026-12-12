@@ -476,7 +476,8 @@ async fn cancelling_during_the_transfer_ends_the_call() {
         let (service, cancel) = (Arc::clone(&service), cancel.clone());
         tokio::spawn(async move { service.fetch(&request, &cancel).await })
     };
-    let arrived_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let arrived_deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(Duration::from_secs(5));
     while server.count("/slow") == 0
         && std::time::Instant::now() < arrived_deadline
     {

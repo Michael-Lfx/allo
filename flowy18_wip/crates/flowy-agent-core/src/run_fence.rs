@@ -358,7 +358,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(30));
             drop(ticket);
         });
-        assert!(fence.wait_until_idle(Duration::from_secs(2)));
+        assert!(fence.wait_until_idle(flowy_core::test_wait_timeout(
+            Duration::from_secs(2)
+        )));
         releaser.join().unwrap();
         let next = fence.try_begin().expect("fence idle after drop");
         assert!(next.finish());

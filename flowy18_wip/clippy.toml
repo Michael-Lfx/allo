@@ -3,6 +3,8 @@
 # placeholder bindings while avoiding legitimate Flowy domain nouns (`bar`,
 # `placeholder`, `obj`, `val`, `tmp`). See `flowy18_wip/AGENTS.md`.
 allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
 
 disallowed-methods = [
     { path = "gpui::Animation::repeat", reason = "Infinite CPU animations flood Windows UIA at 90Hz; use TimedTransformation::rotation (GPU) gated on MotionPolicy::Reduced or static state." },

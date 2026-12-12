@@ -158,6 +158,11 @@ all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 # Deliberate omissions. Each one is a place where the pedantic default would
 # force a rewrite that makes the code less direct without making it safer.

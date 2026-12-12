@@ -2147,12 +2147,7 @@ fn round2_t01_f0_live_ui_projection_rebuild_anchors_a_and_b_strictly(
 }
 
 fn feed_wait_secs(base_secs: u64) -> std::time::Duration {
-    let secs = if cfg!(windows) || std::env::var_os("CI").is_some() {
-        base_secs.max(20)
-    } else {
-        base_secs
-    };
-    std::time::Duration::from_secs(secs)
+    flowy_core::test_wait_timeout(std::time::Duration::from_secs(base_secs))
 }
 
 struct S2MockCleanup {

@@ -73,6 +73,10 @@ pub use notify::{
 };
 pub use wake::{WakeSignal, drain_legacy_wake_once, signal_wake, take_wake};
 
+#[expect(
+    clippy::expect_used,
+    reason = "process startup invariant: configure_brand runs before shell install"
+)]
 pub fn brand() -> Brand {
     *BRAND
         .get()

@@ -1,5 +1,10 @@
 //! Standalone Library demo; its fixture is never imported by the product.
 //! cargo run -p flowy-studio --example library
+
+#![expect(
+    clippy::expect_used,
+    reason = "standalone demo example fails fast on invalid fixture or window errors"
+)]
 use flowy_i18n::{I18n, Locale};
 use flowy_library::{
     ArtifactAvailability, Category, LibraryEvent, LibraryItem, LibraryPanel,

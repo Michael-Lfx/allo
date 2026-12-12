@@ -1288,8 +1288,8 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
         draw(cx);
         let ready = cx.read_entity(&app, |app, cx| {
@@ -1371,8 +1371,8 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
             panel.dismiss_attention("w-err".into(), err_key, cx);
         });
     });
-    let dismiss_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let dismiss_deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
         draw(cx);
         let dismissed = cx.read_entity(&app, |app, cx| {
@@ -1561,8 +1561,8 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
     loop {
         draw(cx);
         let ready = cx.read_entity(&app, |app, cx| {

@@ -1,5 +1,10 @@
 //! Isolated component catalogue. Run `cargo run -p flowy-ui --example catalog`.
 //! All demonstration values live here, outside production application state.
+
+#![expect(
+    clippy::expect_used,
+    reason = "standalone catalogue example fails fast on window creation errors"
+)]
 use flowy_ui::{
     Accent, Button, Choice, Density, GlobalTheme, IconButton, InputMode,
     Notice, RadioGroup, ResolvedTheme, Switch, Tabs, TextField, ThemeMode,

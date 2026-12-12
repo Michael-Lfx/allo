@@ -878,7 +878,7 @@ async fn second_run_is_refused_while_one_is_active() {
         })
     };
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        flowy_core::test_wait_timeout(std::time::Duration::from_secs(10)),
         entered.notified(),
     )
     .await
@@ -953,7 +953,10 @@ async fn cancel_blocks_overlapping_run_until_cancelled_turn_reaps() {
     ));
     allow_reap.notify_one();
     assert_eq!(task.await.unwrap().unwrap(), LoopOutcome::Aborted);
-    assert!(engine.wait_until_idle("s1", std::time::Duration::from_secs(1)));
+    assert!(engine.wait_until_idle(
+        "s1",
+        flowy_core::test_wait_timeout(std::time::Duration::from_secs(1))
+    ));
     assert_eq!(
         engine
             .run_with_stream("s1", "after-reap", text_stream("ok"))
@@ -1275,10 +1278,10 @@ async fn wait_until_idle_never_returns_before_observer_finished_runs() {
     let task = tokio::spawn(run);
     let engine_wait = Arc::clone(&engine);
     let ran_when_idle = tokio::task::spawn_blocking(move || {
-        assert!(
-            engine_wait
-                .wait_until_idle("s-race", std::time::Duration::from_secs(5),)
-        );
+        assert!(engine_wait.wait_until_idle(
+            "s-race",
+            flowy_core::test_wait_timeout(std::time::Duration::from_secs(5)),
+        ));
         finished_ran.load(std::sync::atomic::Ordering::Acquire)
     })
     .await

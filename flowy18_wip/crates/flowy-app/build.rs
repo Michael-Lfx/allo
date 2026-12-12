@@ -1,3 +1,8 @@
+#![expect(
+    clippy::panic,
+    reason = "build script fails fast on invalid brand manifest or cargo env"
+)]
+
 #[path = "src/brand_manifest.rs"]
 mod brand_manifest;
 

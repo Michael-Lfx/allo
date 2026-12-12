@@ -32,7 +32,9 @@ fn mock_handle(root: &std::path::Path) -> AgentHandle {
 }
 
 fn wait_for_turn(handle: &AgentHandle) {
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(2));
+    while std::time::Instant::now() < deadline {
         if !handle.turn_status().is_busy() {
             return;
         }
@@ -143,7 +145,9 @@ fn send_echoes_through_mock_when_no_key() {
     handle.create_session().unwrap();
     handle.send("hello harness").unwrap();
     // Wait for idle completion.
-    for _ in 0..50 {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(1));
+    while std::time::Instant::now() < deadline {
         if matches!(handle.turn_status(), TurnStatus::Completed) {
             break;
         }
@@ -193,7 +197,9 @@ fn failed_source_deletion_restores_full_core_history() {
     let handle = mock_handle(&root.0);
     let id = handle.create_home_session().unwrap();
     handle.send("keep the full history").unwrap();
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(1));
+    while std::time::Instant::now() < deadline {
         if !handle.has_busy_session() {
             break;
         }
@@ -251,7 +257,9 @@ fn title_fallback_used_without_live_key() {
     let handle = mock_handle(&root);
     handle.create_session().unwrap();
     handle.send("build a slide deck about cats").unwrap();
-    for _ in 0..50 {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(1));
+    while std::time::Instant::now() < deadline {
         if !handle.session_title().is_empty() {
             break;
         }
@@ -586,7 +594,9 @@ fn interrupted_session_can_be_used_after_restart() {
     );
     assert!(handle.lines().iter().any(|line| matches!(line, ChatLine::User { text, .. } if text == "Earlier prompt")));
     assert!(handle.send("Continue").is_ok());
-    for _ in 0..50 {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(1));
+    while std::time::Instant::now() < deadline {
         if !matches!(handle.turn_status(), TurnStatus::Running) {
             break;
         }
@@ -777,7 +787,9 @@ fn an_accepted_receipt_runs_once_and_completes() {
         None,
         "background queue dispatch must not hijack empty Home active selection"
     );
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(2));
+    while std::time::Instant::now() < deadline {
         if !handle.has_busy_session() {
             break;
         }
@@ -800,7 +812,9 @@ fn a_released_receipt_is_retried() {
     handle.set_accepted_release_base_ms_for_test(250);
     let receipt = handle.accept_deferred("retry the receipt").expect("accept");
     let first = handle.run_accepted_once().expect("run").expect("claimed");
-    for _ in 0..200 {
+    let first_deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(2));
+    while std::time::Instant::now() < first_deadline {
         if !handle.has_busy_session() {
             break;
         }
@@ -812,8 +826,8 @@ fn a_released_receipt_is_retried() {
         0,
         "a released receipt waits for its backoff"
     );
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(2));
     while handle.pending_acceptances().is_empty()
         && std::time::Instant::now() < deadline
     {
@@ -826,7 +840,9 @@ fn a_released_receipt_is_retried() {
         .expect("claimed again");
     assert_eq!(second.receipt_id, receipt.id);
     assert_ne!(second.attempt_id, first.attempt_id);
-    for _ in 0..200 {
+    let second_deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(2));
+    while std::time::Instant::now() < second_deadline {
         if !handle.has_busy_session() {
             break;
         }

@@ -724,23 +724,29 @@ fn handle_ps_backtick(
     }
 }
 
+enum QuoteState {
+    None,
+    Single,
+    Double,
+}
+
 /// Deobfuscate PowerShell escape backticks outside single-quoted literals.
 fn strip_powershell_backticks(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
-    let mut quote: Option<char> = None;
+    let mut quote = QuoteState::None;
 
     while let Some(ch) = chars.next() {
         match quote {
-            Some('\'') => {
+            QuoteState::Single => {
                 if ch == '\'' {
-                    quote = None;
+                    quote = QuoteState::None;
                 }
                 out.push(ch);
             }
-            Some('"') => {
+            QuoteState::Double => {
                 if ch == '"' {
-                    quote = None;
+                    quote = QuoteState::None;
                     out.push(ch);
                 } else if ch == '`' {
                     handle_ps_backtick(&mut chars, &mut out);
@@ -748,10 +754,13 @@ fn strip_powershell_backticks(raw: &str) -> String {
                     out.push(ch);
                 }
             }
-            Some(_) => unreachable!(),
-            None => match ch {
-                '\'' | '"' => {
-                    quote = Some(ch);
+            QuoteState::None => match ch {
+                '\'' => {
+                    quote = QuoteState::Single;
+                    out.push(ch);
+                }
+                '"' => {
+                    quote = QuoteState::Double;
                     out.push(ch);
                 }
                 '`' => handle_ps_backtick(&mut chars, &mut out),

@@ -78,7 +78,8 @@ fn collect_descendants(pid: u32, descendants: &mut Vec<u32>) {
 }
 
 fn wait_for_reaped(descendants: &[u32]) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(5));
     while descendants.iter().any(|pid| {
         flowy_core::fs::exists(format!("/proc/{pid}")).unwrap_or(false)
     }) {
@@ -160,11 +161,14 @@ async fn linux_bwrap_prepares_private_host_auth_before_launch() {
         },
     );
     let save_session = async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !flowy_core::fs::is_file(cwd.join("ready")) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+        tokio::time::timeout(
+            flowy_core::test_wait_timeout(Duration::from_secs(5)),
+            async {
+                while !flowy_core::fs::is_file(cwd.join("ready")) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            },
+        )
         .await
         .expect("sandbox started with a masked auth directory");
         fs::write(auth.join("synthetic-credential"), "fixture").unwrap();
@@ -264,11 +268,14 @@ async fn linux_bwrap_reaps_on_cancel_and_timeout() {
             },
         );
         let observe = async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !flowy_core::fs::is_file(cwd.join("ready")) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
+            tokio::time::timeout(
+                flowy_core::test_wait_timeout(Duration::from_secs(5)),
+                async {
+                    while !flowy_core::fs::is_file(cwd.join("ready")) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                },
+            )
             .await
             .expect("sandbox reached the running child");
             let mut descendants = Vec::new();
@@ -318,7 +325,8 @@ fn linux_bwrap_reaps_on_host_exit() {
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(8));
     while !flowy_core::fs::is_file(cwd.join("ready"))
         && Instant::now() < deadline
     {

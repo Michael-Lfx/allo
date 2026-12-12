@@ -338,17 +338,16 @@ impl RetryBoundaryController {
                 ),
             };
         }
-        if let RetryErrorKind::Timeout { message } = error {
-            return RetryDecision::NeedsVerification {
-                red_line: RetryRedLine::Timeout,
-                reason: format!(
-                    "needs_verification: operation timed out ({message}); 0 auto-retries permitted"
-                ),
-            };
-        }
-
         // 2. Pure read-only rate-limit & transient upstream AIMD handling.
         let server_retry_after = match error {
+            RetryErrorKind::Timeout { message } => {
+                return RetryDecision::NeedsVerification {
+                    red_line: RetryRedLine::Timeout,
+                    reason: format!(
+                        "needs_verification: operation timed out ({message}); 0 auto-retries permitted"
+                    ),
+                };
+            }
             RetryErrorKind::RateLimited { retry_after, .. } => *retry_after,
             RetryErrorKind::TransientUpstream { .. } => None,
             RetryErrorKind::NonRetryable { message } => {
@@ -357,7 +356,6 @@ impl RetryBoundaryController {
                     reason: message.clone(),
                 };
             }
-            RetryErrorKind::Timeout { .. } => unreachable!("handled above"),
         };
 
         if let Some(ra) = server_retry_after
