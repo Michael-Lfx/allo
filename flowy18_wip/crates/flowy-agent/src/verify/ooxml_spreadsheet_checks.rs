@@ -360,11 +360,96 @@ fn parse_spreadsheet_model(bytes: &[u8]) -> Result<SpreadsheetModel, String> {
     })
 }
 
+fn has_english_date_word(header: &str) -> bool {
+    let bytes = header.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+            let prev = bytes[i - 1];
+            let curr = bytes[i];
+            let next_is_lower =
+                bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+            let camel_boundary = curr.is_ascii_uppercase()
+                && (prev.is_ascii_lowercase() || next_is_lower);
+            if camel_boundary {
+                break;
+            }
+            i += 1;
+        }
+        let token = &bytes[start..i];
+        if token.eq_ignore_ascii_case(b"date")
+            || token.eq_ignore_ascii_case(b"dates")
+            || token.eq_ignore_ascii_case(b"datetime")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_date_header(header: &str) -> bool {
-    let lower = header.to_ascii_lowercase();
-    ["date", "日期", "时间", "截止", "有效期", "交付日", "签发"]
-        .iter()
-        .any(|cue| lower.contains(cue))
+    const CN_DATE_CUES: &[&str] = &["日期", "截止", "有效期", "交付日", "签发"];
+    const CN_DURATION_TIME_CUES: &[&str] = &[
+        "耗时",
+        "用时",
+        "处理时间",
+        "响应时间",
+        "等待时间",
+        "持续时间",
+        "运行时间",
+    ];
+
+    if has_english_date_word(header)
+        || CN_DATE_CUES.iter().any(|cue| header.contains(cue))
+    {
+        return true;
+    }
+    header.contains("时间")
+        && !CN_DURATION_TIME_CUES.iter().any(|cue| header.contains(cue))
+}
+
+fn is_non_date_summary_or_placeholder(trimmed: &str) -> bool {
+    const ALLOWED_LABELS: &[&str] = &[
+        "total",
+        "subtotal",
+        "sub-total",
+        "sub total",
+        "grand total",
+        "summary",
+        "average",
+        "avg",
+        "tbd",
+        "n/a",
+        "na",
+        "none",
+        "-",
+        "--",
+        "---",
+        "–",
+        "—",
+        "——",
+        "合计",
+        "总计",
+        "小计",
+        "汇总",
+        "平均",
+        "平均值",
+        "待定",
+        "无",
+        "暂无",
+    ];
+
+    let normalized = trimmed.trim_end_matches([':', '：']).trim();
+    !normalized.is_empty()
+        && ALLOWED_LABELS
+            .iter()
+            .any(|label| normalized.eq_ignore_ascii_case(label))
 }
 
 fn looks_like_date_literal(raw: &str) -> bool {
@@ -435,14 +520,15 @@ fn check_model_dates_and_calendar(model: &SpreadsheetModel) -> CheckOutcome {
         let has_date_style = cell
             .style_idx
             .is_some_and(|idx| model.date_style_indices.contains(&idx));
+        let in_date_context = in_date_col || has_date_style;
         let trimmed = cell.display_text.trim();
 
         match cell.cell_type.as_deref() {
             Some(t @ ("s" | "inlineStr" | "str")) => {
                 if !trimmed.is_empty()
-                    && (in_date_col
-                        || has_date_style
-                        || looks_like_date_literal(trimmed))
+                    && (looks_like_date_literal(trimmed)
+                        || (in_date_context
+                            && !is_non_date_summary_or_placeholder(trimmed)))
                 {
                     return CheckOutcome::Fail {
                         code: "XLSX_TEXT_FAKE_DATE".to_owned(),
@@ -454,7 +540,7 @@ fn check_model_dates_and_calendar(model: &SpreadsheetModel) -> CheckOutcome {
                 }
             }
             None | Some("n") => {
-                if (in_date_col || has_date_style)
+                if in_date_context
                     && let Some(raw_v) = cell.cached_value.as_deref()
                     && let Ok(serial) = raw_v.parse::<f64>()
                 {

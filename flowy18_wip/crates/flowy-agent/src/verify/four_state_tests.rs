@@ -1046,3 +1046,290 @@ async fn verify_xlsx_unknown_formula_blocks_ok_publish_and_delivery_store_check(
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn build_date_check_xlsx(
+    header: &str,
+    row2_xml: &str,
+    row3_xml: Option<&str>,
+    shared_strings: &[&str],
+) -> Vec<u8> {
+    let row3 = row3_xml
+        .map_or_else(String::new, |xml| format!(r#"<row r="3">{xml}</row>"#));
+    let sheet_xml = format!(
+        r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{header}</t></is></c></row><row r="2">{row2_xml}</row>{row3}</sheetData></worksheet>"#
+    );
+    let sst_xml = (!shared_strings.is_empty()).then(|| {
+        let mut xml = String::from("<sst>");
+        for text in shared_strings {
+            xml.push_str("<si><t>");
+            xml.push_str(text);
+            xml.push_str("</t></si>");
+        }
+        xml.push_str("</sst>");
+        xml
+    });
+    let mut entries: Vec<(&str, &str)> = vec![
+        (
+            "xl/workbook.xml",
+            r#"<workbook><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/styles.xml",
+            r#"<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>"#,
+        ),
+        ("xl/worksheets/sheet1.xml", &sheet_xml),
+    ];
+    if let Some(sst) = sst_xml.as_deref() {
+        entries.push(("xl/sharedStrings.xml", sst));
+    }
+    build_zip_bytes(&entries)
+}
+
+#[test]
+fn xlsx_non_date_headers_with_date_substring_or_cn_duration_do_not_false_positive()
+ {
+    let cases = [
+        ("Candidate", "Alice"),
+        ("Status Update", "In Progress"),
+        ("Update", "Done"),
+        ("Mandate", "Required"),
+        ("Validated", "Yes"),
+        ("Outdated", "No"),
+        ("处理时间", "2小时"),
+        ("耗时时间", "30分钟"),
+        ("用时时间", "15分钟"),
+        ("响应时间", "120ms"),
+        ("等待时间", "5秒"),
+        ("持续时间", "1天"),
+        ("运行时间", "3小时"),
+    ];
+
+    for (header, value) in cases {
+        let shared_bytes = build_date_check_xlsx(
+            header,
+            r#"<c r="A2" t="s"><v>0</v></c>"#,
+            None,
+            &[value],
+        );
+        let shared_run = run_xlsx_four_state_checks(
+            Path::new("non-date-shared.xlsx"),
+            &shared_bytes,
+        );
+        assert_eq!(
+            shared_run.outcomes[1].check_name, "xlsx_calendar_and_dates",
+            "header={header}, value={value}"
+        );
+        assert_eq!(
+            shared_run.outcomes[1].outcome,
+            CheckOutcome::Pass,
+            "shared string false positive for header={header}, value={value}"
+        );
+        assert_eq!(shared_run.verdict, AggregateVerdict::Pass);
+
+        let inline_cell =
+            format!(r#"<c r="A2" t="inlineStr"><is><t>{value}</t></is></c>"#);
+        let inline_bytes =
+            build_date_check_xlsx(header, &inline_cell, None, &[]);
+        let inline_run = run_xlsx_four_state_checks(
+            Path::new("non-date-inline.xlsx"),
+            &inline_bytes,
+        );
+        assert_eq!(
+            inline_run.outcomes[1].outcome,
+            CheckOutcome::Pass,
+            "inline string false positive for header={header}, value={value}"
+        );
+    }
+
+    // Numeric `60` in a Chinese duration header (e.g. 60 minutes) must not
+    // false-trigger the 1900 Excel leap-day serial-60 check.
+    let duration_num_bytes = build_date_check_xlsx(
+        "处理时间",
+        r#"<c r="A2"><v>60</v></c>"#,
+        None,
+        &[],
+    );
+    let duration_num_run = run_xlsx_four_state_checks(
+        Path::new("duration-60.xlsx"),
+        &duration_num_bytes,
+    );
+    assert_eq!(duration_num_run.verdict, AggregateVerdict::Pass);
+}
+
+#[test]
+fn xlsx_date_column_allows_summary_footer_and_placeholder_labels() {
+    let en_labels = [
+        "Total",
+        "Subtotal",
+        "Grand Total",
+        "Summary",
+        "Average",
+        "Total:",
+        "TBD",
+        "N/A",
+        "NA",
+        "None",
+        "-",
+        "--",
+        "—",
+    ];
+    for label in en_labels {
+        for cell_xml in [
+            r#"<c r="A3" t="s"><v>0</v></c>"#,
+            r#"<c r="A3" s="1" t="s"><v>0</v></c>"#,
+        ] {
+            let bytes = build_date_check_xlsx(
+                "Date",
+                r#"<c r="A2" s="1"><v>46023</v></c>"#,
+                Some(cell_xml),
+                &[label],
+            );
+            let run = run_xlsx_four_state_checks(
+                Path::new("date-summary-en.xlsx"),
+                &bytes,
+            );
+            assert_eq!(
+                run.outcomes[1].outcome,
+                CheckOutcome::Pass,
+                "unexpected failure for Date summary/placeholder label={label} cell={cell_xml}"
+            );
+            assert_eq!(run.verdict, AggregateVerdict::Pass);
+        }
+    }
+
+    let cn_labels = [
+        "合计",
+        "总计",
+        "小计",
+        "汇总",
+        "平均",
+        "合计：",
+        "待定",
+        "无",
+        "暂无",
+    ];
+    for label in cn_labels {
+        let cell_xml =
+            format!(r#"<c r="A3" t="inlineStr"><is><t>{label}</t></is></c>"#);
+        let bytes = build_date_check_xlsx(
+            "日期",
+            r#"<c r="A2" s="1"><v>46023</v></c>"#,
+            Some(&cell_xml),
+            &[],
+        );
+        let run = run_xlsx_four_state_checks(
+            Path::new("date-summary-cn.xlsx"),
+            &bytes,
+        );
+        assert_eq!(
+            run.outcomes[1].outcome,
+            CheckOutcome::Pass,
+            "unexpected failure for 日期 summary/placeholder label={label}"
+        );
+        assert_eq!(run.verdict, AggregateVerdict::Pass);
+    }
+}
+
+#[test]
+fn xlsx_genuine_date_columns_and_date_literals_still_reject_text_fake_dates() {
+    let date_col_cases = [
+        ("Date", "2026-01-15"),
+        ("Start Date", "Jan 15, 2026"),
+        ("due_date", "01/15/2026"),
+        ("OrderDate", "15-Jan-26"),
+        ("PODate", "2026-01-15 10:30"),
+        ("DateUTC", "Jan 15, 2026"),
+        ("StartDateTime", "Jan 15, 2026"),
+        ("交付日", "2026年1月15日"),
+        ("创建日期", "2026年1月15日"),
+        ("截止时间", "2026/1/5"),
+        ("创建时间", "2026-01-15 09:00"),
+        ("更新时间", "2026-01-15"),
+        ("Date", "next Tuesday"),
+        ("Date", "TBD 2026-01-01"),
+        ("Date", "Total 2026-01-15"),
+        ("Date", "March 2026"),
+        ("Date", "2026Q1"),
+        ("Date", "1/15/26"),
+    ];
+
+    for (header, fake_text) in date_col_cases {
+        let shared_bytes = build_date_check_xlsx(
+            header,
+            r#"<c r="A2" t="s"><v>0</v></c>"#,
+            None,
+            &[fake_text],
+        );
+        let shared_run = run_xlsx_four_state_checks(
+            Path::new("fake-date-shared.xlsx"),
+            &shared_bytes,
+        );
+        assert!(
+            matches!(
+                &shared_run.outcomes[1].outcome,
+                CheckOutcome::Fail { code, .. } if code == "XLSX_TEXT_FAKE_DATE"
+            ),
+            "expected XLSX_TEXT_FAKE_DATE for header={header}, text={fake_text}, got {:?}",
+            shared_run.outcomes[1].outcome
+        );
+
+        let str_cell = format!(r#"<c r="A2" t="str"><v>{fake_text}</v></c>"#);
+        let str_bytes = build_date_check_xlsx(header, &str_cell, None, &[]);
+        let str_run = run_xlsx_four_state_checks(
+            Path::new("fake-date-str.xlsx"),
+            &str_bytes,
+        );
+        assert!(
+            matches!(
+                &str_run.outcomes[1].outcome,
+                CheckOutcome::Fail { code, .. } if code == "XLSX_TEXT_FAKE_DATE"
+            ),
+            "expected XLSX_TEXT_FAKE_DATE (t=str) for header={header}, text={fake_text}, got {:?}",
+            str_run.outcomes[1].outcome
+        );
+    }
+
+    // Non-date headers still reject explicit date literals via `looks_like_date_literal`.
+    for (header, literal) in [
+        ("Notes", "2026-01-15"),
+        ("Notes", "2026/1/5"),
+        ("Notes", "2026年1月15日"),
+        ("Candidate", "2026-01-15"),
+        ("处理时间", "2026-01-15"),
+    ] {
+        let bytes = build_date_check_xlsx(
+            header,
+            r#"<c r="A2" t="s"><v>0</v></c>"#,
+            None,
+            &[literal],
+        );
+        let run = run_xlsx_four_state_checks(
+            Path::new("literal-non-date-col.xlsx"),
+            &bytes,
+        );
+        assert!(
+            matches!(
+                &run.outcomes[1].outcome,
+                CheckOutcome::Fail { code, .. } if code == "XLSX_TEXT_FAKE_DATE"
+            ),
+            "expected XLSX_TEXT_FAKE_DATE for non-date header={header}, literal={literal}, got {:?}",
+            run.outcomes[1].outcome
+        );
+    }
+
+    // Non-date header with an explicit date number-format style still rejects fake-date text.
+    let styled_bytes = build_date_check_xlsx(
+        "Notes",
+        r#"<c r="A2" s="1" t="s"><v>0</v></c>"#,
+        None,
+        &["Jan 15, 2026"],
+    );
+    let styled_run = run_xlsx_four_state_checks(
+        Path::new("styled-non-date-col.xlsx"),
+        &styled_bytes,
+    );
+    assert!(matches!(
+        &styled_run.outcomes[1].outcome,
+        CheckOutcome::Fail { code, .. } if code == "XLSX_TEXT_FAKE_DATE"
+    ));
+}
