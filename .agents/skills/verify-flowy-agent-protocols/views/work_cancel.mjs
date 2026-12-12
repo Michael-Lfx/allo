@@ -10,9 +10,13 @@ export const colors = {
 const sessionLabel = (v, s) => {
   const live = v.liveStatus[s];
   const eng = v.engineTurn[s];
+  const idx = v.indexStatus[s];
   const def = v.deferredTerminal[s];
   if (v.engineActive[s]) {
     return v.engineCancelling[s] ? "Reaping cancel" : "Running turn";
+  }
+  if (v.indexSyncPending[s]) {
+    return `${live} (index ${idx} unsynced)`;
   }
   if (def === "Error") return "Deferred error window";
   if (def === "Completed") return "Deferred completed window";
@@ -57,6 +61,8 @@ export const step = (action, from, to) => {
       return "DeferredTerminalGuard flushes live status";
     case "CancelSession":
       return "user cancels session";
+    case "PersistCancelIndex":
+      return "persist cancelled status to index.json";
     case "CancelReceipt":
       return "user cancels receipt";
     case "ColdCrashAndRestart":
