@@ -381,8 +381,10 @@ impl Engine {
                 return Err(RunError::Busy);
             };
             let now = now_ms();
-            let record =
-                inner.index.get_mut(session_id).expect("record exists");
+            let Some(record) = inner.index.get_mut(session_id) else {
+                ticket.finish();
+                return Err(RunError::NotFound(session_id.to_owned()));
+            };
             let history = record.messages.clone();
             let origin = record.origin.clone();
             let submission_id =
@@ -535,20 +537,20 @@ impl Engine {
             if submission.is_some()
                 && let Err(error) = saved
             {
-                let record =
-                    inner.index.get_mut(session_id).expect("record exists");
-                record.messages.pop();
-                (
-                    record.status,
-                    record.updated_at,
-                    record.work_contract,
-                    record.submission_revisions,
-                    record.pending_router_followups,
-                    record.submission_attributions,
-                    record.pending_card_resolution,
-                ) = previous;
-                record.pending_card_resolutions = previous_resolutions;
-                record.active_task_version = previous_active_task_version;
+                if let Some(record) = inner.index.get_mut(session_id) {
+                    record.messages.pop();
+                    (
+                        record.status,
+                        record.updated_at,
+                        record.work_contract,
+                        record.submission_revisions,
+                        record.pending_router_followups,
+                        record.submission_attributions,
+                        record.pending_card_resolution,
+                    ) = previous;
+                    record.pending_card_resolutions = previous_resolutions;
+                    record.active_task_version = previous_active_task_version;
+                }
                 ticket.finish();
                 drop(inner);
                 return Err(RunError::Storage(error));

@@ -882,6 +882,10 @@ impl AgentHandle {
             model = %config.model,
             "enter"
         );
+        #[expect(
+            clippy::expect_used,
+            reason = "fatal startup invariant: OS refused 2-thread tokio runtime"
+        )]
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()

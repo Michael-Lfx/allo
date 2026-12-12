@@ -499,17 +499,32 @@ fn category_grid_toggle_and_typed_query_compose(cx: &mut TestAppContext) {
         assert_eq!(panel.model.view, LibraryView::Grid);
     });
     cx.update(|window, cx| {
-        let focus = panel.read(cx).query_state().read(cx).focus_handle(cx);
+        let focus = panel
+            .read(cx)
+            .query_state()
+            .expect("library search input")
+            .read(cx)
+            .focus_handle(cx);
         window.focus(&focus, cx);
     });
     cx.simulate_input("dew-stone");
     draw(cx);
     cx.read_entity(&panel, |panel, cx| {
         assert_eq!(
-            panel.query_state().read(cx).value().to_string(),
+            panel
+                .query_state()
+                .expect("library search input")
+                .read(cx)
+                .value()
+                .to_string(),
             "dew-stone"
         );
-        let query = panel.query_state().read(cx).value().to_string();
+        let query = panel
+            .query_state()
+            .expect("library search input")
+            .read(cx)
+            .value()
+            .to_string();
         let results = panel.model.filtered(&query);
         assert_eq!(results.len(), 3);
         assert!(results.iter().all(|item| item.category == Category::Image));
@@ -519,13 +534,23 @@ fn category_grid_toggle_and_typed_query_compose(cx: &mut TestAppContext) {
         assert_eq!(panel.model.view, LibraryView::List);
         assert_eq!(panel.model.category, Category::Image);
         assert_eq!(
-            panel.query_state().read(cx).value().to_string(),
+            panel
+                .query_state()
+                .expect("library search input")
+                .read(cx)
+                .value()
+                .to_string(),
             "dew-stone"
         );
     });
     activate(cx, &format!("library-filter-{}", Category::Document.key()));
     cx.read_entity(&panel, |panel, cx| {
-        let query = panel.query_state().read(cx).value().to_string();
+        let query = panel
+            .query_state()
+            .expect("library search input")
+            .read(cx)
+            .value()
+            .to_string();
         assert_eq!(panel.model.filtered(&query).len(), 0);
     });
     assert!(
@@ -843,4 +868,43 @@ fn preview_panel_hides_send_to_composer_when_disabled_and_emits_when_enabled(
         !painted(vcx_disabled, "preview-send-to-composer"),
         "Lightbox opened from composer tray must hide preview-send-to-composer"
     );
+}
+
+#[gpui::test]
+fn pre_render_content_and_summary_do_not_panic_before_query_init(
+    cx: &mut gpui::TestAppContext,
+) {
+    let item = LibraryItem {
+        id: "pre-render-item".to_owned(),
+        title: "Report.pdf".to_owned(),
+        original_name: "Report.pdf".to_owned(),
+        description: "/private/folder".to_owned(),
+        category: Category::Document,
+        date: String::new(),
+        time: String::new(),
+        pending: false,
+        preview: None,
+        size_bytes: Some(1024),
+        extension: "pdf".to_owned(),
+        media_type: None,
+        delivered_at_ms: 0,
+        delivered_date: String::new(),
+        delivered_time: String::new(),
+        source_session_id: String::new(),
+        source_title: String::new(),
+        source_deleted: false,
+        source_unavailable: false,
+        favorite: false,
+        availability: ArtifactAvailability::Available,
+        override_used: false,
+    };
+    let panel = cx.new(|cx| {
+        let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
+        LibraryPanel::new(vec![item], I18n::embedded("Flowy"), ui, cx)
+    });
+    panel.update(cx, |panel, cx| {
+        assert!(panel.query_state().is_none());
+        let _ = panel.content(cx);
+        assert!(panel.result_summary(cx).is_some());
+    });
 }

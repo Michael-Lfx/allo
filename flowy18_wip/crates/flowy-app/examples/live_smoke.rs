@@ -7,6 +7,11 @@
 //! legacy tool result that has no `MessageSource::Tool`, to check the repair
 //! path end-to-end against the real provider.
 
+#![expect(
+    clippy::expect_used,
+    reason = "manual smoke example fails fast on setup or API errors"
+)]
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 

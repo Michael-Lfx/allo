@@ -1516,7 +1516,16 @@ impl AgentRuntime {
         let turn_generation = state.arm_deferred_terminal_status(&id);
         let (fallback_title, title_signal) = {
             let mut live = lock(&state.live);
-            let session = live.get_mut(&id).expect("active session exists");
+            let Some(session) = live.get_mut(&id) else {
+                drop(live);
+                state.clear_deferred_terminal_status(&id);
+                drop(turn);
+                let _ = engine.request_cancel(&id);
+                if let Some(claim) = pending_claim {
+                    claim.heartbeat_cancel.cancel();
+                }
+                return Err("notice.agent_failed");
+            };
             let now = now_ms();
             let prev_status =
                 std::mem::replace(&mut session.status, TurnStatus::Running);
@@ -2628,7 +2637,13 @@ impl AgentRuntime {
             })?;
         let fallback_title = {
             let mut live = lock(&state.live);
-            let session = live.get_mut(id).expect("active session exists");
+            let Some(session) = live.get_mut(id) else {
+                drop(live);
+                if let Some(claim) = pending_claim {
+                    claim.heartbeat_cancel.cancel();
+                }
+                return Err("notice.agent_failed");
+            };
             session.status = TurnStatus::WaitingForUser;
             session.turn_started_at = None;
             session.updated_at = now;
@@ -3165,5 +3180,141 @@ mod mutated_path_tests {
         assert_eq!(mutated.len(), 1);
         assert_eq!(mutated[0].tool, "create_deck");
         assert_eq!(mutated[0].path, PathBuf::from("report.pptx"));
+    }
+
+    #[test]
+    fn concurrent_session_removal_during_submit_returns_error_without_panicking()
+     {
+        use std::sync::Arc;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use flowy_agent_core::{
+            ToolProvider, ToolProviderContext, tools::ToolRegistry,
+        };
+
+        use super::super::{AgentHandle, HostState, lock};
+
+        struct DropLiveSessionProvider {
+            state: Arc<HostState>,
+            target_session: String,
+        }
+
+        impl ToolProvider for DropLiveSessionProvider {
+            fn id(&self) -> &'static str {
+                "test-drop-live-session"
+            }
+
+            fn register_tools(
+                &self,
+                ctx: &ToolProviderContext<'_>,
+                _registry: &ToolRegistry,
+            ) {
+                if ctx.session_id == self.target_session {
+                    lock(&self.state.live).remove(ctx.session_id);
+                }
+            }
+        }
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-submit-missing-live-{}-{stamp}",
+            std::process::id()
+        ));
+        flowy_core::fs::create_dir_all(&root).expect("create test root");
+
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: String::new(),
+                ..crate::LlmConfig::default()
+            },
+        );
+        let sid = handle.create_session().expect("create session");
+        handle.register_tool_provider(Arc::new(DropLiveSessionProvider {
+            state: Arc::clone(&handle.inner.state),
+            target_session: sid.clone(),
+        }));
+        let engine = lock(&handle.inner.engine)
+            .clone()
+            .expect("engine initialized");
+
+        let dispatch = lock(&handle.inner.state.dispatch);
+        let result = handle.inner.submit_message_targeted_locked(
+            Some(&sid),
+            "trigger concurrent session removal",
+            None,
+            None,
+            None,
+            None,
+        );
+        drop(dispatch);
+
+        assert_eq!(result, Err("notice.agent_failed"));
+        assert!(!engine.is_active(&sid));
+        drop(handle);
+        let _ = flowy_core::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn park_disambiguation_missing_live_session_returns_error_without_panicking()
+     {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use flowy_agent_core::PendingCard;
+
+        use super::super::{AgentHandle, lock};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-park-missing-live-{}-{stamp}",
+            std::process::id()
+        ));
+        flowy_core::fs::create_dir_all(&root).expect("create test root");
+
+        let handle = AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig {
+                api_key: None,
+                base_url: String::new(),
+                model: String::new(),
+                provider: String::new(),
+                ..crate::LlmConfig::default()
+            },
+        );
+        let sid = handle.create_session().expect("create session");
+        let engine = lock(&handle.inner.engine)
+            .clone()
+            .expect("engine initialized");
+        lock(&handle.inner.state.live).remove(&sid);
+
+        let result = handle.inner.park_disambiguation_locked(
+            &engine,
+            &sid,
+            PendingCard::Disambiguation {
+                card_id: "card-missing-live".to_owned(),
+                created_at_ms: 1,
+                prompt: "choose".to_owned(),
+                impact_boundary: "files".to_owned(),
+                options: Vec::new(),
+                allow_multi: false,
+                dispatch_receipt_id: None,
+                submission: None,
+            },
+            "choose",
+            false,
+            None,
+            None,
+        );
+
+        assert_eq!(result, Err("notice.agent_failed"));
+        drop(handle);
+        let _ = flowy_core::fs::remove_dir_all(&root);
     }
 }

@@ -203,10 +203,8 @@ impl LibraryPanel {
     }
 
     /// The search input, created by [`Self::ensure_query`] on the first render.
-    fn query_state(&self) -> Entity<gpui_kit::base::input::InputState> {
-        self.query
-            .clone()
-            .expect("the library search input is built on the first render")
+    fn query_state(&self) -> Option<Entity<gpui_kit::base::input::InputState>> {
+        self.query.clone()
     }
 
     pub fn set_i18n(&mut self, i18n: I18n, cx: &mut Context<'_, Self>) {

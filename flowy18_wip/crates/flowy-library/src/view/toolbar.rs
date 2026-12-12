@@ -107,23 +107,31 @@ impl LibraryPanel {
                     let search_label = self.t("library.search");
                     // The wrapper owns the toolbar slot so the search field
                     // still grows to `max_w` inside it.
-                    div().flex_1().min_w_0().max_w(px(440.)).flex().child(
-                        theme::SearchField::new(
-                            "library-search",
-                            search_label.clone(),
-                            self.query_state(),
-                        )
-                        .placeholder(search_label)
-                        .clear_button(
-                            self.t("library.clear_search"),
-                            cx.listener(|panel, _, window, cx| {
-                                panel.query_state().update(cx, |state, cx| {
-                                    state.set_value("", window, cx);
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector("library-search"),
+                    div().flex_1().min_w_0().max_w(px(440.)).flex().when_some(
+                        self.query_state(),
+                        |slot, query_state| {
+                            slot.child(
+                                theme::SearchField::new(
+                                    "library-search",
+                                    search_label.clone(),
+                                    query_state,
+                                )
+                                .placeholder(search_label)
+                                .clear_button(
+                                    self.t("library.clear_search"),
+                                    cx.listener(|panel, _, window, cx| {
+                                        if let Some(query) = panel.query_state()
+                                        {
+                                            query.update(cx, |state, cx| {
+                                                state.set_value("", window, cx);
+                                            });
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .debug_selector("library-search"),
+                            )
+                        },
                     )
                 })
                 .child(test_control("library-favorites", favorite)),
@@ -376,7 +384,9 @@ impl LibraryPanel {
         if self.model.items.is_empty() {
             return None;
         }
-        let query = self.query_state().read(cx).value().to_string();
+        let query = self.query_state().map_or_else(String::new, |state| {
+            state.read(cx).value().to_string()
+        });
         let query = query.trim().to_owned();
         let count = self.model.filtered(&query).len().to_string();
         let mut filters = vec![self.t(self.model.category.key())];
@@ -418,9 +428,11 @@ impl LibraryPanel {
                         .icon(theme::icons::x().size(px(12.)))
                         .on_click(cx.listener(
                             |panel, _, window, cx| {
-                                panel.query_state().update(cx, |state, cx| {
-                                    state.set_value("", window, cx);
-                                });
+                                if let Some(query) = panel.query_state() {
+                                    query.update(cx, |state, cx| {
+                                        state.set_value("", window, cx);
+                                    });
+                                }
                                 cx.notify();
                             },
                         )),

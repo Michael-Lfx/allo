@@ -607,7 +607,9 @@ fn round2_review_prepared_delivery_cannot_bypass_revision_on_reopen() {
                 .send(runtime.block_on(committer.commit(&prepared)))
                 .unwrap();
         });
-        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        started_rx
+            .recv_timeout(flowy_core::test_wait_timeout(Duration::from_secs(2)))
+            .unwrap();
         assert!(matches!(
             done_rx.recv_timeout(Duration::from_millis(80)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
@@ -624,7 +626,7 @@ fn round2_review_prepared_delivery_cannot_bypass_revision_on_reopen() {
             .unwrap();
         drop(dispatch);
         let error = done_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(flowy_core::test_wait_timeout(Duration::from_secs(5)))
             .unwrap()
             .unwrap_err();
         assert!(error.starts_with("DEPENDENCY_SUPERSEDED:"), "{error}");

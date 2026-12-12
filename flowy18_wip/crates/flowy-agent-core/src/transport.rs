@@ -14,7 +14,7 @@ use rpi_ai::provider::Provider;
 use rpi_ai::providers::openai_completions::OpenAiCompletionsProvider;
 use rpi_ai::types::{
     Api, AssistantMessage, AssistantMessageEvent, Content, DoneReason,
-    StopReason,
+    ErrorReason, StopReason,
 };
 
 use crate::loop_runner::ModelRoute;
@@ -217,7 +217,7 @@ pub fn echo_stream_fn(text: String) -> StreamFn {
     })
 }
 
-fn http_client() -> reqwest::Client {
+fn http_client() -> Result<reqwest::Client, reqwest::Error> {
     // pi's provider already applies its own request timeout (600s) and stream
     // idle timeout (300s); do not add a shorter blanket timeout here or long
     // streaming turns get cut off. Disable automatic HTTP redirects so a
@@ -227,7 +227,33 @@ fn http_client() -> reqwest::Client {
         .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .expect("build flowy HTTP client")
+}
+
+fn client_init_error_stream_fn(
+    model: rpi_ai::Model,
+    error_message: String,
+) -> StreamFn {
+    rpi_agent::stream_fn(move |_, _, _| {
+        let mut message = AssistantMessage::empty(
+            model.api.clone(),
+            model.provider.clone(),
+            model.id.clone(),
+            0,
+        );
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some(error_message.clone());
+        let (mut producer, consumer) =
+            rpi_ai::event_stream::create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            producer
+                .push(AssistantMessageEvent::Error {
+                    reason: ErrorReason::Error,
+                    error: message,
+                })
+                .await;
+        });
+        consumer
+    })
 }
 
 /// Build the stream function for one turn.
@@ -297,11 +323,26 @@ pub(crate) fn openai_stream_fn_with_model(
         has_key = api_key.is_some(),
         "provider ready"
     );
+    let client = match http_client() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(
+                target: "flowy.prompt",
+                stage = "openai_stream_fn::http_client",
+                %error,
+                "failed to build HTTP client"
+            );
+            return client_init_error_stream_fn(
+                model,
+                format!("HTTP client initialization failed: {error}"),
+            );
+        }
+    };
     let provider =
         Arc::new(OpenAiCompletionsProvider::with_models_without_env_api_key(
             route.provider.clone(),
             api_key,
-            http_client(),
+            client,
             vec![model.clone()],
         ));
     rpi_agent::stream_fn(move |requested, context, options| {
@@ -418,7 +459,7 @@ mod tests {
             rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
                 "flowy",
                 Some("token".into()),
-                super::http_client(),
+                super::http_client().expect("build flowy HTTP client"),
                 vec![model.clone()],
             );
         assert_eq!(provider.id(), "flowy");
@@ -594,7 +635,7 @@ mod tests {
         let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
             "flowy",
             Some("jwt-token".into()),
-            super::http_client(),
+            super::http_client().expect("build flowy HTTP client"),
             vec![flowy_model.clone()],
         );
         let ctx = rpi_ai::types::Context {
@@ -629,7 +670,7 @@ mod tests {
         let byok_provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
             "openai",
             Some("sk-third-party".into()),
-            super::http_client(),
+            super::http_client().expect("build flowy HTTP client"),
             vec![byok_model.clone()],
         );
         let mut stream2 = byok_provider
@@ -747,7 +788,7 @@ mod tests {
         let provider = rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_env_api_key(
             "flowy",
             Some("jwt-token".into()),
-            super::http_client(),
+            super::http_client().expect("build flowy HTTP client"),
             vec![model.clone()],
         );
         let ctx = rpi_ai::types::Context {
@@ -773,5 +814,42 @@ mod tests {
             "redirect target must never receive redirected Flowy request: {leaked:?}"
         );
         assert_eq!(leaked.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn client_init_error_stream_fn_emits_terminal_error_without_panicking()
+     {
+        let model = route().rpi_model();
+        let stream_fn = super::client_init_error_stream_fn(
+            model.clone(),
+            "HTTP client initialization failed: synthetic".to_owned(),
+        );
+        let ctx = rpi_ai::types::Context {
+            system_prompt: None,
+            messages: vec![],
+            tools: Vec::new(),
+        };
+        let mut stream = stream_fn(
+            &model,
+            &ctx,
+            &rpi_ai::provider::SimpleStreamOptions::default(),
+        );
+        let mut saw_error = false;
+        while let Some(event) = stream.next().await {
+            if let rpi_ai::types::AssistantMessageEvent::Error {
+                reason,
+                error,
+            } = event
+            {
+                assert_eq!(reason, rpi_ai::types::ErrorReason::Error);
+                assert_eq!(error.stop_reason, rpi_ai::types::StopReason::Error);
+                assert_eq!(
+                    error.error_message.as_deref(),
+                    Some("HTTP client initialization failed: synthetic")
+                );
+                saw_error = true;
+            }
+        }
+        assert!(saw_error, "expected terminal AssistantMessageEvent::Error");
     }
 }

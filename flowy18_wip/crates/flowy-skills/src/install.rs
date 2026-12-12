@@ -710,7 +710,7 @@ mod tests {
             _url: &str,
             _body: &Value,
         ) -> Result<HttpText, TransportError> {
-            unreachable!()
+            panic!("post_json is unused by skill install tests")
         }
     }
 
@@ -749,7 +749,7 @@ mod tests {
             _url: &str,
             _body: &Value,
         ) -> Result<HttpText, TransportError> {
-            unreachable!()
+            panic!("post_json is unused by skill install tests")
         }
     }
 

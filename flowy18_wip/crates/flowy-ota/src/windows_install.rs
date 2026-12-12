@@ -426,16 +426,17 @@ mod tests {
     }
 
     fn read_marker_after_handoff(marker: &Path, timeout: Duration) -> String {
-        let deadline = Instant::now() + timeout;
+        let effective = flowy_core::test_wait_timeout(timeout);
+        let deadline = Instant::now() + effective;
         loop {
             match fs::read_to_string(marker) {
                 Ok(text) if !text.trim().is_empty() => return text,
                 Ok(text) if Instant::now() >= deadline => panic!(
-                    "handoff stub marker {} remained empty after {timeout:?} (raw={text:?})",
+                    "handoff stub marker {} remained empty after {effective:?} (raw={text:?})",
                     marker.display()
                 ),
                 Err(err) if Instant::now() >= deadline => panic!(
-                    "handoff stub should write marker {} within {timeout:?}: {err}",
+                    "handoff stub should write marker {} within {effective:?}: {err}",
                     marker.display()
                 ),
                 Ok(_) | Err(_) => {

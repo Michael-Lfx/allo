@@ -2841,6 +2841,7 @@ fn deferred_skill_and_attachment_only_submissions_drain_with_clean_display_and_p
 }
 
 #[cfg(windows)]
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn create_router_test_dir_link(
     link: &std::path::Path,
     target: &std::path::Path,
@@ -2859,6 +2860,7 @@ fn create_router_test_dir_link(
 }
 
 #[cfg(unix)]
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn create_router_test_dir_link(
     link: &std::path::Path,
     target: &std::path::Path,

@@ -156,13 +156,11 @@ impl ArtifactStore {
             }
             match fs::remove_dir_all(&directory) {
                 Ok(()) => {
-                    let submission = directory
-                        .parent()
-                        .expect("staging artifact has parent");
-                    let session = submission
-                        .parent()
-                        .expect("staging submission has parent");
-                    for parent in [submission, session] {
+                    let parents = [
+                        directory.parent(),
+                        directory.parent().and_then(Path::parent),
+                    ];
+                    for parent in parents.into_iter().flatten() {
                         match fs::remove_dir(parent) {
                             Ok(()) => {}
                             Err(error)

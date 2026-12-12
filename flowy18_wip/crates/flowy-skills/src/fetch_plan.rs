@@ -110,6 +110,7 @@ fn validate_category(slug: &str) -> Result<&str, PlanError> {
 }
 
 pub fn percent_encode(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric()
@@ -117,9 +118,9 @@ pub fn percent_encode(value: &str) -> String {
         {
             encoded.push(char::from(byte));
         } else {
-            use std::fmt::Write as _;
-            write!(&mut encoded, "%{byte:02X}")
-                .expect("writing to String cannot fail");
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0F)]));
         }
     }
     encoded

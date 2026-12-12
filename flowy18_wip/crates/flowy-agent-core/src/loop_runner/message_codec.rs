@@ -159,7 +159,9 @@ pub(super) fn repair_tool_call_history(
         while input.peek().is_some_and(|message| {
             !matches!(message, AgentMessage::Assistant(_))
         }) {
-            let message = input.next().expect("peeked message");
+            let Some(message) = input.next() else {
+                break;
+            };
             if let AgentMessage::ToolResult(result) = &message {
                 if let Some(index) = pending.iter().position(|(id, name)| {
                     id == &result.tool_call_id && name == &result.tool_name

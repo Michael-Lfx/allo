@@ -119,24 +119,32 @@ async fn macos_seatbelt_requests_through_safe_proxy() {
         },
     );
     let serve = async {
-        let mut socket = tokio::time::timeout(Duration::from_secs(6), async {
-            loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+        let mut socket = tokio::time::timeout(
+            flowy_core::test_wait_timeout(Duration::from_secs(6)),
+            async {
+                loop {
+                    match listener.accept() {
+                        Ok((socket, _)) => break socket,
+                        Err(error)
+                            if error.kind()
+                                == std::io::ErrorKind::WouldBlock =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        Err(error) => {
+                            panic!("test proxy accept failed: {error}")
+                        }
                     }
-                    Err(error) => panic!("test proxy accept failed: {error}"),
                 }
-            }
-        })
+            },
+        )
         .await
         .expect("curl reached the local proxy");
         socket.set_nonblocking(false).unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(flowy_core::test_wait_timeout(
+                Duration::from_secs(10),
+            )))
             .unwrap();
         let mut reader = BufReader::new(&socket);
         let mut line = String::new();
@@ -185,17 +193,20 @@ async fn macos_seatbelt_reaps_on_cancel_and_timeout() {
             },
         );
         let observe = async {
-            let pid = tokio::time::timeout(Duration::from_secs(6), async {
-                loop {
-                    if let Ok(value) =
-                        std::fs::read_to_string(cwd.join("child.pid"))
-                        && let Ok(pid) = value.trim().parse::<u32>()
-                    {
-                        break pid;
+            let pid = tokio::time::timeout(
+                flowy_core::test_wait_timeout(Duration::from_secs(6)),
+                async {
+                    loop {
+                        if let Ok(value) =
+                            std::fs::read_to_string(cwd.join("child.pid"))
+                            && let Ok(pid) = value.trim().parse::<u32>()
+                        {
+                            break pid;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
+                },
+            )
             .await
             .expect("sandbox reached the running child");
             assert!(process_exists(pid));
@@ -211,11 +222,14 @@ async fn macos_seatbelt_reaps_on_cancel_and_timeout() {
             ExecutionErrorCode::Timeout
         };
         assert_eq!(result.unwrap_err().code, expected);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while process_exists(pid) {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
+        tokio::time::timeout(
+            flowy_core::test_wait_timeout(Duration::from_secs(5)),
+            async {
+                while process_exists(pid) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            },
+        )
         .await
         .expect("sandbox child was reaped");
     }

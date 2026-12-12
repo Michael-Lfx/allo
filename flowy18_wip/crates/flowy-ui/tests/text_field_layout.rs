@@ -622,6 +622,7 @@ fn hsla_approx_eq(a: gpui::Hsla, b: gpui::Hsla) -> bool {
         && (a.a - b.a).abs() < 0.01
 }
 
+#[expect(clippy::panic, reason = "integration test assertion helper")]
 fn shell_quad_border(
     window: &Window,
     shell: gpui::Bounds<gpui::Pixels>,

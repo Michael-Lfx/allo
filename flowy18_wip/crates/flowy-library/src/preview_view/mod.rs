@@ -160,7 +160,16 @@ impl PreviewPanel {
 
     pub fn set_item(&mut self, item: LibraryItem, cx: &mut Context<'_, Self>) {
         if item.id == self.item.id {
-            if item.availability != ArtifactAvailability::Available {
+            let unavailable_error = match item.availability {
+                ArtifactAvailability::Available => None,
+                ArtifactAvailability::Missing => {
+                    Some("library.availability.missing")
+                }
+                ArtifactAvailability::Corrupt => {
+                    Some("library.availability.corrupt")
+                }
+            };
+            if let Some(error_key) = unavailable_error {
                 self.generation = self.generation.wrapping_add(1);
                 self.request_id = self.request_id.wrapping_add(1);
                 self.load_task = None;
@@ -169,15 +178,7 @@ impl PreviewPanel {
                 self.requested = None;
                 self.pending_drops
                     .extend(std::mem::take(&mut self.cache).into_values());
-                self.error = Some(match item.availability {
-                    ArtifactAvailability::Missing => {
-                        "library.availability.missing"
-                    }
-                    ArtifactAvailability::Corrupt => {
-                        "library.availability.corrupt"
-                    }
-                    ArtifactAvailability::Available => unreachable!(),
-                });
+                self.error = Some(error_key);
             }
             self.item = item;
             cx.notify();

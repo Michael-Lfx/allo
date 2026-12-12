@@ -580,8 +580,8 @@ fn cold_start_workspace_a_draft_switch_to_b_creates_single_workspace_a_router_an
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
         while panel.agent.has_active_claim()
             && std::time::Instant::now() < deadline
         {
@@ -661,8 +661,8 @@ fn cold_start_existing_router_queues_instead_of_rejecting_library_loading(
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
         while panel.agent.has_active_claim()
             && std::time::Instant::now() < deadline
         {

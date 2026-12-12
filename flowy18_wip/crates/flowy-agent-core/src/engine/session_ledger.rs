@@ -515,35 +515,26 @@ impl Engine {
         commit: &DeliveryCommit,
     ) -> std::io::Result<()> {
         let mut inner = self.lock_inner();
-        let previous = inner
-            .index
-            .get(&commit.session_id)
-            .ok_or_else(|| {
+        let record =
+            inner.index.get_mut(&commit.session_id).ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     format!("session {} not found", commit.session_id),
                 )
-            })?
+            })?;
+        if record
             .delivery_commits
-            .clone();
-        let saved = {
-            let record = inner
-                .index
-                .get_mut(&commit.session_id)
-                .expect("session still exists under the engine lock");
-            if record
-                .delivery_commits
-                .iter()
-                .any(|existing| existing == commit)
-            {
-                return Ok(());
-            }
-            record.delivery_commits.retain(|existing| {
-                existing.submission_id != commit.submission_id
-            });
-            record.delivery_commits.push(commit.clone());
-            self.persist_session_locked(&inner, &commit.session_id)
-        };
+            .iter()
+            .any(|existing| existing == commit)
+        {
+            return Ok(());
+        }
+        let previous = record.delivery_commits.clone();
+        record
+            .delivery_commits
+            .retain(|existing| existing.submission_id != commit.submission_id);
+        record.delivery_commits.push(commit.clone());
+        let saved = self.persist_session_locked(&inner, &commit.session_id);
         if let Err(error) = saved {
             if let Some(record) = inner.index.get_mut(&commit.session_id) {
                 record.delivery_commits = previous;

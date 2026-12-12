@@ -13,6 +13,7 @@ use flowy_agent_core::{
     SessionWorkspace,
 };
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn temp_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "flowy-acceptance-{tag}-{}-{}",

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 struct ScratchDir(PathBuf);
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 impl ScratchDir {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -48,6 +49,7 @@ impl Drop for ScratchDir {
     }
 }
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn queued_item(
     task_id: &str,
     session_id: &str,
@@ -812,6 +814,7 @@ fn session_jsonl_recovers_truncated_tail_rejects_mid_corruption_and_prunes_archi
     assert!(flowy_core::fs::exists(archive.join("keep.txt")).unwrap_or(false));
 }
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn open_raw_sqlite(path: &std::path::Path) -> Connection {
     let open_path = flowy_core::persistence::windows_extended_path(path);
     #[expect(

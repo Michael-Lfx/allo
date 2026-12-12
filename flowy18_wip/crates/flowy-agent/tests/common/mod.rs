@@ -1,7 +1,7 @@
 //! Shared deterministic mock provider and timing harness for `flowy-agent`
 //! router/worker integration tests (also reused by white-box `router_tests.rs`).
 
-#![allow(dead_code, clippy::unwrap_used)]
+#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -36,12 +36,7 @@ pub struct PromptGate {
 /// runners where 4-vCPU `-O0` concurrent test scheduling can stall SQLite/FS
 /// `fsync` beyond 5–8s, while keeping genuine deadlocks fail-closed at 20s.
 pub fn effective_wait_timeout(timeout: Duration) -> Duration {
-    const MIN_CI_GATE_TIMEOUT: Duration = Duration::from_secs(20);
-    if cfg!(windows) || std::env::var_os("CI").is_some() {
-        timeout.max(MIN_CI_GATE_TIMEOUT)
-    } else {
-        timeout
-    }
+    flowy_core::test_wait_timeout(timeout)
 }
 
 /// Hard upper bound for `PromptGate::enter_and_wait` so a stalled test thread

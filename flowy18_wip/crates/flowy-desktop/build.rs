@@ -4,6 +4,11 @@
 //! ICO container here only wraps that PNG (Vista+ accepts PNG entries), so no
 //! image re-encoding or extra build dependency is needed.
 
+#![expect(
+    clippy::expect_used,
+    reason = "build script fails fast on invalid brand icon or cargo env"
+)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -19,6 +19,7 @@ use flowy_core::persistence::atomic_write_durable;
 
 struct ScratchWorkspace(PathBuf);
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 impl ScratchWorkspace {
     fn new(tag: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -78,6 +79,7 @@ impl Drop for ScratchWorkspace {
     }
 }
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn apply_committed_edit(
     exec: &RollbackExecutor,
     task_id: &TaskId,

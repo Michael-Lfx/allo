@@ -126,14 +126,6 @@ pub(super) fn assert_selector_centered(
     panel
 }
 
-fn effective_wait_timeout(timeout: std::time::Duration) -> std::time::Duration {
-    const FLOOR: std::time::Duration = std::time::Duration::from_secs(20);
-    if cfg!(windows) || std::env::var_os("CI").is_some() {
-        return timeout.max(FLOOR);
-    }
-    timeout
-}
-
 /// Polls a GPUI test app context while advancing the fake background clock
 /// until `predicate` returns `true`, panicking loudly if `timeout` elapses.
 pub(in crate::app) fn wait_for_background_worker(
@@ -142,7 +134,7 @@ pub(in crate::app) fn wait_for_background_worker(
     label: &str,
     mut predicate: impl FnMut() -> bool,
 ) {
-    let effective = effective_wait_timeout(timeout);
+    let effective = flowy_core::test_wait_timeout(timeout);
     let deadline = std::time::Instant::now() + effective;
     loop {
         cx.background_executor
