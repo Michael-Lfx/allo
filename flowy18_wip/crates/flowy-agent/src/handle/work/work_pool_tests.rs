@@ -1573,3 +1573,360 @@ fn boot_recovery_isolates_tampered_plan_skips_deleted_and_symlink_roots_and_gcs_
     drop(reopened);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn partial_multistep_rollback_failure_still_stales_rolled_back_step_verify_report()
+ {
+    let raw_root = scratch_dir("partial-rb-stale-sync");
+    let root = crate::local_path::strip_verbatim_prefix(
+        &std::fs::canonicalize(&raw_root).unwrap_or(raw_root),
+    );
+    let ws_boot = root.join("ws_boot");
+    let ws_live = root.join("ws_live");
+    std::fs::create_dir_all(&ws_boot).expect("create ws_boot");
+    std::fs::create_dir_all(&ws_live).expect("create ws_live");
+
+    let alpha = ws_boot.join("alpha.txt");
+    let beta = ws_boot.join("beta.pptx");
+    std::fs::write(&alpha, b"alpha-v0").expect("seed alpha");
+    std::fs::write(&beta, b"PK\x03\x04beta-v0").expect("seed beta");
+
+    let gamma = ws_live.join("gamma.txt");
+    let delta = ws_live.join("delta.pptx");
+    std::fs::write(&gamma, b"gamma-v0").expect("seed gamma");
+    std::fs::write(&delta, b"PK\x03\x04delta-v0").expect("seed delta");
+
+    let tid_boot =
+        flowy_agent_store::TaskId::new("task-partial-boot").expect("tid boot");
+    let run_boot_beta =
+        flowy_agent_store::RunId::new("run-partial-boot-beta").expect("run");
+
+    // 1. Seed a 2-step incomplete rollback plan for `ws_boot` where seq 2
+    //    (`beta.pptx`) has a Fresh verify report and seq 1 (`alpha.txt`) is
+    //    externally tampered before boot recovery runs.
+    let boot_plan_id = {
+        let initial = crate::AgentHandle::with_config(
+            root.clone(),
+            crate::LlmConfig::default(),
+        );
+        let sid_boot = initial
+            .create_router_project_session(crate::AgentWorkspace {
+                project_id: "proj-partial-boot".into(),
+                root: ws_boot.clone(),
+            })
+            .expect("create ws_boot session");
+        initial.select_session(&sid_boot).expect("select boot");
+
+        let rt_store = initial
+            .work_pool()
+            .runtime_store()
+            .expect("open runtime store");
+        let (pre_boot, post_boot) =
+            super::mutation_guard::build_live_write_hooks(
+                Arc::clone(&rt_store),
+                tid_boot.as_str().to_owned(),
+                ws_boot.clone(),
+            );
+        pre_boot(&alpha).expect("pre alpha");
+        std::fs::write(&alpha, b"alpha-v1").expect("write alpha v1");
+        post_boot(&alpha, Ok(b"alpha-v1")).expect("commit alpha");
+
+        pre_boot(&beta).expect("pre beta");
+        std::fs::write(&beta, b"PK\x03\x04beta-v1").expect("write beta v1");
+        post_boot(&beta, Ok(b"PK\x03\x04beta-v1")).expect("commit beta");
+
+        let (persisted_boot, _) =
+            crate::verify::report_binding::persist_live_verify_report(
+                &rt_store,
+                &ws_boot,
+                &beta,
+                &run_boot_beta,
+                &tid_boot,
+                vec![flowy_agent_store::NamedCheckOutcome {
+                    check_name: "ooxml_zip".to_owned(),
+                    outcome: flowy_agent_store::CheckOutcome::Pass,
+                }],
+                1_000,
+            )
+            .expect("persist boot beta verify report");
+        assert_eq!(persisted_boot.wal_seq, flowy_agent_store::WalSeq::new(2));
+        assert!(persisted_boot.stale_reason.is_none());
+
+        // Externally tamper seq 1 (`alpha.txt`) so rollback fails closed at seq 1
+        // AFTER rolling back seq 2 (`beta.pptx`).
+        std::fs::write(&alpha, b"user-tampered-alpha").expect("tamper alpha");
+
+        let cas_boot = flowy_agent_store::CasStore::for_workspace(
+            &ws_boot,
+            Arc::clone(&rt_store),
+        )
+        .expect("cas_boot");
+        let exec_boot = flowy_agent_store::RollbackExecutor::new(cas_boot);
+        exec_boot
+            .plan_rollback(&tid_boot, flowy_agent_store::WalSeq::ZERO)
+            .expect("plan boot rollback")
+            .plan_id
+    };
+
+    // Reopen -> boot recovery rolls back seq 2 (`beta.pptx`), fails closed on
+    // seq 1 (`alpha.txt`), and MUST still mark `run_boot_beta` stale in SQLite.
+    let reopened = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    assert_eq!(
+        std::fs::read(&beta).expect("read beta after boot"),
+        b"PK\x03\x04beta-v0"
+    );
+    assert_eq!(
+        std::fs::read(&alpha).expect("read alpha after boot"),
+        b"user-tampered-alpha"
+    );
+
+    let rt_store = reopened
+        .work_pool()
+        .existing_runtime_store()
+        .expect("runtime store");
+    let cas_boot = flowy_agent_store::CasStore::for_workspace(
+        &ws_boot,
+        Arc::clone(&rt_store),
+    )
+    .expect("reopen cas_boot");
+    let exec_boot = flowy_agent_store::RollbackExecutor::new(cas_boot);
+    assert_eq!(
+        exec_boot
+            .get_plan(&boot_plan_id)
+            .expect("query boot plan")
+            .expect("boot plan exists")
+            .state,
+        flowy_agent_store::RollbackPlanState::Failed
+    );
+    let boot_wal = rt_store.list_mutation_wal(&tid_boot).expect("boot wal");
+    assert_eq!(boot_wal.len(), 2);
+    assert_eq!(
+        boot_wal[0].intent_state,
+        flowy_agent_store::WalIntentState::Committed
+    );
+    assert_eq!(
+        boot_wal[1].intent_state,
+        flowy_agent_store::WalIntentState::RolledBack
+    );
+    let boot_report = rt_store
+        .get_verify_report(&run_boot_beta)
+        .expect("query boot report")
+        .expect("boot report exists");
+    assert!(
+        boot_report.stale_reason.is_some(),
+        "boot recovery partial rollback failure must still mark rolled-back seq 2 report stale in SQLite: {boot_report:?}"
+    );
+
+    // 2. Live `AgentHandle::undo_verified_mutation` path: same 2-step partial
+    //    rollback failure must ALSO mark seq 2's verify report stale in SQLite.
+    let sid_live = reopened
+        .create_router_project_session(crate::AgentWorkspace {
+            project_id: "proj-partial-live".into(),
+            root: ws_live.clone(),
+        })
+        .expect("create ws_live session");
+    reopened.select_session(&sid_live).expect("select live");
+
+    let tid_live =
+        flowy_agent_store::TaskId::new("task-partial-live").expect("tid live");
+    let run_live_delta =
+        flowy_agent_store::RunId::new("run-partial-live-delta").expect("run");
+    rt_store
+        .with_short_write_tx(|tx| {
+            tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                task_id: tid_live.clone(),
+                session_id: flowy_agent_store::SessionId::new(&sid_live)
+                    .expect("session id"),
+                task_scope_id: None,
+                status: WorkQueueStatus::Queued,
+                priority: 0,
+                assigned_slot: None,
+                payload_json: "{}".to_owned(),
+                created_at_ms: 2_000,
+                updated_at_ms: 2_000,
+            })
+        })
+        .expect("enqueue live task");
+
+    let (pre_live, post_live) = super::mutation_guard::build_live_write_hooks(
+        Arc::clone(&rt_store),
+        tid_live.as_str().to_owned(),
+        ws_live.clone(),
+    );
+    pre_live(&gamma).expect("pre gamma");
+    std::fs::write(&gamma, b"gamma-v1").expect("write gamma v1");
+    post_live(&gamma, Ok(b"gamma-v1")).expect("commit gamma");
+
+    pre_live(&delta).expect("pre delta");
+    std::fs::write(&delta, b"PK\x03\x04delta-v1").expect("write delta v1");
+    post_live(&delta, Ok(b"PK\x03\x04delta-v1")).expect("commit delta");
+
+    let (persisted_live, _) =
+        crate::verify::report_binding::persist_live_verify_report(
+            &rt_store,
+            &ws_live,
+            &delta,
+            &run_live_delta,
+            &tid_live,
+            vec![flowy_agent_store::NamedCheckOutcome {
+                check_name: "ooxml_zip".to_owned(),
+                outcome: flowy_agent_store::CheckOutcome::Pass,
+            }],
+            2_010,
+        )
+        .expect("persist live delta verify report");
+    assert_eq!(persisted_live.wal_seq, flowy_agent_store::WalSeq::new(2));
+    assert!(persisted_live.stale_reason.is_none());
+
+    std::fs::write(&gamma, b"user-tampered-gamma").expect("tamper gamma");
+
+    let undo_err = reopened
+        .undo_verified_mutation(&sid_live, tid_live.as_str(), 0)
+        .expect_err("externally tampered seq 1 must fail closed");
+    assert!(
+        undo_err.contains("modified"),
+        "expected external modification error, got: {undo_err}"
+    );
+    assert_eq!(
+        std::fs::read(&delta).expect("read delta after undo"),
+        b"PK\x03\x04delta-v0"
+    );
+    assert_eq!(
+        std::fs::read(&gamma).expect("read gamma after undo"),
+        b"user-tampered-gamma"
+    );
+    let live_wal = rt_store.list_mutation_wal(&tid_live).expect("live wal");
+    assert_eq!(live_wal.len(), 2);
+    assert_eq!(
+        live_wal[0].intent_state,
+        flowy_agent_store::WalIntentState::Committed
+    );
+    assert_eq!(
+        live_wal[1].intent_state,
+        flowy_agent_store::WalIntentState::RolledBack
+    );
+    let live_report = rt_store
+        .get_verify_report(&run_live_delta)
+        .expect("query live report")
+        .expect("live report exists");
+    assert!(
+        live_report.stale_reason.is_some(),
+        "undo_verified_mutation partial rollback failure must still mark rolled-back seq 2 report stale in SQLite: {live_report:?}"
+    );
+
+    drop(exec_boot);
+    drop(rt_store);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn latest_verify_summary_and_undo_targets_matches_split_queries_in_single_pass()
+{
+    let raw_root = scratch_dir("single-pass-summary-undo");
+    let root = crate::local_path::strip_verbatim_prefix(
+        &std::fs::canonicalize(&raw_root).unwrap_or(raw_root),
+    );
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws).expect("create ws");
+
+    let deck = ws.join("pitch.pptx");
+    let notes = ws.join("notes.md");
+    std::fs::write(&deck, b"PK\x03\x04deck-v0").expect("seed deck");
+    std::fs::write(&notes, b"# v0\n").expect("seed notes");
+
+    let handle = crate::AgentHandle::with_config(
+        root.clone(),
+        crate::LlmConfig::default(),
+    );
+    let (empty_summary, empty_undo) =
+        handle.latest_verify_summary_and_undo_targets("nonexistent-session");
+    assert!(empty_summary.is_none());
+    assert_eq!(empty_undo, Vec::new());
+
+    let sid = handle
+        .create_router_project_session(crate::AgentWorkspace {
+            project_id: "proj-single-pass".into(),
+            root: ws.clone(),
+        })
+        .expect("create session");
+    handle.select_session(&sid).expect("select session");
+
+    let rt_store = handle.work_pool().runtime_store().expect("runtime store");
+    let tid_deck =
+        flowy_agent_store::TaskId::new("task-sp-deck").expect("tid deck");
+    let tid_notes =
+        flowy_agent_store::TaskId::new("task-sp-notes").expect("tid notes");
+    let sess_id = flowy_agent_store::SessionId::new(&sid).expect("sess id");
+    rt_store
+        .with_short_write_tx(|tx| {
+            for (idx, tid) in [&tid_deck, &tid_notes].into_iter().enumerate() {
+                tx.enqueue_work(&flowy_agent_store::WorkQueueItem {
+                    task_id: tid.clone(),
+                    session_id: sess_id.clone(),
+                    task_scope_id: None,
+                    status: WorkQueueStatus::Queued,
+                    priority: 0,
+                    assigned_slot: None,
+                    payload_json: "{}".to_owned(),
+                    created_at_ms: 1_000 + i64::try_from(idx).unwrap_or(0),
+                    updated_at_ms: 1_000 + i64::try_from(idx).unwrap_or(0),
+                })?;
+            }
+            Ok(())
+        })
+        .expect("enqueue tasks");
+
+    let (pre_deck, post_deck) = super::mutation_guard::build_live_write_hooks(
+        Arc::clone(&rt_store),
+        tid_deck.as_str().to_owned(),
+        ws.clone(),
+    );
+    pre_deck(&deck).expect("pre deck");
+    std::fs::write(&deck, b"PK\x03\x04deck-v1").expect("write deck");
+    post_deck(&deck, Ok(b"PK\x03\x04deck-v1")).expect("commit deck");
+
+    let run_deck =
+        flowy_agent_store::RunId::new("run-sp-deck").expect("run deck");
+    crate::verify::report_binding::persist_live_verify_report(
+        &rt_store,
+        &ws,
+        &deck,
+        &run_deck,
+        &tid_deck,
+        vec![flowy_agent_store::NamedCheckOutcome {
+            check_name: "ooxml_zip".to_owned(),
+            outcome: flowy_agent_store::CheckOutcome::Pass,
+        }],
+        1_010,
+    )
+    .expect("persist deck report");
+
+    let (pre_notes, post_notes) = super::mutation_guard::build_live_write_hooks(
+        Arc::clone(&rt_store),
+        tid_notes.as_str().to_owned(),
+        ws,
+    );
+    pre_notes(&notes).expect("pre notes");
+    std::fs::write(&notes, b"# v1\n").expect("write notes");
+    post_notes(&notes, Ok(b"# v1\n")).expect("commit notes");
+
+    let (combined_summary, combined_undo) =
+        handle.latest_verify_summary_and_undo_targets(&sid);
+    let split_summary = handle.latest_verify_summary_context(&sid);
+    let split_undo = handle.latest_session_undo_targets(&sid);
+
+    assert_eq!(combined_summary, split_summary);
+    assert_eq!(combined_undo, split_undo);
+    let summary = combined_summary.expect("expected verify summary");
+    assert_eq!(summary.report.run_id, run_deck);
+    assert_eq!(summary.undo_targets.len(), 1);
+    assert_eq!(combined_undo.len(), 2);
+
+    drop(rt_store);
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&root);
+}

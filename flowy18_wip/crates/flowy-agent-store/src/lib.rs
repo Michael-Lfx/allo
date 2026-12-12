@@ -27,7 +27,7 @@ pub use local_file_io::{
 };
 pub use rollback_executor::{
     RollbackError, RollbackExecutor, RollbackPlanRecord, RollbackPlanState,
-    RollbackReport, RollbackStepOutcome,
+    RollbackReport, RollbackResumeReport, RollbackStepOutcome,
 };
 pub use schema::{
     CURRENT_SCHEMA_VERSION, DEFAULT_TOTAL_QUOTA_BYTES,

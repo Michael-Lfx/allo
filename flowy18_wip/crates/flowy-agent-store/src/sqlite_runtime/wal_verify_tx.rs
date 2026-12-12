@@ -213,7 +213,8 @@ impl ShortWriteTx<'_> {
                 .tx
                 .prepare(
                     "SELECT wal_seq, target_path FROM mutation_wal
-                     WHERE task_id = ?1 AND wal_seq > ?2 AND intent_state != 'failed'
+                     WHERE task_id = ?1 AND wal_seq > ?2
+                       AND intent_state IN ('prepared', 'committed')
                      ORDER BY wal_seq DESC",
                 )
                 .map_err(StoreError::from_sqlite)?;
@@ -241,7 +242,8 @@ impl ShortWriteTx<'_> {
                 .tx
                 .query_row(
                     "SELECT COALESCE(MAX(wal_seq), 0) FROM mutation_wal
-                     WHERE task_id = ?1 AND intent_state != 'failed'",
+                     WHERE task_id = ?1
+                       AND intent_state IN ('prepared', 'committed')",
                     params![report.task_id.as_str()],
                     |row| row.get(0),
                 )

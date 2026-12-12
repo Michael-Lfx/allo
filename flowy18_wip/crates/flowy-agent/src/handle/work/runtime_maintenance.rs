@@ -91,23 +91,24 @@ pub(in crate::handle) fn run_boot_recovery(state: &HostState, engine: &Engine) {
             }
         };
         let executor = RollbackExecutor::new(cas);
-        match executor.resume_incomplete_plans() {
-            Ok(reports) if !reports.is_empty() => {
-                tracing::info!(
-                    target: "flowy.storage",
-                    workspace = %safe_ws_root.display(),
-                    resumed_plans = reports.len(),
-                    "resumed incomplete rollback plans at startup"
-                );
-                for report in &reports {
+        match executor.resume_incomplete_plans_report() {
+            Ok(outcome) => {
+                if !outcome.completed.is_empty() {
+                    tracing::info!(
+                        target: "flowy.storage",
+                        workspace = %safe_ws_root.display(),
+                        resumed_plans = outcome.completed.len(),
+                        "resumed incomplete rollback plans at startup"
+                    );
+                }
+                for task_id in outcome.affected_task_ids() {
                     refresh_resumed_task_verify_freshness(
                         &rt_store,
                         &safe_ws_root,
-                        &report.plan.task_id,
+                        task_id,
                     );
                 }
             }
-            Ok(_) => {}
             Err(err) => {
                 tracing::warn!(
                     target: "flowy.storage",

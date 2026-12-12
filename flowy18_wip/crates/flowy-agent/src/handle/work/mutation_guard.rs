@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use flowy_agent_core::tools::{PostWriteCommitHook, PreWriteBackupHook};
 use flowy_agent_store::{
-    CasStore, ContentDigest, ReportStaleReason, RollbackExecutor,
-    RollbackReport, RunId, RuntimeStore, TaskId, VerifyReportRecord,
-    WalIntentState, WalSeq,
+    CasStore, ContentDigest, MutationWalEntry, ReportStaleReason,
+    RollbackExecutor, RollbackReport, RunId, RuntimeStore, TaskId,
+    VerifyReportRecord, WalIntentState, WalSeq,
 };
 
 use crate::handle::guards::resolve_deepest_ancestor;
@@ -573,17 +573,18 @@ pub(in crate::handle) fn resolve_report_artifact_path(
         .map(|entry| PathBuf::from(&entry.target_path))
 }
 
-/// Collects active rollback anchors for `record.task_id` (only when at least
-/// one `Committed` WAL entry remains un-rolled-back).
-pub(in crate::handle) fn collect_undo_targets_for_task(
-    store: &RuntimeStore,
+/// Preloaded `(task_id, mutation_wal_entries)` pair shared across summary and
+/// session-wide undo target projections in a single UI refresh pass.
+pub(in crate::handle) type TaskWalEntries = (TaskId, Vec<MutationWalEntry>);
+
+/// Collects active rollback anchors for `task_id` from preloaded `mutation_wal`
+/// rows (only when at least one `Committed` WAL entry remains un-rolled-back).
+pub(in crate::handle) fn collect_undo_targets_from_wal(
     task_id: &TaskId,
+    entries: &[MutationWalEntry],
 ) -> Vec<VerifiedUndoTarget> {
-    let Ok(entries) = store.list_mutation_wal(task_id) else {
-        return Vec::new();
-    };
-    let committed: Vec<_> = entries
-        .into_iter()
+    let committed: Vec<&MutationWalEntry> = entries
+        .iter()
         .filter(|e| e.intent_state == WalIntentState::Committed)
         .collect();
     let Some(first_committed) = committed.first() else {
@@ -606,20 +607,28 @@ pub(in crate::handle) fn collect_undo_targets_for_task(
     targets
 }
 
-/// Collects the latest active rollback anchor per mutated file across `task_ids`
-/// (including non-Office files such as `.md`/`.txt`/code), ordered newest-first
-/// and deduplicated by normalized file path.
-pub(in crate::handle) fn collect_latest_session_undo_targets(
+/// Collects active rollback anchors for `task_id` (only when at least
+/// one `Committed` WAL entry remains un-rolled-back).
+pub(in crate::handle) fn collect_undo_targets_for_task(
     store: &RuntimeStore,
-    task_ids: &[TaskId],
+    task_id: &TaskId,
+) -> Vec<VerifiedUndoTarget> {
+    let Ok(entries) = store.list_mutation_wal(task_id) else {
+        return Vec::new();
+    };
+    collect_undo_targets_from_wal(task_id, &entries)
+}
+
+/// Collects the latest active rollback anchor per mutated file from preloaded
+/// `(task_id, mutation_wal_entries)` pairs, ordered newest-first and
+/// deduplicated by normalized file path.
+pub(in crate::handle) fn collect_latest_session_undo_targets_from_wals(
+    task_wals: &[TaskWalEntries],
 ) -> Vec<VerifiedUndoTarget> {
     let mut candidates: Vec<(i64, u64, VerifiedUndoTarget)> = Vec::new();
-    for task_id in task_ids {
-        let Ok(entries) = store.list_mutation_wal(task_id) else {
-            continue;
-        };
-        let committed: Vec<_> = entries
-            .into_iter()
+    for (task_id, entries) in task_wals {
+        let committed: Vec<&MutationWalEntry> = entries
+            .iter()
             .filter(|e| e.intent_state == WalIntentState::Committed)
             .collect();
         let Some(first_committed) = committed.first() else {
@@ -649,6 +658,25 @@ pub(in crate::handle) fn collect_latest_session_undo_targets(
         }
     }
     targets
+}
+
+/// Collects the latest active rollback anchor per mutated file across `task_ids`
+/// (including non-Office files such as `.md`/`.txt`/code), ordered newest-first
+/// and deduplicated by normalized file path.
+pub(in crate::handle) fn collect_latest_session_undo_targets(
+    store: &RuntimeStore,
+    task_ids: &[TaskId],
+) -> Vec<VerifiedUndoTarget> {
+    let task_wals: Vec<TaskWalEntries> = task_ids
+        .iter()
+        .filter_map(|task_id| {
+            store
+                .list_mutation_wal(task_id)
+                .ok()
+                .map(|entries| (task_id.clone(), entries))
+        })
+        .collect();
+    collect_latest_session_undo_targets_from_wals(&task_wals)
 }
 
 fn normalize_undo_path_key(path: &Path) -> String {

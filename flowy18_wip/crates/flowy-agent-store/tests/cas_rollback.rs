@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flowy_agent_store::{
-    BootId, CasStore, ContentDigest, DEFAULT_ROLLBACK_RESERVE_BYTES,
-    DEFAULT_TOTAL_QUOTA_BYTES, HostImmutableConfig, QuotaReservationKind,
+    BootId, CasStore, CheckOutcome, ContentDigest,
+    DEFAULT_ROLLBACK_RESERVE_BYTES, DEFAULT_TOTAL_QUOTA_BYTES,
+    HostImmutableConfig, NamedCheckOutcome, QuotaReservationKind,
     RollbackError, RollbackExecutor, RollbackPlanState, RollbackStepOutcome,
-    RuntimeStore, StoreError, TaskId, WalIntentState, WalSeq,
+    RunId, RuntimeStore, StoreError, TaskId, VerifyReportRecord,
+    WalIntentState, WalSeq,
 };
 use flowy_core::persistence::atomic_write_durable;
 
@@ -590,4 +592,146 @@ fn cas_concurrent_store_and_gc_preserve_disk_before_db_invariant() {
         cas.verify_object(&digest).expect("verify final cas object"),
         payload.len() as u64
     );
+}
+
+#[test]
+fn post_rollback_save_verify_report_stays_fresh_and_ignores_rolled_back_wal() {
+    let ws = ScratchWorkspace::new("post-rb-save-verify");
+    let (store, _, exec) = ws.open_stack("boot-post-rb");
+
+    // 1. Full rollback (`seq 1` -> `RolledBack`): a new `wal_seq = 0` verify
+    //    report (both path-scoped and unbound) must persist Fresh, never
+    //    `SubsequentWalWrite` poisoned by the rolled-back row.
+    let task_full = TaskId::new("task-post-rb-full").expect("task id");
+    let f1 = ws.path("deck.pptx");
+    fs::write(&f1, b"v0-bytes").expect("seed f1");
+    let seq1 = apply_committed_edit(&exec, &task_full, &f1, b"v1-bytes");
+    assert_eq!(seq1, WalSeq::new(1));
+
+    let plan_full = exec
+        .plan_rollback(&task_full, WalSeq::ZERO)
+        .expect("plan full rollback");
+    exec.execute_plan(&plan_full.plan_id)
+        .expect("exec full rollback");
+    assert_eq!(fs::read(&f1).expect("read f1"), b"v0-bytes");
+
+    let f1_str = f1.to_string_lossy();
+    let rec_scoped = VerifyReportRecord {
+        run_id: RunId::new("run-post-rb-scoped").expect("run id"),
+        task_id: task_full,
+        artifact_sha256: ContentDigest::from_bytes(b"v0-bytes"),
+        wal_seq: WalSeq::ZERO,
+        outcomes: vec![NamedCheckOutcome {
+            check_name: "ooxml_zip".to_owned(),
+            outcome: CheckOutcome::Pass,
+        }],
+        stale_reason: None,
+    };
+    let saved_scoped = store
+        .with_short_write_tx(|tx| {
+            tx.save_verify_report_for_path(
+                &rec_scoped,
+                Some(f1_str.as_ref()),
+                200,
+            )
+        })
+        .expect("save post-rollback scoped report");
+    assert!(
+        saved_scoped.stale_reason.is_none() && saved_scoped.is_fully_passed(),
+        "post-rollback path-scoped report must stay Fresh, got {saved_scoped:?}"
+    );
+
+    let rec_unbound = VerifyReportRecord {
+        run_id: RunId::new("run-post-rb-unbound").expect("run id"),
+        ..rec_scoped
+    };
+    let saved_unbound = store
+        .with_short_write_tx(|tx| tx.save_verify_report(&rec_unbound, 201))
+        .expect("save post-rollback unbound report");
+    assert!(
+        saved_unbound.stale_reason.is_none() && saved_unbound.is_fully_passed(),
+        "post-rollback unbound report with zero active WAL rows must stay Fresh, got {saved_unbound:?}"
+    );
+
+    // 2. Partial rollback (`seq 1` Committed, `seq 2` -> `RolledBack`): a new
+    //    report bound to `wal_seq = 1` must ignore rolled-back `seq 2`.
+    let task_partial = TaskId::new("task-post-rb-partial").expect("task id");
+    let f2 = ws.path("sheet.xlsx");
+    fs::write(&f2, b"s0").expect("seed f2");
+    assert_eq!(
+        apply_committed_edit(&exec, &task_partial, &f2, b"s1"),
+        WalSeq::new(1)
+    );
+    assert_eq!(
+        apply_committed_edit(&exec, &task_partial, &f2, b"s2"),
+        WalSeq::new(2)
+    );
+    let plan_partial = exec
+        .plan_rollback(&task_partial, WalSeq::new(1))
+        .expect("plan partial rollback");
+    exec.execute_plan(&plan_partial.plan_id)
+        .expect("exec partial rollback");
+    assert_eq!(fs::read(&f2).expect("read f2"), b"s1");
+
+    let f2_str = f2.to_string_lossy();
+    let rec_seq1 = VerifyReportRecord {
+        run_id: RunId::new("run-post-rb-seq1").expect("run id"),
+        task_id: task_partial,
+        artifact_sha256: ContentDigest::from_bytes(b"s1"),
+        wal_seq: WalSeq::new(1),
+        outcomes: vec![NamedCheckOutcome {
+            check_name: "ooxml_zip".to_owned(),
+            outcome: CheckOutcome::Pass,
+        }],
+        stale_reason: None,
+    };
+    let saved_seq1 = store
+        .with_short_write_tx(|tx| {
+            tx.save_verify_report_for_path(
+                &rec_seq1,
+                Some(f2_str.as_ref()),
+                300,
+            )
+        })
+        .expect("save post-partial-rollback seq1 report");
+    assert!(
+        saved_seq1.stale_reason.is_none() && saved_seq1.is_fully_passed(),
+        "report bound to active seq 1 must ignore rolled-back seq 2, got {saved_seq1:?}"
+    );
+}
+
+#[test]
+fn resume_incomplete_plans_report_surfaces_completed_and_failed_tasks() {
+    let ws = ScratchWorkspace::new("resume-report-partial");
+    let (_, _, exec) = ws.open_stack("boot-resume-rep");
+
+    let task_ok = TaskId::new("task-resume-ok").expect("task ok");
+    let f_ok = ws.path("ok.txt");
+    fs::write(&f_ok, b"ok-v0").expect("seed ok");
+    apply_committed_edit(&exec, &task_ok, &f_ok, b"ok-v1");
+    exec.plan_rollback(&task_ok, WalSeq::ZERO).expect("plan ok");
+
+    let task_partial =
+        TaskId::new("task-resume-partial").expect("task partial");
+    let f_a = ws.path("a.txt");
+    let f_b = ws.path("b.txt");
+    fs::write(&f_a, b"a-v0").expect("seed a");
+    fs::write(&f_b, b"b-v0").expect("seed b");
+    apply_committed_edit(&exec, &task_partial, &f_a, b"a-v1");
+    apply_committed_edit(&exec, &task_partial, &f_b, b"b-v1");
+    fs::write(&f_a, b"a-external-tamper").expect("tamper a");
+    exec.plan_rollback(&task_partial, WalSeq::ZERO)
+        .expect("plan partial");
+
+    let outcome = exec
+        .resume_incomplete_plans_report()
+        .expect("resume incomplete plans report");
+    assert_eq!(outcome.completed.len(), 1);
+    assert_eq!(outcome.completed[0].plan.task_id, task_ok);
+    assert_eq!(outcome.failed_task_ids, vec![task_partial.clone()]);
+    let affected: Vec<TaskId> = outcome.affected_task_ids().cloned().collect();
+    assert_eq!(affected, vec![task_ok, task_partial]);
+    assert_eq!(fs::read(&f_ok).expect("f_ok"), b"ok-v0");
+    assert_eq!(fs::read(&f_b).expect("f_b"), b"b-v0");
+    assert_eq!(fs::read(&f_a).expect("f_a"), b"a-external-tamper");
 }

@@ -114,6 +114,27 @@ pub struct RollbackReport {
     pub files_mutated: usize,
 }
 
+/// Summary of resuming incomplete rollback plans for a workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollbackResumeReport {
+    /// Plans that ran to [`RollbackPlanState::Completed`].
+    pub completed: Vec<RollbackReport>,
+    /// Tasks whose workspace-owned plan failed mid-resume (possibly after
+    /// rolling back one or more earlier WAL steps).
+    pub failed_task_ids: Vec<TaskId>,
+}
+
+impl RollbackResumeReport {
+    /// Iterates every task touched by a completed or failed rollback plan in
+    /// this workspace so callers can synchronize verification report freshness.
+    pub fn affected_task_ids(&self) -> impl Iterator<Item = &TaskId> {
+        self.completed
+            .iter()
+            .map(|report| &report.plan.task_id)
+            .chain(self.failed_task_ids.iter())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RollbackError {
     #[error("rollback plan not found: {0}")]
@@ -360,8 +381,18 @@ impl RollbackExecutor {
     }
 
     pub fn resume_incomplete_plans(&self) -> RbRes<Vec<RollbackReport>> {
+        Ok(self.resume_incomplete_plans_report()?.completed)
+    }
+
+    /// Resumes all incomplete workspace-owned rollback plans and reports both
+    /// completed plans and failed tasks so callers still synchronize
+    /// verification freshness when a multi-step plan fails closed after rolling
+    /// back earlier steps.
+    pub fn resume_incomplete_plans_report(
+        &self,
+    ) -> RbRes<RollbackResumeReport> {
         let ws_root = self.cas.workspace_root();
-        let mut reports = Vec::new();
+        let mut outcome = RollbackResumeReport::default();
         for plan in self.list_incomplete_plans()? {
             if let Some(root) = ws_root {
                 match self.plan_belongs_to_workspace(&plan.task_id, root) {
@@ -380,7 +411,7 @@ impl RollbackExecutor {
                 }
             }
             match self.execute_plan(&plan.plan_id) {
-                Ok(report) => reports.push(report),
+                Ok(report) => outcome.completed.push(report),
                 Err(err) => {
                     tracing::warn!(
                         target: "flowy.storage",
@@ -389,10 +420,13 @@ impl RollbackExecutor {
                         error = %err,
                         "isolated rollback plan failure while resuming incomplete plans"
                     );
+                    if !outcome.failed_task_ids.contains(&plan.task_id) {
+                        outcome.failed_task_ids.push(plan.task_id);
+                    }
                 }
             }
         }
-        Ok(reports)
+        Ok(outcome)
     }
 
     fn plan_belongs_to_workspace(
