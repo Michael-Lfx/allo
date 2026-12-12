@@ -593,8 +593,39 @@ pub(in crate::app) fn current_local_year_month() -> String {
     chrono::Local::now().format("%Y-%m").to_string()
 }
 
+#[cfg(test)]
+thread_local! {
+    static PINNED_LOCAL_DAY_KEY: std::cell::Cell<Option<(i32, u32, u32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(in crate::app) struct LocalDayKeyGuard(Option<(i32, u32, u32)>);
+
+#[cfg(test)]
+impl Drop for LocalDayKeyGuard {
+    fn drop(&mut self) {
+        let prev = self.0;
+        PINNED_LOCAL_DAY_KEY.with(|slot| slot.set(prev));
+    }
+}
+
+/// Pins `current_local_day_key()` on the current test thread so midnight
+/// `00:00:00` rollovers cannot flake daily check-in dedupe assertions.
+#[cfg(test)]
+pub(in crate::app) fn pin_local_day_key_for_test(
+    day: (i32, u32, u32),
+) -> LocalDayKeyGuard {
+    let prev = PINNED_LOCAL_DAY_KEY.with(|slot| slot.replace(Some(day)));
+    LocalDayKeyGuard(prev)
+}
+
 /// Current local calendar day key `(year, month, day)` for check-in dedupe.
 pub(in crate::app) fn current_local_day_key() -> (i32, u32, u32) {
+    #[cfg(test)]
+    if let Some(pinned) = PINNED_LOCAL_DAY_KEY.with(std::cell::Cell::get) {
+        return pinned;
+    }
     let now = chrono::Local::now();
     (now.year(), now.month(), now.day())
 }

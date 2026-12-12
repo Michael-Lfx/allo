@@ -15,6 +15,20 @@ pub(in crate::handle) trait MemoryPressureProbe:
 #[derive(Debug, Default)]
 pub(super) struct HostMemoryPressureProbe;
 
+/// Deterministic healthy memory probe (`50%` available) used by default in
+/// unit and integration tests so transient CI runner RAM spikes never throttle
+/// 4-slot / 2-slot concurrency assertions behind the test's back.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub(super) struct StaticHealthyMemoryProbe;
+
+#[cfg(any(test, feature = "test-support"))]
+impl MemoryPressureProbe for StaticHealthyMemoryProbe {
+    fn available_memory_percent(&self) -> Option<u8> {
+        Some(50)
+    }
+}
+
 impl MemoryPressureProbe for HostMemoryPressureProbe {
     fn available_memory_percent(&self) -> Option<u8> {
         #[cfg(target_os = "linux")]

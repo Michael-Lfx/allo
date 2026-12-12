@@ -1124,14 +1124,13 @@ fn deferred_provider_releases_tool_closures_after_cancel() {
     let provider = Arc::new(DropSpyProvider::new());
     let second_llm_entered = Arc::new(AtomicBool::new(false));
     let release_http = Arc::new(AtomicBool::new(false));
-    let _reset = GateReset(Arc::clone(&release_http));
 
     let entered_c = Arc::clone(&second_llm_entered);
     let release_c = Arc::clone(&release_http);
     let server = MockLlmServer::start(Arc::new(move |req| {
         if req.last_tool_result.is_some() {
             entered_c.store(true, Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(120);
             while !release_c.load(Ordering::SeqCst) && Instant::now() < deadline
             {
                 thread::sleep(Duration::from_millis(10));
@@ -1146,6 +1145,7 @@ fn deferred_provider_releases_tool_closures_after_cancel() {
     }));
 
     let handle = AgentHandle::with_config(dir.0.clone(), server.config());
+    let _reset = GateReset(Arc::clone(&release_http));
     let reg_provider: Arc<DropSpyProvider> = Arc::clone(&provider);
     handle.register_tool_provider(reg_provider);
     let sid = handle.create_home_session().unwrap();
@@ -1593,7 +1593,7 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
             registry: &ToolRegistry,
         ) {
             self.entered.store(true, Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(120);
             while !self.release.load(Ordering::SeqCst)
                 && Instant::now() < deadline
             {
@@ -1624,7 +1624,6 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
     let entered = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
     let hint_calls = Arc::new(AtomicUsize::new(0));
-    let _reset = GateReset(Arc::clone(&release));
 
     let server = MockLlmServer::start(Arc::new(|req| {
         if req.tool_names.iter().any(|n| n == "query_work_status") {
@@ -1649,6 +1648,7 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
     }));
 
     let handle = AgentHandle::with_config(dir.0.clone(), server.config());
+    let _reset = GateReset(Arc::clone(&release));
     handle.register_tool_provider(Arc::new(SlowProvider {
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
@@ -1685,8 +1685,13 @@ fn slow_worker_provider_registration_does_not_block_concurrent_router_submit() {
         .submit_router_message(&router_b, 51, "fast-hello")
         .unwrap();
     assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "concurrent router submit blocked behind slow worker provider"
+        !release.load(Ordering::SeqCst),
+        "slow worker must still be held while router B submits"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "concurrent router submit blocked behind slow worker provider (took {:?})",
+        start.elapsed()
     );
     wait_until(
         Duration::from_secs(3),

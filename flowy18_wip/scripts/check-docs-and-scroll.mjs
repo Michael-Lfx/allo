@@ -13,8 +13,12 @@ import { scanTomlUnquoted, stripTomlComment } from "./lib/architecture-gates.mjs
 import {
   closing,
   codeOnly,
+  findMatchingCfgAttrRanges,
+  isTestOnlyCfgAttr,
+  isWindowsOnlyCfgAttr,
   parseModDecls,
   resolveTestOnlyPaths,
+  resolveWindowsOnlyPaths,
   rustFiles,
   stripTestCode,
   testItemEnd,
@@ -626,68 +630,127 @@ export function inspectDagPartitions(
 
 const TEST_ATTR_RE = /^#\s*\[\s*(?:[A-Za-z_]\w*::)*test(?:\s*\(|\s*\])/;
 
-/** Collect `#[test]` / `#[tokio::test]` / `#[gpui::test]` attributed function names in `maskedCode`. */
-function collectTestAttributedFns(maskedCode) {
+/**
+ * Collect `#[test]` / `#[tokio::test]` / `#[gpui::test]` attributed functions,
+ * propagating module-level Windows `#[cfg(...)]` and exact enclosing inline
+ * module chains per test function.
+ */
+function collectTestAttributedFns(maskedCode, rawSource, { isWindowsOnlyFile = false, baseMods = [] } = {}) {
   const fnNames = new Set();
+  const windowsTests = [];
   const attrRanges = [];
   for (const m of maskedCode.matchAll(/#\s*\[/g)) {
     const bracketStart = m.index + m[0].length - 1;
     const bracketEnd = closing(maskedCode, bracketStart);
-    const attrText = maskedCode.slice(m.index, bracketEnd + 1);
-    attrRanges.push({ start: m.index, end: bracketEnd + 1, isTest: TEST_ATTR_RE.test(attrText) });
+    const attrMasked = maskedCode.slice(m.index, bracketEnd + 1);
+    const attrRaw = rawSource.slice(m.index, bracketEnd + 1);
+    attrRanges.push({
+      start: m.index,
+      end: bracketEnd + 1,
+      isTest: TEST_ATTR_RE.test(attrMasked),
+      isWindowsCfg: isWindowsOnlyCfgAttr(attrRaw),
+    });
   }
   const attrByEnd = new Map(attrRanges.map((a) => [a.end, a]));
 
-  const fnRe = /\b(?:(?:pub(?:\s*\([^)]*\))?)\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+([A-Za-z_]\w*)\s*[<(]/g;
-  for (const m of maskedCode.matchAll(fnRe)) {
-    let cursor = m.index;
+  const readStackedAttrs = (itemStart) => {
+    let cursor = itemStart;
     let hasTestAttr = false;
+    let hasWindowsCfg = false;
     while (cursor > 0) {
       while (cursor > 0 && /\s/.test(maskedCode[cursor - 1])) cursor--;
       const attr = attrByEnd.get(cursor);
       if (!attr) break;
       if (attr.isTest) hasTestAttr = true;
+      if (attr.isWindowsCfg) hasWindowsCfg = true;
       cursor = attr.start;
     }
-    if (hasTestAttr) fnNames.add(m[1]);
+    return { hasTestAttr, hasWindowsCfg };
+  };
+
+  const inlineModBlocks = [];
+  const modBlockRe = /\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{/g;
+  for (const m of maskedCode.matchAll(modBlockRe)) {
+    const openBrace = m.index + m[0].length - 1;
+    const closeBrace = closing(maskedCode, openBrace);
+    const attrs = readStackedAttrs(m.index);
+    inlineModBlocks.push({
+      start: openBrace,
+      end: closeBrace,
+      name: m[1],
+      isWindowsCfg: attrs.hasWindowsCfg,
+    });
   }
-  return fnNames;
+
+  const fnRe = /\b(?:(?:pub(?:\s*\([^)]*\))?)\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+([A-Za-z_]\w*)\s*[<(]/g;
+  for (const m of maskedCode.matchAll(fnRe)) {
+    const attrs = readStackedAttrs(m.index);
+    if (!attrs.hasTestAttr) continue;
+    const fnName = m[1];
+    fnNames.add(fnName);
+    const enclosing = inlineModBlocks.filter((b) => b.start < m.index && m.index < b.end);
+    const isWindowsTest =
+      isWindowsOnlyFile || attrs.hasWindowsCfg || enclosing.some((b) => b.isWindowsCfg);
+    if (isWindowsTest) {
+      windowsTests.push({
+        name: fnName,
+        mods: new Set([...baseMods, ...enclosing.map((b) => b.name)]),
+      });
+    }
+  }
+  return { fnNames, windowsTests };
 }
 
 /**
  * Extract test-only function and module names from one Rust source file without
  * letting ordinary production helper functions mask deleted tests.
  */
-export function extractTestSymbolsFromSource(source, { isTestOnlyFile = false } = {}) {
+export function extractTestSymbolsFromSource(
+  source,
+  { isTestOnlyFile = false, isWindowsOnlyFile = false, baseMods = [] } = {},
+) {
   const masked = codeOnly(source);
   const fnNames = new Set();
   const modNames = new Set();
+  const collected = collectTestAttributedFns(masked, source, { isWindowsOnlyFile, baseMods });
+  for (const fnName of collected.fnNames) fnNames.add(fnName);
+  const windowsFnNames = new Set(collected.windowsTests.map((t) => t.name));
 
   if (isTestOnlyFile) {
-    for (const fnName of collectTestAttributedFns(masked)) fnNames.add(fnName);
     for (const m of masked.matchAll(/\bmod\s+([A-Za-z_]\w*)\b/g)) modNames.add(m[1]);
-    return { fnNames, modNames, hasTests: fnNames.size > 0 || modNames.size > 0 };
+    return {
+      fnNames,
+      windowsFnNames,
+      windowsTests: collected.windowsTests,
+      modNames,
+      hasTests: fnNames.size > 0 || modNames.size > 0,
+    };
   }
 
   let hasCfgTest = false;
   let coveredUntil = 0;
-  for (const m of masked.matchAll(/#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/g)) {
-    if (m.index < coveredUntil) continue;
+  for (const range of findMatchingCfgAttrRanges(masked, source, isTestOnlyCfgAttr)) {
+    if (range.start < coveredUntil) continue;
     hasCfgTest = true;
-    const end = testItemEnd(masked, m.index + m[0].length);
-    const slice = masked.slice(m.index, end);
-    for (const fnName of collectTestAttributedFns(slice)) fnNames.add(fnName);
+    const end = testItemEnd(masked, range.end);
+    const slice = masked.slice(range.start, end);
     for (const modM of slice.matchAll(/\bmod\s+([A-Za-z_]\w*)\b/g)) modNames.add(modM[1]);
     coveredUntil = end;
   }
-  for (const fnName of collectTestAttributedFns(masked)) fnNames.add(fnName);
 
-  return { fnNames, modNames, hasTests: hasCfgTest || fnNames.size > 0 };
+  return {
+    fnNames,
+    windowsFnNames,
+    windowsTests: collected.windowsTests,
+    modNames,
+    hasTests: hasCfgTest || fnNames.size > 0,
+  };
 }
 
 function buildCrateTestSymbolIndex(cratesRoot, crateName) {
   const crateDir = join(cratesRoot, crateName);
   const fnNames = new Set();
+  const windowsTests = [];
   const modNames = new Set();
   const binaries = new Set();
 
@@ -720,6 +783,7 @@ function buildCrateTestSymbolIndex(cratesRoot, crateName) {
     source: readFileSync(file, "utf8"),
   }));
   const testOnlySrc = resolveTestOnlyPaths(crateName, allSrcEntries);
+  const windowsOnlySrc = resolveWindowsOnlyPaths(crateName, allSrcEntries);
   const pathAliasedFiles = new Set();
   for (const entry of allSrcEntries) {
     for (const decl of parseModDecls(entry.relPath, entry.source)) {
@@ -735,34 +799,58 @@ function buildCrateTestSymbolIndex(cratesRoot, crateName) {
   for (const entry of allSrcEntries) {
     if (entry.file === buildRs) continue;
     const isTestOnlyFile = testOnlySrc.has(entry.relPath);
-    const extracted = extractTestSymbolsFromSource(entry.source, { isTestOnlyFile });
+    const isWindowsOnlyFile = windowsOnlySrc.has(entry.relPath);
+    const rel = relative(srcDir, entry.file).replaceAll("\\", "/");
+    const stem = basename(entry.file, ".rs");
+    const baseMods = rel.split("/").slice(0, -1).filter(Boolean);
+    if (stem !== "mod" && stem !== "lib" && stem !== "main" && !pathAliasedFiles.has(entry.relPath)) {
+      baseMods.push(stem);
+    }
+    const extracted = extractTestSymbolsFromSource(entry.source, {
+      isTestOnlyFile,
+      isWindowsOnlyFile,
+      baseMods,
+    });
     for (const f of extracted.fnNames) fnNames.add(f);
+    for (const t of extracted.windowsTests) windowsTests.push(t);
     for (const m of extracted.modNames) modNames.add(m);
     if (isTestOnlyFile || extracted.hasTests) {
-      const rel = relative(srcDir, entry.file).replaceAll("\\", "/");
-      const stem = basename(entry.file, ".rs");
-      if (stem !== "mod" && stem !== "lib" && stem !== "main" && !pathAliasedFiles.has(entry.relPath)) {
-        modNames.add(stem);
-      }
-      for (const seg of rel.split("/").slice(0, -1)) {
-        if (seg) modNames.add(seg);
-      }
+      for (const m of baseMods) modNames.add(m);
     }
   }
 
-  for (const file of rustFiles(testsDir)) {
-    const rel = relative(testsDir, file).replaceAll("\\", "/");
-    const stem = basename(file, ".rs");
-    if (stem !== "mod" && stem !== "lib" && stem !== "main") modNames.add(stem);
-    for (const seg of rel.split("/").slice(0, -1)) {
-      if (seg) modNames.add(seg);
+  const testEntries = rustFiles(testsDir).map((file) => ({
+    file,
+    relPath: relative(cratesRoot, file).replaceAll("\\", "/"),
+    source: readFileSync(file, "utf8"),
+  }));
+  const windowsOnlyTests = new Set();
+  for (const entry of testEntries) {
+    for (const decl of parseModDecls(entry.relPath, entry.source)) {
+      if (!decl.isCfgWindows) continue;
+      for (const target of decl.targets) windowsOnlyTests.add(target);
     }
-    const extracted = extractTestSymbolsFromSource(readFileSync(file, "utf8"), { isTestOnlyFile: true });
+  }
+  for (const entry of testEntries) {
+    const rel = relative(testsDir, entry.file).replaceAll("\\", "/");
+    const stem = basename(entry.file, ".rs");
+    const subDirs = rel.split("/").slice(0, -1).filter(Boolean);
+    if (stem !== "mod" && stem !== "lib" && stem !== "main") modNames.add(stem);
+    for (const seg of subDirs) modNames.add(seg);
+    // In cargo-nextest, `test(mod::)` matches Rust module paths inside the
+    // integration-test binary, NOT the top-level integration binary file stem.
+    const innerBaseMods = subDirs.length > 0 && stem !== "main" && stem !== "mod" ? [stem] : [];
+    const extracted = extractTestSymbolsFromSource(entry.source, {
+      isTestOnlyFile: true,
+      isWindowsOnlyFile: windowsOnlyTests.has(entry.relPath),
+      baseMods: innerBaseMods,
+    });
     for (const f of extracted.fnNames) fnNames.add(f);
+    for (const t of extracted.windowsTests) windowsTests.push(t);
     for (const m of extracted.modNames) modNames.add(m);
   }
 
-  return { fnNames, modNames, binaries };
+  return { fnNames, windowsTests, modNames, binaries };
 }
 
 /** Parse balanced `package(...)`, `binary(...)`, and `test(...)` tokens (handling `/.../` regexes containing `)`). */
@@ -888,6 +976,22 @@ export function inspectTestFiltersForSources({ nextestTomlText, workflowYmlText,
     for (const { val: pattern } of winAgentTokens) {
       if (!testFilterMatchesIndex(pattern, idx)) {
         issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter 'test(${pattern})' matches no test or module in flowy-agent`);
+      }
+    }
+    const winTests = idx?.windowsTests ?? [];
+    for (const { name: winFn, mods } of winTests) {
+      const covered = winAgentTokens.some(({ val: pattern }) => {
+        if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
+          return new RegExp(pattern.slice(1, -1)).test(winFn);
+        }
+        if (pattern.endsWith("::")) {
+          const segs = pattern.slice(0, -2).split("::").filter(Boolean);
+          return segs.length > 0 && segs.every((seg) => mods.has(seg));
+        }
+        return winFn.includes(pattern);
+      });
+      if (!covered) {
+        issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter omits #[cfg(windows)] test '${winFn}' in flowy-agent`);
       }
     }
   }
@@ -1287,7 +1391,32 @@ export function selfTest() {
   );
   check(() => {
     const prodOnly = extractTestSymbolsFromSource(
-      "fn deleted_test_name() {}\nmod prod_helper {}\n#[cfg(test)]\nmod unit_tests {\n  fn test_helper_only() {}\n  #[tokio::test]\n  async fn real_async_test() {}\n}",
+      [
+        "fn deleted_test_name() {}",
+        "mod prod_helper {}",
+        "#[cfg(all(test, windows))]",
+        "mod win_mod_only {",
+        "  #[test]",
+        "  fn inherited_win_mod_test() {}",
+        "}",
+        "#[cfg(all(test, not(windows)))]",
+        "mod unix_only_mod {",
+        "  #[test]",
+        "  fn unix_only_test() {}",
+        "}",
+        "#[cfg(test)]",
+        "mod unit_tests {",
+        "  fn test_helper_only() {}",
+        "  #[tokio::test]",
+        "  async fn real_async_test() {}",
+        '  #[cfg(target_os = "windows")]',
+        "  #[test]",
+        "  fn target_os_win_test() {}",
+        '  #[cfg(all(windows, not(feature = "x")))]',
+        "  #[test]",
+        "  fn nested_all_win_test() {}",
+        "}",
+      ].join("\n"),
       { isTestOnlyFile: false },
     );
     assert.equal(prodOnly.fnNames.has("deleted_test_name"), false, "production fn cannot mask deleted test");
@@ -1295,6 +1424,22 @@ export function selfTest() {
     assert.equal(prodOnly.modNames.has("prod_helper"), false, "production mod cannot mask deleted test module");
     assert.equal(prodOnly.fnNames.has("real_async_test"), true);
     assert.equal(prodOnly.modNames.has("unit_tests"), true);
+    assert.equal(prodOnly.modNames.has("win_mod_only"), true, "compound #[cfg(all(test, windows))] mod must be extracted");
+    assert.equal(prodOnly.modNames.has("unix_only_mod"), true, "nested #[cfg(all(test, not(windows)))] mod must be extracted");
+    assert.equal(prodOnly.windowsFnNames.has("inherited_win_mod_test"), true, "module-level #[cfg(all(test, windows))] must propagate to enclosed tests");
+    assert.equal(prodOnly.windowsFnNames.has("target_os_win_test"), true, 'target_os = "windows" must be detected');
+    assert.equal(prodOnly.windowsFnNames.has("nested_all_win_test"), true, "nested all(windows, not(...)) must be detected");
+    assert.equal(prodOnly.windowsFnNames.has("unix_only_test"), false, "all(test, not(windows)) must not be treated as Windows-only");
+    const targetOsEntry = prodOnly.windowsTests.find((t) => t.name === "target_os_win_test");
+    assert.equal(targetOsEntry?.mods.has("unit_tests"), true);
+    assert.equal(targetOsEntry?.mods.has("win_mod_only"), false, "sibling inline mod must not leak into another mod's Windows test");
+    assert.equal(
+      stripTestCode('#[cfg(all(test, not(windows)))]\nfn t1() { x.unwrap(); }\n#[cfg(all(not(windows), test))]\nfn t2() { y.unwrap(); }\n#[cfg(all(not(test), windows))]\nfn p1() { keep1(); }\n#[cfg(all(any(test, feature = "x"), windows))]\nfn p2() { keep2(); }\n#[cfg(any(test, target_os = "macos"))]\nfn p3() { keep3(); }').includes("unwrap"),
+      false,
+      "stripTestCode must strip nested all(test, not(...)) and all(not(...), test)",
+    );
+    const stripped = stripTestCode('#[cfg(all(not(test), windows))]\nfn p1() { keep1(); }\n#[cfg(all(any(test, feature = "x"), windows))]\nfn p2() { keep2(); }\n#[cfg(any(test, target_os = "macos"))]\nfn p3() { keep3(); }');
+    assert.equal(stripped.includes("keep1") && stripped.includes("keep2") && stripped.includes("keep3"), true, "stripTestCode must never strip not(test) or any(test, ...) production branches");
   });
   check(() =>
     assert.match(
@@ -1307,13 +1452,40 @@ export function selfTest() {
       "file stem of #[path = \"navigation_tests.rs\"] mod tests; must not satisfy filter check",
     ),
   );
+  check(() =>
+    assert.match(
+      inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest,
+        workflowYmlText: sampleWfFilters,
+        crateIndex: new Map([
+          ...sampleCrateIndex,
+          [
+            "flowy-agent",
+            {
+              ...sampleCrateIndex.get("flowy-agent"),
+              windowsTests: [{ name: "uncovered_win32_check", mods: new Set(["scope"]) }],
+            },
+          ],
+        ]),
+      })[0] ?? "",
+      /omits #\[cfg\(windows\)\] test 'uncovered_win32_check'/,
+      "reverse completeness check must catch omitted #[cfg(windows)] test in flowy-agent",
+    ),
+  );
   check(() => assert.match(mdCheck("docs/architecture/flowy-v0/BLOCKED.md", "[bad](../../../crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/));
 
   console.log(`Flowy 1.8 docs & contract ledger scanner: ${count} fixture assertions passed`);
 }
 
+const scriptPath = fileURLToPath(import.meta.url);
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
-if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+if (isDirectRun) {
   if (process.argv.includes("--self-test")) {
     selfTest();
   } else {

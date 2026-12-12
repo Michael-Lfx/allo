@@ -132,14 +132,39 @@ async fn wait_runs(
     id: AutomationId,
     done: impl Fn(&[Run]) -> bool,
 ) -> Vec<Run> {
-    for _ in 0..500 {
+    let limit = if cfg!(windows) || std::env::var_os("CI").is_some() {
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(5)
+    };
+    let deadline = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < deadline {
         let runs = service.history(id, 10).unwrap();
         if done(&runs) {
             return runs;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("runs of {id} did not settle");
+    panic!("runs of {id} did not settle within {limit:?}");
+}
+
+async fn wait_executor_calls(executor: &FakeExecutor, min_calls: usize) {
+    let limit = if cfg!(windows) || std::env::var_os("CI").is_some() {
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(5)
+    };
+    let deadline = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < deadline {
+        if executor.calls.load(Ordering::SeqCst) >= min_calls {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "executor calls did not reach {min_calls} within {limit:?} (saw {})",
+        executor.calls.load(Ordering::SeqCst)
+    );
 }
 
 fn any_final(runs: &[Run]) -> bool {
@@ -210,9 +235,7 @@ async fn cancel_and_sign_out_stop_a_running_run() {
     })
     .await;
     // Wait until the executor has picked it up before cancelling.
-    while h.executor.calls.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 1).await;
     assert!(h.service.cancel(runs[0].id));
     let runs = wait_runs(&h.service, automation.id, any_final).await;
     assert_eq!(runs[0].status, RunStatus::Cancelled);
@@ -221,9 +244,7 @@ async fn cancel_and_sign_out_stop_a_running_run() {
     let second = h.service.create("r-1", agent_task()).unwrap();
     make_due(&h, &second);
     wait_runs(&h.service, second.id, |runs| !runs.is_empty()).await;
-    while h.executor.calls.load(Ordering::SeqCst) < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 2).await;
     h.service.set_signed_in(false);
     let runs = wait_runs(&h.service, second.id, any_final).await;
     assert_eq!(runs[0].status, RunStatus::Cancelled);
@@ -301,9 +322,7 @@ async fn run_now_starts_one_run_and_keeps_the_schedule() {
         h.service.run_now(automation.id),
         Err(ServiceError::Start(StartError::AlreadyRunning))
     ));
-    while h.executor.calls.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 1).await;
     assert_eq!(*h.executor.conversations.lock().unwrap(), vec!["r-1"]);
     assert_eq!(
         h.service.get(automation.id).unwrap().next_run_at_ms,
@@ -369,9 +388,7 @@ async fn an_occurrence_while_the_same_automation_runs_is_skipped() {
     h.service.set_signed_in(true);
     let automation = h.service.create("r-1", agent_task()).unwrap();
     let running = h.service.run_now(automation.id).unwrap();
-    while h.executor.calls.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 1).await;
 
     make_due(&h, &automation);
     let runs = wait_runs(&h.service, automation.id, |runs| {
@@ -624,14 +641,17 @@ async fn deleting_a_conversation_cancels_runs_and_removes_runs_and_automations()
     let automation = h.service.create("r-1", agent_task()).unwrap();
     let kept = h.service.create("r-2", agent_task()).unwrap();
     let run = h.service.run_now(automation.id).unwrap();
-    while h.executor.calls.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 1).await;
 
     h.service.delete_conversation("r-1").unwrap();
     assert_eq!(h.service.list().unwrap(), vec![kept]);
     assert_eq!(h.service.run(run.id).unwrap(), None);
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while h.service.cancel(run.id)
+        && tokio::time::Instant::now() < cancel_deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(!h.service.cancel(run.id));
 }
 
@@ -715,9 +735,7 @@ async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
         h.service.retry_run(active.id),
         Err(ServiceError::Start(StartError::AlreadyRunning))
     ));
-    while h.executor.calls.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 1).await;
     let after_active = h.service.get(active.id).unwrap();
     assert!(after_active.enabled);
     assert_eq!(after_active.paused_reason, None);
@@ -732,9 +750,7 @@ async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
     assert_eq!(paused.next_run_at_ms, None);
     let manual_run = h.service.retry_run(manual.id).unwrap();
     assert_eq!(manual_run.status, RunStatus::Running);
-    while h.executor.calls.load(Ordering::SeqCst) < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_executor_calls(&h.executor, 2).await;
     let after_manual = h.service.get(manual.id).unwrap();
     assert!(!after_manual.enabled);
     assert_eq!(after_manual.paused_reason, Some(PausedReason::User));

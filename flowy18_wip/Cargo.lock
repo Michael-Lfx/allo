@@ -2372,6 +2372,7 @@ dependencies = [
  "async-trait",
  "dom_smoothie",
  "encoding_rs",
+ "flowy-agent",
  "flowy-agent-core",
  "flowy-agent-store",
  "flowy-automation",

@@ -23,7 +23,10 @@ fn session_workspace_folder_without_project_id_persists_through_cold_index_rebui
         )
         .expect("submit bound-folder router chat");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + super::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while handle.session_status(&sid).is_busy() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -126,7 +129,10 @@ fn session_workspace_deferred_draft_without_project_id_preserves_bound_folder_af
         .expect("drain deferred draft")
         .expect("expected accepted run");
     assert_eq!(run.receipt_id, receipt.id);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        + super::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(10),
+        );
     while online.session_status(&run.session_id).is_busy()
         && Instant::now() < deadline
     {

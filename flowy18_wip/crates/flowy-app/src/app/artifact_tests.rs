@@ -393,7 +393,7 @@ fn default_info_log_records_acceptance_verify_and_delivery_without_secrets() {
         },
     );
     let boot_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+        std::time::Instant::now() + std::time::Duration::from_secs(20);
     while handle.is_initializing() && std::time::Instant::now() < boot_deadline
     {
         std::thread::sleep(std::time::Duration::from_millis(15));
@@ -408,7 +408,7 @@ fn default_info_log_records_acceptance_verify_and_delivery_without_secrets() {
         .expect("claim receipt")
         .expect("one pending receipt");
     let run_deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
+        std::time::Instant::now() + std::time::Duration::from_secs(20);
     while matches!(
         handle.turn_status(),
         flowy_agent::TurnStatus::Running | flowy_agent::TurnStatus::SavingFiles

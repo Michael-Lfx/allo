@@ -1133,6 +1133,8 @@ mod tests {
 
             // 4. refresh_board_credits (mark today's check-in completed so only
             //    the board fetch worker runs and consumes the spawn failure)
+            let _day_pin =
+                super::super::pin_local_day_key_for_test((2026, 12, 12));
             rt.set_checkin_completed_day(Some(current_local_day_key()));
             board_credits.checkin_state = AutoCheckinState::Completed {
                 credits_granted: 0,
@@ -1224,7 +1226,7 @@ mod tests {
                         break;
                     }
                     let _ = stream.set_read_timeout(Some(
-                        std::time::Duration::from_secs(2),
+                        std::time::Duration::from_secs(15),
                     ));
                     let mut buf = [0_u8; 4096];
                     let mut read_len = 0_usize;
@@ -1462,6 +1464,7 @@ mod tests {
             already_checked: true,
         };
         server.reset_hits();
+        let _day_pin = super::super::pin_local_day_key_for_test((2026, 12, 12));
         runtime.update(cx, |rt, cx| {
             rt.set_checkin_completed_day(Some(current_local_day_key()));
             let bctx = BillingContext {

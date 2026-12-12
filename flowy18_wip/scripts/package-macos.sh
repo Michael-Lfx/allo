@@ -16,7 +16,7 @@ TARGET="$(printf '%s' "$META" | python3 -c 'import json,sys; print(json.load(sys
 VERSION="$(python3 -c 'import pathlib,re,sys; text=pathlib.Path(sys.argv[1]).read_text(); print(re.search(r"(?m)^version = \"([^\"]+)\"", text).group(1))' "$ROOT/Cargo.toml")"
 
 export FLOWY_BRAND="$BRAND"
-(cd "$ROOT" && cargo build --release -p flowy-app)
+(cd "$ROOT" && cargo build --release -p flowy-desktop --bin flowy-app)
 
 BRAND_DIR="$ROOT/brands/$BRAND"
 eval "$(python3 - "$BRAND_DIR/brand.toml" <<'PY'

@@ -25,12 +25,11 @@ fn crash_after_engine_commit_reconciles_receipt_without_rerunning_while_user_onl
         .accept_deferred("complete once then crash before journal")
         .expect("accept");
     let run = handle.run_accepted_once().expect("claim").expect("claimed");
-    for _ in 0..200 {
-        if !handle.has_busy_session() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    super::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || !handle.has_busy_session(),
+        "claimed receipt settles before crash simulation",
+    );
     assert!(!handle.has_busy_session());
     // Simulate process crash AFTER engine committed history, BEFORE
     // `finish_accepted(true)` wrote `Completed` to acceptance/journal.jsonl.
@@ -519,13 +518,11 @@ fn disambiguation_card_survives_restart_and_resolves_only_selected_object() {
         .join(format!("flowy-s1-disambig-{}", next_stamp()));
     std::fs::create_dir_all(&root).unwrap();
     let wait_idle = |handle: &AgentHandle, sid: &str| {
-        for _ in 0..200 {
-            if !handle.session_status(sid).is_busy() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("session {sid} remained busy");
+        super::router_tests::common::wait_until(
+            std::time::Duration::from_secs(5),
+            || !handle.session_status(sid).is_busy(),
+            &format!("session {sid} remained busy"),
+        );
     };
 
     let handle = AgentHandle::with_config(
@@ -1003,13 +1000,11 @@ fn revise_active_contract_reports_waiting_for_disambiguation_on_ambiguous_prompt
         .join(format!("flowy-revise-ambig-{}", next_stamp()));
     std::fs::create_dir_all(&root).unwrap();
     let wait_idle = |handle: &AgentHandle, sid: &str| {
-        for _ in 0..200 {
-            if !handle.session_status(sid).is_busy() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("session {sid} remained busy");
+        super::router_tests::common::wait_until(
+            std::time::Duration::from_secs(5),
+            || !handle.session_status(sid).is_busy(),
+            &format!("session {sid} remained busy"),
+        );
     };
     let handle = AgentHandle::with_config(
         root.clone(),
@@ -1062,13 +1057,11 @@ fn queued_disambiguation_does_not_starve_other_sessions_and_multicard_resolves_s
         .join(format!("flowy-disambig-queue-multicard-{}", next_stamp()));
     std::fs::create_dir_all(&root).unwrap();
     let wait_idle = |handle: &AgentHandle, sid: &str| {
-        for _ in 0..200 {
-            if !handle.session_status(sid).is_busy() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("session {sid} remained busy");
+        super::router_tests::common::wait_until(
+            std::time::Duration::from_secs(5),
+            || !handle.session_status(sid).is_busy(),
+            &format!("session {sid} remained busy"),
+        );
     };
     let handle = AgentHandle::with_config(
         root.clone(),
@@ -1105,18 +1098,15 @@ fn queued_disambiguation_does_not_starve_other_sessions_and_multicard_resolves_s
         .expect("accept independent");
     handle.set_autonomous_drain(true);
 
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while std::time::Instant::now() < deadline {
-        let a_waiting =
-            handle.session_status(&sid_a) == super::TurnStatus::WaitingForUser;
-        let other_done = handle.receipt_state(&r_other.id)
-            == Some(flowy_agent_core::ReceiptState::Completed);
-        if a_waiting && other_done {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    super::router_tests::common::wait_until(
+        std::time::Duration::from_secs(5),
+        || {
+            handle.session_status(&sid_a) == super::TurnStatus::WaitingForUser
+                && handle.receipt_state(&r_other.id)
+                    == Some(flowy_agent_core::ReceiptState::Completed)
+        },
+        "session A parks on disambiguation while independent receipt completes",
+    );
     assert_eq!(
         handle.receipt_state(&r_ambig.id),
         Some(flowy_agent_core::ReceiptState::Completed)

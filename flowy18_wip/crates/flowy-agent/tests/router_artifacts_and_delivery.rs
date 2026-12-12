@@ -830,7 +830,8 @@ fn s2_t2a_turn_cap_persists_failure_blocks_reclaim_preserves_prior_artifacts_and
     handle
         .submit_router_message(&router_id, 63102, "再执行多轮检索并写入草稿")
         .unwrap();
-    let v2_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let v2_deadline = std::time::Instant::now()
+        + common::effective_wait_timeout(Duration::from_secs(45));
     loop {
         let works_now = handle.child_works(&router_id);
         let ready = !handle.has_busy_session()
@@ -2088,7 +2089,8 @@ fn wait_for_router_line(
     what: &str,
     pred: impl Fn(&ChatLine) -> bool,
 ) -> Vec<ChatLine> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now()
+        + common::effective_wait_timeout(Duration::from_secs(10));
     loop {
         let lines = handle.session_lines(router_id);
         if lines.iter().any(&pred) {

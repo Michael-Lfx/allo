@@ -239,4 +239,14 @@ mod tests {
             Some(PathBuf::from("/Applications/Flowy.app")),
         );
     }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn non_macos_install_context_supports_auto_install() {
+        let ctx = install_context();
+        assert!(ctx.auto_install_supported());
+        assert_eq!(ctx.app_bundle(), None);
+        assert_eq!(ctx.reason_key(), None);
+        assert!(!ctx.extract_dir().as_os_str().is_empty());
+    }
 }

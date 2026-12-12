@@ -865,7 +865,10 @@ fn mid_turn_reminder_appears_immediately_and_backfills_history_without_duplicati
     settled.status = flowy_agent_core::TurnState::Completed;
     engine.insert_session(settled).unwrap();
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now()
+        + crate::handle::router_tests::common::effective_wait_timeout(
+            Duration::from_secs(3),
+        );
     while std::time::Instant::now() < deadline {
         if record(&handle, &router_id).messages.iter().any(|msg| {
             matches!(

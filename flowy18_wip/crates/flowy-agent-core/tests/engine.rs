@@ -840,7 +840,10 @@ async fn second_run_is_refused_while_one_is_active() {
     engine.create_session("s1".into(), 1).unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let rx = std::sync::Arc::new(Mutex::new(Some(rx)));
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let entered_stream = std::sync::Arc::clone(&entered);
     let waiter = rpi_agent::stream_fn(move |model, _, _| {
+        entered_stream.notify_one();
         let (mut producer, consumer) =
             rpi_ai::event_stream::create_assistant_message_event_stream();
         let mut message = AssistantMessage::empty(
@@ -874,7 +877,12 @@ async fn second_run_is_refused_while_one_is_active() {
             engine.run_with_stream("s1", "first", stream).await
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        entered.notified(),
+    )
+    .await
+    .expect("first run must enter stream before second run checks Busy");
     match engine.run_with_stream("s1", "second", waiter).await {
         Err(RunError::Busy) => {}
         other => panic!("expected Busy, got {other:?}"),

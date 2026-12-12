@@ -387,10 +387,10 @@ impl RenderOnce for StudioTopBarView {
         #[cfg(target_os = "macos")]
         {
             bar = bar
-                .leading_inset(if !self.shell_nav.dock_visible {
-                    px(theme::MACOS_TRAFFIC_LIGHT_INSET)
-                } else {
+                .leading_inset(if self.shell_nav.dock_visible {
                     px(0.)
+                } else {
+                    px(theme::MACOS_TRAFFIC_LIGHT_INSET)
                 })
                 .draggable(true);
         }

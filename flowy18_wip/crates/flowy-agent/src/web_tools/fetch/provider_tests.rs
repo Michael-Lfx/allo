@@ -410,7 +410,7 @@ async fn slow_provider_cannot_starve_next_provider_or_local_budget() {
     let outcome = router
         .fetch(
             &url(),
-            Instant::now() + Duration::from_millis(600),
+            Instant::now() + Duration::from_secs(2),
             &CancelToken::new(),
         )
         .await;

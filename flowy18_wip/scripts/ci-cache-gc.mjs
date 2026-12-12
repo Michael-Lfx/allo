@@ -551,8 +551,15 @@ function selfTest() {
   console.log(`Flowy 1.8 CI cache GC: ${assertions} contract assertions passed`);
 }
 
+const scriptPath = fileURLToPath(import.meta.url);
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
-if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === "win32"
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+if (isDirectRun) {
   if (process.argv.includes("--self-test")) {
     selfTest();
   } else if (process.argv.includes("--apply")) {

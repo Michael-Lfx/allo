@@ -1015,7 +1015,7 @@ mod tests {
 
         // Allow spawned forwarding task to observe cancellation and run Drop guard.
         let mut drained = Vec::new();
-        for _ in 0..40 {
+        for _ in 0..400 {
             drained = collector.drain();
             if !drained.is_empty() {
                 break;

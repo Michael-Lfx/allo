@@ -35,7 +35,7 @@ pub struct PromptGate {
 /// Floors `PromptGate` and `wait_until` wait deadlines on Windows and CI
 /// runners where 4-vCPU `-O0` concurrent test scheduling can stall SQLite/FS
 /// `fsync` beyond 5–8s, while keeping genuine deadlocks fail-closed at 20s.
-fn effective_wait_timeout(timeout: Duration) -> Duration {
+pub fn effective_wait_timeout(timeout: Duration) -> Duration {
     const MIN_CI_GATE_TIMEOUT: Duration = Duration::from_secs(20);
     if cfg!(windows) || std::env::var_os("CI").is_some() {
         timeout.max(MIN_CI_GATE_TIMEOUT)
@@ -44,11 +44,18 @@ fn effective_wait_timeout(timeout: Duration) -> Duration {
     }
 }
 
+/// Hard upper bound for `PromptGate::enter_and_wait` so a stalled test thread
+/// on contended 4-vCPU `-O0` CI never silently releases parked mock workers
+/// mid-setup, while `RouterMockServer::drop` still wakes waiters immediately
+/// when a test exits or panics.
+const MAX_GATE_HOLD_TIMEOUT: Duration = Duration::from_secs(120);
+
 #[derive(Default)]
 pub struct GateState {
     pub arrived: Vec<String>,
     pub released: HashSet<String>,
     pub release_all: bool,
+    pub timed_out_keys: Vec<String>,
 }
 
 impl PromptGate {
@@ -66,11 +73,14 @@ impl PromptGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.arrived.push(key.to_owned());
         self.cv.notify_all();
-        let deadline =
-            Instant::now() + effective_wait_timeout(Duration::from_secs(10));
+        let deadline = Instant::now() + MAX_GATE_HOLD_TIMEOUT;
         while !guard.release_all && !guard.released.contains(key) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                guard.timed_out_keys.push(key.to_owned());
+                eprintln!(
+                    "[PromptGate] enter_and_wait hit {MAX_GATE_HOLD_TIMEOUT:?} safety bound for key `{key}` without explicit release"
+                );
                 break;
             }
             let (next, _) = self
@@ -470,11 +480,26 @@ impl Drop for RouterMockServer {
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
         }
+        if !std::thread::panicking() {
+            let timed_out = self
+                .gate
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .timed_out_keys
+                .clone();
+            assert!(
+                timed_out.is_empty(),
+                "PromptGate::enter_and_wait timed out unexpectedly without explicit release: {timed_out:?}"
+            );
+        }
     }
 }
 
 fn read_http_json(socket: &mut TcpStream) -> Option<Value> {
-    socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    socket
+        .set_read_timeout(Some(effective_wait_timeout(Duration::from_secs(5))))
+        .ok()?;
     let mut bytes = Vec::new();
     let header_end = loop {
         if let Some(idx) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
