@@ -322,6 +322,7 @@ pub(super) fn check_powershell_args_and_subexpressions(
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
+            b'<' => return false,
             b'\'' => {
                 let Some(end) = scan_ps_single_quoted(rest, i) else {
                     return false;
@@ -578,6 +579,14 @@ fn scan_ps_single_quoted(text: &str, start: usize) -> Option<usize> {
             }
             return Some(i + 1);
         }
+        if bytes[i] >= 0x80 {
+            let ch = text[i..].chars().next()?;
+            if matches!(ch, '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                return None;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
         i += 1;
     }
     None
@@ -592,13 +601,29 @@ fn scan_ps_double_quoted_no_subexpr(text: &str, start: usize) -> Option<usize> {
     while i < bytes.len() {
         match bytes[i] {
             b'`' => {
-                if i + 1 >= bytes.len() {
+                if matches!(bytes.get(i + 1), Some(b'u' | b'U'))
+                    && bytes.get(i + 2) == Some(&b'{')
+                {
                     return None;
                 }
-                i += 2;
+                let next = text[i + 1..].chars().next()?;
+                i += 1 + next.len_utf8();
             }
             b'$' if bytes.get(i + 1) == Some(&b'(') => return None,
-            b'"' => return Some(i + 1),
+            b'"' => {
+                if bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                return Some(i + 1);
+            }
+            b if b >= 0x80 => {
+                let ch = text[i..].chars().next()?;
+                if matches!(ch, '\u{201C}' | '\u{201D}' | '\u{201E}') {
+                    return None;
+                }
+                i += ch.len_utf8();
+            }
             _ => i += 1,
         }
     }
@@ -619,6 +644,7 @@ pub(super) fn find_matching_delim(
     let mut i = open_byte;
     while i < bytes.len() {
         match bytes[i] {
+            b'<' => return None,
             b'\'' => i = scan_ps_single_quoted(text, i)?,
             b'"' => i = scan_ps_double_quoted_no_subexpr(text, i)?,
             b if b == open_ch => {
@@ -636,4 +662,78 @@ pub(super) fn find_matching_delim(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        check_powershell_args_and_subexpressions, find_matching_delim,
+        is_safe_powershell_hashtable, is_safe_powershell_value_expr,
+        scan_ps_double_quoted_no_subexpr, scan_ps_single_quoted,
+    };
+
+    #[test]
+    fn pr3a_ps_expr_fence_handles_doubled_quotes_utf8_backtick_and_blocks_block_comments()
+     {
+        // Doubled `""` inside PowerShell double quotes stays one string.
+        assert_eq!(
+            scan_ps_double_quoted_no_subexpr(r#""a""b""#, 0),
+            Some(r#""a""b""#.len())
+        );
+        assert_eq!(
+            scan_ps_double_quoted_no_subexpr(r#""a""""#, 0),
+            Some(r#""a""""#.len())
+        );
+        // UTF-8 multibyte char after backtick must never slice mid-char.
+        let utf8_escaped = r#""a`中""#;
+        assert_eq!(
+            scan_ps_double_quoted_no_subexpr(utf8_escaped, 0),
+            Some(utf8_escaped.len())
+        );
+        // Subexpression `$(...)` after `""` still fails closed.
+        assert_eq!(
+            scan_ps_double_quoted_no_subexpr(
+                r#""a""$(Remove-Item action_items.md)""#,
+                0
+            ),
+            None
+        );
+
+        // `find_matching_delim` respects `""` and rejects unquoted `<#`.
+        let paren = r#"("a"")")"#;
+        assert_eq!(
+            find_matching_delim(paren, 0, b'(', b')'),
+            Some(paren.len() - 1)
+        );
+        assert_eq!(find_matching_delim("(1 <# ) #> )", 0, b'(', b')'), None);
+
+        // Hashtable and value expressions accept `""` and reject `<#` / writes.
+        assert!(is_safe_powershell_hashtable(r#"a = "hello""world""#, 0));
+        assert!(!is_safe_powershell_hashtable(
+            r#"a = "a"""; b = (Set-Content action_items.md 'x')"#,
+            0
+        ));
+        assert!(is_safe_powershell_value_expr(r#""a""b" -eq 'a"b'"#, 0));
+        assert!(!check_powershell_args_and_subexpressions(
+            r##"ok <# "#> ; Set-Content action_items.md 'demo' # ""##,
+            0
+        ));
+
+        // Req #1 & #5: smart-quote closing delimiters & PowerShell 7 `u{...} fail closed,
+        // while cross-quote smart punctuation stays allowed.
+        assert_eq!(scan_ps_double_quoted_no_subexpr("\"a\u{201D}\"", 0), None);
+        assert_eq!(scan_ps_single_quoted("'a\u{2019}'", 0), None);
+        assert_eq!(
+            scan_ps_double_quoted_no_subexpr("\"don\u{2019}t\"", 0),
+            Some("\"don\u{2019}t\"".len())
+        );
+        assert_eq!(
+            scan_ps_single_quoted("'\u{201C}hi\u{201D}'", 0),
+            Some("'\u{201C}hi\u{201D}'".len())
+        );
+        assert_eq!(
+            scan_ps_double_quoted_no_subexpr(r#""`u{2d}file""#, 0),
+            None
+        );
+    }
 }
