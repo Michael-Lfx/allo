@@ -68,8 +68,6 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 
 发起 PR 前的通用检查：`cargo check --workspace && bun run check`
 
-> `bun run check` 是全量聚合门禁。它包含 `ui/` 前端校验（typecheck · i18n · theme · motion · button-layout-contract · icons · css-scope · dead-css · codemirror-runtime · tauri-renderer-boundary）、仓库级门禁（error-surface-contract · support-surface-contract · process-runtime-boundary · browser-platform-boundary · windows-console-hide · release-product-profiles · release-voice-preparation）、Agent Store 门禁（market · fingerprint），最后校验脚本注册表（`help --check`）。
->
 > Agent Store SDK 与文档站是**独立仓库**（`agent-store-sdk`、`agent-store-site`），本仓库不依赖外部同级目录或跨仓门禁；`check:fingerprint` 仅校验本仓内各落点与本仓 `lib.rs` 一致。
 
 ## 高风险敏感区域
@@ -79,10 +77,8 @@ Flowy 是一套基于 Rust + Tauri + React 的本地优先（local-first）自�
 - **数据库迁移**：位于 `crates/backend/nomifun-db/migrations/` 的只增（append-only）SQL。修改时必须同步更新 Models 数据模型、Repositories 仓储层以及数据库迁移测试。
 - **认证与安全**：`crates/backend/nomifun-auth/`（JWT、CSRF、限流、bcrypt）。发现安全漏洞请根据 [SECURITY.md](SECURITY.md) 流程报告，严禁提公开 Issue。
 - **进程运行时边界**：由 `scripts/check-process-runtime-boundary.mjs` 强制守护。严禁绕过交接白名单。
-- **Agent 词汇与协作模型**：（已退役）之前由 `scripts/check-agent-vocabulary.mjs` 守护；现有协作模型正随着 Multi-Agent V2 自然演进。
 - **打包资源与第三方代码**：引入新依赖或静态资源前须严格核实开源许可证兼容性。详见 CONTRIBUTING.md § Dependencies, Assets, And Licenses。
 - **版本发布、签名与更新机制**：参见 [RELEASING.zh-CN.md](RELEASING.zh-CN.md)（或 [EN](RELEASING.md)）与 [BUILD_RELEASE.zh-CN.md](BUILD_RELEASE.zh-CN.md)。
-- **严禁在生产代码中混入 Mock 假数据或伪造额度**：切勿在生产环境上下文（`*Context.tsx`）、Hooks 或运行时状态中硬编码假余额、虚假账户状态、绕过用 Token 或测试默认值。
 
 ## 编码规范
 

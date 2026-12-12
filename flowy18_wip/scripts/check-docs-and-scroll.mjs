@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Flowy 1.8 static doc, line-anchor, test-filter, crate-ledger, and a11y key contracts.
+ * Flowy 1.8 static doc, line/section-anchor, test-filter, crate-ledger, and a11y key contracts.
  * Companion to check-ui-contracts.mjs; safe to run with Bun or Node.
  * (Raw ScrollArea / scrollbar_width rules are enforced by Clippy `disallowed-methods`.)
  */
@@ -41,12 +41,15 @@ const livingDocBacktickPathDocs = new Set([
   "docs/architecture/router-work-and-tool-extension.md",
 ]);
 
-// Living docs where `#L<n>` / `#L<n>-L<m>` anchors on relative links or backtick paths
-// must resolve within the target file's actual line count.
+// Living docs where `#L<n>` / `#L<n>-L<m>` line anchors, `#section` Markdown
+// heading/HTML anchors, and bare section-number reference hygiene are enforced.
 const livingDocLineAnchorDocs = new Set([
   ...livingDocBacktickPathDocs,
   "BLOCKED.md",
+  "docs/README.md",
+  "docs/architecture/flowy-v0/README.md",
   "docs/architecture/flowy-v0/BLOCKED.md",
+  "docs/plans/README.md",
   "docs/plans/windows-build-rebase-pitfalls.md",
 ]);
 
@@ -54,6 +57,12 @@ const BACKTICK_RUST_PATH_RE =
   /`((?:flowy18_wip\/)?(?:crates\/)?flowy-[a-z0-9-]+\/(?:src|tests|examples)\/[A-Za-z0-9_./-]+\.rs)(#[^`]+|:[0-9:-]+|::[A-Za-z0-9_:]+)?`/g;
 
 const LINE_ANCHOR_RE = /^#?L(\d+)(?:-L(\d+))?$/;
+
+// Bare section-number references (`[Doc](a.md) §§5–8`, `[Doc §5.14](a.md)`, or
+// ``[`Doc §5`](a.md)``) on relative Markdown links that omit a `#heading-slug` anchor.
+const BARE_SECTION_NUM_RE = /§§?\s*\d+(?:\.\d+)*(?:\s*[–—-]\s*§?\d+(?:\.\d+)*)?/;
+const BARE_MD_LINK_RE =
+  /(?<!!)\[([^[\]]*)\]\(([^)?#\s]+\.md)(?:\?[^)#\s]*)?(?:\s+(?:"[^"]*"|'[^']*'))?\)(\s*§§?\s*\d+(?:\.\d+)*(?:\s*[–—-]\s*§?\d+(?:\.\d+)*)?)?/gi;
 
 // Only inspects explicit crate-relative .rs paths inside Mermaid blocks of living docs
 // (bare filenames without a crate/(src|tests|examples) prefix are not guessed).
@@ -89,6 +98,7 @@ function updateFenceState(line, openFence, lineNo = 0) {
   const m = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
   if (!m) return { handled: false, openFence };
   if (!openFence) {
+    if (m[1][0] === "`" && m[2].includes("`")) return { handled: false, openFence };
     const lang = m[2].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
     return { handled: true, openFence: { char: m[1][0], len: m[1].length, line: lineNo, lang } };
   }
@@ -112,6 +122,27 @@ function validateLivingDocRustPath(relPath, lineNo, rawTarget, kind, pathExists,
 }
 
 const lineCountCache = new Map();
+const docTextCache = new Map();
+const docAnchorsCache = new Map();
+
+function maskInlineCode(line) {
+  const spans = [];
+  const masked = line.replace(/(?<!`)(`+)(?!`)([^\r\n]*?)(?<!`)\1(?!`)/g, (_m, _ticks, content) => {
+    const trimmed =
+      content.length >= 2 && content.startsWith(" ") && content.endsWith(" ") && content.trim().length > 0
+        ? content.slice(1, -1)
+        : content;
+    const idx = spans.length;
+    spans.push(trimmed);
+    return `\0${idx}\0`;
+  });
+  return { masked, spans };
+}
+
+function restoreInlineCode(text, spans) {
+  if (spans.length === 0) return text;
+  return text.replace(/\0(\d+)\0/g, (_m, idx) => spans[Number(idx)] ?? "");
+}
 
 function defaultReadLineCount(targetPath) {
   if (lineCountCache.has(targetPath)) return lineCountCache.get(targetPath);
@@ -123,6 +154,100 @@ function defaultReadLineCount(targetPath) {
   const lines = text.length === 0 ? 0 : text.replace(/\r?\n$/, "").split(/\r?\n/).length;
   lineCountCache.set(targetPath, lines);
   return lines;
+}
+
+function defaultReadDocText(targetPath) {
+  if (docTextCache.has(targetPath)) return docTextCache.get(targetPath);
+  if (!existsSync(targetPath) || !statSync(targetPath).isFile()) {
+    docTextCache.set(targetPath, null);
+    return null;
+  }
+  const text = readFileSync(targetPath, "utf8").replace(/^\uFEFF/, "");
+  docTextCache.set(targetPath, text);
+  return text;
+}
+
+/**
+ * GitHub/GFM-compatible heading slugifier supporting ASCII and Unicode/CJK headings.
+ * Keeps Unicode letters, marks, numbers, hyphens, and underscores; strips punctuation
+ * and turns each space into `-` (without collapsing `--`, matching github-slugger).
+ */
+export function slugifyGithubHeading(rawHeading) {
+  const { masked, spans } = maskInlineCode(rawHeading);
+  const stripped = masked
+    .replace(/!?\[([^[\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(
+      /(^|[\s([{"'（【「*])(__?)([^\s_*](?:.*?[^\s_*])?)\2(?=$|[\s.,;:!?)\]}"'）】」。，、；：！？*])/g,
+      "$1$3",
+    )
+    .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, "$1");
+  const plain = restoreInlineCode(stripped, spans)
+    .replace(/[\uFE00-\uFE0F\u200D]/g, "")
+    .replace(/\t/g, " ")
+    .trim()
+    .toLowerCase();
+  return plain
+    .replace(/[^\p{L}\p{M}\p{N} _-]/gu, "")
+    .replace(/ /g, "-");
+}
+
+/**
+ * Extract valid Markdown section anchors (ATX heading slugs with duplicate `-1`/`-2`
+ * disambiguation + explicit `<a id="...">` / `<a name="...">` anchors) outside fenced
+ * code blocks and optional YAML frontmatter.
+ */
+export function extractMarkdownAnchors(markdownText) {
+  const anchors = new Set();
+  const occurrences = new Map();
+  const lines = markdownText.replace(/^\uFEFF/, "").split(/\r?\n/);
+
+  let startIdx = 0;
+  if (lines[0]?.trim() === "---") {
+    for (let j = 1; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (t === "---" || t === "...") {
+        startIdx = j + 1;
+        break;
+      }
+    }
+  }
+
+  let openFence = null;
+  for (let i = startIdx; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = updateFenceState(line, openFence, i + 1);
+    openFence = fence.openFence;
+    if (fence.handled || openFence) continue;
+
+    const { masked: strippedInline } = maskInlineCode(line);
+    for (const tag of strippedInline.matchAll(/<a\b([^>]*)>/gi)) {
+      for (const attr of tag[1].matchAll(/(?:^|\s)(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))/gi)) {
+        const id = (attr[1] ?? attr[2] ?? attr[3] ?? "").trim();
+        if (id) anchors.add(id);
+      }
+    }
+
+    const headingMatch = line.match(/^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/);
+    if (!headingMatch) continue;
+    const rawHeading = (headingMatch[2] ?? "").trim().replace(/(?:^|[ \t]+)#+$/, "").trim();
+    if (!rawHeading) continue;
+    const base = slugifyGithubHeading(rawHeading);
+    if (!base) continue;
+
+    let slug = base;
+    if (occurrences.has(base)) {
+      let n = occurrences.get(base);
+      do {
+        n += 1;
+        slug = `${base}-${n}`;
+      } while (occurrences.has(slug));
+      occurrences.set(base, n);
+    }
+    occurrences.set(slug, 0);
+    anchors.add(slug);
+  }
+  return anchors;
 }
 
 function validateLineAnchor(relPath, lineNo, displayTarget, fragment, resolvedTarget, readLineCount) {
@@ -139,6 +264,35 @@ function validateLineAnchor(relPath, lineNo, displayTarget, fragment, resolvedTa
   return null;
 }
 
+function validateSectionAnchor(relPath, lineNo, displayTarget, rawFragment, anchors) {
+  if (!rawFragment) {
+    return `${relPath}:${lineNo}: empty section anchor in living doc: ${displayTarget}`;
+  }
+  let decoded = rawFragment;
+  try { decoded = decodeURIComponent(rawFragment); } catch { /* keep literal */ }
+  if (!anchors.has(decoded)) {
+    return `${relPath}:${lineNo}: broken markdown section anchor in living doc: ${displayTarget}`;
+  }
+  return null;
+}
+
+function collectBareSectionRefIssues(relPath, lineNo, maskedLine, spans) {
+  const issues = [];
+  BARE_MD_LINK_RE.lastIndex = 0;
+  for (const m of maskedLine.matchAll(BARE_MD_LINK_RE)) {
+    const [, maskedLabel, targetPath, trailingBare] = m;
+    if (/^(?:https?:|mailto:|file:|\/|[a-zA-Z]:[\\/])/i.test(targetPath)) continue;
+    const restoredLabel = restoreInlineCode(maskedLabel, spans);
+    if (trailingBare || BARE_SECTION_NUM_RE.test(restoredLabel)) {
+      const display = restoreInlineCode(m[0], spans);
+      issues.push(
+        `${relPath}:${lineNo}: bare section reference without '#anchor' is forbidden in living doc: ${display} (link directly to a '#heading-slug' anchor instead)`,
+      );
+    }
+  }
+  return issues;
+}
+
 export function inspectMarkdownContent(
   relPath,
   rawBytesOrText,
@@ -146,6 +300,7 @@ export function inspectMarkdownContent(
   pathExists = existsSync,
   repoRoot = defaultRoot,
   readLineCount = defaultReadLineCount,
+  readDocText = defaultReadDocText,
 ) {
   const rawBuffer = typeof rawBytesOrText === "string" ? Buffer.from(rawBytesOrText, "utf8") : rawBytesOrText;
   const issues = [];
@@ -158,9 +313,26 @@ export function inspectMarkdownContent(
 
   const text = rawBuffer.toString("utf8").replace(/^\uFEFF/, "");
   const lines = text.split(/\r?\n/);
+  const selfLineCount = text.length === 0 ? 0 : text.replace(/\r?\n$/, "").split(/\r?\n/).length;
   let openFence = null;
   const linkIssues = [];
   const checkLineAnchors = livingDocLineAnchorDocs.has(relPath);
+  let selfAnchors = null;
+  const getSelfAnchors = () => {
+    if (selfAnchors === null) selfAnchors = extractMarkdownAnchors(text);
+    return selfAnchors;
+  };
+  const getTargetAnchors = (resolvedLink, targetText) => {
+    if (readDocText === defaultReadDocText) {
+      let cached = docAnchorsCache.get(resolvedLink);
+      if (!cached) {
+        cached = extractMarkdownAnchors(targetText);
+        docAnchorsCache.set(resolvedLink, cached);
+      }
+      return cached;
+    }
+    return extractMarkdownAnchors(targetText);
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -177,11 +349,27 @@ export function inspectMarkdownContent(
       continue;
     }
 
-    const stripped = line.replace(/`[^`]*`/g, "");
+    const { masked: stripped, spans } = maskInlineCode(line);
+    if (checkLineAnchors) {
+      issues.push(...collectBareSectionRefIssues(relPath, i + 1, stripped, spans));
+    }
     const brokenLinkResolved = new Set();
-    for (const match of stripped.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    for (const match of stripped.matchAll(/!?\[[^[\]]*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g)) {
       const target = match[1];
-      if (/^(?:https?:|mailto:|#|<https?:)/.test(target)) continue;
+      if (/^(?:https?:|mailto:|<https?:)/.test(target)) continue;
+      if (target.startsWith("#")) {
+        if (checkLineAnchors) {
+          const fragment = target.slice(1);
+          if (LINE_ANCHOR_RE.test(fragment)) {
+            const anchorIssue = validateLineAnchor(relPath, i + 1, target, fragment, relPath, () => selfLineCount);
+            if (anchorIssue) issues.push(anchorIssue);
+          } else {
+            const anchorIssue = validateSectionAnchor(relPath, i + 1, target, fragment, getSelfAnchors());
+            if (anchorIssue) issues.push(anchorIssue);
+          }
+        }
+        continue;
+      }
       if (/^(?:file:|\/|[a-zA-Z]:[\\/])/.test(target)) {
         linkIssues.push(`${relPath}:${i + 1}: machine-local or root-absolute link is forbidden: ${target}`);
         continue;
@@ -197,9 +385,25 @@ export function inspectMarkdownContent(
       if (!pathExists(resolvedLink)) {
         brokenLinkResolved.add(resolvedLink);
         linkIssues.push(`${relPath}:${i + 1}: broken relative markdown link: ${target}`);
-      } else if (checkLineAnchors && fragment) {
-        const anchorIssue = validateLineAnchor(relPath, i + 1, target, fragment, resolvedLink, readLineCount);
-        if (anchorIssue) issues.push(anchorIssue);
+      } else if (checkLineAnchors && hashIdx >= 0) {
+        if (LINE_ANCHOR_RE.test(fragment)) {
+          const anchorIssue = validateLineAnchor(relPath, i + 1, target, fragment, resolvedLink, readLineCount);
+          if (anchorIssue) issues.push(anchorIssue);
+        } else if (resolvedLink.toLowerCase().endsWith(".md")) {
+          const targetText = readDocText(resolvedLink);
+          if (targetText === null) {
+            issues.push(`${relPath}:${i + 1}: unable to read target markdown for section anchor in living doc: ${target}`);
+          } else {
+            const anchorIssue = validateSectionAnchor(
+              relPath,
+              i + 1,
+              target,
+              fragment,
+              getTargetAnchors(resolvedLink, targetText),
+            );
+            if (anchorIssue) issues.push(anchorIssue);
+          }
+        }
       }
     }
 
@@ -2147,6 +2351,168 @@ export function selfTest() {
     );
   });
   check(() => assert.match(mdCheck("docs/architecture/flowy-v0/BLOCKED.md", "[bad](../../../crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/));
+
+  // Markdown section-anchor, Chinese/CJK heading, duplicate suffix, code-fence, HTML-anchor, and bare-section hygiene
+  const targetMdPath = resolve("/repo", "docs/architecture/flowy-v0/BLOCKED.md");
+  const targetMdContent = [
+    "---",
+    "# frontmatter-comment-not-heading",
+    "---",
+    "# 总览",
+    "## 现役冻结裁决总览",
+    "## 2. Foo Bar 1",
+    "## 2. Foo Bar",
+    "## 2. Foo Bar",
+    "## 2. Foo Bar",
+    "## Repeat",
+    "## Repeat",
+    "### 11.27 Phase 1–4 全链路落盘、UI 门禁与真机启动终验（2026-11-25）",
+    "## <a data-id=\"not-anchor\" id=\"explicit-id\" name='explicit-name'></a>显式锚点",
+    "Inline `<a id=\"inline-fake\"></a>` must not register.",
+    "```markdown",
+    "## fenced-backtick-heading",
+    "<a id=\"fenced-anchor\"></a>",
+    "```",
+    "~~~md",
+    "## fenced-tilde-heading",
+    "~~~",
+    "````md",
+    "```",
+    "## nested-four-backtick-heading",
+    "```",
+    "````",
+  ].join("\n");
+  const mdDocsMap = new Map([[targetMdPath, targetMdContent]]);
+  const sectionExists = (p) => mdDocsMap.has(p) || p.replaceAll("\\", "/").endsWith("crates/flowy-ui/src/ok.rs");
+  const readMemDoc = (p) => mdDocsMap.get(p) ?? null;
+  const secCheck = (docRel, body) =>
+    inspectMarkdownContent(docRel, Buffer.from(body, "utf8"), dirname(resolve("/repo", docRel)), sectionExists, "/repo", () => 100, readMemDoc);
+
+  check(() => assert.equal(slugifyGithubHeading("11.52 本机助理早期实测"), "1152-本机助理早期实测"));
+  check(() => assert.equal(slugifyGithubHeading("0. 2026-11-26 现役落地对照（PR #492 · `feat/flowy-v1-integration`）"), "0-2026-11-26-现役落地对照pr-492--featflowy-v1-integration"));
+  check(() => assert.equal(slugifyGithubHeading("`foo_bar` & _baz_ & `_keep_`"), "foo_bar--baz--_keep_"));
+  check(() => assert.equal(slugifyGithubHeading("`Arc<RuntimeStore>` Lifecycle"), "arcruntimestore-lifecycle"));
+  check(() => assert.equal(slugifyGithubHeading("`Option<T>` & `Result<T, E>`"), "optiont--resultt-e"));
+  check(() => assert.equal(slugifyGithubHeading("Syntax `[Doc](a.md)` here"), "syntax-docamd-here"));
+  check(() => assert.equal(slugifyGithubHeading("Use `` `foo` `` bar"), "use-foo-bar"));
+  check(() => assert.equal(slugifyGithubHeading("⚠️ 第一轮调研对象错了，已重做"), "-第一轮调研对象错了已重做"));
+  check(() => assert.equal(slugifyGithubHeading("警告 ⚠️ 注意"), "警告--注意"));
+  check(() => assert.equal(slugifyGithubHeading("**_bold_italic_**"), "bold_italic"));
+  check(() => assert.deepEqual(
+    secCheck("docs/architecture/README.md", [
+      "[cjk](flowy-v0/BLOCKED.md#现役冻结裁决总览)",
+      "[encoded](flowy-v0/BLOCKED.md#%E7%8E%B0%E5%BD%B9%E5%86%BB%E7%BB%93%E8%A3%81%E5%86%B3%E6%80%BB%E8%A7%88)",
+      "[ascii](flowy-v0/BLOCKED.md#2-foo-bar)",
+      "[explicit-1](flowy-v0/BLOCKED.md#2-foo-bar-1)",
+      "[dup-skips-1-to-2](flowy-v0/BLOCKED.md#2-foo-bar-2)",
+      "[dup-next-3](flowy-v0/BLOCKED.md#2-foo-bar-3)",
+      "[repeat-0](flowy-v0/BLOCKED.md#repeat)",
+      "[repeat-1](flowy-v0/BLOCKED.md#repeat-1)",
+      "[cjk-phase](flowy-v0/BLOCKED.md#1127-phase-14-全链路落盘ui-门禁与真机启动终验2026-11-25)",
+      "[html-id](flowy-v0/BLOCKED.md#explicit-id)",
+      "[html-name](flowy-v0/BLOCKED.md#explicit-name)",
+      "[heading-with-html](flowy-v0/BLOCKED.md#显式锚点)",
+      "[md-line-ok](flowy-v0/BLOCKED.md#L1-L10)",
+      "[ext-ignored](https://example.com/page#does-not-exist)",
+      "```md",
+      "[ignored-in-fence](flowy-v0/BLOCKED.md#nonexistent-in-fence)",
+      "[ignored-bare](flowy-v0/BLOCKED.md) §§5–8",
+      "```",
+    ].join("\n") + "\n"),
+    [],
+    "valid Chinese, percent-encoded, duplicate, explicit HTML, #L line, external, and fenced links pass",
+  ));
+  check(() => assert.deepEqual(
+    secCheck("docs/architecture/README.md", "# 中文自引用\n[self](#中文自引用)\n[self-line](#L1-L2)\n"),
+    [],
+    "same-file Chinese section anchor and valid #L line anchor pass",
+  ));
+  for (const [label, badLink] of [
+    ["nonexistent ascii section", "[bad](flowy-v0/BLOCKED.md#nonexistent-section)"],
+    ["nonexistent chinese section", "[坏链接](flowy-v0/BLOCKED.md#不存在的章节)"],
+    ["nonexistent duplicate suffix", "[bad-dup](flowy-v0/BLOCKED.md#2-foo-bar-4)"],
+    ["empty cross-file anchor", "[empty](flowy-v0/BLOCKED.md#)"],
+    ["empty same-file anchor", "[empty](#)"],
+    ["nonexistent same-file anchor", "# 标题\n[bad-self](#不存在)"],
+    ["backtick-fenced heading not real", "[fenced](flowy-v0/BLOCKED.md#fenced-backtick-heading)"],
+    ["tilde-fenced heading not real", "[tilde](flowy-v0/BLOCKED.md#fenced-tilde-heading)"],
+    ["nested four-backtick fenced heading not real", "[nested](flowy-v0/BLOCKED.md#nested-four-backtick-heading)"],
+    ["fenced html anchor not real", "[fenced-html](flowy-v0/BLOCKED.md#fenced-anchor)"],
+    ["inline-code html anchor not real", "[inline-html](flowy-v0/BLOCKED.md#inline-fake)"],
+    ["data-id html attribute not real", "[data-id](flowy-v0/BLOCKED.md#not-anchor)"],
+    ["yaml frontmatter comment not real", "[fm](flowy-v0/BLOCKED.md#frontmatter-comment-not-heading)"],
+  ]) {
+    check(() => assert.match(
+      secCheck("docs/architecture/README.md", `${badLink}\n`)[0] ?? "",
+      /(?:broken markdown section anchor|empty section anchor)/,
+      `must reject ${label}`,
+    ));
+  }
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "[bad-line](flowy-v0/BLOCKED.md#L999)\n")[0] ?? "",
+    /out-of-range line anchor/,
+    "#L out-of-range line anchor on .md still fails",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "# 仅两行\n[bad-self-line](#L99)\n")[0] ?? "",
+    /out-of-range line anchor/,
+    "same-file #L out-of-range line anchor fails",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "[BLOCKED](flowy-v0/BLOCKED.md) §§5–8\n")[0] ?? "",
+    /bare section reference without '#anchor'/,
+    "bare trailing section reference on relative .md link must fail in living doc",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "[`BLOCKED.md`](flowy-v0/BLOCKED.md) §5\n")[0] ?? "",
+    /bare section reference without '#anchor'/,
+    "bare trailing section reference after backtick-labeled .md link must fail",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "[先记.md §5.14](flowy-v0/BLOCKED.md)\n")[0] ?? "",
+    /bare section reference without '#anchor'/,
+    "bare section number inside .md link label without '#anchor' must fail",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "[`BLOCKED.md §5`](flowy-v0/BLOCKED.md)\n")[0] ?? "",
+    /bare section reference without '#anchor'/,
+    "bare section number inside backtick-formatted .md link label must fail",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", '[BLOCKED](flowy-v0/BLOCKED.md "title") §5\n')[0] ?? "",
+    /bare section reference without '#anchor'/,
+    "bare trailing section reference on titled .md link must fail",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/README.md", "[BLOCKED](flowy-v0/BLOCKED.md?plain=1) §5\n")[0] ?? "",
+    /bare section reference without '#anchor'/,
+    "bare trailing section reference on query-string .md link must fail",
+  ));
+  check(() => assert.deepEqual(
+    secCheck("docs/architecture/README.md", "`[BLOCKED §5](flowy-v0/BLOCKED.md)`\n"),
+    [],
+    "standalone inline-code example containing bare section syntax must pass",
+  ));
+  check(() => assert.deepEqual(
+    secCheck("docs/architecture/README.md", "Interval [0, 5) §3 see [Other](flowy-v0/BLOCKED.md)\n"),
+    [],
+    "prose bracket interval [0, 5) before a clean .md link must not false-positive",
+  ));
+  check(() => assert.deepEqual(
+    secCheck("docs/plans/historical.md", "[old](../architecture/flowy-v0/BLOCKED.md#nonexistent) §§5–8\n[self](#missing)\n"),
+    [],
+    "historical docs outside livingDocLineAnchorDocs stay untouched",
+  ));
+  check(() => assert.deepEqual(
+    secCheck("docs/plans/README.md", "[valid](../architecture/flowy-v0/BLOCKED.md#现役冻结裁决总览)\n"),
+    [],
+    "docs/plans/README.md is enforced as a living anchor doc",
+  ));
+  check(() => assert.match(
+    secCheck("docs/architecture/flowy-v0/README.md", "[bad](BLOCKED.md#不存在)\n")[0] ?? "",
+    /broken markdown section anchor/,
+    "docs/architecture/flowy-v0/README.md is enforced as a living anchor doc",
+  ));
 
   console.log(`Flowy 1.8 docs & contract ledger scanner: ${count} fixture assertions passed`);
 }

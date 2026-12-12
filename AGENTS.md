@@ -81,14 +81,6 @@ Broad pre-PR pass: `cargo check --workspace && bun run check`
 > run the broad matrix and desktop/daemon/UI builds once after the code is
 > frozen, and do not run cargo builds/tests concurrently.
 
-> `bun run check` is the aggregate gate. It runs the `ui/` frontend checks
-> (typecheck · i18n · theme · motion · button-layout-contract · icons ·
-> css-scope · dead-css · codemirror-runtime · tauri-renderer-boundary), the
-> repo-level gates (error-surface-contract · support-surface-contract ·
-> process-runtime-boundary · browser-platform-boundary · windows-console-hide ·
-> release-product-profiles · release-voice-preparation), and the Agent Store
-> gates (market · fingerprint), then the script registry (`help --check`).
->
 > The Agent Store SDK and the docs site are **independent repos**
 > (`agent-store-sdk`, `agent-store-site`) and this repo has no relationship with
 > either: no sibling checkout, no path into them, no cross-repo guard. Every gate
@@ -110,16 +102,10 @@ Ask first before touching these:
 - **Process runtime boundary** — enforced by
   `scripts/check-process-runtime-boundary.mjs`. Do not bypass the hand-off
   allowlist.
-- **Agent vocabulary** — (Retired) previously checked by
-  `scripts/check-agent-vocabulary.mjs`. Collaboration models evolve with
-  Multi-Agent V2.
 - **Bundled assets and vendored code** — verify license compatibility before
   adding. See CONTRIBUTING.md § Dependencies, Assets, And Licenses.
 - **Release, signing, updater** — see [RELEASING.md](RELEASING.md) and
   [BUILD_RELEASE.zh-CN.md](BUILD_RELEASE.zh-CN.md).
-- **No in-tree mock data or fake balances in production code** — never
-  hardcode mock balances, fake account states, bypass tokens, or test defaults
-  into production Contexts (`*Context.tsx`), hooks, or runtime state.
 
 ## Coding Conventions
 

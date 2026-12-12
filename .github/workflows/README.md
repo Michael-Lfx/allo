@@ -59,6 +59,7 @@ workflow uses (`oven-sh/setup-bun`, `dtolnay/rust-toolchain`, `Swatinem/rust-cac
   `check:market`, `check:fingerprint`, `check:release-product-profiles`,
   `check:release-voice-preparation`, `bun test scripts/ci-apt-install.test.mjs`,
   `bun test scripts/ci-use-crates-io.test.mjs`,
+  `bun test scripts/is-direct-run.test.mjs`,
   `bun test scripts/pre-push-flowy18.test.mjs`,
   `bun test scripts/verify-voice-release-package.test.mjs`,
   `bun run help --check`, plus `typecheck:auth` + `test:auth`. Skipped only when
@@ -182,12 +183,13 @@ Eleven jobs gating `flowy18_wip/**`, `.github/workflows/flowy18-ui.yml`,
 - **source-contracts (`ubuntu-24.04`)** — runs in parallel with `dag-plan` and
   downstream Rust jobs; installs Bun and `rustfmt`, runs
   `bun flowy18_wip/scripts/check-fast.mjs` (covering `check-ui-contracts.mjs`,
-  `check-docs-and-scroll.mjs` with 4-way ledger consistency across `Cargo.toml`,
-  `AGENTS.md`, full-matrix Windows CI steps, and `ci-dag-plan.mjs`
-  `JOB_PARTITIONS`, `ci-dag-plan.mjs --self-test`, and `cargo fmt --check`),
-  runs `node flowy18_wip/scripts/ci-cache-gc.mjs --self-test`, and verifies the
-  active `[patch.crates-io]` manifest (`flowy18_wip/patches/accesskit_windows/Cargo.toml`)
-  is tracked in git.
+  `check-docs-and-scroll.mjs` with 2-way crate-ledger consistency between
+  `Cargo.toml` and full-matrix Windows CI steps plus `ci-dag-plan.mjs`
+  `JOB_PARTITIONS` and living-doc line/section anchors, `ci-dag-plan.mjs --self-test`,
+  `ci-cache-gc.mjs --self-test`, `verify-touched.mjs --self-test`, and
+  `cargo fmt --check`), runs `bun scripts/check-process-runtime-boundary.mjs`,
+  and verifies the active `[patch.crates-io]` manifest
+  (`flowy18_wip/patches/accesskit_windows/Cargo.toml`) is present and tracked in git.
 - **Fail-closed DAG planner (`flowy18_wip/scripts/ci-dag-plan.mjs`)** — builds
   the reverse-dependency closure (`normal` + `build` + `dev` edges) dynamically
   from `cargo metadata --no-deps`, plus three audited non-Cargo cross-crate file
@@ -210,13 +212,14 @@ Eleven jobs gating `flowy18_wip/**`, `.github/workflows/flowy18-ui.yml`,
   - `CARGO_PROFILE_DEV_OPT_LEVEL=0` and `CARGO_PROFILE_DEV_DEBUG=false` unify CI
     `dev` (`clippy`) and `test` profiles without altering `flowy18_wip/Cargo.toml`
     (preserving local dev/hotpatch settings).
-  - Every `Swatinem/rust-cache@v2` step hashes both `flowy18_wip/Cargo.toml` and
-    `flowy18_wip/patches/*/Cargo.toml` via `FLOWY18_WORKSPACE_MANIFEST_HASH` and
-    sets `save-if: ${{ github.ref == 'refs/heads/main' }}` (no
-    `cache-on-failure`), keeping PR runs read-only so the repository stays well
-    under the 10 GiB cache eviction limit.
-  - **Two-wave cache GC (`cache-gc-unix` + `cache-gc`, `ubuntu-24.04`, `push` to
-    `main` only)** — `cache-gc-unix` prunes superseded Unix caches as soon as the
+  - Every `Swatinem/rust-cache@v2` step hashes `flowy18_wip/Cargo.toml`,
+    `flowy18_wip/patches/*/Cargo.toml`, and `flowy18_wip/patches/*/src/**` via
+    `FLOWY18_WORKSPACE_MANIFEST_HASH` and sets
+    `save-if: ${{ github.ref == 'refs/heads/main' }}` (no `cache-on-failure`),
+    keeping PR runs read-only so the repository stays well under the 10 GiB
+    cache eviction limit.
+  - **Two-wave cache GC (`cache-gc-unix` + `cache-gc`, `ubuntu-24.04`, `push` or
+    `workflow_dispatch` on `main` only)** — `cache-gc-unix` prunes superseded Unix caches as soon as the
     4 fast Linux/macOS jobs finish (keeping full-matrix `Cargo.toml`/`Cargo.lock`
     rotation peaks below GitHub's 10 GiB cap while Windows jobs compile), and
     `cache-gc` runs final cleanup after all 7 Rust jobs finish. Both use scoped
@@ -232,17 +235,20 @@ Eleven jobs gating `flowy18_wip/**`, `.github/workflows/flowy18-ui.yml`,
     `~/.cargo`), and `$TEMP` from Windows Defender real-time scanning before
     checkout.
 - **Linux-first cross-platform execution + Windows platform safety**:
-  - **linux-core-agent (`ubuntu-24.04`)** runs full tests across affected crates
-    in the 12 non-UI crates (`flowy-automation` with `-- --test-threads=1`) plus
-    `--lib` clippy (without `test-support`) for `flowy-agent` and
-    `flowy-studio-ports`.
+  - **linux-core-agent (`ubuntu-24.04`)** runs `cargo nextest run` across
+    affected crates in the 12 non-UI crates (serializing `flowy-automation` and
+    high-contention `flowy-agent` suites via `.config/nextest.toml`), runs
+    `cargo test -p flowy-agent-store --doc --locked` when `flowy-agent-store` is
+    affected, runs `--all-targets` clippy on all affected crates, plus `--lib`
+    clippy (without `test-support`) for `flowy-agent` and `flowy-studio-ports`.
   - **linux-ui-headless (`ubuntu-24.04`)** installs minimal GPUI build libraries
     via `scripts/ci-apt-install.mjs` (invoked under preinstalled `node`) and
     runs headless `#[gpui::test]` suites in parallel via `cargo nextest run`
     (skipping empty doc-tests while reusing the warm `test` cache) +
     `--all-targets` clippy across affected crates in the 8 cross-platform UI
     crates (`flowy-ui`, `flowy-i18n`, `flowy-shell`, `flowy-library`,
-    `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`).
+    `flowy-composer`, `flowy-board`, `flowy-studio`, `flowy-app`), plus
+    `cargo check -p flowy-desktop --locked` when `flowy-desktop` is affected.
   - **linux-sandbox (`ubuntu-26.04`)** and **macos-sandbox (`macos-latest`)**
     run only when `flowy-agent-core` is in the affected closure (or on full
     matrix).
