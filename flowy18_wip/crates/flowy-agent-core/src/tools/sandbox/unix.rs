@@ -150,15 +150,25 @@ impl Shell for SandboxedExecutionEnv {
     ) -> Result<ShellOutput, ExecutionError> {
         rpi_tools::env::check_cancel_exec(options.cancel)?;
         let cwd = options.cwd.as_deref().unwrap_or_else(|| self.inner.cwd());
-        let cwd = checked_path(cwd.canonicalize().map_err(|error| {
-            setup_error(format!("resolve sandbox working directory: {error}"))
-        })?)?;
+        let cwd = checked_path(flowy_core::fs::canonicalize(cwd).map_err(
+            |error| {
+                setup_error(format!(
+                    "resolve sandbox working directory: {error}"
+                ))
+            },
+        )?)?;
 
         let mut policy = self.policy.clone();
         for root in &mut policy.writable_roots {
-            *root = checked_path(root.canonicalize().map_err(|error| {
-                setup_error(format!("resolve sandbox workspace: {error}"))
-            })?)?;
+            *root = checked_path(
+                flowy_core::fs::canonicalize(root.as_path()).map_err(
+                    |error| {
+                        setup_error(format!(
+                            "resolve sandbox workspace: {error}"
+                        ))
+                    },
+                )?,
+            )?;
             if *root == Path::new("/") {
                 return Err(setup_error(
                     "sandbox cannot make the host root writable",
@@ -185,7 +195,7 @@ impl Shell for SandboxedExecutionEnv {
                 .transpose()?;
             policy.protected_paths.clear();
             for path in &self.policy.protected_paths {
-                match path.canonicalize() {
+                match flowy_core::fs::canonicalize(path) {
                     Ok(path) if host_auth.as_ref() == Some(&path) => {}
                     Ok(path) => {
                         policy.protected_paths.push(checked_path(path)?);

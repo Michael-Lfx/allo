@@ -313,7 +313,7 @@ mod tests {
         struct ScratchDir(PathBuf);
         impl Drop for ScratchDir {
             fn drop(&mut self) {
-                if self.0.exists() {
+                if fs::exists(&self.0).unwrap_or(false) {
                     let _ = fs::remove_dir_all(&self.0);
                 }
             }

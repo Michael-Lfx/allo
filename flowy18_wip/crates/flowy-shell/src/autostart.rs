@@ -2,7 +2,7 @@ use flowy_core::fs;
 use std::path::PathBuf;
 
 pub fn is_enabled() -> bool {
-    path().is_some_and(|path| path.is_file())
+    path().is_some_and(fs::is_file)
 }
 
 pub fn refresh() -> Result<(), String> {
@@ -27,7 +27,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
         let body = launch_body()?;
         flowy_core::persistence::atomic_write(&path, body.as_bytes())
             .map_err(|error| error.to_string())?;
-    } else if path.is_file() {
+    } else if fs::is_file(&path) {
         fs::remove_file(&path).map_err(|error| error.to_string())?;
     }
     Ok(())

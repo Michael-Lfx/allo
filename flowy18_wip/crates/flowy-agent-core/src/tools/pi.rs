@@ -527,7 +527,8 @@ mod tests {
             )
             .await;
         let inside = std::fs::read(cwd.join("inside"));
-        let outside_written = root.join("outside").exists();
+        let outside_written =
+            flowy_core::fs::exists(root.join("outside")).unwrap_or(false);
         std::fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(inside.unwrap(), b"inside");

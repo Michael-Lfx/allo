@@ -124,7 +124,7 @@ pub fn extract_skill_zip(
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PACKAGE_BYTES {
         return Err(ArchiveError::TooLarge);
     }
-    if dest.exists() {
+    if fs::exists(dest)? {
         return Err(ArchiveError::DestinationExists);
     }
     fs::create_dir_all(dest)?;
@@ -143,7 +143,7 @@ pub fn extract_github_skill(
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PACKAGE_BYTES {
         return Err(ArchiveError::TooLarge);
     }
-    if dest.exists() {
+    if fs::exists(dest)? {
         return Err(ArchiveError::DestinationExists);
     }
     let skill_path = handoff_skill_path(skill_path)?;
@@ -576,7 +576,7 @@ mod tests {
         let output = dir.path.join("skill");
         extract_github_skill(&archive, "skills/demo", &output).unwrap();
         assert_eq!(fs::read(output.join("SKILL.md")).unwrap(), skill);
-        assert!(!output.join("outside.txt").exists());
+        assert!(!fs::exists(output.join("outside.txt")).unwrap());
         assert!(
             content_hash_matches(
                 &format!("sha256:{}", sha256_hex(&archive)),
@@ -602,7 +602,7 @@ mod tests {
             fs::read(dir.path.join("out").join("SKILL.md")).unwrap(),
             b"# PDF"
         );
-        assert!(dir.path.join("out").join("scripts/run.sh").is_file());
+        assert!(fs::is_file(dir.path.join("out").join("scripts/run.sh")));
     }
 
     #[test]
@@ -617,8 +617,8 @@ mod tests {
             extract_skill_zip(&bytes, &output),
             Err(ArchiveError::PathEscape)
         ));
-        assert!(!output.exists());
-        assert!(!dir.path.join("outside.txt").exists());
+        assert!(!fs::exists(&output).unwrap());
+        assert!(!fs::exists(dir.path.join("outside.txt")).unwrap());
     }
 
     #[test]
@@ -630,7 +630,7 @@ mod tests {
             extract_skill_zip(&bytes, &output),
             Err(ArchiveError::TooLarge)
         ));
-        assert!(!output.exists());
+        assert!(!fs::exists(&output).unwrap());
     }
 
     #[test]

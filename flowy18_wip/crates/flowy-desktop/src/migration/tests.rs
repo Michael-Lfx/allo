@@ -130,8 +130,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
     write(&fixture.old, "logs/old.log", b"diagnostics");
     let rules = fixture.old.join("automation");
     fs::create_dir(&rules).unwrap();
-    let db =
-        rusqlite::Connection::open(rules.join("automations.sqlite3")).unwrap();
+    let db = open_test_sqlite(rules.join("automations.sqlite3"));
     db.execute_batch(
         "CREATE TABLE runs(id TEXT); INSERT INTO runs VALUES('run-1');",
     )
@@ -177,7 +176,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
         .unwrap();
 
     drop(prepare(&fixture.new, &fixture.old).unwrap());
-    assert!(fixture.new.join(MARKER).is_file());
+    assert!(flowy_core::fs::is_file(fixture.new.join(MARKER)));
     let index = SessionIndex::load(&fixture.new).unwrap();
     let current = &index.sessions[0];
     assert_eq!(current.workspace.as_ref().unwrap().root, new_workspace);
@@ -222,8 +221,11 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
             fs::read(fixture.old.join(path)).unwrap()
         );
     }
-    assert!(fixture.old.join("logs/old.log").is_file());
-    assert!(!fixture.new.join("logs/old.log").exists());
+    assert!(flowy_core::fs::is_file(fixture.old.join("logs/old.log")));
+    assert!(
+        !flowy_core::fs::exists(fixture.new.join("logs/old.log"))
+            .unwrap_or(false)
+    );
     assert!(InstanceLock::acquire(&fixture.old).is_err());
     write(&fixture.new, "preferences.json", br#"{"theme":"light"}"#);
     assert!(prepare(&fixture.new, &fixture.old).unwrap().is_none());
@@ -242,12 +244,12 @@ fn refuses_an_active_legacy_instance_or_a_populated_destination() {
         prepare(&fixture.new, &fixture.old).err().unwrap().kind(),
         std::io::ErrorKind::AlreadyExists
     );
-    assert!(!fixture.new.exists());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap_or(false));
     drop(running);
     write(&fixture.new, "profile.json", br#"{"version":1}"#);
     let error = prepare(&fixture.new, &fixture.old).err().unwrap();
     assert!(error.to_string().contains("FLOWY_DATA_DIR"));
-    assert!(!fixture.new.join(MARKER).exists());
+    assert!(!flowy_core::fs::exists(fixture.new.join(MARKER)).unwrap_or(false));
     assert_eq!(
         fs::read(fixture.new.join("profile.json")).unwrap(),
         br#"{"version":1}"#
@@ -263,7 +265,7 @@ fn incomplete_stage_and_invalid_source_never_activate() {
     write(&abandoned.0, MARKER, super::VERSION);
     write(&fixture.old, "sessions/history.json", b"{");
     assert!(prepare(&fixture.new, &fixture.old).is_err());
-    assert!(!fixture.new.exists());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap_or(false));
     assert_eq!(
         fs::read(fixture.old.join("sessions/history.json")).unwrap(),
         b"{"
@@ -279,7 +281,7 @@ fn incomplete_stage_and_invalid_source_never_activate() {
     write(&fixture.old, payload, b"original payload");
     let error = prepare(&fixture.new, &fixture.old).err().unwrap();
     assert!(error.to_string().contains("artifact payload hash mismatch"));
-    assert!(!fixture.new.exists());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap_or(false));
     assert_eq!(
         fs::read(fixture.old.join(payload)).unwrap(),
         b"original payload"
@@ -296,7 +298,7 @@ fn incomplete_stage_and_invalid_source_never_activate() {
         &serde_json::to_vec(&manifest).unwrap(),
     );
     drop(prepare(&fixture.new, &fixture.old).unwrap());
-    assert!(fixture.new.join(MARKER).is_file());
+    assert!(flowy_core::fs::is_file(fixture.new.join(MARKER)));
 }
 
 #[test]
@@ -318,7 +320,10 @@ fn empty_roots_do_not_count_as_user_data() {
     drop(prepare(&fixture.new, &fixture.old).unwrap());
     assert_eq!(fs::read(fixture.new.join(MARKER)).unwrap(), VERSION);
     assert!(InstanceLock::acquire(&fixture.old).is_err());
-    assert!(!fixture.new.join("logs/old.log").exists());
+    assert!(
+        !flowy_core::fs::exists(fixture.new.join("logs/old.log"))
+            .unwrap_or(false)
+    );
 }
 
 #[test]
@@ -327,12 +332,12 @@ fn keeps_existing_diagnostics_during_cutover() {
     write(&fixture.old, "preferences.json", b"{}");
     write(&fixture.new, "logs/test.log", b"existing diagnostics");
     drop(prepare(&fixture.new, &fixture.old).unwrap());
-    assert!(fixture.new.join(MARKER).is_file());
+    assert!(flowy_core::fs::is_file(fixture.new.join(MARKER)));
     let preserved = fs::read_dir(fixture.new.parent().unwrap())
         .unwrap()
         .filter_map(Result::ok)
         .map(|entry| entry.path().join("logs/test.log"))
-        .find(|path| path.is_file())
+        .find(|path| flowy_core::fs::is_file(path))
         .unwrap();
     assert_eq!(fs::read(preserved).unwrap(), b"existing diagnostics");
 }
@@ -383,7 +388,7 @@ fn resumes_after_legacy_is_sealed_before_activation() {
     let legacy = open_legacy(&fixture.old).unwrap();
     retire_legacy(&legacy).unwrap();
     drop(legacy);
-    assert!(!fixture.new.exists());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap_or(false));
     assert!(InstanceLock::acquire(&fixture.old).is_err());
 
     assert_eq!(
@@ -397,8 +402,8 @@ fn resumes_after_legacy_is_sealed_before_activation() {
     write(&abandoned, STAGE_OWNER, VERSION);
     write(&abandoned, "data/auth/session.json", b"interrupted copy");
     drop(prepare(&fixture.new, &fixture.old).unwrap());
-    assert!(!abandoned.exists());
-    assert!(!parent.join(PENDING).exists());
+    assert!(!flowy_core::fs::exists(&abandoned).unwrap_or(false));
+    assert!(!flowy_core::fs::exists(parent.join(PENDING)).unwrap_or(false));
     assert_eq!(
         AcceptanceQueue::new(&fixture.new).pending_at(2).unwrap()[0].id,
         receipt.id
@@ -442,7 +447,7 @@ fn override_to_default_root_serializes_with_migration_but_skips_import() {
         prepare(&fixture.new, &fixture.old).err().unwrap().kind(),
         ErrorKind::AlreadyExists
     );
-    assert!(!fixture.new.exists());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap_or(false));
     assert!(InstanceLock::acquire(&fixture.old).is_ok());
     drop(gate);
 
@@ -466,7 +471,9 @@ fn verbatim_override_shares_the_gate_when_the_new_parent_is_missing() {
         .unwrap()
         .join("FlowyStudio")
         .join("data");
-    assert!(!fixture.new.parent().unwrap().exists());
+    assert!(
+        !flowy_core::fs::exists(fixture.new.parent().unwrap()).unwrap_or(false)
+    );
     let gate = lock_override(&alternate, &fixture.new, &fixture.old)
         .unwrap()
         .unwrap();
@@ -525,8 +532,8 @@ fn reconciles_cleanup_if_activation_completed_before_restart() {
     let stage = parent.join(STAGING);
     write(&stage, STAGE_OWNER, VERSION);
     drop(prepare(&fixture.new, &fixture.old).unwrap());
-    assert!(!stage.exists());
-    assert!(!parent.join(PENDING).exists());
+    assert!(!flowy_core::fs::exists(&stage).unwrap_or(false));
+    assert!(!flowy_core::fs::exists(parent.join(PENDING)).unwrap_or(false));
     assert_eq!(fs::read(fixture.new.join(MARKER)).unwrap(), VERSION);
 }
 
@@ -548,7 +555,10 @@ fn retains_the_effective_telemetry_opt_out() {
         })
         .is_opted_out()
     );
-    assert!(!fixture.new.join("telemetry/outbox.jsonl").exists());
+    assert!(
+        !flowy_core::fs::exists(fixture.new.join("telemetry/outbox.jsonl"))
+            .unwrap_or(false)
+    );
 }
 
 #[test]
@@ -563,7 +573,7 @@ fn uses_the_real_session_decoder_and_leaves_a_rebuildable_index() {
         prepare(&fixture.new, &fixture.old).err().unwrap().kind(),
         ErrorKind::InvalidData
     );
-    assert!(!fixture.new.join(MARKER).exists());
+    assert!(!flowy_core::fs::exists(fixture.new.join(MARKER)).unwrap_or(false));
     assert!(InstanceLock::acquire(&fixture.old).is_ok());
 
     write(&fixture.old, "sessions/history.json", b"{}");
@@ -786,7 +796,7 @@ fn migrates_through_ancestor_junction_and_rebases_logical_and_canonical_paths()
         .unwrap();
 
     drop(prepare(&new, &old).unwrap());
-    assert!(new.join(MARKER).is_file());
+    assert!(flowy_core::fs::is_file(new.join(MARKER)));
 
     let history = SessionIndex::load(&new).unwrap();
     let logical_rec = history.get("s-logical").unwrap();
@@ -1006,7 +1016,7 @@ fn rejects_junctions_inside_legacy_data_directory() {
     let error = prepare(&new, &old).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert!(error.to_string().contains("reparse point"));
-    assert!(!new.exists());
+    assert!(!flowy_core::fs::exists(&new).unwrap_or(false));
     assert!(InstanceLock::acquire(&real_data).is_ok());
     drop(sessions_guard);
 
@@ -1018,7 +1028,7 @@ fn rejects_junctions_inside_legacy_data_directory() {
     let error = prepare(&new, &old).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert!(error.to_string().contains("reparse point"));
-    assert!(!new.exists());
+    assert!(!flowy_core::fs::exists(&new).unwrap_or(false));
     assert!(InstanceLock::acquire(&real_data).is_ok());
 }
 
@@ -1083,7 +1093,7 @@ fn rejects_legacy_junction_cycles_overlaps_and_dangling_targets() {
         let _guard = create_junction(&temp.0.join("Flowy"), &parent);
         let error = prepare(&new, &old).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(!new.join(MARKER).exists());
+        assert!(!flowy_core::fs::exists(new.join(MARKER)).unwrap_or(false));
     }
 
     // Case 2: `Flowy/Flowy/data` junction points directly to `FlowyStudio/data` (target).
@@ -1095,7 +1105,7 @@ fn rejects_legacy_junction_cycles_overlaps_and_dangling_targets() {
         let _guard = create_junction(&old, &new);
         let error = prepare(&new, &old).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(!new.join(MARKER).exists());
+        assert!(!flowy_core::fs::exists(new.join(MARKER)).unwrap_or(false));
     }
 
     // Case 3: `Flowy/Flowy/data` junction points upward to `Flowy` (self-ancestor).
@@ -1108,7 +1118,7 @@ fn rejects_legacy_junction_cycles_overlaps_and_dangling_targets() {
         let _guard = create_junction(&old, &flowy);
         let error = prepare(&new, &old).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(!new.join(MARKER).exists());
+        assert!(!flowy_core::fs::exists(new.join(MARKER)).unwrap_or(false));
     }
 
     // Case 4: mutual junction cycle (`Flowy -> peer`, `peer -> Flowy`).
@@ -1129,7 +1139,7 @@ fn rejects_legacy_junction_cycles_overlaps_and_dangling_targets() {
         let _flowy_guard = JunctionGuard(flowy);
         let error = prepare(&new, &old).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(!new.join(MARKER).exists());
+        assert!(!flowy_core::fs::exists(new.join(MARKER)).unwrap_or(false));
     }
 
     // Case 5: dangling junction target fails closed instead of silently marking v2.
@@ -1143,7 +1153,7 @@ fn rejects_legacy_junction_cycles_overlaps_and_dangling_targets() {
         fs::rename(&missing, temp.0.join("formerly-present")).unwrap();
         let error = prepare(&new, &old).err().unwrap();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(!new.join(MARKER).exists());
+        assert!(!flowy_core::fs::exists(new.join(MARKER)).unwrap_or(false));
     }
 }
 
@@ -1179,7 +1189,7 @@ fn lock_override_handles_junction_redirected_legacy_safely() {
 
     // Starting with the default root still resumes and completes migration.
     drop(prepare(&new, &old).unwrap());
-    assert!(new.join(MARKER).is_file());
+    assert!(flowy_core::fs::is_file(new.join(MARKER)));
     assert!(lock_override(&new, &new, &old).unwrap().is_none());
 }
 
@@ -1260,7 +1270,7 @@ fn pinned_migration_source_checks_identity_before_copying() {
         super::copy_file(&other, &output, &handle, super::ReparseKind::None)
             .is_err()
     );
-    assert!(!output.exists());
+    assert!(!flowy_core::fs::exists(&output).unwrap_or(false));
     super::copy_file(&file, &output, &handle, super::ReparseKind::None)
         .unwrap();
     assert_eq!(fs::read(&output).unwrap(), b"original");
@@ -1302,7 +1312,7 @@ fn rejects_junction_chains_exceeding_max_hops() {
     let error = prepare(&new, &old).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert!(error.to_string().contains("too many junction redirects"));
-    assert!(!new.join(MARKER).exists());
+    assert!(!flowy_core::fs::exists(new.join(MARKER)).unwrap_or(false));
 }
 
 #[test]
@@ -1328,7 +1338,7 @@ fn migrates_through_non_cyclic_diamond_junctions() {
     let old = temp.0.join("Flowy/Flowy/data");
     let new = temp.0.join("FlowyStudio/data");
     drop(prepare(&new, &old).unwrap());
-    assert!(new.join(MARKER).is_file());
+    assert!(flowy_core::fs::is_file(new.join(MARKER)));
     assert_eq!(
         fs::read(new.join("preferences.json")).unwrap(),
         br#"{"theme":"diamond"}"#
@@ -1459,7 +1469,7 @@ fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
         prepare(&fixture.new, &fixture.old).err().unwrap().kind(),
         ErrorKind::InvalidData
     );
-    assert!(!fixture.new.exists());
+    assert!(!flowy_core::fs::exists(&fixture.new).unwrap_or(false));
 
     // Replace with a genuine uncheckpointed WAL-mode runtime.sqlite + `-wal`
     // (copied without `-shm` while a reader holds a snapshot) -> prepare MUST
@@ -1469,7 +1479,7 @@ fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
     fs::create_dir_all(&wal_src_dir).unwrap();
     let wal_src_db = wal_src_dir.join("runtime.sqlite");
     {
-        let writer = rusqlite::Connection::open(&wal_src_db).unwrap();
+        let writer = open_test_sqlite(&wal_src_db);
         writer
             .execute_batch(
                 "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
@@ -1478,7 +1488,7 @@ fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
                  PRAGMA wal_checkpoint(TRUNCATE);",
             )
             .unwrap();
-        let reader = rusqlite::Connection::open(&wal_src_db).unwrap();
+        let reader = open_test_sqlite(&wal_src_db);
         reader
             .execute_batch("BEGIN TRANSACTION; SELECT COUNT(*) FROM meta;")
             .unwrap();
@@ -1500,8 +1510,7 @@ fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
     }
 
     drop(prepare(&fixture.new, &fixture.old).unwrap());
-    let migrated_db =
-        rusqlite::Connection::open(fixture.new.join("runtime.sqlite")).unwrap();
+    let migrated_db = open_test_sqlite(fixture.new.join("runtime.sqlite"));
     let recovered_val: String = migrated_db
         .query_row("SELECT val FROM meta WHERE id = 2", [], |row| row.get(0))
         .unwrap();
@@ -1523,4 +1532,14 @@ fn migrates_legacy_history_archived_jsonl_and_validates_runtime_sqlite() {
         archived.scoped_target_lock.as_ref().unwrap().workspace_root,
         new_ws_archived
     );
+}
+
+fn open_test_sqlite(path: impl AsRef<Path>) -> rusqlite::Connection {
+    let open_path =
+        flowy_core::persistence::windows_extended_path(path.as_ref());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "migration test fixture normalizes SQLite path via windows_extended_path"
+    )]
+    rusqlite::Connection::open(open_path).unwrap()
 }

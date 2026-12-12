@@ -375,9 +375,18 @@ mod tests {
         let pro = tx.submission().clone();
         tx.commit();
         let sdir = s.sdir("sess-1");
-        assert!(sdir.join("shot.png").is_file() && !png.exists());
-        assert!(sdir.join("paste.txt").is_file() && !txt.exists());
-        assert!(notes.is_file() && !sdir.join("notes.md").exists());
+        assert!(
+            fs::is_file(sdir.join("shot.png"))
+                && !fs::exists(&png).unwrap_or(false)
+        );
+        assert!(
+            fs::is_file(sdir.join("paste.txt"))
+                && !fs::exists(&txt).unwrap_or(false)
+        );
+        assert!(
+            fs::is_file(&notes)
+                && !fs::exists(sdir.join("notes.md")).unwrap_or(false)
+        );
         assert_eq!(pro.attachments[0].path, sdir.join("shot.png"));
         assert_eq!(pro.attachments[1].path, notes);
         assert_eq!(pro.references[0], paste("p1", &sdir.join("paste.txt")));
@@ -392,7 +401,7 @@ mod tests {
         assert!(is_authorized_managed_attachment(&s.0, "sess-1", &safe));
         assert!(!is_authorized_managed_attachment(&s.0, "sess-2", &safe));
         cleanup_session_attachments(&s.0, ["sess-1"]).unwrap();
-        assert!(!sdir.exists() && notes.is_file());
+        assert!(!fs::exists(&sdir).unwrap_or(false) && fs::is_file(&notes));
     }
 
     #[test]
@@ -415,15 +424,23 @@ mod tests {
         let dst = tx.submission().attachments[0].path.clone();
         assert_eq!(tx.submission().attachments[1].path, dst);
         assert_eq!(tx.submission().references[0], paste("d", &dst));
-        assert!(src.is_file());
+        assert!(fs::is_file(&src));
         drop(tx);
-        assert!(!dst.exists() && !s.sdir("sess-rb").exists() && src.is_file());
+        assert!(
+            !fs::exists(&dst).unwrap_or(false)
+                && !fs::exists(s.sdir("sess-rb")).unwrap_or(false)
+                && fs::is_file(&src)
+        );
 
         let one = sub(vec![att(&src, "dup.png", true)], vec![]);
         let tx2 = prep(&s.0, "sess-c", one).unwrap();
         let alt = tx2.submission().attachments[0].path.clone();
         tx2.commit();
-        assert!(alt.is_file() && alt != cur && !src.exists());
+        assert!(
+            fs::is_file(&alt)
+                && alt != cur
+                && !fs::exists(&src).unwrap_or(false)
+        );
     }
 
     #[test]
@@ -469,7 +486,7 @@ mod tests {
             let ok = s.put("composer_staged/ok.txt", b"hi");
             let r = sub(vec![], vec![paste("ok", &ok)]);
             assert!(prep(&s.0, "sess-trap", r).is_err());
-            assert!(out.is_file() && ok.is_file());
+            assert!(fs::is_file(&out) && fs::is_file(&ok));
         }
     }
 }

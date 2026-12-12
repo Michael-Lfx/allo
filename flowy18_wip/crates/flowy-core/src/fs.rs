@@ -6,11 +6,32 @@
 //! while remaining a zero-cost passthrough on Unix.
 
 use std::ffi::OsString;
-use std::fs::{File, FileType, Metadata, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, FileType, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::persistence::windows_extended_path;
+
+/// Win32 `FILE_ATTRIBUTE_REPARSE_POINT` flag (`0x0400`) identifying symlinks,
+/// NTFS junctions, mount points, and cloud-provider reparse points.
+pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+/// Returns `true` when `meta` carries the Win32 `FILE_ATTRIBUTE_REPARSE_POINT`
+/// attribute (always `false` on non-Windows targets).
+#[cfg(windows)]
+#[must_use]
+pub fn is_windows_reparse_point(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Returns `true` when `meta` carries the Win32 `FILE_ATTRIBUTE_REPARSE_POINT`
+/// attribute (always `false` on non-Windows targets).
+#[cfg(not(windows))]
+#[must_use]
+pub const fn is_windows_reparse_point(_meta: &Metadata) -> bool {
+    false
+}
 
 /// Iterator over the entries in a directory returned by [`read_dir`].
 ///
@@ -128,6 +149,27 @@ pub fn exists(path: impl AsRef<Path>) -> io::Result<bool> {
     std::fs::exists(windows_extended_path(path.as_ref()))
 }
 
+/// Returns `true` if `path` exists and points at a regular file (following
+/// symbolic links).
+#[must_use]
+pub fn is_file(path: impl AsRef<Path>) -> bool {
+    metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Returns `true` if `path` exists and points at a directory (following
+/// symbolic links).
+#[must_use]
+pub fn is_dir(path: impl AsRef<Path>) -> bool {
+    metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Returns `true` if `path` exists and is a symbolic link (without following
+/// it).
+#[must_use]
+pub fn is_symlink(path: impl AsRef<Path>) -> bool {
+    symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
 /// Creates a new, empty directory at `path`.
 pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
     std::fs::create_dir(windows_extended_path(path.as_ref()))
@@ -136,6 +178,33 @@ pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
 /// Recursively creates a directory and all of its missing parent components.
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     std::fs::create_dir_all(windows_extended_path(path.as_ref()))
+}
+
+/// Creates a directory at `path` using a caller-configured [`DirBuilder`],
+/// routing `path` through [`crate::persistence::windows_extended_path`].
+pub fn create_dir_with(
+    path: impl AsRef<Path>,
+    builder: &DirBuilder,
+) -> io::Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "flowy_core::fs is the sole long-path-safe gateway for DirBuilder::create"
+    )]
+    builder.create(windows_extended_path(path.as_ref()))
+}
+
+/// Recursively creates a directory at `path` with owner-only permissions
+/// (`0o700`) on Unix, routing `path` through
+/// [`crate::persistence::windows_extended_path`] on Windows.
+pub fn create_dir_all_private(path: impl AsRef<Path>) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    create_dir_with(path, &builder)
 }
 
 /// Removes a file from the filesystem.
@@ -414,5 +483,121 @@ mod tests {
         remove_file(&primary).expect("remove primary >265 chars");
         remove_dir_all(&root).expect("remove_dir_all >265 chars");
         assert!(!exists(&root).expect("exists after cleanup"));
+    }
+
+    #[test]
+    fn predicates_private_dir_and_reparse_flag_roundtrip() {
+        assert_eq!(FILE_ATTRIBUTE_REPARSE_POINT, 0x0400);
+
+        let root = unique_scratch_dir("predicates");
+        let private_dir = root.join("nested").join("private");
+        create_dir_all_private(&private_dir).unwrap();
+
+        assert!(exists(&private_dir).unwrap());
+        assert!(is_dir(&private_dir));
+        assert!(!is_file(&private_dir));
+        assert!(!is_symlink(&private_dir));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = metadata(&private_dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+
+        let file = private_dir.join("note.txt");
+        write(&file, b"ok").unwrap();
+        assert!(is_file(&file));
+        assert!(!is_dir(&file));
+        assert!(!is_symlink(&file));
+        assert!(!is_windows_reparse_point(&symlink_metadata(&file).unwrap()));
+
+        let missing = private_dir.join("missing.txt");
+        assert!(!exists(&missing).unwrap());
+        assert!(!is_file(&missing));
+        assert!(!is_dir(&missing));
+        assert!(!is_symlink(&missing));
+
+        #[cfg(unix)]
+        {
+            let link = private_dir.join("note-link.txt");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(is_symlink(&link));
+            assert!(is_file(&link));
+            assert_eq!(read_link(&link).unwrap(), file);
+            assert!(!is_windows_reparse_point(
+                &symlink_metadata(&link).unwrap()
+            ));
+        }
+
+        remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_long_path_predicates_private_dir_and_junction_reparse() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let root = unique_scratch_dir("win-long-pred");
+        let mut deep_dir = root.clone();
+        for idx in 0..6 {
+            deep_dir.push(format!(
+                "segment_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ));
+        }
+        assert!(
+            deep_dir.to_string_lossy().len() > 265,
+            "expected deep_dir > 265 chars, got {}",
+            deep_dir.to_string_lossy().len()
+        );
+
+        create_dir_all_private(&deep_dir)
+            .expect("create_dir_all_private >265 chars");
+        assert!(exists(&deep_dir).expect("exists >265 chars"));
+        assert!(is_dir(&deep_dir));
+        assert!(!is_file(&deep_dir));
+        assert!(!is_symlink(&deep_dir));
+
+        let primary = deep_dir.join("payload.txt");
+        write(&primary, b"long-payload").expect("write >265 chars");
+        assert!(exists(&primary).expect("exists file >265 chars"));
+        assert!(is_file(&primary));
+        assert!(!is_dir(&primary));
+        assert!(!is_symlink(&primary));
+        assert_eq!(metadata(&primary).expect("metadata >265 chars").len(), 12);
+        assert!(!is_windows_reparse_point(
+            &symlink_metadata(&primary).expect("symlink_metadata >265 chars")
+        ));
+        assert_eq!(
+            read_dir(&deep_dir).expect("read_dir >265 chars").count(),
+            1
+        );
+
+        let real_target = root.join("real-target");
+        create_dir_all(&real_target).expect("create real target");
+        let junc = root.join("junc-link");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&real_target)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("invoke cmd mklink /J");
+        assert!(
+            output.status.success(),
+            "mklink /J must succeed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(is_windows_reparse_point(
+            &symlink_metadata(&junc).expect("junction symlink_metadata")
+        ));
+        assert!(!is_windows_reparse_point(
+            &symlink_metadata(&real_target)
+                .expect("regular dir symlink_metadata")
+        ));
+
+        let _ = remove_dir(&junc);
+        remove_dir_all(&root).expect("remove_dir_all >265 chars");
     }
 }

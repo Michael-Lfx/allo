@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use flowy_core::persistence::{
-    atomic_write_durable, ensure_no_symlink_components, windows_extended_path,
+    atomic_write_durable, ensure_no_symlink_components,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -168,39 +168,48 @@ async fn execute_edit_file(
             format!("refusing symlink path {}: {reason}", path.display()),
         );
     }
-    let os_path = windows_extended_path(&path);
-    match tokio::fs::symlink_metadata(&os_path).await {
-        Ok(meta)
-            if !meta.is_file()
-                || meta.file_type().is_symlink()
-                || is_windows_reparse_point(&meta) =>
-        {
-            return ToolExecutionResult::error(
+    let read_path = path.clone();
+    let content = match tokio::task::spawn_blocking(move || {
+        match flowy_core::fs::symlink_metadata(&read_path) {
+            Ok(meta)
+                if !meta.is_file()
+                    || meta.file_type().is_symlink()
+                    || is_windows_reparse_point(&meta) =>
+            {
+                return Err((
+                    "READ_FAILED",
+                    format!("not a regular file: {}", read_path.display()),
+                ));
+            }
+            Ok(meta) if meta.len() > MAX_EDIT_FILE_BYTES => {
+                return Err((
+                    "FILE_TOO_LARGE",
+                    format!(
+                        "cannot edit {}: exceeds {} MiB host edit limit",
+                        read_path.display(),
+                        MAX_EDIT_FILE_BYTES / (1024 * 1024)
+                    ),
+                ));
+            }
+            Err(err) => {
+                return Err((
+                    "READ_FAILED",
+                    format!("cannot read {}: {err}", read_path.display()),
+                ));
+            }
+            Ok(_) => {}
+        }
+        flowy_core::fs::read_to_string(&read_path).map_err(|err| {
+            (
                 "READ_FAILED",
-                format!("not a regular file: {}", path.display()),
-            );
-        }
-        Ok(meta) if meta.len() > MAX_EDIT_FILE_BYTES => {
-            return ToolExecutionResult::error(
-                "FILE_TOO_LARGE",
-                format!(
-                    "cannot edit {}: exceeds {} MiB host edit limit",
-                    path.display(),
-                    MAX_EDIT_FILE_BYTES / (1024 * 1024)
-                ),
-            );
-        }
-        Err(err) => {
-            return ToolExecutionResult::error(
-                "READ_FAILED",
-                format!("cannot read {}: {err}", path.display()),
-            );
-        }
-        Ok(_) => {}
-    }
-
-    let content = match tokio::fs::read_to_string(&os_path).await {
-        Ok(content) => content,
+                format!("cannot read {}: {err}", read_path.display()),
+            )
+        })
+    })
+    .await
+    {
+        Ok(Ok(content)) => content,
+        Ok(Err((code, msg))) => return ToolExecutionResult::error(code, msg),
         Err(err) => {
             return ToolExecutionResult::error(
                 "READ_FAILED",
@@ -267,8 +276,21 @@ async fn validate_write_target(
             ),
         ));
     }
-    let os_path = windows_extended_path(path);
-    if let Ok(meta) = tokio::fs::symlink_metadata(&os_path).await
+    let probe_path = path.to_path_buf();
+    let existing_meta = match tokio::task::spawn_blocking(move || {
+        flowy_core::fs::symlink_metadata(probe_path)
+    })
+    .await
+    {
+        Ok(meta_result) => meta_result.ok(),
+        Err(err) => {
+            return Some(ToolExecutionResult::error(
+                "WRITE_FAILED",
+                format!("failed to inspect write target: {err}"),
+            ));
+        }
+    };
+    if let Some(meta) = existing_meta
         && (!meta.is_file()
             || meta.file_type().is_symlink()
             || is_windows_reparse_point(&meta))

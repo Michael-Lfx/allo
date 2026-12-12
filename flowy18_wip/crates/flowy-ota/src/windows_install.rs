@@ -409,7 +409,7 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(450));
         assert!(
-            !marker.exists(),
+            !flowy_core::fs::exists(&marker).unwrap_or(false),
             "installer must wait until parent pid exits"
         );
 
@@ -560,7 +560,7 @@ mod tests {
         );
         std::thread::sleep(Duration::from_millis(200));
         assert!(
-            !marker.exists(),
+            !flowy_core::fs::exists(&marker).unwrap_or(false),
             "installer must never launch when PID wait times out"
         );
     }

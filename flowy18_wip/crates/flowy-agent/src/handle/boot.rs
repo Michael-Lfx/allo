@@ -231,7 +231,11 @@ impl AgentHandle {
             }
         };
         if index_unsupported {
-            if !flowy_agent_core::SessionIndex::path(&state.root).exists() {
+            if !flowy_core::fs::exists(flowy_agent_core::SessionIndex::path(
+                &state.root,
+            ))
+            .unwrap_or(false)
+            {
                 *lock(&state.load_failed) = true;
                 state.report_storage_error();
                 return Vec::new();
@@ -293,10 +297,12 @@ impl AgentHandle {
                     && (source_deleted
                         || (record.archived
                             && !*lock(&state.history_unavailable)
-                            && flowy_agent_core::SessionIndex::path(
-                                &state.root,
+                            && flowy_core::fs::exists(
+                                flowy_agent_core::SessionIndex::path(
+                                    &state.root,
+                                ),
                             )
-                            .exists()))
+                            .unwrap_or(false)))
                 {
                     continue;
                 }

@@ -50,6 +50,18 @@ impl fmt::Debug for Store {
     }
 }
 
+fn open_sqlite_with_flags(
+    path: &Path,
+    flags: OpenFlags,
+) -> rusqlite::Result<Connection> {
+    let open_path = flowy_core::persistence::windows_extended_path(path);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "open_sqlite_with_flags normalizes path via flowy_core::persistence::windows_extended_path"
+    )]
+    Connection::open_with_flags(open_path, flags)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path
@@ -61,8 +73,7 @@ impl Store {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
-        let open_path = flowy_core::persistence::windows_extended_path(path);
-        let connection = Connection::open_with_flags(&open_path, flags)?;
+        let connection = open_sqlite_with_flags(path, flags)?;
         let store = Self { connection };
         store.migrate()?;
         Ok(store)
@@ -822,7 +833,8 @@ mod tests {
     #[test]
     fn shelf_keeps_title_counts_and_updated_at() {
         let db = TestDb::new("shelf-detail");
-        let connection = Connection::open(&db.path).unwrap();
+        let connection =
+            open_sqlite_with_flags(&db.path, OpenFlags::default()).unwrap();
         connection
             .execute_batch(
                 "CREATE TABLE shelf_card (

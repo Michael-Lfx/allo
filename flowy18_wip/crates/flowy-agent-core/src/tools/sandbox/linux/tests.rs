@@ -79,10 +79,9 @@ fn collect_descendants(pid: u32, descendants: &mut Vec<u32>) {
 
 fn wait_for_reaped(descendants: &[u32]) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while descendants
-        .iter()
-        .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
-    {
+    while descendants.iter().any(|pid| {
+        flowy_core::fs::exists(format!("/proc/{pid}")).unwrap_or(false)
+    }) {
         assert!(
             Instant::now() < deadline,
             "processes still present: {descendants:?}"
@@ -142,7 +141,7 @@ async fn linux_bwrap_prepares_private_host_auth_before_launch() {
     let scratch = Scratch::new();
     let cwd = scratch.workspace();
     let auth = scratch.0.join("auth");
-    assert!(!auth.exists());
+    assert!(!flowy_core::fs::exists(&auth).unwrap_or(false));
 
     let env = unix::execution_env(
         &cwd,
@@ -162,7 +161,7 @@ async fn linux_bwrap_prepares_private_host_auth_before_launch() {
     );
     let save_session = async {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !cwd.join("ready").is_file() {
+            while !flowy_core::fs::is_file(cwd.join("ready")) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -175,12 +174,12 @@ async fn linux_bwrap_prepares_private_host_auth_before_launch() {
     let result = result.unwrap();
 
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
-    let metadata = auth.metadata().unwrap();
+    let metadata = flowy_core::fs::metadata(&auth).unwrap();
     let host_identity = format!("{}:{}", metadata.dev(), metadata.ino());
     assert_ne!(result.stdout.trim(), "");
     assert_ne!(result.stdout.trim(), host_identity);
     assert_eq!(metadata.permissions().mode() & 0o077, 0);
-    assert!(auth.join("synthetic-credential").is_file());
+    assert!(flowy_core::fs::is_file(auth.join("synthetic-credential")));
 }
 
 #[test]
@@ -266,7 +265,7 @@ async fn linux_bwrap_reaps_on_cancel_and_timeout() {
         );
         let observe = async {
             tokio::time::timeout(Duration::from_secs(5), async {
-                while !cwd.join("ready").is_file() {
+                while !flowy_core::fs::is_file(cwd.join("ready")) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -320,7 +319,9 @@ fn linux_bwrap_reaps_on_host_exit() {
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(8);
-    while !cwd.join("ready").is_file() && Instant::now() < deadline {
+    while !flowy_core::fs::is_file(cwd.join("ready"))
+        && Instant::now() < deadline
+    {
         assert!(
             host.try_wait().unwrap().is_none(),
             "test host exited before readiness"
@@ -332,7 +333,7 @@ fn linux_bwrap_reaps_on_host_exit() {
     host.kill().unwrap();
     host.wait().unwrap();
     assert!(
-        cwd.join("ready").is_file(),
+        flowy_core::fs::is_file(cwd.join("ready")),
         "sandbox child never became ready"
     );
     assert!(descendants.len() >= 2);

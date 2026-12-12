@@ -496,7 +496,7 @@ mod tests {
         assert!(!recovered.persist_blocked);
         assert!(recovered.turns.is_empty());
         assert!(
-            !path.exists(),
+            !flowy_core::fs::exists(&path).unwrap_or(false),
             "corrupt file must be quarantined out of place"
         );
         let quarantined_exists = fs::read_dir(path.parent().expect("dir"))
@@ -518,7 +518,7 @@ mod tests {
         let recovered_mismatch = store.load(&key, 6_000);
         assert!(!recovered_mismatch.persist_blocked);
         assert!(recovered_mismatch.turns.is_empty());
-        assert!(!path.exists());
+        assert!(!flowy_core::fs::exists(&path).unwrap_or(false));
 
         // Cap eviction drops oldest lexicographical keys while retaining newest.
         let mut big = std::collections::BTreeMap::new();
@@ -606,7 +606,10 @@ mod tests {
             "symlink/junction parent must fail closed on save"
         );
         assert!(
-            !outside.join(format!("turn-usage-{key}.json")).exists(),
+            !flowy_core::fs::exists(
+                outside.join(format!("turn-usage-{key}.json"))
+            )
+            .unwrap_or(false),
             "refused save must never write through junction/symlink into outside dir"
         );
 
@@ -678,7 +681,7 @@ mod tests {
             Some(50)
         );
         assert!(
-            path.exists(),
+            flowy_core::fs::exists(&path).unwrap_or(false),
             "compatible newer file must not be quarantined"
         );
 
@@ -698,7 +701,7 @@ mod tests {
         );
         assert!(incompat_loaded.turns.is_empty());
         assert!(
-            path.exists(),
+            flowy_core::fs::exists(&path).unwrap_or(false),
             "incompatible future schema file must NEVER be destroyed or quarantined"
         );
 

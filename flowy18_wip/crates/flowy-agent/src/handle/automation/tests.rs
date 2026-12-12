@@ -683,9 +683,9 @@ fn cold_index_rebuild_reconstructs_automation_results_reminders_and_file_changes
 
     // 3. Physically delete sessions/index.json to force cold rebuild from history.json.
     let index_path = crate::index::SessionIndex::path(&root.0);
-    assert!(index_path.exists());
+    assert!(flowy_core::fs::exists(&index_path).unwrap_or(false));
     std::fs::remove_file(&index_path).unwrap();
-    assert!(!index_path.exists());
+    assert!(!flowy_core::fs::exists(&index_path).unwrap_or(false));
 
     let reopened = echo_handle(&root.0);
     let lines = reopened.session_lines(&router_id);

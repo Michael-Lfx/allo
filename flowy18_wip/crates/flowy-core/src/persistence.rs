@@ -122,13 +122,10 @@ fn is_symlink_or_link_reparse(
     path: &Path,
     meta: &fs::Metadata,
 ) -> io::Result<bool> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
     if meta.file_type().is_symlink() {
         return Ok(true);
     }
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+    if !crate::fs::is_windows_reparse_point(meta) {
         return Ok(false);
     }
     match fs::read_link(path) {
@@ -322,7 +319,9 @@ mod tests {
                 )
                 .unwrap_err();
                 assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-                assert!(!target_dir.join("child.txt").exists());
+                assert!(
+                    !crate::fs::exists(target_dir.join("child.txt")).unwrap()
+                );
             }
             Err(err)
                 if err.kind() == io::ErrorKind::PermissionDenied

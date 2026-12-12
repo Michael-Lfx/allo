@@ -349,7 +349,7 @@ pub(super) fn run_install_worker(
         && p.id.version != out.record.id.version
     {
         let old = flowy_skills::install_dir(root, &p.id);
-        if old.exists()
+        if flowy_core::fs::exists(&old).unwrap_or(false)
             && let Err(error) = flowy_core::fs::remove_dir_all(&old)
         {
             tracing::warn!(

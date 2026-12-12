@@ -838,7 +838,8 @@ fn stage_b_gate1_and_gate3_fast_lane_runs_under_4_slot_saturation_and_blocks_bus
     assert_eq!(plan_json["exempt_from_business_verification"], true);
     assert_eq!(plan_json["mutated_files"], json!([]));
     assert!(
-        !workspaces[0].join("hijack.md").exists(),
+        !flowy_core::fs::exists(workspaces[0].join("hijack.md"))
+            .unwrap_or(false),
         "user business directory must receive 0 bytes from Router"
     );
     let managed_plan_path = root
@@ -1264,7 +1265,8 @@ fn stage_b_gate4_similar_tasks_run_in_parallel_without_cross_dir_leakage_and_fol
         "both concurrent workers settle cleanly",
     );
     assert!(
-        !ws_b.join("escaped_from_a.txt").exists(),
+        !flowy_core::fs::exists(ws_b.join("escaped_from_a.txt"))
+            .unwrap_or(false),
         "Work A must NEVER write into Work B's directory"
     );
     assert!(

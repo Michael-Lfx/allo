@@ -526,7 +526,7 @@ mod tests {
         fn visit(dir: &Path) {
             for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
-                if path.is_dir() {
+                if flowy_core::fs::is_dir(&path) {
                     visit(&path);
                     continue;
                 }

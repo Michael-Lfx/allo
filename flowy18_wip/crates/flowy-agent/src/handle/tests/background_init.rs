@@ -572,7 +572,12 @@ fn legacy_source_deletion_marker_is_migrated_to_cascade_cleanup() {
     assert!(store.get(&receipt.artifact_id).unwrap().is_none());
     assert_eq!(store.session_deletions().unwrap().len(), 1);
     store.complete_session_deletion("legacy").unwrap();
-    assert!(!store.root().join("sources-deleted/legacy.json").exists());
+    assert!(
+        !flowy_core::fs::exists(
+            store.root().join("sources-deleted/legacy.json")
+        )
+        .unwrap_or(false)
+    );
     assert!(store.session_deletions().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
@@ -730,7 +735,9 @@ async fn create_verify_and_publish_deck_succeed_in_one_home_turn() {
         ),
         "create_deck failed: {created:?}"
     );
-    assert!(output_root.join("deck.pptx").exists());
+    assert!(
+        flowy_core::fs::exists(output_root.join("deck.pptx")).unwrap_or(false)
+    );
 
     let verified = (verify_tool.execute)(
         ToolCallArgs {

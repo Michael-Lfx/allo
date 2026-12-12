@@ -106,7 +106,7 @@ fn cas_backup_is_readonly_immutable_and_never_hardlinks_mutable_source() {
         .backup_file(&doc, QuotaReservationKind::RollbackPinned)
         .expect("backup file");
     let cas_path = cas.object_path(&rec.digest);
-    assert!(cas_path.exists());
+    assert!(flowy_core::fs::exists(&cas_path).unwrap_or(false));
     assert!(
         fs::metadata(&cas_path)
             .expect("cas meta")
@@ -182,16 +182,27 @@ fn cas_gc_runs_refcount_valve_before_capacity_valve_and_protects_pinned() {
     assert_eq!(report.retained_protected_objects, 2);
     assert_eq!(report.remaining_over_capacity_bytes, live.byte_len);
 
-    assert!(!cas.object_path(&stale.digest).exists());
+    assert!(
+        !flowy_core::fs::exists(cas.object_path(&stale.digest))
+            .unwrap_or(false)
+    );
     assert!(cas.get_object(&stale.digest).expect("query").is_none());
-    assert!(cas.object_path(&live.digest).exists());
-    assert!(cas.object_path(&pinned.digest).exists());
+    assert!(
+        flowy_core::fs::exists(cas.object_path(&live.digest)).unwrap_or(false)
+    );
+    assert!(
+        flowy_core::fs::exists(cas.object_path(&pinned.digest))
+            .unwrap_or(false)
+    );
 
     assert!(
         cas.release_rollback_pin(&pinned.digest)
             .expect("release pin")
     );
-    assert!(!cas.object_path(&pinned.digest).exists());
+    assert!(
+        !flowy_core::fs::exists(cas.object_path(&pinned.digest))
+            .unwrap_or(false)
+    );
     assert_eq!(cas.quota_snapshot().expect("snap").used_rollback_bytes, 0);
 }
 
@@ -367,7 +378,7 @@ fn three_file_mid_rollback_crash_resumes_cleanly_after_restart_and_detects_exter
         apply_committed_edit(&exec, &task, &f2, b"beta-v1");
         apply_committed_edit(&exec, &task, &f3, b"gamma-v1");
         apply_committed_edit(&exec, &task, &created, b"created-v1");
-        assert!(created.exists());
+        assert!(flowy_core::fs::exists(&created).unwrap_or(false));
 
         let plan = exec.plan_rollback(&task, WalSeq::ZERO).expect("plan");
         // Step 1: removes newly created file (seq 4).
@@ -375,7 +386,7 @@ fn three_file_mid_rollback_crash_resumes_cleanly_after_restart_and_detects_exter
         assert!(
             matches!(s1, RollbackStepOutcome::Stepped { wal_seq, .. } if wal_seq == WalSeq::new(4))
         );
-        assert!(!created.exists());
+        assert!(!flowy_core::fs::exists(&created).unwrap_or(false));
 
         // Step 2: restores gamma.txt (seq 3).
         let s2 = exec.execute_next_step(&plan.plan_id).expect("step 2");
@@ -413,7 +424,7 @@ fn three_file_mid_rollback_crash_resumes_cleanly_after_restart_and_detects_exter
         assert_eq!(fs::read(&f1).expect("f1"), b"alpha-v0");
         assert_eq!(fs::read(&f2).expect("f2"), b"beta-v0");
         assert_eq!(fs::read(&f3).expect("f3"), b"gamma-v0");
-        assert!(!created.exists());
+        assert!(!flowy_core::fs::exists(&created).unwrap_or(false));
     }
 
     // Hostile: external user edit after commit must fail closed without clobbering user bytes.
@@ -473,7 +484,10 @@ fn cas_mixed_regular_and_rollback_pin_release_in_both_orders_leaves_zero_quota_l
     let gc_a = cas.collect_garbage(0).expect("gc order a");
     assert_eq!(gc_a.unreferenced_reclaimed, 1);
     assert_eq!(gc_a.reclaimed_bytes, payload_a.len() as u64);
-    assert!(!cas.object_path(&pin_a.digest).exists());
+    assert!(
+        !flowy_core::fs::exists(cas.object_path(&pin_a.digest))
+            .unwrap_or(false)
+    );
     let snap_after_a = cas.quota_snapshot().expect("snap after gc a");
     assert_eq!(snap_after_a.used_regular_bytes, 0);
     assert_eq!(snap_after_a.used_rollback_bytes, 0);
@@ -488,7 +502,10 @@ fn cas_mixed_regular_and_rollback_pin_release_in_both_orders_leaves_zero_quota_l
         .expect("promote pin b");
     assert_eq!(cas.release_ref(&reg_b.digest).expect("rel reg b"), 1);
     assert!(cas.release_rollback_pin(&pin_b.digest).expect("rel pin b"));
-    assert!(!cas.object_path(&pin_b.digest).exists());
+    assert!(
+        !flowy_core::fs::exists(cas.object_path(&pin_b.digest))
+            .unwrap_or(false)
+    );
     let snap_after_b = cas.quota_snapshot().expect("snap after order b");
     assert_eq!(snap_after_b.used_regular_bytes, 0);
     assert_eq!(snap_after_b.used_rollback_bytes, 0);
@@ -569,7 +586,7 @@ fn cas_concurrent_store_and_gc_preserve_disk_before_db_invariant() {
                 .store_bytes(payload, QuotaReservationKind::Regular)
                 .expect("concurrent store_bytes");
             assert!(
-                cas_writer.object_path(&rec.digest).is_file(),
+                flowy_core::fs::is_file(cas_writer.object_path(&rec.digest)),
                 "CAS file must exist on disk whenever DB row is committed"
             );
             let _ = cas_writer.release_ref(&rec.digest).expect("release ref");

@@ -12,7 +12,9 @@ use crate::tools::file_read::{
 };
 use crate::tools::matcher::glob_match;
 use crate::tools::registry::ToolDefinition;
-use crate::types::{ToolCallArgs, ToolExecutionResult, ToolRunContext};
+use crate::types::{
+    CancelToken, ToolCallArgs, ToolExecutionResult, ToolRunContext,
+};
 
 const MAX_GLOB_PATTERN_CHARS: usize = 4_096;
 const MAX_WALK_DEPTH: usize = 16;
@@ -112,7 +114,7 @@ async fn execute_glob(
         );
     }
     let base = resolve_search_base(parsed.path.as_deref(), &run_ctx);
-    let matches = walk_entries(&base, false)
+    let matches = walk_entries(&base, false, run_ctx.signal)
         .await
         .into_iter()
         .filter(|path| {
@@ -171,47 +173,56 @@ async fn execute_grep(
         }
     };
     let base = resolve_search_base(parsed.path.as_deref(), &run_ctx);
-    let files = walk_entries(&base, true).await;
-    let mut matches: Vec<GrepMatch> = Vec::new();
-    for file in files {
-        if sensitive_credential_path_reason("", &file).is_some() {
-            continue;
-        }
-        if let Some(include) = &parsed.include {
-            let name = file
-                .file_name()
-                .map_or_default(|n| n.to_string_lossy().into_owned());
-            if !glob_match(include, &name) {
+    let cancel = run_ctx.signal;
+    let files = walk_entries(&base, true, cancel.clone()).await;
+    let include = parsed.include;
+    let matches = tokio::task::spawn_blocking(move || {
+        let mut matches: Vec<GrepMatch> = Vec::new();
+        for file in files {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if sensitive_credential_path_reason("", &file).is_some() {
                 continue;
             }
-        }
-        let file_os = flowy_core::persistence::windows_extended_path(&file);
-        if let Ok(meta) = tokio::fs::symlink_metadata(&file_os).await
-            && (meta.len() > MAX_READ_FILE_BYTES
-                || meta.file_type().is_symlink()
-                || is_windows_reparse_point(&meta))
-        {
-            continue;
-        }
-        let Ok(content) = tokio::fs::read_to_string(&file_os).await else {
-            continue;
-        };
-        for (idx, line) in content.lines().enumerate() {
-            if re.is_match(line) {
-                matches.push(GrepMatch {
-                    path: file.display().to_string(),
-                    line: (idx + 1) as u64,
-                    text: line.chars().take(300).collect(),
-                });
-                if matches.len() >= MAX_GREP_MATCHES {
-                    break;
+            if let Some(include) = &include {
+                let name = file
+                    .file_name()
+                    .map_or_default(|n| n.to_string_lossy().into_owned());
+                if !glob_match(include, &name) {
+                    continue;
                 }
             }
+            if let Ok(meta) = flowy_core::fs::symlink_metadata(&file)
+                && (meta.len() > MAX_READ_FILE_BYTES
+                    || meta.file_type().is_symlink()
+                    || is_windows_reparse_point(&meta))
+            {
+                continue;
+            }
+            let Ok(content) = flowy_core::fs::read_to_string(&file) else {
+                continue;
+            };
+            for (idx, line) in content.lines().enumerate() {
+                if re.is_match(line) {
+                    matches.push(GrepMatch {
+                        path: file.display().to_string(),
+                        line: (idx + 1) as u64,
+                        text: line.chars().take(300).collect(),
+                    });
+                    if matches.len() >= MAX_GREP_MATCHES {
+                        break;
+                    }
+                }
+            }
+            if matches.len() >= MAX_GREP_MATCHES {
+                break;
+            }
         }
-        if matches.len() >= MAX_GREP_MATCHES {
-            break;
-        }
-    }
+        matches
+    })
+    .await
+    .unwrap_or_default();
     let value = serde_json::to_value(&matches).unwrap_or(Value::Null);
     let text = if matches.is_empty() {
         format!("no matches for {}", parsed.pattern)
@@ -246,7 +257,27 @@ fn resolve_search_base(raw: Option<&str>, run_ctx: &ToolRunContext) -> PathBuf {
     }
 }
 
-async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
+async fn walk_entries(
+    base: &Path,
+    files_only: bool,
+    cancel: CancelToken,
+) -> Vec<PathBuf> {
+    let base = base.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        walk_entries_blocking(&base, files_only, &cancel)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn walk_entries_blocking(
+    base: &Path,
+    files_only: bool,
+    cancel: &CancelToken,
+) -> Vec<PathBuf> {
+    if cancel.is_cancelled() {
+        return Vec::new();
+    }
     let cleaned = strip_trailing_separators(base);
     let base = if cleaned.as_os_str().is_empty() {
         base
@@ -256,8 +287,7 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
     if flowy_core::persistence::ensure_no_symlink_components(base).is_err() {
         return Vec::new();
     }
-    let base_os = flowy_core::persistence::windows_extended_path(base);
-    if let Ok(meta) = tokio::fs::symlink_metadata(&base_os).await {
+    if let Ok(meta) = flowy_core::fs::symlink_metadata(base) {
         if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
             return Vec::new();
         }
@@ -269,26 +299,24 @@ async fn walk_entries(base: &Path, files_only: bool) -> Vec<PathBuf> {
     let mut visited = 0_usize;
     let mut stack = vec![(base.to_path_buf(), 0_usize)];
     while let Some((dir, depth)) = stack.pop() {
+        if cancel.is_cancelled() {
+            break;
+        }
         if depth > MAX_WALK_DEPTH || visited >= MAX_WALK_ENTRIES {
             continue;
         }
-        let dir_os = flowy_core::persistence::windows_extended_path(&dir);
-        let Ok(mut entries) = tokio::fs::read_dir(&dir_os).await else {
+        let Ok(entries) = flowy_core::fs::read_dir(&dir) else {
             continue;
         };
-        let mut collected = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            collected.push(entry);
-        }
-        collected.sort_by_key(tokio::fs::DirEntry::file_name);
+        let mut collected: Vec<_> = entries.flatten().collect();
+        collected.sort_by_key(flowy_core::fs::DirEntry::file_name);
         for entry in collected {
-            if visited >= MAX_WALK_ENTRIES {
+            if cancel.is_cancelled() || visited >= MAX_WALK_ENTRIES {
                 break;
             }
             visited = visited.saturating_add(1);
             let path = dir.join(entry.file_name());
-            let path_os = flowy_core::persistence::windows_extended_path(&path);
-            let Ok(meta) = tokio::fs::symlink_metadata(&path_os).await else {
+            let Ok(meta) = flowy_core::fs::symlink_metadata(&path) else {
                 continue;
             };
             if meta.file_type().is_symlink() || is_windows_reparse_point(&meta)

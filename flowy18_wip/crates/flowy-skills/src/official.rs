@@ -177,7 +177,7 @@ fn seed_official_catalog(
         }) {
             store.remove_install(&stale.id)?;
             let stale_dir = install_dir(root, &stale.id);
-            if stale_dir.exists() {
+            if fs::exists(&stale_dir)? {
                 fs::remove_dir_all(stale_dir)?;
             }
         }
@@ -299,17 +299,17 @@ mod tests {
             .find(|record| record.id.slug == "skill-creator")
             .unwrap();
         let creator_dir = install_dir(&dir.0, &creator.id);
-        assert!(creator_dir.join("SKILL.md").is_file());
-        assert!(creator_dir.join("scripts/init_skill.py").is_file());
-        assert!(creator_dir.join("references/workflows.md").is_file());
-        assert!(creator_dir.join("LICENSE.txt").is_file());
+        assert!(fs::is_file(creator_dir.join("SKILL.md")));
+        assert!(fs::is_file(creator_dir.join("scripts/init_skill.py")));
+        assert!(fs::is_file(creator_dir.join("references/workflows.md")));
+        assert!(fs::is_file(creator_dir.join("LICENSE.txt")));
         let find_skills = records
             .iter()
             .find(|record| record.id.slug == "find-skills")
             .unwrap();
         let find_skills_dir = install_dir(&dir.0, &find_skills.id);
-        assert!(find_skills_dir.join("SKILL.md").is_file());
-        assert!(find_skills_dir.join("LICENSE.txt").is_file());
+        assert!(fs::is_file(find_skills_dir.join("SKILL.md")));
+        assert!(fs::is_file(find_skills_dir.join("LICENSE.txt")));
         let excel = records
             .iter()
             .find(|record| record.id.slug == "excel")

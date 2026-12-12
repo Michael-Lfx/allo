@@ -70,11 +70,10 @@ fn fault_injection_delete_parent_between_worker_create_and_enqueue_terminates_st
         .clone()
         .expect("fault hook observed rolled-back worker id");
     assert!(
-        !root
-            .join("sessions")
-            .join("workspaces")
-            .join(&aborted_wid)
-            .exists(),
+        !flowy_core::fs::exists(
+            root.join("sessions").join("workspaces").join(&aborted_wid)
+        )
+        .unwrap_or(false),
         "rollback must delete empty Home workspace directory for `{aborted_wid}`"
     );
 

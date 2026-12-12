@@ -81,6 +81,18 @@ fn init_sentry() -> sentry::ClientInitGuard {
     })
 }
 
+fn rolling_log_dir_path(log_dir: &Path) -> PathBuf {
+    // RollingFileAppender joins a dated filename (e.g. `2026-12-12.flowy.log`)
+    // onto `log_dir`. Probing the joined file ensures directories in the
+    // 220..240-byte band also receive the Windows `\\?\` extended-length prefix.
+    let probe = log_dir.join("0000-00-00.flowy.log");
+    let extended_probe = flowy_core::persistence::windows_extended_path(&probe);
+    extended_probe.parent().map_or_else(
+        || flowy_core::persistence::windows_extended_path(log_dir),
+        Path::to_path_buf,
+    )
+}
+
 /// Install console + JSON rolling file + Sentry layers. Idempotent via `try_init`.
 pub fn init_tracing(log_dir: &Path, log_level: Option<&str>) -> LogGuards {
     let _ = flowy_core::fs::create_dir_all(log_dir);
@@ -94,11 +106,12 @@ pub fn init_tracing(log_dir: &Path, log_level: Option<&str>) -> LogGuards {
         //
         .with_filter(build_env_filter(log_level));
 
+    let log_dir_os = rolling_log_dir_path(log_dir);
     let file_appender =
         tracing_appender::rolling::RollingFileAppender::builder()
             .rotation(tracing_appender::rolling::Rotation::DAILY)
             .filename_suffix("flowy.log")
-            .build(log_dir)
+            .build(log_dir_os)
             .expect("failed to create Flowy log appender");
     let (non_blocking, file_guard) =
         tracing_appender::non_blocking(file_appender);
@@ -167,5 +180,124 @@ mod tests {
         assert!(
             logs_dir_for_data(Path::new("/tmp/flowy-data")).ends_with("logs")
         );
+    }
+
+    #[test]
+    fn rolling_log_dir_path_preserves_short_and_relative_paths() {
+        assert_eq!(
+            rolling_log_dir_path(Path::new("Flowy/logs")),
+            PathBuf::from("Flowy/logs")
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            rolling_log_dir_path(Path::new("/tmp/flowy/logs")),
+            PathBuf::from("/tmp/flowy/logs")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rolling_log_dir_path_handles_boundary_and_long_windows_paths() {
+        use std::io::Write;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // Directory in the 220..240-byte band: bare dir is <240 bytes, yet the
+        // dated log file joined by RollingFileAppender crosses 240+ bytes.
+        let boundary = PathBuf::from(format!(r"C:\{}", "a".repeat(226)));
+        assert!((220..240).contains(&boundary.to_string_lossy().len()));
+        assert!(
+            rolling_log_dir_path(&boundary)
+                .to_string_lossy()
+                .starts_with(r"\\?\"),
+            "220..240-byte log_dir must receive Windows extended prefix"
+        );
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir()
+            .join(format!("flowy-obs-longlog-{}-{stamp}", std::process::id()));
+        let mut deep_dir = root.clone();
+        for idx in 0..6 {
+            deep_dir.push(format!(
+                "segment_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ));
+        }
+        assert!(
+            deep_dir.to_string_lossy().len() > 265,
+            "expected deep log_dir > 265 chars, got {}",
+            deep_dir.to_string_lossy().len()
+        );
+        flowy_core::fs::create_dir_all(&deep_dir)
+            .expect("create >265-char log dir");
+
+        let log_dir_os = rolling_log_dir_path(&deep_dir);
+        let mut appender =
+            tracing_appender::rolling::RollingFileAppender::builder()
+                .rotation(tracing_appender::rolling::Rotation::DAILY)
+                .filename_suffix("flowy.log")
+                .build(log_dir_os)
+                .expect(
+                    "create rolling log appender on >265-char Windows path",
+                );
+        appender
+            .write_all(b"{\"msg\":\"long-path-log-ok\"}\n")
+            .expect("write log line");
+        appender.flush().expect("flush log line");
+        drop(appender);
+
+        let log_files: Vec<_> = flowy_core::fs::read_dir(&deep_dir)
+            .expect("read >265-char log dir")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect log entries");
+        assert!(
+            log_files.iter().any(|entry| {
+                entry.file_name().to_string_lossy().ends_with("flowy.log")
+            }),
+            "expected dated flowy.log inside >265-char log dir"
+        );
+
+        flowy_core::fs::remove_dir_all(&root).expect("cleanup >265-char logs");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_tracing_supports_windows_long_paths_past_265_chars() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root = std::env::temp_dir().join(format!(
+            "flowy-obs-init-longlog-{}-{stamp}",
+            std::process::id()
+        ));
+        let mut deep_dir = root.clone();
+        for idx in 0..6 {
+            deep_dir.push(format!(
+                "segment_{idx}_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ));
+        }
+        assert!(
+            deep_dir.to_string_lossy().len() > 265,
+            "expected deep log_dir > 265 chars, got {}",
+            deep_dir.to_string_lossy().len()
+        );
+
+        let guards = init_tracing(&deep_dir, None);
+        drop(guards);
+
+        let log_files: Vec<_> = flowy_core::fs::read_dir(&deep_dir)
+            .expect("read >265-char log dir after init_tracing")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect log entries after init_tracing");
+        assert!(
+            log_files.iter().any(|entry| {
+                entry.file_name().to_string_lossy().ends_with("flowy.log")
+            }),
+            "expected dated flowy.log inside >265-char log dir"
+        );
+
+        let _ = flowy_core::fs::remove_dir_all(&root);
     }
 }

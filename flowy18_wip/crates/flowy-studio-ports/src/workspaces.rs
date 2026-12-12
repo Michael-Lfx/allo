@@ -187,7 +187,7 @@ fn load_or_migrate_with_save(
     root: &Path,
     persist: impl FnOnce(&Path, &[RecentWorkspace]) -> io::Result<()>,
 ) -> io::Result<Vec<RecentWorkspace>> {
-    if path(root).exists() {
+    if flowy_core::fs::exists(path(root))? {
         return load(root);
     }
     let Ok(legacy) = load_legacy_projects(root) else {
@@ -401,7 +401,7 @@ mod tests {
         remove_recent(&scratch.0, &mut items, target).unwrap();
         assert_eq!(items.len(), 7);
         assert!(
-            target.is_dir(),
+            flowy_core::fs::is_dir(target),
             "removing a recent workspace must keep its local directory intact"
         );
         assert_eq!(
@@ -435,11 +435,11 @@ mod tests {
         assert!(migrated[0].pinned);
         assert_eq!(folder_basename(&migrated[0].root), "legacy-repo");
         assert!(
-            path(&scratch.0).is_file(),
+            flowy_core::fs::is_file(path(&scratch.0)),
             "first import must persist recent_workspaces.json"
         );
         assert!(
-            legacy_path.is_file(),
+            flowy_core::fs::is_file(&legacy_path),
             "first import must leave legacy projects.json intact"
         );
 
@@ -486,7 +486,7 @@ mod tests {
         let loaded = load_or_migrate(&scratch.0).unwrap();
         assert_eq!(loaded, existing);
         assert_eq!(fs::read(path(&scratch.0)).unwrap(), before_bytes);
-        assert!(legacy_path.is_file());
+        assert!(flowy_core::fs::is_file(&legacy_path));
     }
 
     #[test]
@@ -520,11 +520,11 @@ mod tests {
         assert!(migrated[0].pinned);
         assert_eq!(folder_basename(&migrated[0].root), "legacy-repo");
         assert!(
-            !path(&scratch.0).exists(),
+            !flowy_core::fs::exists(path(&scratch.0)).unwrap(),
             "failed persist must not create recent_workspaces.json"
         );
         assert!(
-            legacy_path.is_file(),
+            flowy_core::fs::is_file(&legacy_path),
             "persist failure must leave legacy projects.json intact"
         );
     }
@@ -604,7 +604,7 @@ mod tests {
         assert!(!still_pinned);
         assert_eq!(items.len(), 8);
         assert!(
-            dirs[0].is_dir(),
+            flowy_core::fs::is_dir(&dirs[0]),
             "toggling pin state must never touch the local directory"
         );
 

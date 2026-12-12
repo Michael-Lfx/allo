@@ -629,7 +629,7 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         let loaded = load(&dir);
         assert!(loaded.persist_blocked);
-        assert!(path.is_dir());
+        assert!(flowy_core::fs::is_dir(&path));
 
         let _ = fs::remove_dir_all(dir);
     }

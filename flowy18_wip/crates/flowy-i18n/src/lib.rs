@@ -152,7 +152,7 @@ impl I18n {
     #[must_use]
     pub fn dev_dir() -> Option<PathBuf> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("locales");
-        dir.is_dir().then_some(dir)
+        fs::is_dir(&dir).then_some(dir)
     }
 
     #[must_use]

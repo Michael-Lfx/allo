@@ -15,7 +15,7 @@ pub enum ScanError {
 }
 
 pub fn scan_tree(root: &Path) -> Result<(), ScanError> {
-    if !root.join("SKILL.md").is_file() {
+    if !fs::is_file(root.join("SKILL.md")) {
         return Err(ScanError::MissingSkill);
     }
     scan_dir(root)

@@ -89,7 +89,9 @@ fn empty_queue_reads_as_empty_not_missing() {
     let root = temp_root("empty");
     let queue = AcceptanceQueue::new(&root);
     assert_eq!(queue.pending().expect("pending"), Vec::new());
-    assert!(!AcceptanceQueue::path(&root).exists());
+    assert!(
+        !flowy_core::fs::exists(AcceptanceQueue::path(&root)).unwrap_or(false)
+    );
     fs::remove_dir_all(&root).expect("cleanup");
 }
 

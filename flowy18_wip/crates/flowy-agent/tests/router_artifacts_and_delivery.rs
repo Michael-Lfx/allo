@@ -564,7 +564,7 @@ fn s2_t0_repro_news_brief_followups_scratch_and_tool_failures() {
         .filter_map(Result::ok)
         .flat_map(|entry| {
             let p = entry.path();
-            if p.is_dir() {
+            if flowy_core::fs::is_dir(&p) {
                 std::fs::read_dir(p)
                     .ok()
                     .into_iter()

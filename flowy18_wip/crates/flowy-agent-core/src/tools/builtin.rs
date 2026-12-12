@@ -89,19 +89,7 @@ pub fn has_reserved_device_component(path: &Path) -> bool {
     })
 }
 
-#[cfg(windows)]
-#[must_use]
-pub fn is_windows_reparse_point(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-#[must_use]
-pub const fn is_windows_reparse_point(_meta: &std::fs::Metadata) -> bool {
-    false
-}
+pub use flowy_core::fs::is_windows_reparse_point;
 
 /// Resolve a tool path against the run's working directory.
 #[must_use]

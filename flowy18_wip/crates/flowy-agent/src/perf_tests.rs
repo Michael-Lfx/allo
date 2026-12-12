@@ -29,7 +29,7 @@ impl ScratchRoot {
 
 impl Drop for ScratchRoot {
     fn drop(&mut self) {
-        if self.0.exists() {
+        if flowy_core::fs::exists(&self.0).unwrap_or(false) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -783,11 +783,11 @@ fn offline_100_session_persistence_and_boot_baseline() {
         let mut cold_boots = Vec::with_capacity(BOOTS);
         for _ in 0..BOOTS {
             let index_path = SessionIndex::path(&root.0);
-            if index_path.exists() {
+            if flowy_core::fs::exists(&index_path).unwrap_or(false) {
                 std::fs::remove_file(&index_path)
                     .expect("remove index.json for cold rebuild");
             }
-            assert!(!index_path.exists());
+            assert!(!flowy_core::fs::exists(&index_path).unwrap_or(false));
             let start = Instant::now();
             let handle =
                 AgentHandle::with_config(root.0.clone(), mock_config());
@@ -795,7 +795,7 @@ fn offline_100_session_persistence_and_boot_baseline() {
             cold_boots.push(start.elapsed());
             assert!(!handle.is_initializing());
             assert_eq!(listed.len(), fixture.root_count);
-            assert!(index_path.exists());
+            assert!(flowy_core::fs::exists(&index_path).unwrap_or(false));
             let rebuilt =
                 SessionIndex::load(&root.0).expect("load rebuilt index");
             assert_eq!(rebuilt.sessions.len(), scale);
@@ -1086,7 +1086,7 @@ fn offline_100_session_heavy_body_persistence_baseline() {
     let mut cold_boots = Vec::with_capacity(BOOTS);
     for _ in 0..BOOTS {
         let index_path = SessionIndex::path(&root.0);
-        if index_path.exists() {
+        if flowy_core::fs::exists(&index_path).unwrap_or(false) {
             std::fs::remove_file(&index_path).expect("remove heavy index.json");
         }
         let start = Instant::now();
@@ -1094,7 +1094,7 @@ fn offline_100_session_heavy_body_persistence_baseline() {
         let listed = handle.list_sessions();
         cold_boots.push(start.elapsed());
         assert_eq!(listed.len(), fixture.root_count);
-        assert!(index_path.exists());
+        assert!(flowy_core::fs::exists(&index_path).unwrap_or(false));
         drop(handle);
     }
 

@@ -383,7 +383,7 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
         progress(InstallProgress::Validating);
         let staging = self.staging_path();
         let install_root = install_dir(&self.root, &id);
-        if install_root.exists() {
+        if fs::exists(&install_root)? {
             let store = Store::open(&self.db_path())?;
             let recorded =
                 store.installed()?.iter().any(|record| record.id == id);
@@ -470,7 +470,7 @@ impl<T: crate::CatalogTransport + InstallTransport> SkillInstaller<T> {
             ));
         }
         let root = install_dir(&self.root, &record.id);
-        if root.exists() {
+        if fs::exists(&root)? {
             fs::remove_dir_all(&root)?;
         }
         Store::open(&self.db_path())?.remove_install(&record.id)?;
@@ -966,7 +966,7 @@ mod tests {
         let outcome = installer.install(&requested, &mut |_stage| {}).unwrap();
         assert_eq!(outcome.record.id.version, "2.0.0");
         assert!(outcome.record.content_hash.starts_with("sha256:"));
-        assert!(outcome.root.join("SKILL.md").is_file());
+        assert!(fs::is_file(outcome.root.join("SKILL.md")));
     }
 
     #[test]

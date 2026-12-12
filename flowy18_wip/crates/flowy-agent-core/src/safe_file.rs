@@ -148,7 +148,6 @@ fn walk_win(
 ) -> io::Result<PinnedFile> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    const REPARSE: u32 = 0x0400;
     let open_dir = |p: &Path| -> io::Result<(File, std::fs::Metadata)> {
         let mut opts = OpenOptions::new();
         opts.access_mode(0).share_mode(3).custom_flags(0x0220_0000);
@@ -165,7 +164,7 @@ fn walk_win(
         let (h, m) = open_dir(&cur)?;
         let sym = m.file_type().is_symlink();
         if i >= strict_from
-            && (sym || m.file_attributes() & REPARSE != 0)
+            && (sym || flowy_core::fs::is_windows_reparse_point(&m))
             && !(cloud && is_verified_cloud_reparse(&cur, &m))
         {
             return Err(inv("reparse dir rejected"));
@@ -183,7 +182,7 @@ fn walk_win(
     if m.file_type().is_symlink() {
         return Err(inv("not regular file"));
     }
-    let file = if m.file_attributes() & REPARSE != 0 {
+    let file = if flowy_core::fs::is_windows_reparse_point(&m) {
         if !(cloud && is_verified_cloud_reparse(&cur, &m)) {
             return Err(inv("not regular file"));
         }
@@ -196,7 +195,7 @@ fn walk_win(
         let hm = hydrated.metadata()?;
         let lmeta = flowy_core::fs::symlink_metadata(&cur)?;
         let still_safe = !lmeta.file_type().is_symlink()
-            && (lmeta.file_attributes() & REPARSE == 0
+            && (!flowy_core::fs::is_windows_reparse_point(&lmeta)
                 || is_verified_cloud_reparse(&cur, &lmeta));
         if !hm.is_file() || hm.file_type().is_symlink() || !still_safe {
             return Err(inv("not regular file"));

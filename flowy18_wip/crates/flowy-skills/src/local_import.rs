@@ -359,7 +359,7 @@ fn normalize_single_wrapper(root: &Path) -> Result<(), LocalImportError> {
 }
 
 fn validate_staged_tree(root: &Path) -> Result<(), LocalImportError> {
-    if !root.join("SKILL.md").is_file() {
+    if !fs::is_file(root.join("SKILL.md")) {
         return Err(LocalImportError::MissingSkill);
     }
     scan_tree(root).map_err(|error| match error {
@@ -553,8 +553,8 @@ mod tests {
         let imported = import_local_skill(&app_root, &archive_path).unwrap();
 
         assert_eq!(imported.skill.name, "Zip Review");
-        assert!(imported.root.join("SKILL.md").is_file());
-        assert!(imported.root.join("references/example.md").is_file());
+        assert!(fs::is_file(imported.root.join("SKILL.md")));
+        assert!(fs::is_file(imported.root.join("references/example.md")));
     }
 
     #[test]

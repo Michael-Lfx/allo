@@ -1417,7 +1417,12 @@ fn pr4_r14_restored_project_unknown_bound_root_and_hydrate_engine_fail_closed()
     .save(&root_hydrate)
     .unwrap();
     // Ensure history.json does NOT exist so boot runs `hydrate_engine`.
-    assert!(!flowy_agent_core::SessionIndex::path(&root_hydrate).exists());
+    assert!(
+        !flowy_core::fs::exists(flowy_agent_core::SessionIndex::path(
+            &root_hydrate
+        ))
+        .unwrap_or(false)
+    );
     let handle_hydrated = AgentHandle::new(root_hydrate.to_path_buf());
     let engine = lock(&handle_hydrated.inner.engine).clone().unwrap();
     let hydrated_rec = engine.session(hydrated_id).expect("hydrated record");
@@ -2301,8 +2306,8 @@ fn w29a_same_bound_workspace_disjoint_expected_files_run_concurrently_on_two_slo
             .contains("WRITE_SCOPE_RESTRICTED"),
         "out-of-scope sibling file write must be blocked by TargetFiles write guard"
     );
-    assert!(ws.join("sales_summary.md").is_file());
-    assert!(ws.join("action_items.md").is_file());
+    assert!(flowy_core::fs::is_file(ws.join("sales_summary.md")));
+    assert!(flowy_core::fs::is_file(ws.join("action_items.md")));
     assert_eq!(
         std::fs::read_to_string(ws.join("action_items.md")).unwrap(),
         "# Action Items\n- Q4 review\n"
@@ -2567,8 +2572,8 @@ fn w30a_project_create_deck_with_verify_and_sibling_write_completes_while_unveri
         "subsequent sibling write_file(summary.md) must leave demo_pitch.pptx FreshPassed: {:?}",
         summary_ctx.report
     );
-    assert!(ws_ok.join("demo_pitch.pptx").is_file());
-    assert!(ws_ok.join("summary.md").is_file());
+    assert!(flowy_core::fs::is_file(ws_ok.join("demo_pitch.pptx")));
+    assert!(flowy_core::fs::is_file(ws_ok.join("summary.md")));
 
     // 2. Hostile: Project-mode create_deck WITHOUT verify_deck MUST STILL fail closed!
     let router_bad = handle
