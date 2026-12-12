@@ -75,10 +75,12 @@ pub(super) fn parse_linux_meminfo_available_percent(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 GlobalMemoryStatusEx FFI has no safe stdlib wrapper"
+)]
 fn query_windows_available_memory_percent() -> Option<u8> {
     #[repr(C)]
-    #[allow(dead_code)]
     struct MemoryStatusEx {
         dw_length: u32,
         dw_memory_load: u32,
@@ -119,7 +121,10 @@ fn query_windows_available_memory_percent() -> Option<u8> {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "macOS sysctlbyname and Mach host_statistics64 FFI have no safe stdlib wrapper"
+)]
 fn query_macos_available_memory_percent() -> Option<u8> {
     use std::ffi::{c_char, c_int, c_void};
 
@@ -127,7 +132,6 @@ fn query_macos_available_memory_percent() -> Option<u8> {
 
     #[repr(C)]
     #[derive(Default)]
-    #[allow(dead_code)]
     struct VmStatistics64 {
         free_count: u32,
         active_count: u32,

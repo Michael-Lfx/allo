@@ -3,9 +3,6 @@
 //! Callers use [`Updater`] for network/install work and
 //! [`DownloadedUpdateCache`] to keep download separate from install.
 
-#![allow(clippy::missing_const_for_fn)]
-#![allow(clippy::case_sensitive_file_extension_comparisons)]
-
 mod cache;
 mod channel;
 mod error;

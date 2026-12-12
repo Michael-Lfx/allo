@@ -4,7 +4,6 @@
 //!
 //! All state mutations go strictly through `AgentHandle::apply_card_action`
 //! (`CardAction::ResolveCard`); this module never touches kernel storage.
-#![allow(clippy::redundant_pub_crate)]
 
 mod approval_card;
 mod attention_banners;
@@ -19,7 +18,7 @@ pub use flowy_studio_ports::sanitize::{
     public_tool_stage_key, sanitize_public_error_summary,
     sanitize_public_progress_segment,
 };
-pub(crate) use handoff::StopHandoffView;
+pub use handoff::StopHandoffView;
 pub use handoff::stop_handoff_has_details;
 pub use scope_confirm_card::{ScopeConfirmCallback, ScopeConfirmCard};
 
@@ -40,7 +39,7 @@ use gpui::{
 
 /// User actions emitted by interactive controls inside [`PendingCardsSlotView`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PendingCardAction {
+pub enum PendingCardAction {
     /// Toggle an option on a multi-select `PendingCard::Disambiguation`.
     ToggleDisambigOption {
         session_id: String,
@@ -82,24 +81,24 @@ pub(crate) enum PendingCardAction {
 
 /// Callback invoked when the user activates an interactive control inside
 /// [`PendingCardsSlotView`].
-pub(crate) type PendingCardActionHandler =
+pub type PendingCardActionHandler =
     Arc<dyn Fn(PendingCardAction, &mut Window, &mut App) + 'static>;
 
 /// Read-only snapshot rendered by [`PendingCardsSlotView`].
 #[derive(Clone)]
-pub(crate) struct PendingCardsSlotProps {
-    pub(crate) routed_cards: Vec<RoutedPendingCard>,
-    pub(crate) child_titles: HashMap<String, String>,
-    pub(crate) stale_notice: Option<crate::StaleAttentionNotice>,
-    pub(crate) cardless_attentions: Vec<AttentionItem>,
-    pub(crate) selected_options: HashMap<(String, String), Vec<String>>,
-    pub(crate) resolving_sessions: HashSet<String>,
-    pub(crate) focused_card_id: Option<String>,
-    pub(crate) focus_handles: HashMap<String, FocusHandle>,
-    pub(crate) expanded_reason_keys: HashSet<String>,
-    pub(crate) dismissing_attentions: HashSet<String>,
-    pub(crate) scroll_handle: ScrollHandle,
-    pub(crate) i18n: I18n,
+pub struct PendingCardsSlotProps {
+    pub routed_cards: Vec<RoutedPendingCard>,
+    pub child_titles: HashMap<String, String>,
+    pub stale_notice: Option<crate::StaleAttentionNotice>,
+    pub cardless_attentions: Vec<AttentionItem>,
+    pub selected_options: HashMap<(String, String), Vec<String>>,
+    pub resolving_sessions: HashSet<String>,
+    pub focused_card_id: Option<String>,
+    pub focus_handles: HashMap<String, FocusHandle>,
+    pub expanded_reason_keys: HashSet<String>,
+    pub dismissing_attentions: HashSet<String>,
+    pub scroll_handle: ScrollHandle,
+    pub i18n: I18n,
 }
 
 impl PendingCardsSlotProps {
@@ -112,14 +111,14 @@ impl PendingCardsSlotProps {
 /// cards (scrolled & focus-tracked), and cardless attention banners above the
 /// composer.
 #[derive(IntoElement)]
-pub(crate) struct PendingCardsSlotView {
-    pub(crate) props: PendingCardsSlotProps,
-    pub(crate) on_action: PendingCardActionHandler,
+pub struct PendingCardsSlotView {
+    pub props: PendingCardsSlotProps,
+    pub on_action: PendingCardActionHandler,
 }
 
 impl PendingCardsSlotView {
     #[must_use]
-    pub(crate) const fn new(
+    pub const fn new(
         props: PendingCardsSlotProps,
         on_action: PendingCardActionHandler,
     ) -> Self {
@@ -176,7 +175,7 @@ impl RenderOnce for PendingCardsSlotView {
 
 /// Looks up the current persisted `args_hash` for a `PendingCard::ToolApproval`
 /// so approval submissions always target the live card payload.
-pub(crate) fn tool_approval_args_hash(
+pub fn tool_approval_args_hash(
     agent: &AgentHandle,
     session_id: &str,
     card_id: &str,
@@ -195,7 +194,7 @@ pub(crate) fn tool_approval_args_hash(
 
 /// Whether a card-resolution error notice should surface on the currently open
 /// conversation (matches owner, root, or active root of owner).
-pub(crate) fn card_resolve_should_surface_notice(
+pub fn card_resolve_should_surface_notice(
     agent: &AgentHandle,
     owner_session_id: &str,
     root_session_id: &str,
@@ -211,7 +210,7 @@ pub(crate) fn card_resolve_should_surface_notice(
 
 /// Deterministic 64-bit FNV-1a hash so element IDs derive from stable
 /// `(session_id, card_id, subkey)` tuples instead of positional list indices.
-pub(crate) fn stable_card_hash(parts: &[&str]) -> u64 {
+pub fn stable_card_hash(parts: &[&str]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for byte in part.as_bytes() {
@@ -263,7 +262,10 @@ fn pending_card_shell(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pending card shell keeps explicit header slots without extra wrapper struct"
+)]
 fn pending_card_shell_with_header(
     theme: theme::ResolvedTheme,
     id: (&'static str, u64),
@@ -429,7 +431,7 @@ fn render_pending_cards_stack(
 /// Refreshes `CardSelection::ApproveTool`'s `args_hash` from the live kernel
 /// pending card right before dispatching, returning `Err("notice.card_not_found")`
 /// if the approval card vanished.
-pub(crate) fn prepare_card_selection(
+pub fn prepare_card_selection(
     agent: &AgentHandle,
     session_id: &str,
     root_session_id: &str,
@@ -465,8 +467,11 @@ pub(crate) fn prepare_card_selection(
 
 /// Collects `(routed_cards, child_titles, stale_notice, cardless_attentions)`
 /// for the active conversation, returning `None` when nothing should render.
-#[allow(clippy::type_complexity)]
-pub(crate) fn collect_pending_slot_items(
+#[expect(
+    clippy::type_complexity,
+    reason = "collects the four pending-card slot inputs as a single snapshot tuple"
+)]
+pub fn collect_pending_slot_items(
     agent: &AgentHandle,
     session_id: &str,
     stale_attention_notice: Option<&crate::StaleAttentionNotice>,

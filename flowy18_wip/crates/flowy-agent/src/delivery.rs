@@ -314,7 +314,6 @@ pub(crate) fn hash_regular_file_streaming(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn artifact_key(path: &Path) -> String {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -348,7 +347,6 @@ pub(crate) fn artifact_key(path: &Path) -> String {
     }
 }
 
-#[allow(clippy::redundant_pub_crate)]
 pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

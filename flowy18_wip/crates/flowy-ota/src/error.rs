@@ -23,7 +23,7 @@ pub enum UpdateError {
 }
 
 impl UpdateError {
-    pub fn key(&self) -> &'static str {
+    pub const fn key(&self) -> &'static str {
         match self {
             Self::Network(_) => "ota.err_network",
             Self::Manifest(_) => "ota.err_manifest",

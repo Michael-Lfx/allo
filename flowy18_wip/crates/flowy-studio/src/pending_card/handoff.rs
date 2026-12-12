@@ -8,14 +8,14 @@ use gpui::{App, FontWeight, IntoElement, Window, div, prelude::*, px};
 /// Quiet, honest stop-handoff summary shown when a stopped turn left
 /// modified files, verified effects, pending checks, or rollback advice.
 #[derive(Clone, Debug, IntoElement)]
-pub(crate) struct StopHandoffView {
-    pub(crate) manifest: StopHandoffManifest,
-    pub(crate) i18n: I18n,
+pub struct StopHandoffView {
+    pub manifest: StopHandoffManifest,
+    pub i18n: I18n,
 }
 
 impl StopHandoffView {
     #[must_use]
-    pub(crate) const fn new(manifest: StopHandoffManifest, i18n: I18n) -> Self {
+    pub const fn new(manifest: StopHandoffManifest, i18n: I18n) -> Self {
         Self { manifest, i18n }
     }
 }

@@ -1,6 +1,9 @@
 //! Black-box integration tests for `flowy_agent_core::tools` built-in tools.
 
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test]"
+)]
 
 use flowy_agent_core::tools::{ToolRegistry, register_builtin_tools};
 use flowy_agent_core::types::{

@@ -1,6 +1,10 @@
 //! Shared test helpers for `flowy-agent-core` engine unit and integration tests.
 
-#![allow(dead_code, clippy::unwrap_used)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    reason = "shared test module compiled across unit (#[cfg(test)]) and integration targets with differing lint fulfillment"
+)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

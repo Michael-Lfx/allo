@@ -1,8 +1,6 @@
 //! Observability: file logging, Sentry panic reports, and privacy-scoped
 //! product telemetry (allowlist + opt-out + local outbox).
 
-#![allow(clippy::missing_const_for_fn)]
-
 mod boot;
 mod logging;
 mod telemetry;

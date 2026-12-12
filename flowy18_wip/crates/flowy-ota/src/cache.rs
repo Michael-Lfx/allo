@@ -3,8 +3,6 @@
 //! Ported from allo's `DownloadedUpdateCache`. Only a package that reached
 //! [`DownloadedUpdateSlot::Ready`] may be claimed for install.
 
-#![allow(clippy::significant_drop_tightening)]
-
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -126,51 +124,64 @@ impl<T> DownloadedUpdateCache<T> {
         version: &str,
         measure: impl FnOnce(&T) -> u64,
     ) -> Result<BeginUpdateDownload, String> {
-        let mut slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &*slot {
-            DownloadedUpdateSlot::Downloading { version: active }
-            | DownloadedUpdateSlot::Installing { version: active } => {
-                return Err(format!(
-                    "update {active} is already being processed"
-                ));
-            }
-            DownloadedUpdateSlot::Ready {
-                version: ready,
-                payload,
-            } if ready == version => {
-                return Ok(BeginUpdateDownload::AlreadyReady {
-                    retained_len: measure(payload),
-                });
-            }
-            DownloadedUpdateSlot::Empty
-            | DownloadedUpdateSlot::Ready { .. } => {}
+        enum LockOutcome {
+            Busy(String),
+            AlreadyReady(u64),
+            Start(Option<String>),
         }
-        let replaced = match &*slot {
-            DownloadedUpdateSlot::Ready { version: ready, .. } => {
-                Some(ready.clone())
+
+        let outcome = {
+            let mut slot = self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let early = match &*slot {
+                DownloadedUpdateSlot::Downloading { version: active }
+                | DownloadedUpdateSlot::Installing { version: active } => {
+                    Some(LockOutcome::Busy(active.clone()))
+                }
+                DownloadedUpdateSlot::Ready {
+                    version: ready,
+                    payload,
+                } if ready == version => {
+                    Some(LockOutcome::AlreadyReady(measure(payload)))
+                }
+                DownloadedUpdateSlot::Empty
+                | DownloadedUpdateSlot::Ready { .. } => None,
+            };
+            if let Some(early) = early {
+                drop(slot);
+                early
+            } else {
+                let replaced = match &*slot {
+                    DownloadedUpdateSlot::Ready { version: ready, .. } => {
+                        Some(ready.clone())
+                    }
+                    _ => None,
+                };
+                self.progress.reset();
+                *slot = DownloadedUpdateSlot::Downloading {
+                    version: version.to_owned(),
+                };
+                drop(slot);
+                LockOutcome::Start(replaced)
             }
-            _ => None,
         };
-        self.progress.reset();
-        *slot = DownloadedUpdateSlot::Downloading {
-            version: version.to_owned(),
-        };
-        Ok(match replaced {
-            Some(replaced) => {
-                BeginUpdateDownload::StartReplacingReady { replaced }
+        match outcome {
+            LockOutcome::Busy(active) => {
+                Err(format!("update {active} is already being processed"))
             }
-            None => BeginUpdateDownload::Start,
-        })
+            LockOutcome::AlreadyReady(retained_len) => {
+                Ok(BeginUpdateDownload::AlreadyReady { retained_len })
+            }
+            LockOutcome::Start(Some(replaced)) => {
+                Ok(BeginUpdateDownload::StartReplacingReady { replaced })
+            }
+            LockOutcome::Start(None) => Ok(BeginUpdateDownload::Start),
+        }
     }
 
     pub fn status(&self) -> PackageStatus {
-        let slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let idle =
             |state: &'static str, version: Option<String>| PackageStatus {
                 state,
@@ -178,7 +189,11 @@ impl<T> DownloadedUpdateCache<T> {
                 transferred: 0,
                 total: 0,
             };
-        match &*slot {
+        let slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status = match &*slot {
             DownloadedUpdateSlot::Empty => idle("empty", None),
             DownloadedUpdateSlot::Downloading { version } => {
                 let (transferred, total) = self.progress.snapshot();
@@ -195,7 +210,9 @@ impl<T> DownloadedUpdateCache<T> {
             DownloadedUpdateSlot::Installing { version } => {
                 idle("installing", Some(version.clone()))
             }
-        }
+        };
+        drop(slot);
+        status
     }
 
     pub fn progress_counters(&self) -> Arc<DownloadProgressCounters> {
@@ -213,6 +230,7 @@ impl<T> DownloadedUpdateCache<T> {
         ) {
             *slot = DownloadedUpdateSlot::Empty;
         }
+        drop(slot);
     }
 
     pub fn finish_download(
@@ -228,6 +246,7 @@ impl<T> DownloadedUpdateCache<T> {
             &*slot,
             DownloadedUpdateSlot::Downloading { version: active } if active == version
         ) {
+            drop(slot);
             return Err(format!(
                 "download state for update {version} changed before completion"
             ));
@@ -236,6 +255,7 @@ impl<T> DownloadedUpdateCache<T> {
             version: version.to_owned(),
             payload,
         };
+        drop(slot);
         Ok(())
     }
 
@@ -244,35 +264,43 @@ impl<T> DownloadedUpdateCache<T> {
             .slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match std::mem::replace(&mut *slot, DownloadedUpdateSlot::Empty) {
+        let prev = std::mem::replace(&mut *slot, DownloadedUpdateSlot::Empty);
+        match prev {
             DownloadedUpdateSlot::Ready {
                 version: ready,
                 payload,
             } if ready == version => {
                 *slot = DownloadedUpdateSlot::Installing { version: ready };
+                drop(slot);
                 Ok(payload)
             }
             other @ DownloadedUpdateSlot::Ready { .. } => {
                 *slot = other;
+                drop(slot);
                 Err(TakeReadyError::NotRetained {
                     version: version.to_owned(),
                 })
             }
             other @ DownloadedUpdateSlot::Downloading { .. } => {
                 *slot = other;
+                drop(slot);
                 Err(TakeReadyError::StillDownloading {
                     version: version.to_owned(),
                 })
             }
             other @ DownloadedUpdateSlot::Installing { .. } => {
                 *slot = other;
+                drop(slot);
                 Err(TakeReadyError::AlreadyInstalling {
                     version: version.to_owned(),
                 })
             }
-            DownloadedUpdateSlot::Empty => Err(TakeReadyError::NotRetained {
-                version: version.to_owned(),
-            }),
+            DownloadedUpdateSlot::Empty => {
+                drop(slot);
+                Err(TakeReadyError::NotRetained {
+                    version: version.to_owned(),
+                })
+            }
         }
     }
 
@@ -287,6 +315,7 @@ impl<T> DownloadedUpdateCache<T> {
         ) {
             *slot = DownloadedUpdateSlot::Ready { version, payload };
         }
+        drop(slot);
     }
 
     pub fn finish_install(&self, version: &str) {
@@ -300,6 +329,7 @@ impl<T> DownloadedUpdateCache<T> {
         ) {
             *slot = DownloadedUpdateSlot::Empty;
         }
+        drop(slot);
     }
 }
 

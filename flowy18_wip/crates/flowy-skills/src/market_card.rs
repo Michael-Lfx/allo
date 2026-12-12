@@ -24,7 +24,10 @@ pub struct Card {
 }
 
 #[must_use]
-#[allow(clippy::implicit_hasher)]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "internal catalog filter always receives std HashSet"
+)]
 pub fn keep_passing(cards: &[Card], passing: &HashSet<SkillId>) -> Vec<Card> {
     cards
         .iter()

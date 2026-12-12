@@ -1,6 +1,6 @@
 //! Shared test-only temp-path and GPUI window helpers for `flowy-composer`.
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "shared composer GPUI test helpers")]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

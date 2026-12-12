@@ -449,7 +449,10 @@ fn is_blank_or_black_bgra(bgra: &[u8], width: u32, height: u32) -> bool {
 /// Box-downsamples a strided BGRA ROI `(off_x, off_y, src_w, src_h)` to tightly
 /// packed `(dst_w, dst_h)` using `u64` exact area averaging and forces output
 /// alpha to `255`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "strided BGRA ROI downsample keeps explicit geometry parameters without a wrapper struct"
+)]
 fn downsample_bgra_roi(
     src: &[u8],
     stride_bytes: usize,
@@ -732,14 +735,20 @@ mod platform {
     /// `DirectComposition` frame submitted on the previous frame is latched
     /// before `PrintWindow` reads it. Returns `false` when desktop composition
     /// is disabled or unavailable.
-    #[allow(unsafe_code)]
+    #[expect(
+        unsafe_code,
+        reason = "Win32 DwmFlush FFI synchronizes DWM composition before capture"
+    )]
     pub fn flush_dwm_composition() -> bool {
         // SAFETY: `DwmFlush` takes no pointers or handles and returns an
         // `HRESULT` indicating whether desktop composition flushed cleanly.
         unsafe { DwmFlush() }.is_ok()
     }
 
-    #[allow(unsafe_code)]
+    #[expect(
+        unsafe_code,
+        reason = "Win32 GetClientRect FFI queries client-area dimensions in physical pixels"
+    )]
     pub fn client_size(window: &Window) -> Option<ClientPixelSize> {
         let hwnd = window_hwnd(window)?;
         let mut rect = RECT::default();
@@ -760,7 +769,10 @@ mod platform {
     }
 
     impl Drop for ScreenDcGuard {
-        #[allow(unsafe_code)]
+        #[expect(
+            unsafe_code,
+            reason = "Win32 ReleaseDC FFI releases the owned window device context on drop"
+        )]
         fn drop(&mut self) {
             if !self.dc.is_invalid() {
                 // SAFETY: `self.dc` was obtained from `GetDC(self.hwnd)` and is
@@ -775,7 +787,10 @@ mod platform {
     struct MemDcGuard(HDC);
 
     impl Drop for MemDcGuard {
-        #[allow(unsafe_code)]
+        #[expect(
+            unsafe_code,
+            reason = "Win32 DeleteDC FFI deletes the owned compatible memory DC on drop"
+        )]
         fn drop(&mut self) {
             if !self.0.is_invalid() {
                 // SAFETY: `self.0` was created by `CreateCompatibleDC` and is
@@ -790,7 +805,10 @@ mod platform {
     struct BitmapGuard(HBITMAP);
 
     impl Drop for BitmapGuard {
-        #[allow(unsafe_code)]
+        #[expect(
+            unsafe_code,
+            reason = "Win32 DeleteObject FFI destroys the owned DIB section bitmap on drop"
+        )]
         fn drop(&mut self) {
             if !self.0.is_invalid() {
                 // SAFETY: `self.0` was created by `CreateDIBSection` and is
@@ -808,7 +826,10 @@ mod platform {
     }
 
     impl Drop for SelectGuard {
-        #[allow(unsafe_code)]
+        #[expect(
+            unsafe_code,
+            reason = "Win32 SelectObject FFI restores the prior GDI object before DC/bitmap destruction"
+        )]
         fn drop(&mut self) {
             if !self.dc.is_invalid() && !self.prev.is_invalid() {
                 // SAFETY: Restores the DC's prior GDI object before the DIB
@@ -823,7 +844,10 @@ mod platform {
     /// Captures `window`'s rendered surface via `PrintWindow(PW_RENDERFULLCONTENT)`
     /// into a top-down 32bpp BGRA DIB and lets `f` inspect & downsample the
     /// client ROI in-place without allocating a full-window copy.
-    #[allow(unsafe_code)]
+    #[expect(
+        unsafe_code,
+        reason = "Win32 GDI PrintWindow/CreateDIBSection FFI and DIB pixel slice view"
+    )]
     pub fn with_captured_window_roi<T>(
         window: &Window,
         f: impl FnOnce(&[u8], usize, usize, usize, ClientPixelSize) -> Option<T>,
@@ -833,74 +857,85 @@ mod platform {
         let mut client_rect = RECT::default();
         let mut client_origin = POINT { x: 0, y: 0 };
 
-        // SAFETY: All Win32 handles and pointers below are valid for the scope
-        // of this call; GDI objects are owned by RAII guards declared in strict
-        // reverse destruction order (select -> bitmap -> mem_dc -> screen_dc).
-        unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-                return None;
-            }
+        // SAFETY: `hwnd` is a live window handle borrowed from GPUI's `Window`.
+        let visible = unsafe {
+            IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+        };
+        if !visible {
+            return None;
+        }
+        // SAFETY: `hwnd` is live and `win_rect`, `client_rect`, and
+        // `client_origin` are valid stack-allocated Win32 output structs.
+        let coords_ok = unsafe {
             GetWindowRect(hwnd, &raw mut win_rect).ok()?;
             GetClientRect(hwnd, &raw mut client_rect).ok()?;
-            if !ClientToScreen(hwnd, &raw mut client_origin).as_bool() {
-                return None;
-            }
+            ClientToScreen(hwnd, &raw mut client_origin).as_bool()
+        };
+        if !coords_ok {
+            return None;
+        }
 
-            let win_w = win_rect.right.checked_sub(win_rect.left)?;
-            let win_h = win_rect.bottom.checked_sub(win_rect.top)?;
-            let client_w = client_rect.right.checked_sub(client_rect.left)?;
-            let client_h = client_rect.bottom.checked_sub(client_rect.top)?;
-            if win_w <= 0 || win_h <= 0 || client_w <= 0 || client_h <= 0 {
-                return None;
-            }
+        let win_w = win_rect.right.checked_sub(win_rect.left)?;
+        let win_h = win_rect.bottom.checked_sub(win_rect.top)?;
+        let client_w = client_rect.right.checked_sub(client_rect.left)?;
+        let client_h = client_rect.bottom.checked_sub(client_rect.top)?;
+        if win_w <= 0 || win_h <= 0 || client_w <= 0 || client_h <= 0 {
+            return None;
+        }
 
-            let off_x = client_origin.x.saturating_sub(win_rect.left).max(0);
-            let off_y = client_origin.y.saturating_sub(win_rect.top).max(0);
-            let crop_w = client_w.min(win_w.saturating_sub(off_x));
-            let crop_h = client_h.min(win_h.saturating_sub(off_y));
-            if crop_w <= 0 || crop_h <= 0 {
-                return None;
-            }
+        let off_x = client_origin.x.saturating_sub(win_rect.left).max(0);
+        let off_y = client_origin.y.saturating_sub(win_rect.top).max(0);
+        let crop_w = client_w.min(win_w.saturating_sub(off_x));
+        let crop_h = client_h.min(win_h.saturating_sub(off_y));
+        if crop_w <= 0 || crop_h <= 0 {
+            return None;
+        }
 
-            let win_w_u = usize::try_from(win_w).ok()?;
-            let win_h_u = usize::try_from(win_h).ok()?;
-            let off_x_u = usize::try_from(off_x).ok()?;
-            let off_y_u = usize::try_from(off_y).ok()?;
-            let crop_w_u32 = u32::try_from(crop_w).ok()?;
-            let crop_h_u32 = u32::try_from(crop_h).ok()?;
-            let src_stride = win_w_u.checked_mul(4)?;
-            let total_bytes = src_stride.checked_mul(win_h_u)?;
+        let win_w_u = usize::try_from(win_w).ok()?;
+        let win_h_u = usize::try_from(win_h).ok()?;
+        let off_x_u = usize::try_from(off_x).ok()?;
+        let off_y_u = usize::try_from(off_y).ok()?;
+        let crop_w_u32 = u32::try_from(crop_w).ok()?;
+        let crop_h_u32 = u32::try_from(crop_h).ok()?;
+        let src_stride = win_w_u.checked_mul(4)?;
+        let total_bytes = src_stride.checked_mul(win_h_u)?;
 
-            let screen_dc = GetDC(Some(hwnd));
-            if screen_dc.is_invalid() {
-                return None;
-            }
-            let screen_guard = ScreenDcGuard {
-                hwnd: Some(hwnd),
-                dc: screen_dc,
-            };
+        // SAFETY: `hwnd` is live; the returned DC is released by `screen_guard`.
+        let screen_dc = unsafe { GetDC(Some(hwnd)) };
+        if screen_dc.is_invalid() {
+            return None;
+        }
+        let screen_guard = ScreenDcGuard {
+            hwnd: Some(hwnd),
+            dc: screen_dc,
+        };
 
-            let mem_dc = CreateCompatibleDC(Some(screen_guard.dc));
-            if mem_dc.is_invalid() {
-                return None;
-            }
-            let mem_guard = MemDcGuard(mem_dc);
+        // SAFETY: `screen_guard.dc` is a valid non-null HDC; the returned
+        // memory DC is deleted by `mem_guard`.
+        let mem_dc = unsafe { CreateCompatibleDC(Some(screen_guard.dc)) };
+        if mem_dc.is_invalid() {
+            return None;
+        }
+        let mem_guard = MemDcGuard(mem_dc);
 
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: u32::try_from(size_of::<BITMAPINFOHEADER>())
-                        .ok()?,
-                    biWidth: win_w,
-                    biHeight: -win_h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).ok()?,
+                biWidth: win_w,
+                biHeight: -win_h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
                 ..Default::default()
-            };
-            let mut bits: *mut c_void = null_mut();
-            let bitmap = CreateDIBSection(
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = null_mut();
+        // SAFETY: `mem_guard.0` is a valid memory DC, `bmi` is a valid
+        // `BITMAPINFO`, and `bits` is a valid out-pointer; `bitmap_guard`
+        // destroys the returned handle.
+        let bitmap = unsafe {
+            CreateDIBSection(
                 Some(mem_guard.0),
                 &raw const bmi,
                 DIB_RGB_COLORS,
@@ -908,48 +943,67 @@ mod platform {
                 None,
                 0,
             )
-            .ok()?;
-            if bitmap.is_invalid() || bits.is_null() {
-                return None;
-            }
-            let bitmap_guard = BitmapGuard(bitmap);
+        }
+        .ok()?;
+        if bitmap.is_invalid() {
+            return None;
+        }
+        let bitmap_guard = BitmapGuard(bitmap);
+        if bits.is_null() {
+            return None;
+        }
 
-            let prev = SelectObject(mem_guard.0, HGDIOBJ(bitmap_guard.0.0));
-            if prev.is_invalid() {
-                return None;
-            }
-            let _select_guard = SelectGuard {
-                dc: mem_guard.0,
-                prev,
-            };
+        // SAFETY: `mem_guard.0` and `bitmap_guard.0` are valid owned GDI
+        // handles; `_select_guard` restores `prev` before either drops.
+        let prev =
+            unsafe { SelectObject(mem_guard.0, HGDIOBJ(bitmap_guard.0.0)) };
+        if prev.is_invalid() {
+            return None;
+        }
+        let _select_guard = SelectGuard {
+            dc: mem_guard.0,
+            prev,
+        };
 
-            let ok = PrintWindow(
+        // SAFETY: `hwnd` is live and `mem_guard.0` has `bitmap_guard` selected;
+        // `GdiFlush` completes all GDI writes before `bits` is read.
+        let captured = unsafe {
+            PrintWindow(
                 hwnd,
                 mem_guard.0,
                 PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT),
-            );
-            if !ok.as_bool() || !GdiFlush().as_bool() {
-                return None;
-            }
-
-            let src =
-                std::slice::from_raw_parts(bits.cast::<u8>(), total_bytes);
-            f(
-                src,
-                src_stride,
-                off_x_u,
-                off_y_u,
-                ClientPixelSize {
-                    width: crop_w_u32,
-                    height: crop_h_u32,
-                },
             )
+            .as_bool()
+                && GdiFlush().as_bool()
+        };
+        if !captured {
+            return None;
         }
+
+        // SAFETY: `CreateDIBSection` allocated `total_bytes` (`win_w * win_h * 4`)
+        // bytes at `bits` owned by `bitmap_guard`, `GdiFlush` completed all
+        // writes, and `bitmap_guard` outlives `src`.
+        let src = unsafe {
+            std::slice::from_raw_parts(bits.cast::<u8>(), total_bytes)
+        };
+        f(
+            src,
+            src_stride,
+            off_x_u,
+            off_y_u,
+            ClientPixelSize {
+                width: crop_w_u32,
+                height: crop_h_u32,
+            },
+        )
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-#[allow(clippy::missing_const_for_fn)]
+#[expect(
+    clippy::missing_const_for_fn,
+    reason = "non-Windows no-op stubs mirror the runtime Windows platform API"
+)]
 mod platform {
     use super::ClientPixelSize;
     use gpui::Window;

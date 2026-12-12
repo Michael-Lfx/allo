@@ -440,7 +440,14 @@ impl WorkPoolCoordinator {
     pub(in crate::handle) fn claim_slot_for_task(
         self: &Arc<Self>,
         task_id: &str,
-        #[cfg_attr(not(test), allow(unused_variables))] session_id: &str,
+        #[cfg_attr(
+            not(test),
+            expect(
+                unused_variables,
+                reason = "session_id is stored on ActiveSlotEntry only under #[cfg(test)]"
+            )
+        )]
+        session_id: &str,
         workspace_root: Option<&Path>,
         mount_business_write: bool,
         configured_limit: usize,

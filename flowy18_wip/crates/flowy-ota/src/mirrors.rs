@@ -115,11 +115,11 @@ fn is_asia_locale(locale: &str) -> bool {
     ) || locale.starts_with("zh-")
 }
 
-fn eq_ignore_ascii(left: &str, right: &str) -> bool {
+const fn eq_ignore_ascii(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
 }
 
-pub fn host_channel() -> &'static str {
+pub const fn host_channel() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -172,7 +172,7 @@ pub fn version_tag(version: &str) -> String {
     format!("v{trimmed}")
 }
 
-pub fn check_endpoint_order(bucket: RegionBucket) -> [OtaHost; 3] {
+pub const fn check_endpoint_order(bucket: RegionBucket) -> [OtaHost; 3] {
     match bucket {
         RegionBucket::MainlandChina => [
             OtaHost::ModelscopeCn,
@@ -238,6 +238,10 @@ pub fn artifact_filename(download_url: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "filename is already lowercased via to_ascii_lowercase"
+)]
 pub fn channel_folder_from_filename(filename: &str) -> Option<&'static str> {
     let lower = filename.to_ascii_lowercase();
     if lower.ends_with("-setup.exe")
@@ -313,7 +317,7 @@ pub fn candidate_artifact_urls(
     .collect()
 }
 
-pub fn probe_bps(bytes: u64, elapsed: Duration) -> Option<u64> {
+pub const fn probe_bps(bytes: u64, elapsed: Duration) -> Option<u64> {
     if bytes < PROBE_MIN_BYTES {
         return None;
     }

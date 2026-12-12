@@ -5,7 +5,10 @@
 //! - Per-session JSONL store & one-time legacy `history.json` migration, crash tail recovery, archive GC, O(1) single-session append
 //! - `OpenAiModelProvider` (`ModelProvider`) `PinnedModelId` enforcement & `stopReason == "length"` truncated tool-call interception
 
-#![allow(clippy::unwrap_used)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers outside #[test]"
+)]
 
 use std::collections::HashSet;
 use std::fs;
