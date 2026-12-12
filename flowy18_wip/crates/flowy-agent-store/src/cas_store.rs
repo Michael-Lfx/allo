@@ -344,7 +344,7 @@ impl CasStore {
     /// pins (not yet reconciled via [`Self::reconcile_unique_legacy_roots`])
     /// are preserved fail-closed.
     pub fn release_rollback_pin(&self, digest: &ContentDigest) -> Res<bool> {
-        let _io_guard = self.store.lock_cas_io();
+        let _io_guard = self.store.lock_cas_io()?;
         let (hex, now) = (digest.to_hex(), current_epoch_ms());
         let vacate_local = self.store.with_short_write_tx(|tx| {
             let Some((len, global_refs, pin, _)) = query_quad(&tx.tx, &hex)?
@@ -476,7 +476,7 @@ impl CasStore {
             return Ok(CasGcReport::default());
         }
 
-        let _io_guard = store.lock_cas_io();
+        let _io_guard = store.lock_cas_io()?;
         let now = current_epoch_ms();
         let (root_unlinks, report) = store.with_short_write_tx(|tx| {
             let mut per_root_unlinks: Vec<(usize, String)> = Vec::new();
@@ -556,7 +556,9 @@ impl CasStore {
         staged: StagedBlob,
         kind: QuotaReservationKind,
     ) -> Res<CasObjectRecord> {
-        let _io_guard = self.store.lock_cas_io();
+        let _io_guard = self.store.lock_cas_io().inspect_err(|_| {
+            let _ = remove_readonly_file(&staged.temp_path);
+        })?;
         let dst = self.object_path(&staged.digest);
         let publish_outcome =
             match publish_staged(&staged, &dst, &self.cas_root) {

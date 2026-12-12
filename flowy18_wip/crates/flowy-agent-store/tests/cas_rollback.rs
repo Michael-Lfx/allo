@@ -1574,3 +1574,206 @@ fn two_process_gc_never_deletes_live_other_process_stage_tmp() {
     );
     assert!(!flowy_core::fs::exists(&child_stage_tmp).unwrap_or(false));
 }
+
+const REPUBLISH_BYTES: &[u8] = b"shared cross-root rollback";
+const WRITER_WS: &str = "FLOWY_CAS_REPUBLISH_WORKSPACE";
+
+fn seed_shared_roots(
+    a: &ScratchWorkspace,
+    b: &ScratchWorkspace,
+) -> Result<(CasStore, CasStore, ContentDigest), StoreError> {
+    let (store, first, _) = a.open_stack("boot-parent");
+    let second = CasStore::for_workspace(&b.0, store)?;
+    let digest = first
+        .store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)?
+        .digest;
+    second.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)?;
+    assert_eq!(first.release_ref(&digest)?, 1);
+    Ok((first, second, digest))
+}
+
+// Called inside a write transaction on a different connection. The contender
+// cannot finish its SQL until we observe its CAS lock and release the transaction.
+fn wait_for_cas_lock(ws: &ScratchWorkspace) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    let probe = flowy_core::fs::open(ws.path("runtime.sqlite3-cas.lock"))?;
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(3));
+    loop {
+        match probe.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+            result => result?,
+        }
+        probe.unlock()?;
+        assert!(
+            Instant::now() < deadline,
+            "contender never acquired CAS lock"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn verify_republished_roots(
+    a: &ScratchWorkspace,
+    b: &ScratchWorkspace,
+    d: &ContentDigest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (store, first, _) = a.open_stack("boot-verify");
+    let second = CasStore::for_workspace(&b.0, store)?;
+    let len = REPUBLISH_BYTES.len() as u64;
+    let global = first.get_object(d)?.ok_or("missing object")?;
+    assert_eq!(global.ref_count, 2);
+    assert!(global.pinned_for_rollback);
+    for (cas, pins) in [(&first, 1), (&second, 0)] {
+        let row = cas.get_root_ref(d)?.ok_or("missing root row")?;
+        assert_eq!((row.ref_count, row.rollback_pin_count), (1, pins));
+        assert_eq!(cas.verify_object(d)?, len);
+    }
+    let quota = first.quota_snapshot()?;
+    assert_eq!(
+        (quota.used_regular_bytes, quota.used_rollback_bytes),
+        (0, len)
+    );
+    assert!(first.release_rollback_pin(d)?);
+    assert_eq!(second.verify_object(d)?, len);
+    Ok(())
+}
+
+#[test]
+fn gc_before_republish_across_independent_connections() {
+    let a = ScratchWorkspace::new("gc-first-a");
+    let b = ScratchWorkspace::new("gc-first-b");
+    let (writer, other, digest) =
+        seed_shared_roots(&a, &b).expect("seed roots");
+    let (_, collector, _) = a.open_stack("boot-collector");
+    let gc = writer
+        .runtime_store()
+        .with_short_write_tx(|_| {
+            let handle =
+                std::thread::spawn(move || collector.collect_garbage(0));
+            wait_for_cas_lock(&a)?;
+            Ok(handle)
+        })
+        .expect("unblock GC");
+    writer
+        .store_bytes(REPUBLISH_BYTES, QuotaReservationKind::RollbackPinned)
+        .expect("republish A");
+    assert_eq!(
+        gc.join().expect("join").expect("GC").unreferenced_reclaimed,
+        1
+    );
+    drop((writer, other));
+    verify_republished_roots(&a, &b, &digest).expect("verify after reopen");
+}
+
+#[test]
+#[ignore = "entry point for republish_before_gc_across_processes"]
+fn republish_child_writer() {
+    let ws =
+        PathBuf::from(std::env::var_os(WRITER_WS).expect("child workspace"));
+    let store = RuntimeStore::open(
+        ws.join("runtime.sqlite3"),
+        BootId::new("boot-child").expect("boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect("independent connection");
+    let writer = CasStore::for_workspace(&ws, Arc::new(store)).expect("writer");
+    atomic_write_durable(&ws.join("ready"), b"ready").expect("ready");
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(10));
+    while !flowy_core::fs::exists(ws.join("start")).expect("check start") {
+        assert!(std::time::Instant::now() < deadline, "start timeout");
+        std::thread::yield_now();
+    }
+    let record = writer
+        .store_bytes(REPUBLISH_BYTES, QuotaReservationKind::RollbackPinned)
+        .expect("republish A");
+    assert_eq!(record.ref_count, 2);
+    assert!(record.pinned_for_rollback);
+}
+
+#[test]
+fn republish_before_gc_across_processes() {
+    use std::time::{Duration, Instant};
+    let a = ScratchWorkspace::new("publish-first-a");
+    let b = ScratchWorkspace::new("publish-first-b");
+    let (first, second, digest) =
+        seed_shared_roots(&a, &b).expect("seed roots");
+    let child =
+        std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "republish_child_writer",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(WRITER_WS, &a.0)
+            .spawn()
+            .expect("spawn");
+    assert_ne!(child.id(), std::process::id());
+    let mut guard = ChildReapGuard(Some(child));
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while !flowy_core::fs::exists(a.path("ready")).expect("check ready") {
+        assert!(Instant::now() < deadline, "child startup timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    first
+        .runtime_store()
+        .with_short_write_tx(|_| {
+            atomic_write_durable(&a.path("start"), b"go")?;
+            wait_for_cas_lock(&a)?;
+            Ok(())
+        })
+        .expect("unblock publish");
+    let gc = CasStore::collect_garbage_across_roots(
+        first.runtime_store(),
+        &[a.path(".flowy/cas"), b.path(".flowy/cas")],
+        0,
+    )
+    .expect("GC");
+    assert!(
+        guard
+            .0
+            .take()
+            .expect("child")
+            .wait()
+            .expect("join")
+            .success()
+    );
+    assert_eq!(gc.unreferenced_reclaimed, 0);
+    drop((first, second));
+    verify_republished_roots(&a, &b, &digest).expect("verify after reopen");
+}
+
+#[test]
+fn invalid_cas_lock_fails_closed_and_discards_staging() {
+    let ws = ScratchWorkspace::new("blocked-lock");
+    let (store, cas, _) = ws.open_stack("boot");
+    let path = ws.path("runtime.sqlite3-cas.lock");
+    fs::create_dir(&path).expect("obstruct lock");
+    let d = ContentDigest::from_bytes(REPUBLISH_BYTES);
+    assert!(
+        cas.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)
+            .is_err()
+    );
+    assert!(cas.get_object(&d).expect("lookup").is_none());
+    assert_eq!(
+        fs::read_dir(ws.path(".flowy/cas"))
+            .expect("read root")
+            .count(),
+        0
+    );
+    assert!(cas.collect_garbage(0).is_err());
+    assert!(cas.release_rollback_pin(&d).is_err());
+    assert!(
+        CasStore::reconcile_unique_legacy_roots(
+            &store,
+            &[ws.path(".flowy/cas")]
+        )
+        .is_err()
+    );
+    fs::remove_dir(&path).expect("restore");
+    cas.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)
+        .expect("retry");
+}

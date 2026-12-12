@@ -98,7 +98,7 @@ pub fn reconcile_unique_legacy_roots(
         return Ok(LegacyCasAttributionReport::default());
     }
 
-    let _io_guard = store.lock_cas_io();
+    let _io_guard = store.lock_cas_io()?;
     let known = validate_known_cas_roots(known_cas_roots)?;
 
     let snapshot = load_db_snapshot(store)?;
