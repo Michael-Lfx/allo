@@ -4,43 +4,42 @@
 //! mutable source files. All streaming I/O, hashing, and GC unlinks run outside
 //! `SQLite` short write transactions, keeping `rollback_reserve_bytes` isolated.
 
-use std::collections::HashSet;
-use std::io::{self, Cursor, Read};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use flowy_core::fs;
 use flowy_core::persistence::ensure_no_symlink_components;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use crate::cas_blob_io::{
+    PublishOutcome, StagedBlob, canonical_cas_root_key, publish_staged,
+    same_physical_dir, stage_stream, vacate_cas_object, validate_cas_root_path,
+};
+pub use crate::cas_legacy_reconcile::LegacyCasAttributionReport;
 use crate::ids::ContentDigest;
-#[cfg(unix)]
-use crate::local_file_io::sync_dir_if_unix;
 use crate::local_file_io::{
-    copy_stream_with_sha256, create_private_tmp_file, current_epoch_ms,
-    ensure_no_reparse_ancestors, from_db_u64, is_unsafe_link_metadata,
-    normalize_lexical_abs_path, open_regular_reader, probe_symlink_metadata,
+    current_epoch_ms, ensure_no_reparse_ancestors, from_db_u64,
+    is_unsafe_link_metadata, open_regular_reader, probe_symlink_metadata,
     remove_readonly_file, sql_exec, sql_i64, stream_hash_regular_file,
-    to_db_u64, validate_absolute_lexical_path,
+    to_db_u64,
 };
 use crate::sqlite_runtime::{QuotaReservationKind, RuntimeStore};
 use crate::store_error::{StoreError, StoreResult};
 
 type Res<T> = StoreResult<T>;
 type Quad = (i64, i64, i64, i64);
-
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+type RootRowTuple = (String, String, i64, i64, i64, i64);
 
 const SQL_GET_CAS: &str = "SELECT sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms FROM cas_objects WHERE sha256 = ?1";
 const SQL_GET_QUAD: &str = "SELECT byte_len, ref_count, pinned_for_rollback, created_at_ms FROM cas_objects WHERE sha256 = ?1";
 const SQL_GET_QUOTA: &str = "SELECT total_limit_bytes, rollback_reserve_bytes, used_regular_bytes, used_rollback_bytes FROM quota_ledger WHERE ledger_id = 1";
-const SQL_UNREF: &str = "SELECT sha256, byte_len, pinned_for_rollback FROM cas_objects WHERE ref_count = 0 ORDER BY created_at_ms ASC, sha256 ASC";
+const SQL_UNREF_GLOBAL: &str = "SELECT o.sha256, o.byte_len, o.pinned_for_rollback FROM cas_objects o WHERE o.ref_count = 0 AND NOT EXISTS (SELECT 1 FROM cas_object_roots r WHERE r.sha256 = o.sha256) ORDER BY o.created_at_ms ASC, o.sha256 ASC";
 const SQL_SET_REF: &str =
     "UPDATE cas_objects SET ref_count = ?1 WHERE sha256 = ?2";
 const SQL_DEL_CAS: &str = "DELETE FROM cas_objects WHERE sha256 = ?1";
-const SQL_DEL_UNREF: &str =
-    "DELETE FROM cas_objects WHERE sha256 = ?1 AND ref_count = 0";
+const SQL_DEL_UNREF_GLOBAL: &str = "DELETE FROM cas_objects WHERE sha256 = ?1 AND ref_count = 0 AND NOT EXISTS (SELECT 1 FROM cas_object_roots r WHERE r.sha256 = cas_objects.sha256)";
 const SQL_PROT_CNT: &str =
     "SELECT COUNT(*) FROM cas_objects WHERE ref_count > 0";
 const SQL_REG_USED: &str =
@@ -49,6 +48,18 @@ const SQL_UP_PIN: &str = "UPDATE cas_objects SET ref_count = ?1, pinned_for_roll
 const SQL_INS_CAS: &str = "INSERT INTO cas_objects (sha256, byte_len, ref_count, pinned_for_rollback, created_at_ms) VALUES (?1, ?2, 1, ?3, ?4)";
 const SQL_DEC_REG: &str = "UPDATE quota_ledger SET used_regular_bytes = MAX(0, used_regular_bytes - ?1), updated_at_ms = ?2 WHERE ledger_id = 1";
 const SQL_DEC_RB: &str = "UPDATE quota_ledger SET used_rollback_bytes = MAX(0, used_rollback_bytes - ?1), updated_at_ms = ?2 WHERE ledger_id = 1";
+const SQL_GET_ROOT_REC: &str = "SELECT sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
+const SQL_LIST_ROOT_RECS: &str = "SELECT sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms FROM cas_object_roots WHERE sha256 = ?1 ORDER BY cas_root ASC";
+const SQL_GET_ROOT_COUNTS: &str = "SELECT ref_count, rollback_pin_count FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
+const SQL_SUM_ROOT_REFS: &str = "SELECT COALESCE(SUM(ref_count), 0) FROM cas_object_roots WHERE sha256 = ?1";
+const SQL_COUNT_ROOTS: &str =
+    "SELECT COUNT(*) FROM cas_object_roots WHERE sha256 = ?1";
+const SQL_UPSERT_ROOT: &str = "INSERT INTO cas_object_roots (sha256, cas_root, ref_count, rollback_pin_count, created_at_ms, updated_at_ms) VALUES (?1, ?2, 1, ?3, ?4, ?4) ON CONFLICT(sha256, cas_root) DO UPDATE SET ref_count = ref_count + 1, rollback_pin_count = rollback_pin_count + excluded.rollback_pin_count, updated_at_ms = excluded.updated_at_ms";
+const SQL_SET_ROOT_COUNTS: &str = "UPDATE cas_object_roots SET ref_count = ?1, rollback_pin_count = ?2, updated_at_ms = ?3 WHERE sha256 = ?4 AND cas_root = ?5";
+const SQL_DEL_ROOT: &str =
+    "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2";
+const SQL_DEL_UNREF_ROOT: &str = "DELETE FROM cas_object_roots WHERE sha256 = ?1 AND cas_root = ?2 AND ref_count = 0";
+const SQL_UNREF_FOR_ROOT: &str = "SELECT r.sha256 FROM cas_object_roots r INNER JOIN cas_objects o ON o.sha256 = r.sha256 WHERE r.cas_root = ?1 AND r.ref_count = 0 AND o.ref_count <= (SELECT COALESCE(SUM(r2.ref_count), 0) FROM cas_object_roots r2 WHERE r2.sha256 = r.sha256) ORDER BY o.created_at_ms ASC, r.sha256 ASC";
 
 /// Metadata row stored in `cas_objects` for one immutable snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +69,17 @@ pub struct CasObjectRecord {
     pub ref_count: u64,
     pub pinned_for_rollback: bool,
     pub created_at_ms: i64,
+}
+
+/// Per-workspace CAS reference tracking row stored in `cas_object_roots`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CasObjectRootRecord {
+    pub digest: ContentDigest,
+    pub cas_root: String,
+    pub ref_count: u64,
+    pub rollback_pin_count: u64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 /// Live snapshot of `quota_ledger` separating regular and rollback budgets.
@@ -97,24 +119,60 @@ pub struct CasGcReport {
 #[derive(Clone, Debug)]
 pub struct CasStore {
     cas_root: PathBuf,
+    cas_root_key: String,
     store: Arc<RuntimeStore>,
 }
 
 impl CasStore {
     pub fn open(cas_root: PathBuf, store: Arc<RuntimeStore>) -> Res<Self> {
-        ensure_no_symlink_components(&cas_root)?;
+        let cas_root = validate_cas_root_path(&cas_root)?;
         fs::create_dir_all(&cas_root)?;
         ensure_no_symlink_components(&cas_root)?;
-        Ok(Self { cas_root, store })
+        ensure_no_reparse_ancestors(&cas_root)?;
+        let meta = probe_symlink_metadata(&cas_root)?.ok_or_else(|| {
+            StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "CAS root directory missing after creation: '{}'",
+                    cas_root.display()
+                ),
+            }
+        })?;
+        if is_unsafe_link_metadata(&cas_root, &meta) || !meta.is_dir() {
+            return Err(StoreError::InvalidCapabilityPath {
+                reason: format!(
+                    "CAS root is not a safe directory: '{}'",
+                    cas_root.display()
+                ),
+            });
+        }
+        let cas_root_key =
+            canonical_cas_root_key(&cas_root).ok_or_else(|| {
+                StoreError::InvalidCapabilityPath {
+                    reason: format!(
+                        "unable to normalize local CAS root '{}'",
+                        cas_root.display()
+                    ),
+                }
+            })?;
+        Ok(Self {
+            cas_root,
+            cas_root_key,
+            store,
+        })
     }
 
     pub fn for_workspace(root: &Path, store: Arc<RuntimeStore>) -> Res<Self> {
-        ensure_no_symlink_components(root)?;
-        Self::open(root.join(".flowy").join("cas"), store)
+        let clean_root = validate_cas_root_path(root)?;
+        Self::open(clean_root.join(".flowy").join("cas"), store)
     }
 
     pub const fn runtime_store(&self) -> &Arc<RuntimeStore> {
         &self.store
+    }
+
+    /// Returns the canonical normalized `cas_root` key tracked in `cas_object_roots`.
+    pub fn cas_root_key(&self) -> &str {
+        &self.cas_root_key
     }
 
     /// Returns the owning workspace root when `cas_root` follows the standard
@@ -189,6 +247,47 @@ impl CasStore {
         row.map(decode_cas_row).transpose()
     }
 
+    /// Reads the per-workspace reference tracking row for `digest` in this root.
+    pub fn get_root_ref(
+        &self,
+        digest: &ContentDigest,
+    ) -> Res<Option<CasObjectRootRecord>> {
+        let conn = self.store.lock_conn()?;
+        let row = conn
+            .query_row(
+                SQL_GET_ROOT_REC,
+                params![digest.to_hex(), &self.cas_root_key],
+                read_root_tuple,
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)?;
+        drop(conn);
+        row.map(decode_root_row).transpose()
+    }
+
+    /// Lists all per-workspace reference tracking rows for `digest`, ordered by `cas_root`.
+    pub fn list_object_roots(
+        &self,
+        digest: &ContentDigest,
+    ) -> Res<Vec<CasObjectRootRecord>> {
+        let conn = self.store.lock_conn()?;
+        let mut stmt = conn
+            .prepare(SQL_LIST_ROOT_RECS)
+            .map_err(StoreError::from_sqlite)?;
+        let mut rows = stmt
+            .query(params![digest.to_hex()])
+            .map_err(StoreError::from_sqlite)?;
+        let mut raw_rows = Vec::new();
+        while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+            raw_rows
+                .push(read_root_tuple(row).map_err(StoreError::from_sqlite)?);
+        }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        raw_rows.into_iter().map(decode_root_row).collect()
+    }
+
     pub fn quota_snapshot(&self) -> Res<QuotaSnapshot> {
         let conn = self.store.lock_conn()?;
         let (t, r, ur, ub): Quad = conn
@@ -205,44 +304,129 @@ impl CasStore {
         })
     }
 
-    /// Decrements `ref_count` without blocking on disk unlink (reclaimed in GC).
+    /// Decrements a non-pinned `ref_count` owned by this workspace root without
+    /// blocking on disk unlink. Active rollback pins must be released via
+    /// [`Self::release_rollback_pin`]. Unattributed legacy references (not yet
+    /// reconciled via [`Self::reconcile_unique_legacy_roots`]) are preserved
+    /// fail-closed and never decremented from this workspace.
     pub fn release_ref(&self, digest: &ContentDigest) -> Res<u64> {
-        let hex = digest.to_hex();
+        let (hex, now) = (digest.to_hex(), current_epoch_ms());
         self.store.with_short_write_tx(|tx| {
-            let Some((_, refs, _, _)) = query_quad(&tx.tx, &hex)? else {
+            let Some((_, global_refs, _, _)) = query_quad(&tx.tx, &hex)? else {
                 return Ok(0);
             };
-            let next = refs.saturating_sub(1).max(0);
-            sql_exec(&tx.tx, SQL_SET_REF, params![next, &hex])?;
-            Ok(from_db_u64(next))
+            if let Some((root_refs, root_pins)) =
+                query_root_counts(&tx.tx, &hex, &self.cas_root_key)?
+                && root_refs > root_pins
+            {
+                let next_root_refs = root_refs - 1;
+                sql_exec(
+                    &tx.tx,
+                    SQL_SET_ROOT_COUNTS,
+                    params![
+                        next_root_refs,
+                        root_pins,
+                        now,
+                        &hex,
+                        &self.cas_root_key
+                    ],
+                )?;
+                let next_global = global_refs.saturating_sub(1).max(0);
+                sql_exec(&tx.tx, SQL_SET_REF, params![next_global, &hex])?;
+                return Ok(from_db_u64(next_global));
+            }
+            Ok(from_db_u64(global_refs))
         })
     }
 
-    /// Releases a rollback pin; commits SQLite deletion before vacating and unlinking on disk.
+    /// Releases a rollback pin owned by this workspace root; commits `SQLite`
+    /// state updates before vacating and unlinking on disk. Unattributed legacy
+    /// pins (not yet reconciled via [`Self::reconcile_unique_legacy_roots`])
+    /// are preserved fail-closed.
     pub fn release_rollback_pin(&self, digest: &ContentDigest) -> Res<bool> {
-        let _io_guard = self.store.lock_cas_io();
+        let _io_guard = self.store.lock_cas_io()?;
         let (hex, now) = (digest.to_hex(), current_epoch_ms());
-        let reclaimed = self.store.with_short_write_tx(|tx| {
-            let Some((len, refs, pin, _)) = query_quad(&tx.tx, &hex)? else {
+        let vacate_local = self.store.with_short_write_tx(|tx| {
+            let Some((len, global_refs, pin, _)) = query_quad(&tx.tx, &hex)?
+            else {
                 return Ok(false);
             };
-            let next = refs.saturating_sub(1).max(0);
-            if pin != 0 && next == 0 {
-                sql_exec(&tx.tx, SQL_DEL_CAS, params![&hex])?;
-                sql_exec(&tx.tx, SQL_DEC_RB, params![len.max(0), now])?;
-                return Ok(true);
+            if let Some((root_refs, root_pins)) =
+                query_root_counts(&tx.tx, &hex, &self.cas_root_key)?
+                && root_pins > 0
+            {
+                // `CHECK (rollback_pin_count <= ref_count)` guarantees `root_refs >= root_pins >= 1`.
+                let next_root_refs = root_refs - 1;
+                let next_root_pins = root_pins - 1;
+                let next_global = global_refs.saturating_sub(1).max(0);
+
+                if pin != 0 && next_root_refs == 0 {
+                    let attributed_before = query_roots_ref_sum(&tx.tx, &hex)?;
+                    let unattributed =
+                        global_refs.saturating_sub(attributed_before).max(0);
+                    if unattributed == 0 {
+                        sql_exec(
+                            &tx.tx,
+                            SQL_DEL_ROOT,
+                            params![&hex, &self.cas_root_key],
+                        )?;
+                        settle_vacated_rollback_row(
+                            &tx.tx,
+                            &hex,
+                            len,
+                            next_global,
+                            now,
+                        )?;
+                        return Ok(true);
+                    }
+                }
+
+                sql_exec(
+                    &tx.tx,
+                    SQL_SET_ROOT_COUNTS,
+                    params![
+                        next_root_refs,
+                        next_root_pins,
+                        now,
+                        &hex,
+                        &self.cas_root_key
+                    ],
+                )?;
+                sql_exec(&tx.tx, SQL_SET_REF, params![next_global, &hex])?;
+                return Ok(false);
             }
-            sql_exec(&tx.tx, SQL_SET_REF, params![next, &hex])?;
             Ok(false)
         })?;
-        if reclaimed && let Some(tmp) = vacate_cas_object(&self.cas_root, &hex)
+        if vacate_local
+            && let Some(tmp) = vacate_cas_object(&self.cas_root, &hex)
         {
             let _ = remove_readonly_file(&tmp);
         }
-        Ok(reclaimed)
+        Ok(vacate_local)
     }
 
-    /// Two-phase GC: commits SQLite deletion first, then vacates and unlinks on disk under `cas_io_lock`.
+    /// Reconciles pre-v3 unattributed `cas_objects` rows into `cas_object_roots`
+    /// using the host's exhaustive list of local workspace CAS roots.
+    ///
+    /// Only single-reference (`ref_count = 1`) legacy rows with zero existing
+    /// `cas_object_roots` entries are eligible. A row is attributed only when
+    /// `known_cas_roots` contains no invalid/symlink/unreadable roots, every
+    /// DB-recorded witness workspace is verified conflict-free, exactly one
+    /// local root holds a SHA-256-verified regular blob matching `byte_len`,
+    /// and any `mutation_wal.before_sha256` rows agree on that exact root.
+    /// Ambiguous, multi-ref, conflicting, missing, or corrupted rows remain
+    /// unattributed fail-closed so user data is preserved.
+    pub fn reconcile_unique_legacy_roots(
+        store: &Arc<RuntimeStore>,
+        known_cas_roots: &[PathBuf],
+    ) -> Res<LegacyCasAttributionReport> {
+        crate::cas_legacy_reconcile::reconcile_unique_legacy_roots(
+            store,
+            known_cas_roots,
+        )
+    }
+
+    /// Two-phase GC: commits `SQLite` deletion first, then vacates and unlinks on disk under `cas_io_lock`.
     pub fn collect_garbage(&self, watermark: u64) -> Res<CasGcReport> {
         Self::collect_garbage_across_roots(
             &self.store,
@@ -252,56 +436,83 @@ impl CasStore {
     }
 
     /// Two-phase multi-workspace GC: acquires `cas_io_lock` once, commits
-    /// `SQLite` deletion of `ref_count == 0` rows once, and vacates/unlinks
-    /// every reclaimed blob across all validated safe `cas_roots`.
+    /// per-root and global `SQLite` deletions, and vacates/unlinks only
+    /// reclaimed blobs per validated safe root.
     pub fn collect_garbage_across_roots(
         store: &Arc<RuntimeStore>,
         cas_roots: &[PathBuf],
         watermark: u64,
     ) -> Res<CasGcReport> {
-        let mut seen = HashSet::new();
-        let mut safe_roots = Vec::new();
+        let mut seen_by_key: HashMap<String, usize> = HashMap::new();
+        let mut poisoned_keys: HashSet<String> = HashSet::new();
+        let mut candidates: Vec<(PathBuf, String)> = Vec::new();
         for root in cas_roots {
-            if validate_absolute_lexical_path(root).is_err()
-                || ensure_no_symlink_components(root).is_err()
-                || ensure_no_reparse_ancestors(root).is_err()
-            {
-                continue;
-            }
-            let Some(norm) =
-                normalize_lexical_abs_path(&root.to_string_lossy())
-            else {
+            let Ok(clean) = validate_cas_root_path(root) else {
                 continue;
             };
-            if norm.starts_with("//") || !seen.insert(norm) {
-                continue;
-            }
-            if let Ok(Some(meta)) = probe_symlink_metadata(root)
+            if let Ok(Some(meta)) = probe_symlink_metadata(&clean)
                 && meta.is_dir()
-                && !is_unsafe_link_metadata(root, &meta)
+                && !is_unsafe_link_metadata(&clean, &meta)
+                && let Some(root_key) = canonical_cas_root_key(&clean)
             {
-                safe_roots.push(root.clone());
+                if poisoned_keys.contains(&root_key) {
+                    continue;
+                }
+                if let Some(&prev_idx) = seen_by_key.get(&root_key) {
+                    if !same_physical_dir(&candidates[prev_idx].0, &clean) {
+                        poisoned_keys.insert(root_key);
+                    }
+                    continue;
+                }
+                seen_by_key.insert(root_key.clone(), candidates.len());
+                candidates.push((clean, root_key));
             }
         }
+        let safe_roots: Vec<(PathBuf, String)> = candidates
+            .into_iter()
+            .filter(|(_, key)| !poisoned_keys.contains(key))
+            .collect();
         if safe_roots.is_empty() {
             return Ok(CasGcReport::default());
         }
 
-        let _io_guard = store.lock_cas_io();
+        let _io_guard = store.lock_cas_io()?;
         let now = current_epoch_ms();
-        let (deleted_hexes, report) = store.with_short_write_tx(|tx| {
-            let mut deleted = Vec::new();
-            let (mut count, mut freed_reg, mut freed_rb) =
-                (0_usize, 0_u64, 0_u64);
-            for (hex, len, pinned) in select_unref(&tx.tx)? {
-                if sql_exec(&tx.tx, SQL_DEL_UNREF, params![&hex])? > 0 {
-                    count += 1;
+        let (root_unlinks, report) = store.with_short_write_tx(|tx| {
+            let mut per_root_unlinks: Vec<(usize, String)> = Vec::new();
+            let mut cleaned_pairs: HashSet<(usize, String)> = HashSet::new();
+            let mut reclaimed_digests: HashSet<String> = HashSet::new();
+
+            for (idx, (_, root_key)) in safe_roots.iter().enumerate() {
+                for hex in select_unref_for_root(&tx.tx, root_key)? {
+                    if sql_exec(
+                        &tx.tx,
+                        SQL_DEL_UNREF_ROOT,
+                        params![&hex, root_key],
+                    )? > 0
+                    {
+                        if cleaned_pairs.insert((idx, hex.clone())) {
+                            per_root_unlinks.push((idx, hex.clone()));
+                        }
+                        reclaimed_digests.insert(hex);
+                    }
+                }
+            }
+
+            let (mut freed_reg, mut freed_rb) = (0_u64, 0_u64);
+            for (hex, len, pinned) in select_unref_global(&tx.tx)? {
+                if sql_exec(&tx.tx, SQL_DEL_UNREF_GLOBAL, params![&hex])? > 0 {
                     if pinned {
                         freed_rb = freed_rb.saturating_add(len);
                     } else {
                         freed_reg = freed_reg.saturating_add(len);
                     }
-                    deleted.push(hex);
+                    for idx in 0..safe_roots.len() {
+                        if cleaned_pairs.insert((idx, hex.clone())) {
+                            per_root_unlinks.push((idx, hex.clone()));
+                        }
+                    }
+                    reclaimed_digests.insert(hex);
                 }
             }
             if freed_reg > 0 {
@@ -322,18 +533,19 @@ impl CasStore {
                 .unwrap_or(0);
             let reg = from_db_u64(sql_i64(&tx.tx, SQL_REG_USED, [])?);
             let rep = CasGcReport {
-                unreferenced_reclaimed: count,
+                unreferenced_reclaimed: reclaimed_digests.len(),
                 reclaimed_bytes: freed_reg.saturating_add(freed_rb),
                 retained_protected_objects: prot,
                 remaining_over_capacity_bytes: reg.saturating_sub(watermark),
             };
-            Ok((deleted, rep))
+            Ok((per_root_unlinks, rep))
         })?;
-        for hex in &deleted_hexes {
-            for cas_root in &safe_roots {
-                if let Some(tmp) = vacate_cas_object(cas_root, hex) {
-                    let _ = remove_readonly_file(&tmp);
-                }
+
+        for (root_idx, hex) in &root_unlinks {
+            if let Some((cas_root, _)) = safe_roots.get(*root_idx)
+                && let Some(tmp) = vacate_cas_object(cas_root, hex)
+            {
+                let _ = remove_readonly_file(&tmp);
             }
         }
         Ok(report)
@@ -344,18 +556,21 @@ impl CasStore {
         staged: StagedBlob,
         kind: QuotaReservationKind,
     ) -> Res<CasObjectRecord> {
-        let _io_guard = self.store.lock_cas_io();
+        let _io_guard = self.store.lock_cas_io().inspect_err(|_| {
+            let _ = remove_readonly_file(&staged.temp_path);
+        })?;
         let dst = self.object_path(&staged.digest);
-        let published_new =
-            match publish_staged(&staged.temp_path, &dst, &self.cas_root) {
-                Ok(published) => published,
-                Err(io_err) => {
+        let publish_outcome =
+            match publish_staged(&staged, &dst, &self.cas_root) {
+                Ok(outcome) => outcome,
+                Err(err) => {
                     let _ = remove_readonly_file(&staged.temp_path);
-                    return Err(StoreError::Io(io_err));
+                    return Err(err);
                 }
             };
         let (hex, now) = (staged.digest.to_hex(), current_epoch_ms());
         let want_pin = matches!(kind, QuotaReservationKind::RollbackPinned);
+        let pin_inc = i64::from(want_pin);
         let tx_res = self.store.with_short_write_tx(|tx| {
             if let Some((len, refs, pin, created)) = query_quad(&tx.tx, &hex)? {
                 let (was_pin, blen) = (pin != 0, from_db_u64(len));
@@ -369,6 +584,11 @@ impl CasStore {
                 }
                 let p = params![nref, i64::from(npin), &hex];
                 sql_exec(&tx.tx, SQL_UP_PIN, p)?;
+                sql_exec(
+                    &tx.tx,
+                    SQL_UPSERT_ROOT,
+                    params![&hex, &self.cas_root_key, pin_inc, now],
+                )?;
                 return Ok(CasObjectRecord {
                     digest: staged.digest,
                     byte_len: blen,
@@ -378,8 +598,13 @@ impl CasStore {
                 });
             }
             tx.reserve_quota_bytes(kind, staged.byte_len, now)?;
-            let (b, p) = (to_db_u64(staged.byte_len), i64::from(want_pin));
-            sql_exec(&tx.tx, SQL_INS_CAS, params![&hex, b, p, now])?;
+            let b = to_db_u64(staged.byte_len);
+            sql_exec(&tx.tx, SQL_INS_CAS, params![&hex, b, pin_inc, now])?;
+            sql_exec(
+                &tx.tx,
+                SQL_UPSERT_ROOT,
+                params![&hex, &self.cas_root_key, pin_inc, now],
+            )?;
             Ok(CasObjectRecord {
                 digest: staged.digest,
                 byte_len: staged.byte_len,
@@ -391,28 +616,12 @@ impl CasStore {
         match tx_res {
             Ok(rec) => Ok(rec),
             Err(err) => {
-                if published_new {
+                if publish_outcome == PublishOutcome::Created {
                     let _ = remove_readonly_file(&dst);
                 }
                 Err(err)
             }
         }
-    }
-}
-
-struct StagedBlob {
-    temp_path: PathBuf,
-    digest: ContentDigest,
-    byte_len: u64,
-}
-
-fn vacate_cas_object(cas_root: &Path, hex: &str) -> Option<PathBuf> {
-    let src = cas_root.join(hex);
-    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = cas_root.join(format!(".gc.{}.{seq}.tmp", std::process::id()));
-    match fs::rename(&src, &tmp) {
-        Ok(()) => Some(tmp),
-        Err(_) => None,
     }
 }
 
@@ -424,8 +633,57 @@ fn query_quad(c: &Connection, hex: &str) -> Res<Option<Quad>> {
     .map_err(StoreError::from_sqlite)
 }
 
-fn select_unref(c: &Connection) -> Res<Vec<(String, u64, bool)>> {
-    let mut stmt = c.prepare(SQL_UNREF).map_err(StoreError::from_sqlite)?;
+fn query_root_counts(
+    c: &Connection,
+    hex: &str,
+    root_key: &str,
+) -> Res<Option<(i64, i64)>> {
+    c.query_row(SQL_GET_ROOT_COUNTS, params![hex, root_key], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .optional()
+    .map_err(StoreError::from_sqlite)
+}
+
+fn query_roots_ref_sum(c: &Connection, hex: &str) -> Res<i64> {
+    sql_i64(c, SQL_SUM_ROOT_REFS, params![hex])
+}
+
+fn settle_vacated_rollback_row(
+    c: &Connection,
+    hex: &str,
+    len: i64,
+    next_global: i64,
+    now: i64,
+) -> Res<()> {
+    let remaining_roots = sql_i64(c, SQL_COUNT_ROOTS, params![hex])?;
+    if next_global == 0 && remaining_roots == 0 {
+        sql_exec(c, SQL_DEL_CAS, params![hex])?;
+        sql_exec(c, SQL_DEC_RB, params![len.max(0), now])?;
+    } else {
+        sql_exec(c, SQL_SET_REF, params![next_global, hex])?;
+    }
+    Ok(())
+}
+
+fn select_unref_for_root(c: &Connection, root_key: &str) -> Res<Vec<String>> {
+    let mut stmt = c
+        .prepare(SQL_UNREF_FOR_ROOT)
+        .map_err(StoreError::from_sqlite)?;
+    let rows = stmt
+        .query_map(params![root_key], |r| r.get::<_, String>(0))
+        .map_err(StoreError::from_sqlite)?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(StoreError::from_sqlite)?);
+    }
+    Ok(out)
+}
+
+fn select_unref_global(c: &Connection) -> Res<Vec<(String, u64, bool)>> {
+    let mut stmt = c
+        .prepare(SQL_UNREF_GLOBAL)
+        .map_err(StoreError::from_sqlite)?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -455,47 +713,24 @@ fn decode_cas_row(
     })
 }
 
-fn stage_stream(cas_root: &Path, mut r: impl Read) -> Res<StagedBlob> {
-    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = cas_root.join(format!(".stage.{}.{seq}.tmp", std::process::id()));
-    let res = (|| -> io::Result<StagedBlob> {
-        let mut w = create_private_tmp_file(&tmp)?;
-        let (digest, byte_len) = copy_stream_with_sha256(&mut r, Some(&mut w))?;
-        drop(r);
-        w.sync_all()?;
-        drop(w);
-        let mut perms = fs::metadata(&tmp)?.permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&tmp, perms)?;
-        Ok(StagedBlob {
-            temp_path: tmp.clone(),
-            digest,
-            byte_len,
-        })
-    })();
-    if res.is_err() {
-        let _ = remove_readonly_file(&tmp);
-    }
-    res.map_err(StoreError::Io)
+fn read_root_tuple(r: &Row<'_>) -> rusqlite::Result<RootRowTuple> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, i64>(2)?,
+        r.get::<_, i64>(3)?,
+        r.get::<_, i64>(4)?,
+        r.get::<_, i64>(5)?,
+    ))
 }
 
-fn publish_staged(staged: &Path, dst: &Path, root: &Path) -> io::Result<bool> {
-    if probe_symlink_metadata(dst)?.is_some() {
-        let _ = remove_readonly_file(staged);
-        return Ok(false);
-    }
-    match fs::rename(staged, dst) {
-        Ok(()) => {
-            #[cfg(unix)]
-            sync_dir_if_unix(root)?;
-            #[cfg(not(unix))]
-            let _ = root;
-            Ok(true)
-        }
-        Err(_) if probe_symlink_metadata(dst)?.is_some() => {
-            let _ = remove_readonly_file(staged);
-            Ok(false)
-        }
-        Err(e) => Err(e),
-    }
+fn decode_root_row(r: RootRowTuple) -> StoreResult<CasObjectRootRecord> {
+    Ok(CasObjectRootRecord {
+        digest: ContentDigest::from_hex(&r.0)?,
+        cas_root: r.1,
+        ref_count: from_db_u64(r.2),
+        rollback_pin_count: from_db_u64(r.3),
+        created_at_ms: r.4,
+        updated_at_ms: r.5,
+    })
 }

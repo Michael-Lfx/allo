@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::store_error::{StoreError, StoreResult};
 
 /// Latest schema version created by this binary.
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// Highest `min_reader_version` supported by this binary.
 pub const READER_SCHEMA_VERSION: u32 = 1;
@@ -19,6 +19,8 @@ pub const DEFAULT_TOTAL_QUOTA_BYTES: u64 = 1024 * 1024 * 1024;
 const V1_INITIAL_SQL: &str = include_str!("v1_initial.sql");
 const V2_VERIFY_REPORT_TARGET_PATH_SQL: &str =
     "ALTER TABLE verify_reports ADD COLUMN target_path TEXT;";
+const V3_CAS_ROOTS_AND_INDEXES_SQL: &str =
+    include_str!("v3_cas_roots_and_indexes.sql");
 
 /// Metadata read from `schema_meta` for compatibility checks and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +102,25 @@ pub(crate) fn apply_migrations(
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
             params![2_i64, "v2_verify_report_target_path", now_ms],
+        )
+        .map_err(StoreError::from_sqlite)?;
+    }
+
+    let v3_applied: Option<i64> = tx
+        .query_row(
+            "SELECT version FROM schema_migrations WHERE version = 3",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from_sqlite)?;
+
+    if v3_applied.is_none() {
+        tx.execute_batch(V3_CAS_ROOTS_AND_INDEXES_SQL)
+            .map_err(StoreError::from_sqlite)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            params![3_i64, "v3_cas_roots_and_indexes", now_ms],
         )
         .map_err(StoreError::from_sqlite)?;
     }

@@ -757,3 +757,1023 @@ fn resume_incomplete_plans_report_surfaces_completed_and_failed_tasks() {
     assert_eq!(fs::read(&f_b).expect("f_b"), b"b-v0");
     assert_eq!(fs::read(&f_a).expect("f_a"), b"a-external-tamper");
 }
+
+#[test]
+fn publish_staged_repairs_zero_byte_and_corrupted_blobs_and_rejects_symlinks_fail_closed()
+ {
+    let ws = ScratchWorkspace::new("publish-staged-integrity");
+    let (_, cas, exec) = ws.open_stack("boot-publish-integrity");
+
+    // 1. Pre-existing 0-byte read-only CAS blob -> publish_staged detects and atomically repairs it.
+    let zero_payload = b"original-workbook-payload-for-zero-repair";
+    let zero_digest = ContentDigest::from_bytes(zero_payload);
+    let zero_dst = cas.object_path(&zero_digest);
+    fs::write(&zero_dst, b"").expect("seed 0-byte corrupt dst");
+    {
+        let mut perms = fs::metadata(&zero_dst).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&zero_dst, perms).expect("set readonly");
+    }
+
+    let repaired_zero = cas
+        .store_bytes(zero_payload, QuotaReservationKind::RollbackPinned)
+        .expect("store_bytes must repair pre-existing 0-byte dst");
+    assert_eq!(repaired_zero.digest, zero_digest);
+    assert_eq!(
+        fs::read(&zero_dst).expect("read repaired zero dst"),
+        zero_payload
+    );
+    assert_eq!(
+        cas.verify_object(&zero_digest).expect("verify repaired"),
+        zero_payload.len() as u64
+    );
+    assert!(
+        fs::metadata(&zero_dst)
+            .expect("repaired meta")
+            .permissions()
+            .readonly(),
+        "repaired CAS object must remain read-only"
+    );
+
+    // Rollback against a file whose pre-existing CAS slot was 0-byte also repairs and restores cleanly.
+    let target_doc = ws.path("repaired-doc.txt");
+    let orig_bytes = b"rollback-source-bytes-v0";
+    let orig_digest = ContentDigest::from_bytes(orig_bytes);
+    fs::write(&target_doc, orig_bytes).expect("seed target doc");
+    fs::write(cas.object_path(&orig_digest), b"")
+        .expect("poison cas slot with 0-byte blob");
+    let task = TaskId::new("task-zero-repair-rb").expect("valid task");
+    apply_committed_edit(&exec, &task, &target_doc, b"mutated-v1");
+    let plan = exec.plan_rollback(&task, WalSeq::ZERO).expect("plan");
+    let rb = exec
+        .execute_plan(&plan.plan_id)
+        .expect("rollback succeeds via repaired CAS blob");
+    assert_eq!(rb.plan.state, RollbackPlanState::Completed);
+    assert_eq!(fs::read(&target_doc).expect("restored doc"), orig_bytes);
+
+    // 2. Pre-existing same-length tampered read-only blob -> SHA-256 mismatch triggers atomic repair.
+    let tamper_payload = b"same-length-verified-payload-v1";
+    let tamper_digest = ContentDigest::from_bytes(tamper_payload);
+    let tamper_dst = cas.object_path(&tamper_digest);
+    let mut bad_bytes = tamper_payload.to_vec();
+    bad_bytes[0] ^= 0xff;
+    assert_eq!(bad_bytes.len(), tamper_payload.len());
+    fs::write(&tamper_dst, &bad_bytes).expect("seed tampered same-len dst");
+    {
+        let mut perms = fs::metadata(&tamper_dst).expect("meta").permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&tamper_dst, perms).expect("set readonly");
+    }
+
+    let repaired_tamper = cas
+        .store_bytes(tamper_payload, QuotaReservationKind::Regular)
+        .expect("store_bytes must repair same-length tampered dst");
+    assert_eq!(repaired_tamper.digest, tamper_digest);
+    assert_eq!(
+        fs::read(&tamper_dst).expect("read repaired tamper dst"),
+        tamper_payload
+    );
+    assert_eq!(
+        cas.verify_object(&tamper_digest).expect("verify tamper"),
+        tamper_payload.len() as u64
+    );
+
+    // 3. Hostile: directory / junction / symlink at `dst` MUST fail closed without clobbering target.
+    let dir_payload = b"directory-collision-payload";
+    let dir_digest = ContentDigest::from_bytes(dir_payload);
+    let dir_dst = cas.object_path(&dir_digest);
+    fs::create_dir(&dir_dst).expect("seed hostile directory at dst");
+    assert!(
+        cas.store_bytes(dir_payload, QuotaReservationKind::Regular)
+            .is_err(),
+        "directory at CAS dst must fail closed"
+    );
+    assert!(
+        cas.get_object(&dir_digest).expect("q dir").is_none(),
+        "failed publish must not persist cas_objects row"
+    );
+    assert!(
+        flowy_core::fs::is_dir(&dir_dst),
+        "directory at dst must not be deleted"
+    );
+    fs::remove_dir(&dir_dst).expect("cleanup dir dst");
+
+    let outside = ScratchWorkspace::new("outside-cas-dst-target");
+    let outside_dir = outside.path("target-dir");
+    fs::create_dir_all(&outside_dir).expect("create outside dir");
+    let outside_secret = outside_dir.join("secret.txt");
+    fs::write(&outside_secret, b"outside-must-remain-intact")
+        .expect("seed outside secret");
+
+    let junc_payload = b"junction-symlink-collision-payload";
+    let junc_digest = ContentDigest::from_bytes(junc_payload);
+    let junc_dst = cas.object_path(&junc_digest);
+    #[cfg(unix)]
+    let junc_created =
+        std::os::unix::fs::symlink(&outside_dir, &junc_dst).is_ok();
+    #[cfg(windows)]
+    let junc_created = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc_dst)
+            .arg(&outside_dir)
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(junc_created, "must create symlink or NTFS junction at dst");
+    assert!(
+        cas.store_bytes(junc_payload, QuotaReservationKind::Regular)
+            .is_err(),
+        "symlink/junction at CAS dst must fail closed"
+    );
+    assert!(
+        cas.get_object(&junc_digest).expect("q junc").is_none(),
+        "rejected symlink/junction must not create cas_objects row"
+    );
+    assert_eq!(
+        fs::read(&outside_secret).expect("outside secret intact"),
+        b"outside-must-remain-intact"
+    );
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&junc_dst);
+    #[cfg(unix)]
+    let _ = fs::remove_file(&junc_dst);
+
+    // Also test file symlink at `dst` when OS permissions allow file symlinks.
+    let file_link_payload = b"file-symlink-collision-payload";
+    let file_link_digest = ContentDigest::from_bytes(file_link_payload);
+    let file_link_dst = cas.object_path(&file_link_digest);
+    #[cfg(unix)]
+    let file_link_res =
+        std::os::unix::fs::symlink(&outside_secret, &file_link_dst);
+    #[cfg(windows)]
+    let file_link_res =
+        std::os::windows::fs::symlink_file(&outside_secret, &file_link_dst);
+    if file_link_res.is_ok() {
+        assert!(
+            cas.store_bytes(file_link_payload, QuotaReservationKind::Regular)
+                .is_err(),
+            "file symlink at CAS dst must fail closed"
+        );
+        assert!(cas.get_object(&file_link_digest).expect("q fl").is_none());
+        assert_eq!(
+            fs::read(&outside_secret).expect("outside secret untouched"),
+            b"outside-must-remain-intact"
+        );
+        let _ = fs::remove_file(&file_link_dst);
+    }
+
+    // 4. Leftover `.stage.<other_pid>.0.tmp` file does not block reopen/store/GC and
+    //    must NOT be blindly deleted by GC without cross-process liveness/lock proof.
+    let other_pid = std::process::id().wrapping_add(1);
+    let other_tmp =
+        ws.0.join(".flowy")
+            .join("cas")
+            .join(format!(".stage.{other_pid}.0.tmp"));
+    fs::write(&other_tmp, b"interrupted-partial-stage")
+        .expect("seed other-pid stage tmp");
+    drop(exec);
+    drop(cas);
+
+    let (_, cas_reopened, _) = ws.open_stack("boot-publish-reopen");
+    let fresh = cas_reopened
+        .store_bytes(
+            b"fresh-after-interrupted-stage",
+            QuotaReservationKind::Regular,
+        )
+        .expect("store after interrupted tmp");
+    assert_eq!(
+        cas_reopened
+            .verify_object(&fresh.digest)
+            .expect("verify fresh"),
+        fresh.byte_len
+    );
+    let _ = cas_reopened
+        .collect_garbage(0)
+        .expect("gc without blind sweep");
+    assert!(
+        flowy_core::fs::exists(&other_tmp).unwrap_or(false),
+        "other-pid .stage.*.tmp must not be blindly deleted without cross-process exclusion"
+    );
+    let _ = fs::remove_file(&other_tmp);
+}
+
+#[test]
+fn cross_workspace_shared_sha256_isolation_and_ref_idempotency() {
+    let db_dir = ScratchWorkspace::new("xws-shared-db");
+    let ws_a = ScratchWorkspace::new("xws-shared-a");
+    let ws_b = ScratchWorkspace::new("xws-shared-b");
+    let store = Arc::new(
+        RuntimeStore::open(
+            db_dir.path("shared_runtime.sqlite3"),
+            BootId::new("boot-xws-iso").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("open shared store"),
+    );
+    let cas_a =
+        CasStore::for_workspace(&ws_a.0, Arc::clone(&store)).expect("cas_a");
+    let cas_b =
+        CasStore::for_workspace(&ws_b.0, Arc::clone(&store)).expect("cas_b");
+
+    // 1. Both workspaces store IDENTICAL content (Regular).
+    let shared_bytes = b"identical-payload-across-two-workspaces";
+    let rec_a = cas_a
+        .store_bytes(shared_bytes, QuotaReservationKind::Regular)
+        .expect("store in ws_a");
+    let rec_b = cas_b
+        .store_bytes(shared_bytes, QuotaReservationKind::Regular)
+        .expect("store in ws_b");
+    assert_eq!(rec_a.digest, rec_b.digest);
+    assert_eq!(rec_b.ref_count, 2);
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&rec_a.digest))
+            .unwrap_or(false)
+    );
+    assert!(
+        flowy_core::fs::exists(cas_b.object_path(&rec_b.digest))
+            .unwrap_or(false)
+    );
+    assert_eq!(
+        cas_a.quota_snapshot().expect("snap").used_regular_bytes,
+        shared_bytes.len() as u64
+    );
+
+    // Release from ws_a + duplicate releases MUST be idempotent and NEVER steal ws_b's ref!
+    assert_eq!(cas_a.release_ref(&rec_a.digest).expect("rel a 1"), 1);
+    assert_eq!(cas_a.release_ref(&rec_a.digest).expect("rel a dup 2"), 1);
+    assert_eq!(cas_a.release_ref(&rec_a.digest).expect("rel a dup 3"), 1);
+
+    // GC on ws_a deletes ONLY ws_a's disk blob while keeping ws_b's blob and global metadata row!
+    let gc_a = cas_a.collect_garbage(0).expect("gc ws_a");
+    assert_eq!(gc_a.unreferenced_reclaimed, 1);
+    assert_eq!(gc_a.retained_protected_objects, 1);
+    assert!(
+        !flowy_core::fs::exists(cas_a.object_path(&rec_a.digest))
+            .unwrap_or(false),
+        "ws_a blob must be removed after ws_a release + GC"
+    );
+    assert!(
+        flowy_core::fs::exists(cas_b.object_path(&rec_b.digest))
+            .unwrap_or(false),
+        "ws_b blob MUST remain intact while ws_b still holds a ref"
+    );
+    assert_eq!(
+        cas_b.verify_object(&rec_b.digest).expect("verify ws_b"),
+        shared_bytes.len() as u64
+    );
+    assert_eq!(
+        cas_b
+            .get_object(&rec_b.digest)
+            .expect("q")
+            .expect("global row preserved")
+            .ref_count,
+        1
+    );
+
+    // Duplicate release on ws_a AFTER ws_a GC still must NOT steal ws_b's ref!
+    assert_eq!(cas_a.release_ref(&rec_a.digest).expect("rel a post-gc"), 1);
+
+    // Release from ws_b (with duplicate release safety) + GC cleans ws_b blob and global row.
+    assert_eq!(cas_b.release_ref(&rec_b.digest).expect("rel b 1"), 0);
+    assert_eq!(cas_b.release_ref(&rec_b.digest).expect("rel b dup 2"), 0);
+    let gc_b = cas_b.collect_garbage(0).expect("gc ws_b");
+    assert_eq!(gc_b.unreferenced_reclaimed, 1);
+    assert_eq!(gc_b.reclaimed_bytes, shared_bytes.len() as u64);
+    assert!(
+        !flowy_core::fs::exists(cas_b.object_path(&rec_b.digest))
+            .unwrap_or(false)
+    );
+    assert!(cas_b.get_object(&rec_b.digest).expect("q final").is_none());
+    let snap_after_reg = cas_b.quota_snapshot().expect("snap final");
+    assert_eq!(snap_after_reg.used_regular_bytes, 0);
+    assert_eq!(snap_after_reg.used_rollback_bytes, 0);
+
+    // 2. Cross-workspace mixed Regular (ws_a) + RollbackPinned (ws_b):
+    //    ws_a releases WITHOUT running ws_a GC first, then ws_b releases its rollback pin,
+    //    then ws_a runs GC -> ZERO orphan disk blob in ws_a and ZERO quota leak!
+    let mixed_bytes = b"cross-workspace-mixed-regular-and-rollback-pin";
+    let mix_a = cas_a
+        .store_bytes(mixed_bytes, QuotaReservationKind::Regular)
+        .expect("mix a");
+    let mix_b = cas_b
+        .store_bytes(mixed_bytes, QuotaReservationKind::RollbackPinned)
+        .expect("mix b");
+    assert_eq!(mix_a.digest, mix_b.digest);
+    assert_eq!(cas_a.release_ref(&mix_a.digest).expect("rel mix a"), 1);
+    // Duplicate release_rollback_pin from ws_b: first reclaims ws_b blob, second is no-op.
+    assert!(
+        cas_b
+            .release_rollback_pin(&mix_b.digest)
+            .expect("rel pin mix b")
+    );
+    assert!(
+        !cas_b
+            .release_rollback_pin(&mix_b.digest)
+            .expect("dup rel pin mix b")
+    );
+    assert!(
+        !flowy_core::fs::exists(cas_b.object_path(&mix_b.digest))
+            .unwrap_or(false)
+    );
+    // ws_a's disk blob is still cleaned up cleanly when ws_a runs GC, and global metadata + quota hit 0!
+    let gc_mix_a = cas_a.collect_garbage(0).expect("gc mix a");
+    assert_eq!(gc_mix_a.unreferenced_reclaimed, 1);
+    assert_eq!(gc_mix_a.reclaimed_bytes, mixed_bytes.len() as u64);
+    assert!(
+        !flowy_core::fs::exists(cas_a.object_path(&mix_a.digest))
+            .unwrap_or(false)
+    );
+    assert!(cas_a.get_object(&mix_a.digest).expect("q mix").is_none());
+    let snap_after_mix = cas_a.quota_snapshot().expect("snap mix");
+    assert_eq!(snap_after_mix.used_regular_bytes, 0);
+    assert_eq!(snap_after_mix.used_rollback_bytes, 0);
+
+    // 3. Duplicate `release_rollback_pin` on same-workspace mixed Regular + RollbackPinned
+    //    must NEVER steal the live Regular ref or unlink the live blob.
+    let dup_pin_bytes = b"same-ws-mixed-dup-release-rollback-pin";
+    let dp_reg = cas_a
+        .store_bytes(dup_pin_bytes, QuotaReservationKind::Regular)
+        .expect("dp reg");
+    let dp_pin = cas_a
+        .store_bytes(dup_pin_bytes, QuotaReservationKind::RollbackPinned)
+        .expect("dp pin");
+    assert_eq!(dp_reg.digest, dp_pin.digest);
+    assert!(
+        !cas_a
+            .release_rollback_pin(&dp_pin.digest)
+            .expect("rel pin 1")
+    );
+    assert!(
+        !cas_a
+            .release_rollback_pin(&dp_pin.digest)
+            .expect("dup rel pin 2 must be no-op")
+    );
+    assert_eq!(
+        cas_a
+            .get_object(&dp_pin.digest)
+            .expect("q dp")
+            .expect("live regular row preserved")
+            .ref_count,
+        1
+    );
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&dp_pin.digest))
+            .unwrap_or(false)
+    );
+    assert_eq!(
+        cas_a
+            .collect_garbage(0)
+            .expect("gc dp")
+            .unreferenced_reclaimed,
+        0
+    );
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&dp_pin.digest))
+            .unwrap_or(false)
+    );
+    assert_eq!(cas_a.release_ref(&dp_reg.digest).expect("rel dp reg"), 0);
+    assert_eq!(
+        cas_a
+            .collect_garbage(0)
+            .expect("gc dp final")
+            .unreferenced_reclaimed,
+        1
+    );
+    assert!(
+        !flowy_core::fs::exists(cas_a.object_path(&dp_pin.digest))
+            .unwrap_or(false)
+    );
+
+    // 4. Cross-workspace Regular(A) + RollbackPinned(B): calling `cas_a.release_rollback_pin`
+    //    must return Ok(false) and preserve BOTH A's Regular ref/blob AND B's RollbackPinned ref.
+    let cross_guard_bytes = b"cross-ws-regular-a-cannot-release-b-pin";
+    let cg_a = cas_a
+        .store_bytes(cross_guard_bytes, QuotaReservationKind::Regular)
+        .expect("cg a");
+    let cg_b = cas_b
+        .store_bytes(cross_guard_bytes, QuotaReservationKind::RollbackPinned)
+        .expect("cg b");
+    assert_eq!(cg_a.digest, cg_b.digest);
+    assert!(
+        !cas_a
+            .release_rollback_pin(&cg_a.digest)
+            .expect("cas_a has no rollback pin to release")
+    );
+    assert_eq!(
+        cas_a
+            .get_object(&cg_a.digest)
+            .expect("q cg")
+            .expect("exists")
+            .ref_count,
+        2
+    );
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&cg_a.digest))
+            .unwrap_or(false)
+    );
+    assert!(
+        flowy_core::fs::exists(cas_b.object_path(&cg_b.digest))
+            .unwrap_or(false)
+    );
+    assert_eq!(cas_a.release_ref(&cg_a.digest).expect("rel cg a"), 1);
+    assert_eq!(
+        cas_a
+            .collect_garbage(0)
+            .expect("gc cg a")
+            .unreferenced_reclaimed,
+        1
+    );
+    assert!(
+        !flowy_core::fs::exists(cas_a.object_path(&cg_a.digest))
+            .unwrap_or(false)
+    );
+    assert!(
+        flowy_core::fs::exists(cas_b.object_path(&cg_b.digest))
+            .unwrap_or(false)
+    );
+    assert!(cas_b.release_rollback_pin(&cg_b.digest).expect("rel cg b"));
+    assert!(
+        !flowy_core::fs::exists(cas_b.object_path(&cg_b.digest))
+            .unwrap_or(false)
+    );
+    assert!(cas_b.get_object(&cg_b.digest).expect("q cg end").is_none());
+
+    // 5. Duplicate `release_ref` on same-workspace mixed Regular + RollbackPinned
+    //    must NEVER erode the active rollback pin or let GC delete the pinned blob.
+    let dup_ref_bytes = b"same-ws-mixed-dup-release-ref-protects-pin";
+    let dr_reg = cas_a
+        .store_bytes(dup_ref_bytes, QuotaReservationKind::Regular)
+        .expect("dr reg");
+    let dr_pin = cas_a
+        .store_bytes(dup_ref_bytes, QuotaReservationKind::RollbackPinned)
+        .expect("dr pin");
+    assert_eq!(dr_reg.digest, dr_pin.digest);
+    assert_eq!(cas_a.release_ref(&dr_reg.digest).expect("rel dr 1"), 1);
+    assert_eq!(
+        cas_a
+            .release_ref(&dr_reg.digest)
+            .expect("dup rel dr 2 must not erode pin"),
+        1
+    );
+    assert_eq!(
+        cas_a
+            .release_ref(&dr_reg.digest)
+            .expect("dup rel dr 3 must not erode pin"),
+        1
+    );
+    assert_eq!(
+        cas_a
+            .collect_garbage(0)
+            .expect("gc dr")
+            .unreferenced_reclaimed,
+        0
+    );
+    assert!(
+        flowy_core::fs::exists(cas_a.object_path(&dr_pin.digest))
+            .unwrap_or(false),
+        "pinned blob must survive duplicate release_ref + GC"
+    );
+    assert!(
+        cas_a
+            .release_rollback_pin(&dr_pin.digest)
+            .expect("rel dr pin")
+    );
+    assert!(
+        !flowy_core::fs::exists(cas_a.object_path(&dr_pin.digest))
+            .unwrap_or(false)
+    );
+    let snap_final = cas_a.quota_snapshot().expect("snap final all");
+    assert_eq!(snap_final.used_regular_bytes, 0);
+    assert_eq!(snap_final.used_rollback_bytes, 0);
+}
+
+#[test]
+fn cas_v3_root_ref_api_canonical_key_empty_blob_and_integrity_error_variant() {
+    let db_dir = ScratchWorkspace::new("v3-api-db");
+    let ws_a = ScratchWorkspace::new("v3-api-a");
+    let ws_b = ScratchWorkspace::new("v3-api-b");
+    let store = Arc::new(
+        RuntimeStore::open(
+            db_dir.path("runtime.sqlite3"),
+            BootId::new("boot-v3-api").expect("valid boot"),
+            HostImmutableConfig::default(),
+        )
+        .expect("open shared store"),
+    );
+
+    // 1. Canonical cas_root_key maps alternate path spellings for the same dir to one root row.
+    let cas_a1 =
+        CasStore::for_workspace(&ws_a.0, Arc::clone(&store)).expect("cas_a1");
+    let dotted_cas = ws_a.0.join(".").join(".flowy").join("cas");
+    let cas_a2 =
+        CasStore::open(dotted_cas, Arc::clone(&store)).expect("cas_a2");
+    assert_eq!(cas_a1.cas_root_key(), cas_a2.cas_root_key());
+
+    #[cfg(windows)]
+    {
+        let raw_dir = ws_a.0.join(".flowy").join("cas");
+        let canon = fs::canonicalize(&raw_dir).expect("canonicalize win cas");
+        let cas_a_verbatim = CasStore::open(canon, Arc::clone(&store))
+            .expect("open verbatim cas");
+        assert_eq!(cas_a1.cas_root_key(), cas_a_verbatim.cas_root_key());
+
+        let slashed =
+            PathBuf::from(raw_dir.to_string_lossy().replace('\\', "/"));
+        let cas_a_slashed = CasStore::open(slashed, Arc::clone(&store))
+            .expect("open forward-slash cas");
+        assert_eq!(cas_a1.cas_root_key(), cas_a_slashed.cas_root_key());
+
+        let upper_case =
+            PathBuf::from(raw_dir.to_string_lossy().to_uppercase());
+        let cas_a_upper = CasStore::open(upper_case, Arc::clone(&store))
+            .expect("open uppercase cas alias");
+        assert_eq!(cas_a1.cas_root_key(), cas_a_upper.cas_root_key());
+    }
+
+    let cas_b =
+        CasStore::for_workspace(&ws_b.0, Arc::clone(&store)).expect("cas_b");
+    assert_ne!(cas_a1.cas_root_key(), cas_b.cas_root_key());
+
+    let shared = b"root-ref-api-tracked-payload";
+    let rec1 = cas_a1
+        .store_bytes(shared, QuotaReservationKind::Regular)
+        .expect("store a1");
+    let rec2 = cas_a2
+        .store_bytes(shared, QuotaReservationKind::RollbackPinned)
+        .expect("store a2");
+    let rec3 = cas_b
+        .store_bytes(shared, QuotaReservationKind::RollbackPinned)
+        .expect("store b");
+    assert_eq!(rec1.digest, rec2.digest);
+    assert_eq!(rec1.digest, rec3.digest);
+
+    let root_a = cas_a1
+        .get_root_ref(&rec1.digest)
+        .expect("q root a")
+        .expect("root a exists");
+    assert_eq!(root_a.ref_count, 2);
+    assert_eq!(root_a.rollback_pin_count, 1);
+    let root_b = cas_b
+        .get_root_ref(&rec1.digest)
+        .expect("q root b")
+        .expect("root b exists");
+    assert_eq!(root_b.ref_count, 1);
+    assert_eq!(root_b.rollback_pin_count, 1);
+    assert_eq!(
+        cas_a1.list_object_roots(&rec1.digest).expect("list").len(),
+        2
+    );
+
+    // 2. Hostile non-regular dst returns structured StoreError::CasIntegrityFailed.
+    let bad_payload = b"integrity-variant-payload";
+    let bad_digest = ContentDigest::from_bytes(bad_payload);
+    let bad_dst = cas_a1.object_path(&bad_digest);
+    fs::create_dir(&bad_dst).expect("seed dir");
+    let err = cas_a1
+        .store_bytes(bad_payload, QuotaReservationKind::Regular)
+        .expect_err("dir dst must return CasIntegrityFailed");
+    assert!(
+        matches!(err, StoreError::CasIntegrityFailed { .. }),
+        "expected CasIntegrityFailed, got {err:?}"
+    );
+    fs::remove_dir(&bad_dst).expect("cleanup dir");
+
+    // 3. Legitimate 0-byte empty payload deduplicates cleanly and repairs if tampered.
+    let empty_rec = cas_a1
+        .store_bytes(b"", QuotaReservationKind::Regular)
+        .expect("store empty");
+    let empty_dst = cas_a1.object_path(&empty_rec.digest);
+    assert_eq!(
+        cas_a1.verify_object(&empty_rec.digest).expect("verify 0"),
+        0
+    );
+    let empty_dedup = cas_a1
+        .store_bytes(b"", QuotaReservationKind::Regular)
+        .expect("dedup empty");
+    assert_eq!(empty_dedup.ref_count, 2);
+    // Tamper the 0-byte blob with non-empty bytes -> next store repairs it back to 0 bytes.
+    {
+        let mut perms = fs::metadata(&empty_dst).expect("meta").permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "test clears read-only attribute to tamper the CAS blob before verifying atomic repair"
+        )]
+        perms.set_readonly(false);
+        fs::set_permissions(&empty_dst, perms).expect("clear ro");
+    }
+    fs::write(&empty_dst, b"tampered-non-empty").expect("tamper empty dst");
+    let empty_repaired = cas_a1
+        .store_bytes(b"", QuotaReservationKind::Regular)
+        .expect("repair tampered empty dst");
+    assert_eq!(empty_repaired.ref_count, 3);
+    assert_eq!(
+        cas_a1
+            .verify_object(&empty_rec.digest)
+            .expect("verify repaired empty"),
+        0
+    );
+
+    // 4. Hostile UNC / device / traversal / relative CAS roots fail closed in CasStore::open.
+    for hostile in [
+        PathBuf::from(r"\\attacker-smb\share\.flowy\cas"),
+        PathBuf::from("//attacker-smb/share/.flowy/cas"),
+        PathBuf::from(r"\??\C:\Windows\cas"),
+        PathBuf::from(r"\\.\C:\cas"),
+        PathBuf::from("rel/cas"),
+        PathBuf::from("relative_cas"),
+        ws_a.0.join("..").join("escape-cas"),
+    ] {
+        let open_err = CasStore::open(hostile, Arc::clone(&store))
+            .expect_err("hostile CAS root must fail closed");
+        assert!(
+            matches!(open_err, StoreError::InvalidCapabilityPath { .. }),
+            "expected InvalidCapabilityPath, got {open_err:?}"
+        );
+    }
+}
+
+const TWO_PROC_CAS_DIR_ENV: &str = "FLOWY_CAS_TWO_PROC_CAS_DIR";
+const TWO_PROC_READY_ENV: &str = "FLOWY_CAS_TWO_PROC_READY";
+const TWO_PROC_RELEASE_ENV: &str = "FLOWY_CAS_TWO_PROC_RELEASE";
+const TWO_PROC_PAYLOAD: &[u8] =
+    b"live-other-process-in-flight-cas-stage-payload";
+
+struct ChildReapGuard(Option<std::process::Child>);
+
+impl Drop for ChildReapGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+#[ignore = "child subprocess entry point invoked by two_process_gc_never_deletes_live_other_process_stage_tmp"]
+fn two_process_gc_child_stage_writer() {
+    use std::time::{Duration, Instant};
+
+    let cas_dir = PathBuf::from(
+        std::env::var_os(TWO_PROC_CAS_DIR_ENV)
+            .expect("child requires FLOWY_CAS_TWO_PROC_CAS_DIR"),
+    );
+    let ready_path = PathBuf::from(
+        std::env::var_os(TWO_PROC_READY_ENV)
+            .expect("child requires FLOWY_CAS_TWO_PROC_READY"),
+    );
+    let release_path = PathBuf::from(
+        std::env::var_os(TWO_PROC_RELEASE_ENV)
+            .expect("child requires FLOWY_CAS_TWO_PROC_RELEASE"),
+    );
+
+    let child_pid = std::process::id();
+    let stage_tmp = cas_dir.join(format!(".stage.{child_pid}.0.tmp"));
+    let mut handle = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&stage_tmp)
+        .expect("child create active stage tmp");
+    handle
+        .write_all(TWO_PROC_PAYLOAD)
+        .expect("child write stage payload");
+    handle.sync_all().expect("child sync stage payload");
+
+    // Signal parent that this separate OS process holds an active `.stage.<pid>.0.tmp`.
+    atomic_write_durable(&ready_path, child_pid.to_string().as_bytes())
+        .expect("child signal ready");
+
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while !flowy_core::fs::exists(&release_path).unwrap_or(false) {
+        assert!(
+            Instant::now() < deadline,
+            "child timed out waiting for parent release signal"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    drop(handle);
+    let observed = fs::read(&stage_tmp)
+        .expect("child stage tmp must still exist after concurrent parent GC");
+    assert_eq!(observed, TWO_PROC_PAYLOAD);
+    fs::remove_file(&stage_tmp).expect("child clean own stage tmp");
+}
+
+#[test]
+fn two_process_gc_never_deletes_live_other_process_stage_tmp() {
+    use std::time::{Duration, Instant};
+
+    let ws = ScratchWorkspace::new("two-proc-gc");
+    let (store, cas, _) = ws.open_stack("boot-two-proc-parent");
+    let cas_dir = ws.0.join(".flowy").join("cas");
+    let ready_path = ws.path("child.ready");
+    let release_path = ws.path("child.release");
+
+    // Seed one unreferenced blob so parent GC actually executes disk unlinks during the test.
+    let unref = cas
+        .store_bytes(
+            b"parent-unreferenced-blob-for-gc",
+            QuotaReservationKind::Regular,
+        )
+        .expect("store unref");
+    assert_eq!(cas.release_ref(&unref.digest).expect("rel unref"), 0);
+
+    let exe = std::env::current_exe().expect("resolve current test binary");
+    let child = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "two_process_gc_child_stage_writer",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(TWO_PROC_CAS_DIR_ENV, &cas_dir)
+        .env(TWO_PROC_READY_ENV, &ready_path)
+        .env(TWO_PROC_RELEASE_ENV, &release_path)
+        .spawn()
+        .expect("spawn real child process");
+    let mut child_guard = ChildReapGuard(Some(child));
+
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while !flowy_core::fs::exists(&ready_path).unwrap_or(false) {
+        let child_ref = child_guard.0.as_mut().expect("child handle");
+        if let Some(exited) =
+            child_ref.try_wait().expect("poll child before ready")
+        {
+            panic!("child exited prematurely before signaling ready: {exited}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "parent timed out waiting for child ready signal"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    let child_pid: u32 = fs::read_to_string(&ready_path)
+        .expect("read child pid")
+        .trim()
+        .parse()
+        .expect("parse child pid");
+    assert_ne!(
+        child_pid,
+        std::process::id(),
+        "two-process regression must exercise a distinct OS PID"
+    );
+
+    let child_stage_tmp = cas_dir.join(format!(".stage.{child_pid}.0.tmp"));
+    assert!(
+        flowy_core::fs::exists(&child_stage_tmp).unwrap_or(false),
+        "child active stage tmp must exist before GC"
+    );
+
+    // Run both single-root and multi-root GC while the child OS process is alive.
+    let gc_single = cas.collect_garbage(0).expect("parent single-root gc");
+    assert_eq!(gc_single.unreferenced_reclaimed, 1);
+    assert!(
+        !flowy_core::fs::exists(cas.object_path(&unref.digest))
+            .unwrap_or(false)
+    );
+    let _ = CasStore::collect_garbage_across_roots(
+        &store,
+        std::slice::from_ref(&cas_dir),
+        0,
+    )
+    .expect("parent multi-root gc");
+
+    // Verify child process is STILL alive and its `.stage.<child_pid>.0.tmp` survived intact.
+    let child_ref = child_guard.0.as_mut().expect("child handle");
+    assert!(
+        child_ref.try_wait().expect("poll child after gc").is_none(),
+        "child process must remain alive throughout parent GC"
+    );
+    assert!(
+        flowy_core::fs::exists(&child_stage_tmp).unwrap_or(false),
+        "parent GC must NEVER delete another live process's .stage.<pid>.0.tmp"
+    );
+    assert_eq!(
+        fs::read(&child_stage_tmp).expect("read surviving child tmp"),
+        TWO_PROC_PAYLOAD
+    );
+
+    // Release child and verify clean exit.
+    atomic_write_durable(&release_path, b"go").expect("signal child release");
+    let status = child_guard
+        .0
+        .take()
+        .expect("child handle")
+        .wait()
+        .expect("wait child exit");
+    assert!(
+        status.success(),
+        "child process must verify its surviving stage tmp and exit cleanly: {status}"
+    );
+    assert!(!flowy_core::fs::exists(&child_stage_tmp).unwrap_or(false));
+}
+
+const REPUBLISH_BYTES: &[u8] = b"shared cross-root rollback";
+const WRITER_WS: &str = "FLOWY_CAS_REPUBLISH_WORKSPACE";
+
+fn seed_shared_roots(
+    a: &ScratchWorkspace,
+    b: &ScratchWorkspace,
+) -> Result<(CasStore, CasStore, ContentDigest), StoreError> {
+    let (store, first, _) = a.open_stack("boot-parent");
+    let second = CasStore::for_workspace(&b.0, store)?;
+    let digest = first
+        .store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)?
+        .digest;
+    second.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)?;
+    assert_eq!(first.release_ref(&digest)?, 1);
+    Ok((first, second, digest))
+}
+
+// Called inside a write transaction on a different connection. The contender
+// cannot finish its SQL until we observe its CAS lock and release the transaction.
+fn wait_for_cas_lock(ws: &ScratchWorkspace) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    let probe = flowy_core::fs::open(ws.path("runtime.sqlite3-cas.lock"))?;
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(3));
+    loop {
+        match probe.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+            result => result?,
+        }
+        probe.unlock()?;
+        assert!(
+            Instant::now() < deadline,
+            "contender never acquired CAS lock"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn verify_republished_roots(
+    a: &ScratchWorkspace,
+    b: &ScratchWorkspace,
+    d: &ContentDigest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (store, first, _) = a.open_stack("boot-verify");
+    let second = CasStore::for_workspace(&b.0, store)?;
+    let len = REPUBLISH_BYTES.len() as u64;
+    let global = first.get_object(d)?.ok_or("missing object")?;
+    assert_eq!(global.ref_count, 2);
+    assert!(global.pinned_for_rollback);
+    for (cas, pins) in [(&first, 1), (&second, 0)] {
+        let row = cas.get_root_ref(d)?.ok_or("missing root row")?;
+        assert_eq!((row.ref_count, row.rollback_pin_count), (1, pins));
+        assert_eq!(cas.verify_object(d)?, len);
+    }
+    let quota = first.quota_snapshot()?;
+    assert_eq!(
+        (quota.used_regular_bytes, quota.used_rollback_bytes),
+        (0, len)
+    );
+    assert!(first.release_rollback_pin(d)?);
+    assert_eq!(second.verify_object(d)?, len);
+    Ok(())
+}
+
+#[test]
+fn gc_before_republish_across_independent_connections() {
+    let a = ScratchWorkspace::new("gc-first-a");
+    let b = ScratchWorkspace::new("gc-first-b");
+    let (writer, other, digest) =
+        seed_shared_roots(&a, &b).expect("seed roots");
+    let (_, collector, _) = a.open_stack("boot-collector");
+    let gc = writer
+        .runtime_store()
+        .with_short_write_tx(|_| {
+            let handle =
+                std::thread::spawn(move || collector.collect_garbage(0));
+            wait_for_cas_lock(&a)?;
+            Ok(handle)
+        })
+        .expect("unblock GC");
+    writer
+        .store_bytes(REPUBLISH_BYTES, QuotaReservationKind::RollbackPinned)
+        .expect("republish A");
+    assert_eq!(
+        gc.join().expect("join").expect("GC").unreferenced_reclaimed,
+        1
+    );
+    drop((writer, other));
+    verify_republished_roots(&a, &b, &digest).expect("verify after reopen");
+}
+
+#[test]
+#[ignore = "entry point for republish_before_gc_across_processes"]
+fn republish_child_writer() {
+    let ws =
+        PathBuf::from(std::env::var_os(WRITER_WS).expect("child workspace"));
+    let store = RuntimeStore::open(
+        ws.join("runtime.sqlite3"),
+        BootId::new("boot-child").expect("boot"),
+        HostImmutableConfig::default(),
+    )
+    .expect("independent connection");
+    let writer = CasStore::for_workspace(&ws, Arc::new(store)).expect("writer");
+    atomic_write_durable(&ws.join("ready"), b"ready").expect("ready");
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(10));
+    while !flowy_core::fs::exists(ws.join("start")).expect("check start") {
+        assert!(std::time::Instant::now() < deadline, "start timeout");
+        std::thread::yield_now();
+    }
+    let record = writer
+        .store_bytes(REPUBLISH_BYTES, QuotaReservationKind::RollbackPinned)
+        .expect("republish A");
+    assert_eq!(record.ref_count, 2);
+    assert!(record.pinned_for_rollback);
+}
+
+#[test]
+fn republish_before_gc_across_processes() {
+    use std::time::{Duration, Instant};
+    let a = ScratchWorkspace::new("publish-first-a");
+    let b = ScratchWorkspace::new("publish-first-b");
+    let (first, second, digest) =
+        seed_shared_roots(&a, &b).expect("seed roots");
+    let child =
+        std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "republish_child_writer",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(WRITER_WS, &a.0)
+            .spawn()
+            .expect("spawn");
+    assert_ne!(child.id(), std::process::id());
+    let mut guard = ChildReapGuard(Some(child));
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while !flowy_core::fs::exists(a.path("ready")).expect("check ready") {
+        assert!(Instant::now() < deadline, "child startup timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    first
+        .runtime_store()
+        .with_short_write_tx(|_| {
+            atomic_write_durable(&a.path("start"), b"go")?;
+            wait_for_cas_lock(&a)?;
+            Ok(())
+        })
+        .expect("unblock publish");
+    let gc = CasStore::collect_garbage_across_roots(
+        first.runtime_store(),
+        &[a.path(".flowy/cas"), b.path(".flowy/cas")],
+        0,
+    )
+    .expect("GC");
+    assert!(
+        guard
+            .0
+            .take()
+            .expect("child")
+            .wait()
+            .expect("join")
+            .success()
+    );
+    assert_eq!(gc.unreferenced_reclaimed, 0);
+    drop((first, second));
+    verify_republished_roots(&a, &b, &digest).expect("verify after reopen");
+}
+
+#[test]
+fn invalid_cas_lock_fails_closed_and_discards_staging() {
+    let ws = ScratchWorkspace::new("blocked-lock");
+    let (store, cas, _) = ws.open_stack("boot");
+    let path = ws.path("runtime.sqlite3-cas.lock");
+    fs::create_dir(&path).expect("obstruct lock");
+    let d = ContentDigest::from_bytes(REPUBLISH_BYTES);
+    assert!(
+        cas.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)
+            .is_err()
+    );
+    assert!(cas.get_object(&d).expect("lookup").is_none());
+    assert_eq!(
+        fs::read_dir(ws.path(".flowy/cas"))
+            .expect("read root")
+            .count(),
+        0
+    );
+    assert!(cas.collect_garbage(0).is_err());
+    assert!(cas.release_rollback_pin(&d).is_err());
+    assert!(
+        CasStore::reconcile_unique_legacy_roots(
+            &store,
+            &[ws.path(".flowy/cas")]
+        )
+        .is_err()
+    );
+    fs::remove_dir(&path).expect("restore");
+    cas.store_bytes(REPUBLISH_BYTES, QuotaReservationKind::Regular)
+        .expect("retry");
+}

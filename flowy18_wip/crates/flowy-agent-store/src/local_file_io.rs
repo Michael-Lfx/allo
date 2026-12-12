@@ -43,14 +43,9 @@ pub fn current_epoch_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Pure lexical validation run BEFORE any filesystem syscall so UNC, device,
-/// and traversal paths fail closed without triggering outbound network probes.
-pub fn validate_absolute_lexical_path(path: &Path) -> Result<(), String> {
-    let raw = path.as_os_str().as_encoded_bytes();
-    if raw.is_empty() || raw.contains(&0) {
-        return Err("path must be non-empty without NUL bytes".into());
-    }
-    let bad_prefix = raw.starts_with(br"\??\")
+/// Returns `true` when `raw` starts with an unsafe UNC or Windows device namespace prefix.
+pub fn has_unsafe_unc_or_device_prefix(raw: &[u8]) -> bool {
+    raw.starts_with(br"\??\")
         || raw.starts_with(b"/??/")
         || raw.starts_with(br"\\.\")
         || raw.starts_with(b"//./")
@@ -62,8 +57,17 @@ pub fn validate_absolute_lexical_path(path: &Path) -> Result<(), String> {
                     [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic()
                 )
             },
-        );
-    if bad_prefix {
+        )
+}
+
+/// Pure lexical validation run BEFORE any filesystem syscall so UNC, device,
+/// and traversal paths fail closed without triggering outbound network probes.
+pub fn validate_absolute_lexical_path(path: &Path) -> Result<(), String> {
+    let raw = path.as_os_str().as_encoded_bytes();
+    if raw.is_empty() || raw.contains(&0) {
+        return Err("path must be non-empty without NUL bytes".into());
+    }
+    if has_unsafe_unc_or_device_prefix(raw) {
         return Err("UNC or device-namespace prefix forbidden".into());
     }
     if !path.is_absolute() {

@@ -7,6 +7,7 @@ mod wal_verify_tx;
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -23,6 +24,7 @@ use tracing::warn;
 
 use crate::capability::HostImmutableConfig;
 use crate::ids::{BootId, TicketId};
+use crate::local_file_io::{create_private_tmp_file, open_regular_reader};
 use crate::schema::{SchemaMetadata, apply_migrations};
 use crate::store_error::{StoreError, StoreResult};
 
@@ -56,6 +58,33 @@ pub struct CheckpointReport {
     pub busy: bool,
     pub log_frames: u32,
     pub checkpointed_frames: u32,
+}
+
+/// Keep the sidecar in place across unlocks so all waiters lock the same file.
+/// Closing this independent file handle releases its OS lock, even on a crash.
+pub(crate) struct CasIoGuard<'a> {
+    _sidecar: Option<File>,
+    _local: MutexGuard<'a, ()>,
+}
+
+fn lock_cas_sidecar(db_path: &Path) -> io::Result<File> {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push("-cas.lock");
+    let path = PathBuf::from(name);
+    ensure_no_symlink_components(&path)?;
+    let file = match open_regular_reader(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match create_private_tmp_file(&path) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    open_regular_reader(&path)?
+                }
+                result => result?,
+            }
+        }
+        result => result?,
+    };
+    file.lock()?;
+    Ok(file)
 }
 
 /// Thread-safe handle to Flowy 1.8's `SQLite` WAL persistence runtime.
@@ -111,7 +140,7 @@ impl RuntimeStore {
         )]
         let conn = Connection::open_with_flags(open_path, flags)
             .map_err(StoreError::from_sqlite)?;
-        Self::finish_init(conn, Some(path), boot_id, config)
+        Self::finish_init(conn, Some(fs::canonicalize(path)?), boot_id, config)
     }
 
     /// Opens an in-memory `SQLite` store for deterministic unit tests.
@@ -181,11 +210,20 @@ impl RuntimeStore {
         self.schema
     }
 
-    /// Serializes CAS publish/GC disk operations with their SQLite transactions.
-    pub(crate) fn lock_cas_io(&self) -> MutexGuard<'_, ()> {
-        self.cas_io_lock
+    /// Acquire before any CAS write transaction and hold through disk cleanup.
+    /// Independent connections share the database sidecar, never a lock on the
+    /// `SQLite` file itself. In-memory stores only need the local mutex.
+    pub(crate) fn lock_cas_io(&self) -> StoreResult<CasIoGuard<'_>> {
+        let local = self
+            .cas_io_lock
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sidecar =
+            self.db_path.as_deref().map(lock_cas_sidecar).transpose()?;
+        Ok(CasIoGuard {
+            _sidecar: sidecar,
+            _local: local,
+        })
     }
 
     /// Queries and returns the live `SQLite` PRAGMA settings on this connection.
