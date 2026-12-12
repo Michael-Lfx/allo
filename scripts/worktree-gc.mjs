@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 import { assertNoActiveDevSession } from './dev-session-lock.mjs';
 import {
   dirSizeGB,
@@ -450,11 +451,7 @@ function printReport(report) {
   }
 }
 
-const isEntrypoint = Boolean(
-  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url),
-);
-
-if (isEntrypoint) {
+if (isDirectRun(import.meta)) {
   const args = process.argv.slice(2);
   const readMulti = (flag) => {
     const out = [];

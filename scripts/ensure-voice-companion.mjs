@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SKIP_ENV = 'NOMIFUN_SKIP_VOICE_COMPANION';
@@ -169,4 +170,4 @@ function main() {
   if (check) process.exit(result.ok ? 0 : 1);
 }
 
-if (import.meta.main) main();
+if (isDirectRun(import.meta)) main();

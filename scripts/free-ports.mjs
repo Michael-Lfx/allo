@@ -14,6 +14,7 @@
  * Usage: bun scripts/free-ports.mjs 5173 8787
  */
 import { execSync } from 'node:child_process';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const isWin = process.platform === 'win32';
 
@@ -126,6 +127,6 @@ function main() {
 
 // Side-effecting preflight only when run as a script; tests import the
 // classifier without triggering kills or process.exit.
-if (import.meta.main) {
+if (isDirectRun(import.meta)) {
   main();
 }

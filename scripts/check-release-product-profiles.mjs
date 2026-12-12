@@ -11,6 +11,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW = '.github/workflows/release-modelscope.yml';
@@ -222,6 +223,6 @@ function main() {
   console.log('PASS: shared release workflow keeps Flowy, UniBuddy, and PeladnClaw product profiles isolated');
 }
 
-if (import.meta.main) main();
+if (isDirectRun(import.meta)) main();
 
 export { FORBIDDEN_DUPLICATE, ROOT, WORKFLOW };

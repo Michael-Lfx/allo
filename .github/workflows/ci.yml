@@ -184,6 +184,7 @@ jobs:
           bun run check:release-voice-preparation
           bun test scripts/ci-apt-install.test.mjs
           bun test scripts/ci-use-crates-io.test.mjs
+          bun test scripts/is-direct-run.test.mjs
           bun test scripts/pre-push-flowy18.test.mjs
           bun test scripts/verify-voice-release-package.test.mjs
           bun run help --check

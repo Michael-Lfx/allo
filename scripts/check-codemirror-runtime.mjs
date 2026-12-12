@@ -8,6 +8,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const UI_DIR = join(ROOT, 'ui');
@@ -177,7 +178,7 @@ export function analyzeCodeMirrorRuntime({ root = ROOT, uiDir = UI_DIR } = {}) {
   };
 }
 
-if (import.meta.main) {
+if (isDirectRun(import.meta)) {
   const result = analyzeCodeMirrorRuntime();
   for (const [name, dirs] of Object.entries(result.closure)) {
     console.log(`[check:codemirror-runtime] ${name}: ${dirs.length} reachable instance(s)`);

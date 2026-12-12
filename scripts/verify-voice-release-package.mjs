@@ -36,6 +36,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 export const REQUIRED_LICENSES = ['Flowy-LICENSE', 'sherpa-onnx-LICENSE'];
 export const REQUIRED_VC_REDIST_DLLS = [
@@ -699,7 +700,7 @@ async function main() {
   }
 }
 
-if (import.meta.main) {
+if (isDirectRun(import.meta)) {
   main().catch((error) => {
     if (error instanceof UnverifiedError) {
       console.error(`UNVERIFIED: ${error.message}`);

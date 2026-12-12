@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -272,7 +273,7 @@ export function executeJointTraceRun(options = {}) {
   return { exitCode, tempDirCleaned: !fs.existsSync(tempDir), error: runError };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
+if (isDirectRun(import.meta)) {
   const result = executeJointTraceRun();
   process.exit(result.exitCode);
 }

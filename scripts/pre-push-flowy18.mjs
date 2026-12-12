@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const ZERO_OID_RE = /^0+$/;
 const FLOWY18_RUST_PATH_PATTERNS = [
+  // official.rs compiles skill Markdown and its references with include_str!.
+  /^flowy18_wip\/crates\/flowy-skills\/assets\/official\//,
   /^flowy18_wip\/crates\/(?!.*\.md$).+$/,
   /^flowy18_wip\/(?:Cargo\.toml|Cargo\.lock|clippy\.toml|rust-toolchain\.toml)$/,
   /^flowy18_wip\/(?:\.cargo|patches|brands)\//,

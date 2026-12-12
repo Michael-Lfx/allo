@@ -85,6 +85,7 @@ import {
   isWin,
   rmDirSafe,
 } from './lib/build-fs.mjs';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 export { isFlowy18TempBuildName };
 
@@ -1056,8 +1057,7 @@ function gcExtendedCaches() {
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
-const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
-if (import.meta.main || invokedPath === fileURLToPath(import.meta.url)) {
+if (isDirectRun(import.meta)) {
   try {
     if (capIdx >= 0 && !capIsValid) {
       log(`WARN: --cap needs a positive number of GB (got ${JSON.stringify(args[capIdx + 1])}); `

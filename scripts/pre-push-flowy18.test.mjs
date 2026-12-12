@@ -96,6 +96,95 @@ describe("pre-push flowy18 trigger logic", () => {
     }
   });
 
+  test("passes bundled skill Markdown to verify-touched while excluding ordinary docs", () => {
+    const repoRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
+    const skillRoot = "flowy18_wip/crates/flowy-skills";
+    const scripts = join(repoRoot, "flowy18_wip", "scripts");
+    const fastScript = join(scripts, "check-fast.mjs");
+    const verifyScript = join(scripts, "verify-touched.mjs");
+    const source = readFileSync(join(repoRoot, skillRoot, "src/official.rs"), "utf8");
+    const assets = [...source.matchAll(/include_str!\(\s*"\.\.\/(assets\/official\/[^"]+\.md)"/g)]
+      .map(([, file]) => skillRoot + "/" + file);
+    expect(assets.length).toBeGreaterThanOrEqual(6);
+
+    const pushLine = "refs/heads/topic 111 refs/heads/topic 000\n";
+    for (const path of assets) {
+      const winPath = path.replaceAll("/", "\\");
+      expect(filterFlowy18RustPaths([path, winPath, skillRoot + "/README.md"])).toEqual([path]);
+
+      const calls = [];
+      const status = runPrePushCheck({
+        repoRoot,
+        remoteName: "origin",
+        env: {},
+        stdinText: pushLine,
+        listChangedFiles: () => [path, winPath, skillRoot + "/README.md"],
+        runner: (file, args, opts) => {
+          calls.push([file, args, opts.input]);
+          return 0;
+        },
+      });
+      expect(status).toBe(0);
+      expect(calls).toEqual([
+        [fastScript, [], undefined],
+        [verifyScript, ["--clippy-only", "--no-fast", "--paths-stdin"], path + "\n"],
+      ]);
+    }
+
+    // Ordinary README.md (outside assets/official/) triggers check-fast only.
+    const readmeCalls = [];
+    const readmeStatus = runPrePushCheck({
+      repoRoot,
+      remoteName: "origin",
+      env: {},
+      stdinText: pushLine,
+      listChangedFiles: () => [skillRoot + "/README.md", skillRoot + "/assets/README.md"],
+      runner: (file, args, opts) => {
+        readmeCalls.push([file, args, opts.input]);
+        return 0;
+      },
+    });
+    expect(readmeStatus).toBe(0);
+    expect(readmeCalls).toEqual([[fastScript, [], undefined]]);
+
+    // Adjacent official-skills.json is also a compiled include_str! input.
+    const catalogPath = skillRoot + "/assets/official-skills.json";
+    expect(filterFlowy18RustPaths([catalogPath, catalogPath.replaceAll("/", "\\")])).toEqual([catalogPath]);
+    const catalogCalls = [];
+    const catalogStatus = runPrePushCheck({
+      repoRoot,
+      remoteName: "origin",
+      env: {},
+      stdinText: pushLine,
+      listChangedFiles: () => [catalogPath, catalogPath.replaceAll("/", "\\")],
+      runner: (file, args, opts) => {
+        catalogCalls.push([file, args, opts.input]);
+        return 0;
+      },
+    });
+    expect(catalogStatus).toBe(0);
+    expect(catalogCalls).toEqual([
+      [fastScript, [], undefined],
+      [verifyScript, ["--clippy-only", "--no-fast", "--paths-stdin"], catalogPath + "\n"],
+    ]);
+
+    // check-fast failure short-circuits verify-touched and propagates exact exit code.
+    const failCalls = [];
+    const failStatus = runPrePushCheck({
+      repoRoot,
+      remoteName: "origin",
+      env: {},
+      stdinText: pushLine,
+      listChangedFiles: () => [assets[0]],
+      runner: (file) => {
+        failCalls.push(file);
+        return 7;
+      },
+    });
+    expect(failStatus).toBe(7);
+    expect(failCalls).toEqual([fastScript]);
+  });
+
   test("filters only Rust/Cargo/embedded-asset inputs and normalizes Windows separators", () => {
     expect(touchesFlowy18Paths(["flowy18_wip\\crates\\flowy-ui\\src\\lib.rs"])).toBe(true);
     expect(touchesFlowy18Paths([".cargo\\config.toml"])).toBe(true);

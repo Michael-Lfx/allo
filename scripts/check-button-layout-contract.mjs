@@ -8,9 +8,10 @@
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { extname, join, relative, resolve } from 'node:path';
+import { extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tsModule from '../ui/node_modules/typescript/lib/typescript.js';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ts = tsModule.default ?? tsModule;
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -129,7 +130,7 @@ const inspectFile = (filePath) => {
 
 export const scanButtonLayoutContracts = () => collectTsxFiles(rendererRoot).flatMap(inspectFile);
 
-if (resolve(process.argv[1] ?? '') === resolve(fileURLToPath(import.meta.url))) {
+if (isDirectRun(import.meta)) {
   const files = collectTsxFiles(rendererRoot);
   const violations = files.flatMap(inspectFile);
   if (violations.length > 0) {
