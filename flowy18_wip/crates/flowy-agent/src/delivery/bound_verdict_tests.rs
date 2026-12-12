@@ -923,3 +923,188 @@ fn persist_live_verify_report_non_wal_binds_zero_seq_and_tracks_self_edits() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn post_rollback_live_verify_stays_fresh_while_pre_rollback_report_becomes_stale()
+ {
+    let raw_root = scratch_dir("post-rollback-live-verify");
+    let root = crate::local_path::strip_verbatim_prefix(
+        &std::fs::canonicalize(&raw_root).unwrap_or(raw_root),
+    );
+    let runtime_store = Arc::new(open_test_runtime_store(&root));
+    let cas = flowy_agent_store::CasStore::for_workspace(
+        &root,
+        Arc::clone(&runtime_store),
+    )
+    .expect("open cas");
+    let exec = flowy_agent_store::RollbackExecutor::new(cas);
+
+    // Direction A + B: write `f1` (v0 -> v1, seq=1), verify (`run_before`),
+    // roll back seq=1 -> `run_before` MUST become Stale, AND a new
+    // `persist_live_verify_report` (`run_after`) MUST persist and evaluate Fresh.
+    let task_id = TaskId::new("task-post-rb-live").expect("task id");
+    let f1 = root.join("deck.pptx");
+    std::fs::write(&f1, b"PK\x03\x04deck-v0").expect("seed f1 v0");
+
+    let prep1 = exec
+        .record_prepared_mutation(&task_id, &f1, None)
+        .expect("prepare seq 1");
+    assert_eq!(prep1.wal_seq, WalSeq::new(1));
+    std::fs::write(&f1, b"PK\x03\x04deck-v1").expect("write f1 v1");
+    exec.commit_mutation(
+        &task_id,
+        prep1.wal_seq,
+        ContentDigest::from_bytes(b"PK\x03\x04deck-v1"),
+    )
+    .expect("commit seq 1");
+
+    let run_before = RunId::new("run-before-rb").expect("run before");
+    let (persisted_before, _) =
+        crate::verify::report_binding::persist_live_verify_report(
+            &runtime_store,
+            &root,
+            &f1,
+            &run_before,
+            &task_id,
+            vec![NamedCheckOutcome {
+                check_name: "ooxml_zip".to_owned(),
+                outcome: CheckOutcome::Pass,
+            }],
+            100,
+        )
+        .expect("persist pre-rollback report");
+    assert_eq!(persisted_before.wal_seq, WalSeq::new(1));
+    assert!(persisted_before.is_fully_passed());
+
+    // Even when a rolled-back write had identical before/after bytes, the old
+    // report bound to seq=1 MUST still become Stale on rollback.
+    let task_noop = TaskId::new("task-post-rb-noop").expect("task noop");
+    let f_noop = root.join("noop.pptx");
+    std::fs::write(&f_noop, b"PK\x03\x04same").expect("seed noop");
+    let prep_noop = exec
+        .record_prepared_mutation(&task_noop, &f_noop, None)
+        .expect("prepare noop");
+    exec.commit_mutation(
+        &task_noop,
+        prep_noop.wal_seq,
+        ContentDigest::from_bytes(b"PK\x03\x04same"),
+    )
+    .expect("commit noop");
+    let run_noop = RunId::new("run-noop-before-rb").expect("run noop");
+    let (persisted_noop, _) =
+        crate::verify::report_binding::persist_live_verify_report(
+            &runtime_store,
+            &root,
+            &f_noop,
+            &run_noop,
+            &task_noop,
+            vec![NamedCheckOutcome {
+                check_name: "ooxml_zip".to_owned(),
+                outcome: CheckOutcome::Pass,
+            }],
+            105,
+        )
+        .expect("persist noop report");
+    assert_eq!(persisted_noop.wal_seq, WalSeq::new(1));
+    let plan_noop = exec
+        .plan_rollback(&task_noop, WalSeq::ZERO)
+        .expect("plan noop rb");
+    exec.execute_plan(&plan_noop.plan_id).expect("exec noop rb");
+    let noop_verdict = verify_report_freshness(
+        &runtime_store,
+        Some(&root),
+        &run_noop,
+        &f_noop,
+    )
+    .expect("freshness for rolled-back noop report");
+    assert!(
+        matches!(
+            noop_verdict,
+            FreshnessVerdict::Stale {
+                reason: ReportStaleReason::ArtifactModifiedAfterVerify { .. },
+                ..
+            }
+        ),
+        "rolled-back bound WAL seq must still stale prior report even with identical bytes: {noop_verdict:?}"
+    );
+
+    // Roll back `task_id` seq 1 (`f1` returns to v0, seq 1 becomes RolledBack).
+    let plan = exec
+        .plan_rollback(&task_id, WalSeq::ZERO)
+        .expect("plan rollback");
+    exec.execute_plan(&plan.plan_id).expect("execute rollback");
+    assert_eq!(
+        std::fs::read(&f1).expect("read restored f1"),
+        b"PK\x03\x04deck-v0"
+    );
+
+    // Direction A: old report bound to seq=1 MUST become Stale.
+    let old_verdict =
+        verify_report_freshness(&runtime_store, Some(&root), &run_before, &f1)
+            .expect("freshness for pre-rollback report");
+    assert!(
+        matches!(
+            old_verdict,
+            FreshnessVerdict::Stale {
+                reason: ReportStaleReason::ArtifactModifiedAfterVerify { .. },
+                ..
+            }
+        ),
+        "pre-rollback report bound to rolled-back seq 1 must be Stale: {old_verdict:?}"
+    );
+
+    // Direction B: new report persisted AFTER rollback binds wal_seq=0 and stays Fresh.
+    let run_after = RunId::new("run-after-rb").expect("run after");
+    let (persisted_after, _) =
+        crate::verify::report_binding::persist_live_verify_report(
+            &runtime_store,
+            &root,
+            &f1,
+            &run_after,
+            &task_id,
+            vec![NamedCheckOutcome {
+                check_name: "ooxml_zip".to_owned(),
+                outcome: CheckOutcome::Pass,
+            }],
+            200,
+        )
+        .expect("persist post-rollback live report");
+    assert_eq!(persisted_after.wal_seq, WalSeq::ZERO);
+    assert!(
+        persisted_after.stale_reason.is_none()
+            && persisted_after.is_fully_passed(),
+        "post-rollback live verify report must persist Fresh: {persisted_after:?}"
+    );
+
+    let after_verdict =
+        verify_report_freshness(&runtime_store, Some(&root), &run_after, &f1)
+            .expect("freshness for post-rollback report");
+    assert!(
+        matches!(after_verdict, FreshnessVerdict::FreshPassed(_)),
+        "post-rollback live verify report must evaluate FreshPassed: {after_verdict:?}"
+    );
+
+    // Subsequent real WAL write at seq=2 MUST still invalidate `run_after`.
+    let prep2 = exec
+        .record_prepared_mutation(&task_id, &f1, None)
+        .expect("prepare seq 2");
+    assert_eq!(prep2.wal_seq, WalSeq::new(2));
+    std::fs::write(&f1, b"PK\x03\x04deck-v2").expect("write f1 v2");
+    exec.commit_mutation(
+        &task_id,
+        prep2.wal_seq,
+        ContentDigest::from_bytes(b"PK\x03\x04deck-v2"),
+    )
+    .expect("commit seq 2");
+    let post_new_write =
+        verify_report_freshness(&runtime_store, Some(&root), &run_after, &f1)
+            .expect("freshness after subsequent write");
+    assert!(
+        matches!(post_new_write, FreshnessVerdict::Stale { .. }),
+        "subsequent WAL write after post-rollback verify must still stale report: {post_new_write:?}"
+    );
+
+    drop(exec);
+    drop(runtime_store);
+    let _ = std::fs::remove_dir_all(&root);
+}

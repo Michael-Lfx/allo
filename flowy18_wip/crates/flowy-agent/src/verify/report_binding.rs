@@ -517,11 +517,13 @@ pub fn verify_report_freshness(
         .iter()
         .rev()
         .find(|entry| {
-            entry.intent_state != WalIntentState::Failed
-                && paths_match_normalized(
-                    Path::new(&entry.target_path),
-                    artifact_path,
-                )
+            matches!(
+                entry.intent_state,
+                WalIntentState::Prepared | WalIntentState::Committed
+            ) && paths_match_normalized(
+                Path::new(&entry.target_path),
+                artifact_path,
+            )
         })
         .map_or(WalSeq::ZERO, |entry| entry.wal_seq);
     let observed_digest = compute_host_verified_digest(artifact_path)?;

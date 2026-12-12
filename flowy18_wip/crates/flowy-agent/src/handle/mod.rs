@@ -1512,27 +1512,88 @@ impl AgentHandle {
             &candidate_sessions,
             &hints,
         );
+        self.resolve_verify_summary_context(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+            &task_ids,
+            None,
+        )
+    }
+
+    /// Returns both the live freshness-checked verification summary and all
+    /// active session undo anchors in a single pass, resolving owned task IDs
+    /// and loading each task's `mutation_wal` rows once per refresh.
+    #[must_use]
+    pub fn latest_verify_summary_and_undo_targets(
+        &self,
+        session_id: &str,
+    ) -> (Option<VerifiedSummaryContext>, Vec<VerifiedUndoTarget>) {
+        let Some(rt_store) =
+            self.inner.state.work_pool.existing_runtime_store()
+        else {
+            return (None, Vec::new());
+        };
+        let Some(candidate_sessions) = self.owned_session_scope(session_id)
+        else {
+            return (None, Vec::new());
+        };
+        let hints = self.owned_verify_hints(&candidate_sessions);
+        let task_ids = self.owned_task_ids_for_sessions(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+        );
+        let task_wals: Vec<work::TaskWalEntries> = task_ids
+            .iter()
+            .filter_map(|tid| {
+                rt_store
+                    .list_mutation_wal(tid)
+                    .ok()
+                    .map(|entries| (tid.clone(), entries))
+            })
+            .collect();
+        let summary = self.resolve_verify_summary_context(
+            &rt_store,
+            &candidate_sessions,
+            &hints,
+            &task_ids,
+            Some(&task_wals),
+        );
+        let undo_targets =
+            work::collect_latest_session_undo_targets_from_wals(&task_wals);
+        (summary, undo_targets)
+    }
+
+    fn resolve_verify_summary_context(
+        &self,
+        rt_store: &flowy_agent_store::RuntimeStore,
+        candidate_sessions: &[String],
+        hints: &[work::LatestVerifyRef],
+        task_ids: &[flowy_agent_store::TaskId],
+        preloaded_wals: Option<&[work::TaskWalEntries]>,
+    ) -> Option<VerifiedSummaryContext> {
         let record =
-            rt_store.latest_verify_report_for_tasks(&task_ids).ok()??;
+            rt_store.latest_verify_report_for_tasks(task_ids).ok()??;
         let matching_hint = hints
             .iter()
             .find(|h| h.run_id == record.run_id || h.task_id == record.task_id);
         let workspace_root =
             matching_hint.map(|h| h.workspace_root.clone()).or_else(|| {
                 self.resolve_owned_workspace_root_for_task(
-                    &rt_store,
-                    &candidate_sessions,
+                    rt_store,
+                    candidate_sessions,
                     record.task_id.as_str(),
                 )
             });
         let artifact_path = work::resolve_report_artifact_path(
-            &rt_store,
+            rt_store,
             &record,
             workspace_root.as_deref(),
             matching_hint.map(|h| h.artifact_path.as_path()),
         )?;
         let fresh_verdict = work::evaluate_live_freshness(
-            &rt_store,
+            rt_store,
             workspace_root.as_deref(),
             &record,
             &artifact_path,
@@ -1547,10 +1608,24 @@ impl AgentHandle {
                 ..
             } => r,
         };
-        let undo_targets = work::collect_undo_targets_for_task(
-            &rt_store,
-            &fresh_report.task_id,
-        );
+        let undo_targets = preloaded_wals
+            .and_then(|wals| {
+                wals.iter().find(|(tid, _)| *tid == fresh_report.task_id)
+            })
+            .map_or_else(
+                || {
+                    work::collect_undo_targets_for_task(
+                        rt_store,
+                        &fresh_report.task_id,
+                    )
+                },
+                |(_, entries)| {
+                    work::collect_undo_targets_from_wal(
+                        &fresh_report.task_id,
+                        entries,
+                    )
+                },
+            );
         Some(VerifiedSummaryContext {
             report: fresh_report,
             artifact_path,
@@ -1659,12 +1734,14 @@ impl AgentHandle {
                     workspace_root.display()
                 )
             })?;
-        let report = work::execute_verified_rollback(
+        let result = work::execute_verified_rollback(
             Arc::clone(&rt_store),
             &workspace_root,
             task_id,
             target_wal_seq,
-        )?;
+        );
+        // Reconcile persisted verification freshness even when a multi-step
+        // rollback fails closed mid-plan after rolling back earlier WAL steps.
         if let Ok(verify_recs) = rt_store.list_verify_reports_for_task(&tid) {
             for verify_rec in verify_recs {
                 let hinted_path = hints
@@ -1687,24 +1764,26 @@ impl AgentHandle {
             }
         }
         drop(write_lease);
-        let extra_roots = {
-            let eng = lock(&self.inner.engine).clone();
-            work::collect_host_workspace_roots(
-                &self.inner.state,
-                eng.as_deref(),
-            )
-        };
-        work::run_post_undo_housekeeping(
-            &rt_store,
-            &workspace_root,
-            &extra_roots,
-        );
+        if result.is_ok() {
+            let extra_roots = {
+                let eng = lock(&self.inner.engine).clone();
+                work::collect_host_workspace_roots(
+                    &self.inner.state,
+                    eng.as_deref(),
+                )
+            };
+            work::run_post_undo_housekeeping(
+                &rt_store,
+                &workspace_root,
+                &extra_roots,
+            );
+        }
         self.inner.state.stream_changed(session_id);
         let root_id = self.root_session_id(session_id);
         if root_id != session_id {
             self.inner.state.stream_changed(&root_id);
         }
-        Ok(report)
+        result
     }
 
     fn owned_session_scope(&self, session_id: &str) -> Option<Vec<String>> {

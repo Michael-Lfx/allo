@@ -23,8 +23,9 @@ use crate::feed::ChatFeed;
 use crate::pending_card::stable_card_hash;
 
 /// Single-slot generation-fenced asynchronous refresher that offloads
-/// [`project_session_verify_summary`] (disk SHA-256 + SQLite freshness sync)
-/// onto GPUI's background executor so the main UI thread never blocks on I/O.
+/// [`project_session_verify_summary_and_undo_targets`] (disk SHA-256 +
+/// `SQLite` freshness sync + WAL undo targets in one pass) onto GPUI's
+/// background executor so the main UI thread never blocks on I/O.
 pub struct VerifySummaryRefreshSlot {
     task: Option<Task<()>>,
     generation: Arc<AtomicU64>,
@@ -86,11 +87,10 @@ impl VerifySummaryRefreshSlot {
         let agent_bg = agent.clone();
         let sid_bg = sid.to_owned();
         let bg = cx.background_executor().spawn(async move {
-            let summary =
-                project_session_verify_summary(&agent_bg, Some(&sid_bg));
-            let undo_targets =
-                project_session_undo_targets(&agent_bg, Some(&sid_bg));
-            (summary, undo_targets)
+            project_session_verify_summary_and_undo_targets(
+                &agent_bg,
+                Some(&sid_bg),
+            )
         });
         let gen_shared = Arc::clone(&self.generation);
         let agent_check = agent.clone();
@@ -185,45 +185,10 @@ impl Default for VerifySummaryRefreshSlot {
     }
 }
 
-/// Projects the active session's latest live freshness-checked verification
-/// report (and active rollback anchors) from [`flowy_agent::AgentHandle`].
-#[must_use]
-pub fn project_session_verify_summary(
-    agent: &flowy_agent::AgentHandle,
-    session_id: Option<&str>,
-) -> Option<VerifySummaryProjection> {
-    let sid = session_id?;
-    let ctx = agent.latest_verify_summary_context(sid)?;
-    let undo_targets = ctx
-        .undo_targets
-        .into_iter()
-        .map(|target| {
-            UndoTargetSummary::new(
-                target.task_id,
-                &target.path.to_string_lossy(),
-                target.target_wal_seq,
-            )
-        })
-        .collect();
-    Some(VerifySummaryProjection::from_report_record(
-        &ctx.report,
-        &ctx.artifact_path.to_string_lossy(),
-        undo_targets,
-    ))
-}
-
-/// Projects active host-side WAL rollback anchors (`mutation_wal` `Committed`,
-/// including non-Office `.md`/`.txt`/code files) for `session_id`.
-#[must_use]
-pub fn project_session_undo_targets(
-    agent: &flowy_agent::AgentHandle,
-    session_id: Option<&str>,
+fn map_undo_targets(
+    targets: Vec<flowy_agent::VerifiedUndoTarget>,
 ) -> Vec<UndoTargetSummary> {
-    let Some(sid) = session_id else {
-        return Vec::new();
-    };
-    agent
-        .latest_session_undo_targets(sid)
+    targets
         .into_iter()
         .map(|target| {
             UndoTargetSummary::new(
@@ -233,6 +198,30 @@ pub fn project_session_undo_targets(
             )
         })
         .collect()
+}
+
+/// Projects both the active session's latest live freshness-checked
+/// verification summary and active WAL rollback anchors (`mutation_wal`
+/// `Committed`, including non-Office `.md`/`.txt`/code files) in a single pass
+/// from [`flowy_agent::AgentHandle`].
+#[must_use]
+pub fn project_session_verify_summary_and_undo_targets(
+    agent: &flowy_agent::AgentHandle,
+    session_id: Option<&str>,
+) -> (Option<VerifySummaryProjection>, Vec<UndoTargetSummary>) {
+    let Some(sid) = session_id else {
+        return (None, Vec::new());
+    };
+    let (ctx, undo_targets) = agent.latest_verify_summary_and_undo_targets(sid);
+    let summary = ctx.map(|summary_ctx| {
+        let report_undo_targets = map_undo_targets(summary_ctx.undo_targets);
+        VerifySummaryProjection::from_report_record(
+            &summary_ctx.report,
+            &summary_ctx.artifact_path.to_string_lossy(),
+            report_undo_targets,
+        )
+    });
+    (summary, map_undo_targets(undo_targets))
 }
 
 /// User-side callback invoked when clicking "Undo" on [`VerifySummaryBanner`].
@@ -505,7 +494,9 @@ mod tests {
     };
     use gpui_kit::test::TestQueryExt as _;
 
-    use super::VerifySummaryBanner;
+    use super::{
+        VerifySummaryBanner, project_session_verify_summary_and_undo_targets,
+    };
     use crate::feed::{ArtifactAction, ChatFeed};
 
     fn check(name: &str, state: VerifyCheckState) -> VerifyCheckSummary {
@@ -856,5 +847,32 @@ mod tests {
                 "VerifySummaryBanner must keep Undo button independently accessible as {expected_undo:?}"
             );
         }
+    }
+
+    #[test]
+    fn project_session_verify_summary_and_undo_targets_handles_none_and_empty_session()
+     {
+        let root =
+            crate::test_support::temp_test_path("verify-summary-single-pass");
+        let _ = std::fs::remove_dir_all(&root);
+        let agent = flowy_agent::AgentHandle::with_config(
+            root.clone(),
+            flowy_agent::LlmConfig::default(),
+        );
+        let (none_summary, none_undo) =
+            project_session_verify_summary_and_undo_targets(&agent, None);
+        assert!(none_summary.is_none());
+        assert_eq!(none_undo, Vec::new());
+
+        let (missing_summary, missing_undo) =
+            project_session_verify_summary_and_undo_targets(
+                &agent,
+                Some("unknown-session"),
+            );
+        assert!(missing_summary.is_none());
+        assert_eq!(missing_undo, Vec::new());
+
+        drop(agent);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
