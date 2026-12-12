@@ -75,14 +75,24 @@ function isIdent(byte) {
   );
 }
 
-function replaceNonNewline(source, start, end) {
-  return (
-    source.slice(0, start) +
-    source
-      .slice(start, end)
-      .replace(/[^\r\n]/g, ' ') +
-    source.slice(end)
-  );
+function maskSpan(segment) {
+  return segment.replace(/[^\r\n]+/g, (run) => ' '.repeat(run.length));
+}
+
+function maskRanges(source, ranges) {
+  if (ranges.length === 0) return source;
+  const chunks = [];
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    const clampedStart = Math.max(start, cursor);
+    const clampedEnd = Math.min(end, source.length);
+    if (clampedEnd <= clampedStart) continue;
+    if (clampedStart > cursor) chunks.push(source.slice(cursor, clampedStart));
+    chunks.push(maskSpan(source.slice(clampedStart, clampedEnd)));
+    cursor = clampedEnd;
+  }
+  if (cursor < source.length) chunks.push(source.slice(cursor));
+  return chunks.join('');
 }
 
 function rawStringEnd(source, index) {
@@ -116,74 +126,89 @@ function quotedEnd(source, index, quote) {
 }
 
 function charLiteralEnd(source, index) {
+  const next = source[index + 1];
+  if (next === undefined || next === "'") return null;
+  if (next !== '\\') {
+    const end = index + 3;
+    return end < source.length && source[index + 2] === "'" ? end : null;
+  }
   const end = quotedEnd(source, index, "'");
   if (end >= source.length || source[end - 1] !== "'") return null;
   const body = source.slice(index + 1, end - 1);
-  if (
-    body.length === 1 ||
-    /^\\(?:[nrt0'"\\]|x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\})$/.test(body)
-  ) {
+  if (/^\\(?:[nrt0'"\\]|x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\})$/.test(body)) {
     return end;
   }
   return null;
 }
 
 function lexicalMask(source) {
-  let output = source;
+  const chunks = [];
+  let lastCopied = 0;
   let index = 0;
+  const maskTo = (end) => {
+    if (index > lastCopied) chunks.push(source.slice(lastCopied, index));
+    chunks.push(maskSpan(source.slice(index, end)));
+    lastCopied = end;
+    index = end;
+  };
   while (index < source.length) {
-    if (source.startsWith('//', index)) {
-      const end = source.indexOf('\n', index + 2);
-      const stop = end === -1 ? source.length : end;
-      output = replaceNonNewline(output, index, stop);
-      index = stop;
-      continue;
-    }
-    if (source.startsWith('/*', index)) {
-      let cursor = index + 2;
-      let depth = 1;
-      while (cursor < source.length && depth > 0) {
-        if (source.startsWith('/*', cursor)) {
-          depth += 1;
-          cursor += 2;
-        } else if (source.startsWith('*/', cursor)) {
-          depth -= 1;
-          cursor += 2;
-        } else {
-          cursor += 1;
-        }
+    const code = source.charCodeAt(index);
+    if (code === 47) {
+      // '/'
+      const next = source.charCodeAt(index + 1);
+      if (next === 47) {
+        const end = source.indexOf('\n', index + 2);
+        maskTo(end === -1 ? source.length : end);
+        continue;
       }
-      output = replaceNonNewline(output, index, cursor);
-      index = cursor;
+      if (next === 42) {
+        let cursor = index + 2;
+        let depth = 1;
+        while (cursor < source.length && depth > 0) {
+          if (source.startsWith('/*', cursor)) {
+            depth += 1;
+            cursor += 2;
+          } else if (source.startsWith('*/', cursor)) {
+            depth -= 1;
+            cursor += 2;
+          } else {
+            cursor += 1;
+          }
+        }
+        maskTo(cursor);
+        continue;
+      }
+    } else if (code === 114 || code === 98) {
+      // 'r' or 'b'
+      const rawEnd = rawStringEnd(source, index);
+      if (rawEnd !== null) {
+        maskTo(rawEnd);
+        continue;
+      }
+      if (code === 98 && source.charCodeAt(index + 1) === 34) {
+        maskTo(quotedEnd(source, index + 1, '"'));
+        continue;
+      }
+    } else if (code === 34) {
+      // '"'
+      maskTo(quotedEnd(source, index, '"'));
       continue;
-    }
-    const rawEnd = rawStringEnd(source, index);
-    if (rawEnd !== null) {
-      output = replaceNonNewline(output, index, rawEnd);
-      index = rawEnd;
-      continue;
-    }
-    if (source[index] === '"' || source.startsWith('b"', index)) {
-      const quote = source[index] === '"' ? index : index + 1;
-      const end = quotedEnd(source, quote, '"');
-      output = replaceNonNewline(output, index, end);
-      index = end;
-      continue;
-    }
-    if (
-      source[index] === "'" &&
+    } else if (
+      code === 39 &&
       (index === 0 || !isIdent(source.charCodeAt(index - 1)))
     ) {
+      // "'"
       const end = charLiteralEnd(source, index);
       if (end !== null) {
-        output = replaceNonNewline(output, index, end);
-        index = end;
+        maskTo(end);
         continue;
       }
     }
     index += 1;
   }
-  return output;
+  if (chunks.length === 0) return source;
+  if (lastCopied < source.length) chunks.push(source.slice(lastCopied));
+  return chunks.join('');
 }
 
 function skipSpace(source, index) {
@@ -304,20 +329,12 @@ function testOnlyRanges(source) {
 
 function productionMask(source) {
   const { masked, ranges } = testOnlyRanges(source);
-  let output = masked;
-  for (const [start, end] of ranges) {
-    output = replaceNonNewline(output, start, end);
-  }
-  return output;
+  return maskRanges(masked, ranges);
 }
 
 function productionText(source) {
   const { ranges } = testOnlyRanges(source);
-  let output = source;
-  for (const [start, end] of ranges) {
-    output = replaceNonNewline(output, start, end);
-  }
-  return output;
+  return maskRanges(source, ranges);
 }
 
 function lineNumber(source, index) {
@@ -405,6 +422,7 @@ function stringLiterals(source) {
 }
 
 function hasTaskkillTreeCall(source) {
+  if (!/taskkill/i.test(source)) return null;
   const literals = stringLiterals(source);
   for (const [index, literal] of literals.entries()) {
     if (!/^taskkill(?:\.exe)?$/i.test(literal.value.trim())) continue;
@@ -490,7 +508,8 @@ function scanEntries(entries) {
     ) {
       continue;
     }
-    const production = productionMask(source);
+    const { masked, ranges } = testOnlyRanges(source);
+    const production = maskRanges(masked, ranges);
 
     const handOffPatterns = [
       /\.(?:hand_off|with_detached|that_detached)\s*\(/g,
@@ -557,7 +576,9 @@ function scanEntries(entries) {
           );
         }
       }
-      const taskkillIndex = hasTaskkillTreeCall(productionText(source));
+      const taskkillIndex = /taskkill/i.test(source)
+        ? hasTaskkillTreeCall(maskRanges(source, ranges))
+        : null;
       if (taskkillIndex !== null) {
         collectOwnership(
           taskkillIndex,
@@ -1049,24 +1070,49 @@ function selfTest() {
   );
 }
 
-if (process.argv.includes('--self-test')) {
-  selfTest();
-  console.log('process runtime boundary scanner self-test passed');
-  process.exit(0);
-}
+export {
+  hasTaskkillTreeCall,
+  lexicalMask,
+  maskRanges,
+  productionMask,
+  productionText,
+  scanEntries,
+  testOnlyRanges,
+};
 
-const violations = scanEntries(workspaceEntries());
-if (violations.length > 0) {
-  for (const violation of violations) {
-    console.error(
-      `${violation.path}:${violation.line} [${violation.rule}] ${violation.detail}`,
-    );
-    if (violation.snippet) console.error(`  ${violation.snippet}`);
+function main() {
+  if (process.argv.includes('--self-test')) {
+    selfTest();
+    console.log('process runtime boundary scanner self-test passed');
+    process.exit(0);
   }
-  console.error(
-    `process runtime boundary check failed: ${violations.length} violation(s)`,
-  );
-  process.exit(1);
+
+  const violations = scanEntries(workspaceEntries());
+  if (violations.length > 0) {
+    for (const violation of violations) {
+      console.error(
+        `${violation.path}:${violation.line} [${violation.rule}] ${violation.detail}`,
+      );
+      if (violation.snippet) console.error(`  ${violation.snippet}`);
+    }
+    console.error(
+      `process runtime boundary check failed: ${violations.length} violation(s)`,
+    );
+    process.exit(1);
+  }
+
+  console.log('process runtime boundary check passed');
 }
 
-console.log('process runtime boundary check passed');
+const scriptPath = fileURLToPath(import.meta.url);
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
+const isDirectRun =
+  Boolean(import.meta.main) ||
+  (Boolean(invokedPath) &&
+    (process.platform === 'win32'
+      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
+      : invokedPath === scriptPath));
+
+if (isDirectRun) {
+  main();
+}
