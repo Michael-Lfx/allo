@@ -1014,11 +1014,48 @@ function inspectLocaleBuffer(path, rawBuffer) {
   return issues;
 }
 
+// File-set drift check only; raw JSON duplicate keys (including escapes) are guarded in flowy-i18n Rust tests.
+function inspectLocaleFiles(source, files) {
+  const production = stripTestCode(source);
+  const code = codeOnly(production);
+  const body = functions(code).find(fn => fn.name === "embedded_json");
+  const issues = [];
+  const embedded = new Set();
+  const owner = "flowy-i18n/src/lib.rs: embedded_json";
+  if (body) {
+    for (const match of code.slice(body.start, body.end).matchAll(/\binclude_str\s*!\s*[(\[{]/g)) {
+      const open = body.start + match.index + match[0].length - 1;
+      const close = closing(code, open);
+      const literal = parseRustStringLiteral(production, skipTrivia(production, open + 1, close), close);
+      const name = literal?.value.match(/^\.\.\/locales\/([^/]+\.json)$/)?.[1];
+      if (!name) {
+        issues.push(owner + ': expected include_str!("../locales/<code>.json")');
+        continue;
+      }
+      if (embedded.has(name)) issues.push(owner + ": " + name + " embedded more than once");
+      embedded.add(name);
+    }
+  }
+  if (!embedded.size) {
+    return issues.length ? issues : [owner + ": no locale files found, check the include_str! declarations"];
+  }
+  const disk = new Set(files);
+  for (const name of embedded) {
+    if (!disk.has(name)) issues.push("flowy-i18n/locales/" + name + ": missing file required by embedded_json");
+  }
+  for (const name of disk) {
+    if (!embedded.has(name)) issues.push("flowy-i18n/locales/" + name + ": not embedded by embedded_json");
+  }
+  return issues;
+}
+
 function localeIssues(baseState = loadBaseLocale()) {
   const directory = join(root, "crates", "flowy-i18n", "locales");
   if (baseState.error) return [baseState.error];
-  const issues = [];
-  for (const name of readdirSync(directory).filter(name => name.endsWith(".json")).sort()) {
+  const files = readdirSync(directory).filter(name => name.endsWith(".json")).sort();
+  const source = readFileSync(join(root, "crates", "flowy-i18n", "src", "lib.rs"), "utf8");
+  const issues = inspectLocaleFiles(source, files);
+  for (const name of files) {
     const path = `flowy-i18n/locales/${name}`;
     try {
       const rawBuffer = readFileSync(join(directory, name));
@@ -1232,6 +1269,19 @@ function selfTest() {
   check(() => assert.equal(inspect("flowy-ui/src/tokens/theme.rs", `struct ThemeState { dark: bool }`).length, 0));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn theme_menu() { div().absolute().top(px(188.)); }`).length, 1));
   check(() => assert.equal(inspect("flowy-app/src/example.rs", `fn decoration() { div().absolute().top(px(8.)); }`).length, 0));
+  const embedded = body => "fn embedded_json() {" + body + "}";
+  const en = 'include_str!("../locales/en.json")';
+  check(() => assert.match(inspectLocaleFiles(embedded(en), [])[0], /en\.json.*missing/));
+  check(() => assert.match(inspectLocaleFiles(embedded(en), ["en.json", "fr.json"])[0], /fr\.json.*not embedded/));
+  check(() => assert.match(inspectLocaleFiles(embedded(en + ", " + en), ["en.json"])[0], /en\.json.*embedded more than once/));
+  check(() => assert.match(inspectLocaleFiles(embedded("// " + en + "\n"), [])[0], /no locale files/));
+  check(() => assert.match(inspectLocaleFiles("fn other() {" + en + "}", [])[0], /no locale files/));
+  check(() => assert.match(inspectLocaleFiles("#[cfg(test)]\n" + embedded(en), ["en.json"])[0], /no locale files/));
+  check(() => assert.match(inspectLocaleFiles(embedded('include_str!("../other/en.json")'), ["en.json"])[0], /expected include_str!/));
+  check(() => assert.match(inspectLocaleFiles(embedded('include_str!(concat!("../locales/", "en.json"))'), ["en.json"])[0], /expected include_str!/));
+  check(() => assert.deepEqual(inspectLocaleFiles(
+    embedded('/* ' + en + ' */ include_str!( /* file */ r#"../locales/zh-CN.json"#), ' + en), ["en.json", "zh-CN.json"],
+  ), []));
   check(() => assert.deepEqual(compareLocale("en.json", { save: "Save" }, { save: "保存" }), []));
   check(() => assert.match(compareLocale("en.json", {}, { save: "保存" })[0], /missing locale key save/));
   check(() => assert.match(compareLocale("en.json", { save: "Save", other: "Other" }, { save: "保存" })[0], /unexpected locale key other/));

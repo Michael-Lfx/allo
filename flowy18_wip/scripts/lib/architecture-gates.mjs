@@ -16,8 +16,10 @@
  * Safe to import from Bun or Node.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { loadWorkspaceDag } from "../ci-dag-plan.mjs";
 import { codeOnly, stripTestCode, testItemEnd } from "./rust-scan.mjs";
 
 export const UI_ARCH_CRATES = new Set([
@@ -743,20 +745,78 @@ export function inspectCrateManifestDeps(crateName, cargoTomlText) {
   return issues;
 }
 
-/** Scan every workspace crate's `Cargo.toml` under `cratesRoot` and enforce UI layer DAG. */
-export function inspectCrateLayerDag(cratesRoot) {
-  if (!existsSync(cratesRoot)) return [];
+// Cargo validates TOML and identifies members, but metadata does not expose [lints].
+// Blank triple-quoted strings so pasted manifests in descriptions cannot satisfy the check.
+function inheritsWorkspaceLints(text) {
+  const source = text.replace(
+    /#[^\n]*|"""(?:\\.|[^\\])*?"""(?:"{0,2})|'''.*?'''(?:'{0,2})|"(?:\\.|[^"\\])*"|'[^']*'/gs,
+    (token) => (token.startsWith('"""') || token.startsWith("'''") ? '""' : token),
+  );
+  let section = [];
+  let depth = 0;
+  for (const raw of source.split(/\r?\n/)) {
+    const line = stripTomlComment(raw).trim();
+    if (!line) continue;
+    if (!depth && line.startsWith("[") && line.endsWith("]")) {
+      section = line.startsWith("[[") && line.endsWith("]]") ? [null] : splitTomlKeySegments(line.slice(1, -1));
+      continue;
+    }
+    depth = updateTomlNesting(line, depth);
+    if (depth) continue;
+    const eq = findTomlEquals(line);
+    if (eq < 1) continue;
+    const key = [...section, ...splitTomlKeySegments(line.slice(0, eq))];
+    const value = line.slice(eq + 1).trim();
+    if (key[0] !== "lints") continue;
+    if (key.length === 2 && key[1] === "workspace") return value === "true";
+    if (key.length === 1) return /^\{\s*(?:workspace|"workspace"|'workspace')\s*=\s*true\s*,?\s*\}$/.test(value);
+  }
+  return false;
+}
+
+function inspectWorkspaceManifests(crates, readManifest, labelOf = (name) => `crates/${name}/Cargo.toml`) {
+  if (!crates.length) return ["Cargo.toml: no workspace members — restore [workspace].members"];
   const issues = [];
-  const crates = readdirSync(cratesRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
-  for (const crateName of crates) {
-    const manifestPath = join(cratesRoot, crateName, "Cargo.toml");
-    if (!existsSync(manifestPath)) continue;
-    issues.push(...inspectCrateManifestDeps(crateName, readFileSync(manifestPath, "utf8")));
+  for (const name of crates) {
+    const label = labelOf(name);
+    const text = readManifest(name);
+    if (text == null) {
+      issues.push(`${label}: missing workspace manifest — restore the member manifest`);
+      continue;
+    }
+    if (!inheritsWorkspaceLints(text)) {
+      issues.push(`${label}: inherit workspace lint policy — add [lints] with workspace = true`);
+    }
+    issues.push(...inspectCrateManifestDeps(name, text));
   }
   return issues;
+}
+
+/** Use the same Cargo member list and manifest paths as the CI planner; patches are not members. */
+export function inspectCrateLayerDag(cratesRoot) {
+  const workspaceRoot = resolve(cratesRoot, "..");
+  const workspace = join(workspaceRoot, "Cargo.toml");
+  let dag;
+  try {
+    dag = loadWorkspaceDag(workspace);
+  } catch (error) {
+    return [
+      `${workspace}: cannot load workspace members — check Cargo.toml and member manifests\n` +
+        String(error.stderr || error.message).trim(),
+    ];
+  }
+  const labelBase = dag.workspaceRoot ?? workspaceRoot;
+  return inspectWorkspaceManifests(
+    dag.crates,
+    (name) => {
+      const manifestPath = dag.manifestPaths?.get(name) ?? join(cratesRoot, name, "Cargo.toml");
+      return existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : null;
+    },
+    (name) => {
+      const manifestPath = dag.manifestPaths?.get(name);
+      return manifestPath ? normalizePath(relative(labelBase, manifestPath)) : `crates/${name}/Cargo.toml`;
+    },
+  );
 }
 
 /** Pure manifest checker enforcing that `flowy-desktop` directly depends on all 6 UI crates for dx 0.7.10 1-hop hot-patching. */
@@ -961,6 +1021,75 @@ export function selfTestArchitectureGates(check) {
     for (const p of STUDIO_PANEL_LEGACY_ALLOWLIST) assert.equal(STUDIO_PANEL_CORE_FILES.has(p), false);
     for (const p of FLOWY_APP_LEGACY_ALLOWLIST) assert.equal(FLOWY_APP_CORE_FILES.has(p), false);
   });
+
+  // Only workspace members inherit lints. Ignore dependencies, metadata and comments.
+  const manifests = (text) => inspectWorkspaceManifests(["flowy-core"], () => text);
+  for (const valid of [
+    "[lints]\nworkspace = true # inherit",
+    "lints.workspace = true\n[package]",
+    "lints = { workspace = true }",
+    "['lints']\n\"workspace\" = true",
+    "[[bin]]\nname = 'flowy-app'\n[lints]\nworkspace = true",
+  ]) {
+    check(() => assert.deepEqual(manifests(valid), []));
+  }
+  for (const missing of [
+    "[package]\nname = 'flowy-core'",
+    "[lints]",
+    "[[lints]]\nworkspace = true",
+    "[[package.metadata.x]]\nlints.workspace = true",
+    "[[package.metadata.x]]\nlints = { workspace = true }",
+    "[lints]\n# workspace = true",
+    "[lints]\nworkspace = false",
+    "[package.metadata.lints]\nworkspace = true",
+    "[dependencies]\nlints.workspace = true",
+    "[dependencies]\nflowy-ui = { workspace = true }",
+    "[package]\ndescription = '''\n[lints]\nworkspace = true\n'''",
+    '[package]\ndescription = """\n[lints]\nworkspace = true\n"""',
+    '[package]\ndescription = """\n[lints]\nworkspace = true\n""""',
+  ]) {
+    check(() => assert.match(manifests(missing)[0], /flowy-core\/Cargo\.toml:.*\[lints\].*workspace = true/));
+  }
+  check(() => assert.match(inspectWorkspaceManifests([], () => null)[0], /Cargo\.toml:.*no workspace members/));
+  check(() => assert.match(manifests(null)[0], /flowy-core\/Cargo\.toml:.*missing/));
+
+  // Real Cargo metadata integration: renamed package dir, excluded non-members, metadata failure.
+  {
+    const ws = mkdtempSync(join(tmpdir(), "flowy18-lint-dag-"));
+    try {
+      const writeCrate = (relDir, manifest) => {
+        mkdirSync(join(ws, relDir, "src"), { recursive: true });
+        writeFileSync(join(ws, relDir, "Cargo.toml"), manifest, "utf8");
+        writeFileSync(join(ws, relDir, "src", "lib.rs"), "", "utf8");
+      };
+      writeFileSync(
+        join(ws, "Cargo.toml"),
+        '[workspace]\nresolver = "2"\nmembers = ["crates/flowy-core", "crates/custom-dir"]\n[workspace.lints.rust]\n',
+        "utf8",
+      );
+      writeCrate("crates/flowy-core", '[package]\nname = "flowy-core"\nversion = "0.1.0"\nedition = "2021"\n[lints]\nworkspace = true\n');
+      const renamedBase = '[package]\nname = "flowy-renamed"\nversion = "0.1.0"\nedition = "2021"\n';
+      writeCrate("crates/custom-dir", renamedBase);
+      writeCrate("patches/third-party", '[package]\nname = "third-party"\nversion = "0.1.0"\nedition = "2021"\n');
+      writeCrate("crates/unlisted-dir", '[package]\nname = "unlisted-dir"\nversion = "0.1.0"\nedition = "2021"\n');
+
+      check(() => {
+        const issues = inspectCrateLayerDag(join(ws, "crates"));
+        assert.equal(issues.length, 1, `expected only renamed member failure, got: ${issues.join("; ")}`);
+        assert.match(issues[0], /^crates\/custom-dir\/Cargo\.toml:.*\[lints\].*workspace = true/);
+      });
+      writeFileSync(join(ws, "crates/custom-dir/Cargo.toml"), `${renamedBase}[lints]\nworkspace = true\n`, "utf8");
+      check(() => assert.deepEqual(inspectCrateLayerDag(join(ws, "crates")), []));
+      check(() =>
+        assert.match(
+          inspectCrateLayerDag(join(ws, "missing-workspace", "crates"))[0] ?? "",
+          /cannot load workspace members/,
+        ),
+      );
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  }
 
   // 4. Crate layer DAG gate (including escaped quotes, quoted headers/package, root dotted keys, gpui-pre)
   check(() =>

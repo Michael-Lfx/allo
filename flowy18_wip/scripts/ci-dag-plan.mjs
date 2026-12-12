@@ -165,15 +165,23 @@ export function parseCargoMetadataDag(metadata) {
   const crates = pkgs.map((pkg) => assertSafeCrateName(pkg.name)).sort();
   const crateSet = new Set(crates);
   const reverseDeps = new Map(crates.map((name) => [name, new Set()]));
+  const manifestPaths = new Map();
 
   for (const pkg of pkgs) {
+    if (typeof pkg.manifest_path === "string" && pkg.manifest_path.length > 0) {
+      manifestPaths.set(pkg.name, pkg.manifest_path);
+    }
     for (const dep of pkg.dependencies ?? []) {
       if (crateSet.has(dep.name)) {
         reverseDeps.get(dep.name).add(pkg.name);
       }
     }
   }
-  return { crates, crateSet, reverseDeps };
+  const workspaceRoot =
+    typeof metadata?.workspace_root === "string" && metadata.workspace_root.length > 0
+      ? metadata.workspace_root
+      : null;
+  return { crates, crateSet, reverseDeps, manifestPaths, workspaceRoot };
 }
 
 export function loadWorkspaceDag(manifestPath) {
@@ -454,6 +462,8 @@ export function selfTest(manifestPath) {
 
   // 1. Live workspace sanity: 21 crates & partitions aligned
   check(() => assert.equal(dag.crates.length, 21, "expected 21 workspace crates"));
+  check(() => assert.equal(dag.manifestPaths.size, 21, "expected 21 member manifest paths"));
+  check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));
   check(() => assert.equal(partitionsMatchWorkspace(dag.crateSet), true, "JOB_PARTITIONS must match workspace"));
 
   // 2. Non-PR events ALWAYS run full matrix
@@ -588,17 +598,36 @@ export function selfTest(manifestPath) {
     assert.deepEqual(rBrands.affectedCrates, ["flowy-app", "flowy-desktop"]);
   });
 
-  // 10. Dev-dependency reverse propagation check (synthetic metadata)
+  // 10. Dev-dependency reverse propagation & manifest_path preservation (synthetic metadata)
   check(() => {
     const synthetic = parseCargoMetadataDag({
+      workspace_root: "/ws",
       workspace_members: ["id-a", "id-b"],
       packages: [
         { id: "id-a", name: "flowy-a", dependencies: [] },
-        { id: "id-b", name: "flowy-b", dependencies: [{ name: "flowy-a", kind: "dev" }] },
+        {
+          id: "id-b",
+          name: "flowy-b",
+          manifest_path: "/ws/crates/custom-dir/Cargo.toml",
+          dependencies: [{ name: "flowy-a", kind: "dev" }],
+        },
       ],
     });
     assert.deepEqual([...reverseClosure(["flowy-a"], synthetic.reverseDeps)].sort(), ["flowy-a", "flowy-b"]);
+    assert.equal(synthetic.workspaceRoot, "/ws");
+    assert.equal(synthetic.manifestPaths.has("flowy-a"), false);
+    assert.equal(synthetic.manifestPaths.get("flowy-b"), "/ws/crates/custom-dir/Cargo.toml");
   });
+
+  // 10b. Locale JSON and flowy-i18n Rust edits always select flowy-i18n in linux_ui_crates
+  for (const i18nPath of ["flowy18_wip/crates/flowy-i18n/locales/en.json", "flowy18_wip/crates/flowy-i18n/src/lib.rs"]) {
+    check(() => {
+      const r = planFromPaths([i18nPath], dag);
+      assert.equal(r.fullMatrix, false);
+      assert.equal(r.outputs.run_linux_ui, "true");
+      assert.ok(r.outputs.linux_ui_crates.split(" ").includes("flowy-i18n"), `${i18nPath} must include flowy-i18n`);
+    });
+  }
 
   // 11. Crate name injection defense & desktop-only Linux check
   check(() => assert.throws(() => assertSafeCrateName("flowy-ui; rm -rf /"), /unsafe or invalid/));
