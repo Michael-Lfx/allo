@@ -222,8 +222,8 @@ export function stripTestCode(source) {
 }
 
 /** Parses out-of-line `mod name;` and `#[path = "..."] mod name;` declarations. */
-export function parseModDecls(filePath, source) {
-  const masked = codeOnly(source);
+export function parseModDecls(filePath, source, { isCrateRoot = null, viaExplicitPath = false, masked: preMasked = null } = {}) {
+  const masked = preMasked ?? codeOnly(source);
   const attrRanges = [];
   for (const m of masked.matchAll(/#\s*\[/g)) {
     const bracketStart = m.index + m[0].length - 1;
@@ -239,35 +239,120 @@ export function parseModDecls(filePath, source) {
   }
   const attrByEnd = new Map(attrRanges.map((a) => [a.end, a]));
 
-  const decls = [];
-  const modRe = /\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;/g;
-  for (const match of masked.matchAll(modRe)) {
-    let cursor = match.index;
+  const readStackedAttrs = (itemStart) => {
+    let cursor = itemStart;
     let isCfgTest = false;
     let isCfgWindows = false;
-    let pathMatch = null;
+    let pathVal = null;
     while (cursor > 0) {
       while (cursor > 0 && /\s/.test(masked[cursor - 1])) cursor--;
       const attr = attrByEnd.get(cursor);
       if (!attr) break;
       if (attr.isCfgTest) isCfgTest = true;
       if (attr.isCfgWindows) isCfgWindows = true;
-      if (!pathMatch) {
+      if (pathVal === null) {
         const pm = attr.raw.match(/#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]/);
-        if (pm) pathMatch = pm;
+        if (pm) pathVal = pm[1];
       }
       cursor = attr.start;
     }
+    return { isCfgTest, isCfgWindows, pathVal };
+  };
+
+  const inlineModBlocks = [];
+  for (const m of masked.matchAll(/\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{/g)) {
+    const openBrace = m.index + m[0].length - 1;
+    const closeBrace = closing(masked, openBrace);
+    const attrs = readStackedAttrs(m.index);
+    inlineModBlocks.push({
+      start: openBrace,
+      end: closeBrace,
+      name: m[1],
+      isCfgTest: attrs.isCfgTest,
+      isCfgWindows: attrs.isCfgWindows,
+      explicitPath: attrs.pathVal,
+    });
+  }
+
+  let fileCfgTest = false;
+  let fileCfgWindows = false;
+  if (/#\s*!\s*\[/.test(masked)) {
+    const innerAttrs = [];
+    for (const m of masked.matchAll(/#\s*!\s*\[/g)) {
+      const bracketStart = m.index + m[0].length - 1;
+      const bracketEnd = closing(masked, bracketStart);
+      const outerForm = source.slice(m.index, bracketEnd + 1).replace(/^#\s*!/, "#");
+      const isCfgTest = isTestOnlyCfgAttr(outerForm);
+      const isCfgWindows = isWindowsOnlyCfgAttr(outerForm);
+      if (isCfgTest || isCfgWindows) innerAttrs.push({ index: m.index, isCfgTest, isCfgWindows });
+    }
+    if (innerAttrs.length > 0) {
+      const inlineModByOpen = new Map(inlineModBlocks.map((b) => [b.start, b]));
+      const braceStack = [];
+      let attrIdx = 0;
+      for (let i = 0; i < masked.length && attrIdx < innerAttrs.length; i++) {
+        while (attrIdx < innerAttrs.length && innerAttrs[attrIdx].index === i) {
+          const ia = innerAttrs[attrIdx++];
+          if (braceStack.length === 0) {
+            if (ia.isCfgTest) fileCfgTest = true;
+            if (ia.isCfgWindows) fileCfgWindows = true;
+          } else {
+            const enclosingMod = inlineModByOpen.get(braceStack.at(-1));
+            if (enclosingMod) {
+              if (ia.isCfgTest) enclosingMod.isCfgTest = true;
+              if (ia.isCfgWindows) enclosingMod.isCfgWindows = true;
+            }
+          }
+        }
+        const ch = masked[i];
+        if (ch === "{") braceStack.push(i);
+        else if (ch === "}" && braceStack.length > 0) braceStack.pop();
+      }
+    }
+  }
+
+  const dir = posix.dirname(filePath);
+  const base = posix.basename(filePath);
+  const isRootLike =
+    isCrateRoot !== null
+      ? Boolean(isCrateRoot) || viaExplicitPath || base === "mod.rs"
+      : viaExplicitPath ||
+        base === "lib.rs" ||
+        base === "main.rs" ||
+        base === "mod.rs" ||
+        base === "build.rs" ||
+        /^(?:(?!src\/)[^/]+\/)?(?:src\/bin|tests)\/[^/]+\.rs$/.test(filePath);
+  const fileSubDir = isRootLike ? dir : posix.join(dir, base.replace(/\.rs$/, ""));
+
+  const decls = [];
+  const modRe = /\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;/g;
+  for (const match of masked.matchAll(modRe)) {
+    const attrs = readStackedAttrs(match.index);
+    const enclosing = inlineModBlocks.filter((b) => b.start < match.index && match.index < b.end);
+    const enclosingMods = enclosing.map((b) => b.name);
+    const isCfgTest = fileCfgTest || attrs.isCfgTest || enclosing.some((b) => b.isCfgTest);
+    const isCfgWindows = fileCfgWindows || attrs.isCfgWindows || enclosing.some((b) => b.isCfgWindows);
     const modName = match[1];
-    const dir = posix.dirname(filePath);
-    const base = posix.basename(filePath);
-    const subDir = (base === "lib.rs" || base === "main.rs" || base === "mod.rs" || base === "build.rs")
-      ? dir
-      : posix.join(dir, base.replace(/\.rs$/, ""));
-    const targets = pathMatch
-      ? [posix.normalize(posix.join(dir, pathMatch[1]))]
-      : [posix.join(subDir, `${modName}.rs`), posix.join(subDir, modName, "mod.rs")];
-    decls.push({ isCfgTest, isCfgWindows, modName, hasExplicitPath: Boolean(pathMatch), targets });
+    let inlineSubDir = fileSubDir;
+    for (let i = 0; i < enclosing.length; i++) {
+      const b = enclosing[i];
+      inlineSubDir =
+        b.explicitPath !== null
+          ? posix.normalize(posix.join(i === 0 ? dir : inlineSubDir, b.explicitPath))
+          : posix.join(inlineSubDir, b.name);
+    }
+    const targets =
+      attrs.pathVal !== null
+        ? [posix.normalize(posix.join(enclosing.length > 0 ? inlineSubDir : dir, attrs.pathVal))]
+        : [posix.join(inlineSubDir, `${modName}.rs`), posix.join(inlineSubDir, modName, "mod.rs")];
+    decls.push({
+      isCfgTest,
+      isCfgWindows,
+      modName,
+      enclosingMods,
+      hasExplicitPath: attrs.pathVal !== null,
+      targets,
+    });
   }
   return decls;
 }
@@ -324,60 +409,6 @@ export function resolveTestOnlyPaths(crateName, entries) {
     }
   }
   return testOnly;
-}
-
-/** Computes `.rs` files in a crate reachable only under a Windows-only `#[cfg(...)]` module edge. */
-export function resolveWindowsOnlyPaths(crateName, entries) {
-  const byPath = new Map(entries.map((entry) => [entry.relPath, entry.source]));
-  const parsed = new Map(entries.map((entry) => [entry.relPath, parseModDecls(entry.relPath, entry.source)]));
-
-  const reachableCrossOs = new Set();
-  const crossQueue = [
-    `${crateName}/src/lib.rs`,
-    `${crateName}/src/main.rs`,
-    `${crateName}/build.rs`,
-    ...entries.map((e) => e.relPath).filter((p) => p.startsWith(`${crateName}/src/bin/`) && p.endsWith(".rs")),
-  ].filter((p) => byPath.has(p));
-  for (const p of crossQueue) reachableCrossOs.add(p);
-
-  while (crossQueue.length) {
-    const current = crossQueue.shift();
-    for (const decl of parsed.get(current) ?? []) {
-      if (decl.isCfgWindows) continue;
-      for (const target of decl.targets) {
-        if (byPath.has(target) && !reachableCrossOs.has(target)) {
-          reachableCrossOs.add(target);
-          crossQueue.push(target);
-        }
-      }
-    }
-  }
-
-  const winOnly = new Set();
-  const winQueue = [];
-  for (const decls of parsed.values()) {
-    for (const decl of decls) {
-      if (!decl.isCfgWindows) continue;
-      for (const target of decl.targets) {
-        if (byPath.has(target) && !reachableCrossOs.has(target) && !winOnly.has(target)) {
-          winOnly.add(target);
-          winQueue.push(target);
-        }
-      }
-    }
-  }
-  while (winQueue.length) {
-    const current = winQueue.shift();
-    for (const decl of parsed.get(current) ?? []) {
-      for (const target of decl.targets) {
-        if (byPath.has(target) && !reachableCrossOs.has(target) && !winOnly.has(target)) {
-          winOnly.add(target);
-          winQueue.push(target);
-        }
-      }
-    }
-  }
-  return winOnly;
 }
 
 /** Collect all `.rs` files recursively under `directory`. */

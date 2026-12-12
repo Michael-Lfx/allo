@@ -5,7 +5,7 @@
  * (Raw ScrollArea / scrollbar_width rules are enforced by Clippy `disallowed-methods`.)
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { allLinuxPartitionedCrates, allPartitionedCrates } from "./ci-dag-plan.mjs";
@@ -13,15 +13,11 @@ import { scanTomlUnquoted, stripTomlComment } from "./lib/architecture-gates.mjs
 import {
   closing,
   codeOnly,
-  findMatchingCfgAttrRanges,
-  isTestOnlyCfgAttr,
   isWindowsOnlyCfgAttr,
   parseModDecls,
   resolveTestOnlyPaths,
-  resolveWindowsOnlyPaths,
   rustFiles,
   stripTestCode,
-  testItemEnd,
 } from "./lib/rust-scan.mjs";
 
 export { stripTestCode };
@@ -628,16 +624,15 @@ export function inspectDagPartitions(
   return issues;
 }
 
-const TEST_ATTR_RE = /^#\s*\[\s*(?:[A-Za-z_]\w*::)*test(?:\s*\(|\s*\])/;
+const TEST_ATTR_RE = /^#\s*\[\s*(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*test(?:\s*\(|\s*\])/;
 
 /**
  * Collect `#[test]` / `#[tokio::test]` / `#[gpui::test]` attributed functions,
- * propagating module-level Windows `#[cfg(...)]` and exact enclosing inline
- * module chains per test function.
+ * propagating file/module-level Windows `#[cfg(...)]` (outer and inner) and exact
+ * ordered enclosing inline module chains per test function.
  */
 function collectTestAttributedFns(maskedCode, rawSource, { isWindowsOnlyFile = false, baseMods = [] } = {}) {
-  const fnNames = new Set();
-  const windowsTests = [];
+  const tests = [];
   const attrRanges = [];
   for (const m of maskedCode.matchAll(/#\s*\[/g)) {
     const bracketStart = m.index + m[0].length - 1;
@@ -682,175 +677,264 @@ function collectTestAttributedFns(maskedCode, rawSource, { isWindowsOnlyFile = f
     });
   }
 
+  let fileHasInnerWindowsCfg = false;
+  if (/#\s*!\s*\[/.test(maskedCode)) {
+    const innerWinAttrs = [];
+    for (const m of maskedCode.matchAll(/#\s*!\s*\[/g)) {
+      const bracketStart = m.index + m[0].length - 1;
+      const bracketEnd = closing(maskedCode, bracketStart);
+      const outerForm = rawSource.slice(m.index, bracketEnd + 1).replace(/^#\s*!/, "#");
+      if (isWindowsOnlyCfgAttr(outerForm)) innerWinAttrs.push(m.index);
+    }
+    if (innerWinAttrs.length > 0) {
+      const inlineModByOpen = new Map(inlineModBlocks.map((b) => [b.start, b]));
+      const braceStack = [];
+      let attrIdx = 0;
+      for (let i = 0; i < maskedCode.length && attrIdx < innerWinAttrs.length; i++) {
+        while (attrIdx < innerWinAttrs.length && innerWinAttrs[attrIdx] === i) {
+          attrIdx++;
+          if (braceStack.length === 0) {
+            fileHasInnerWindowsCfg = true;
+          } else {
+            const enclosingMod = inlineModByOpen.get(braceStack.at(-1));
+            if (enclosingMod) enclosingMod.isWindowsCfg = true;
+          }
+        }
+        const ch = maskedCode[i];
+        if (ch === "{") braceStack.push(i);
+        else if (ch === "}" && braceStack.length > 0) braceStack.pop();
+      }
+    }
+  }
+
   const fnRe = /\b(?:(?:pub(?:\s*\([^)]*\))?)\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+([A-Za-z_]\w*)\s*[<(]/g;
   for (const m of maskedCode.matchAll(fnRe)) {
     const attrs = readStackedAttrs(m.index);
     if (!attrs.hasTestAttr) continue;
     const fnName = m[1];
-    fnNames.add(fnName);
     const enclosing = inlineModBlocks.filter((b) => b.start < m.index && m.index < b.end);
-    const isWindowsTest =
-      isWindowsOnlyFile || attrs.hasWindowsCfg || enclosing.some((b) => b.isWindowsCfg);
-    if (isWindowsTest) {
-      windowsTests.push({
-        name: fnName,
-        mods: new Set([...baseMods, ...enclosing.map((b) => b.name)]),
-      });
-    }
+    const mods = [...baseMods, ...enclosing.map((b) => b.name)];
+    const fullPath = mods.length > 0 ? `${mods.join("::")}::${fnName}` : fnName;
+    const isWindowsOnly =
+      isWindowsOnlyFile || fileHasInnerWindowsCfg || attrs.hasWindowsCfg || enclosing.some((b) => b.isWindowsCfg);
+    tests.push({ name: fnName, mods, fullPath, isWindowsOnly });
   }
-  return { fnNames, windowsTests };
+  return { tests, fileHasInnerWindowsCfg };
 }
 
 /**
- * Extract test-only function and module names from one Rust source file without
- * letting ordinary production helper functions mask deleted tests.
+ * Extract real test-attributed functions with exact ordered module paths from one
+ * Rust source file (excluding production helpers and non-test functions).
  */
 export function extractTestSymbolsFromSource(
   source,
-  { isTestOnlyFile = false, isWindowsOnlyFile = false, baseMods = [] } = {},
+  { isWindowsOnlyFile = false, baseMods = [] } = {},
 ) {
   const masked = codeOnly(source);
-  const fnNames = new Set();
-  const modNames = new Set();
-  const collected = collectTestAttributedFns(masked, source, { isWindowsOnlyFile, baseMods });
-  for (const fnName of collected.fnNames) fnNames.add(fnName);
-  const windowsFnNames = new Set(collected.windowsTests.map((t) => t.name));
-
-  if (isTestOnlyFile) {
-    for (const m of masked.matchAll(/\bmod\s+([A-Za-z_]\w*)\b/g)) modNames.add(m[1]);
-    return {
-      fnNames,
-      windowsFnNames,
-      windowsTests: collected.windowsTests,
-      modNames,
-      hasTests: fnNames.size > 0 || modNames.size > 0,
-    };
-  }
-
-  let hasCfgTest = false;
-  let coveredUntil = 0;
-  for (const range of findMatchingCfgAttrRanges(masked, source, isTestOnlyCfgAttr)) {
-    if (range.start < coveredUntil) continue;
-    hasCfgTest = true;
-    const end = testItemEnd(masked, range.end);
-    const slice = masked.slice(range.start, end);
-    for (const modM of slice.matchAll(/\bmod\s+([A-Za-z_]\w*)\b/g)) modNames.add(modM[1]);
-    coveredUntil = end;
-  }
-
+  const { tests } = collectTestAttributedFns(masked, source, { isWindowsOnlyFile, baseMods });
   return {
-    fnNames,
-    windowsFnNames,
-    windowsTests: collected.windowsTests,
-    modNames,
-    hasTests: hasCfgTest || fnNames.size > 0,
+    tests,
+    fnNames: new Set(tests.map((t) => t.name)),
+    windowsTests: tests.filter((t) => t.isWindowsOnly),
   };
 }
 
-function buildCrateTestSymbolIndex(cratesRoot, crateName) {
-  const crateDir = join(cratesRoot, crateName);
-  const fnNames = new Set();
-  const windowsTests = [];
-  const modNames = new Set();
+function parseManifestTargets(manifestText) {
+  const targets = [];
+  let current = null;
+  const flush = () => {
+    if (current) targets.push(current);
+    current = null;
+  };
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+    const arrSec = line.match(/^\[\[\s*([^\]]+)\s*\]\]$/);
+    if (arrSec) {
+      flush();
+      const kind = arrSec[1].trim();
+      if (kind === "bin" || kind === "test") current = { kind, name: null, path: null };
+      continue;
+    }
+    const tblSec = line.match(/^\[\s*([^\]]+)\s*\]$/);
+    if (tblSec) {
+      flush();
+      if (tblSec[1].trim() === "lib") current = { kind: "lib", name: null, path: null };
+      continue;
+    }
+    if (!current) continue;
+    const kv = line.match(/^(name|path)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)')$/);
+    if (!kv) continue;
+    const value = kv[2] !== undefined ? kv[2].replace(/\\(.)/g, "$1") : kv[3];
+    current[kv[1]] = value;
+  }
+  flush();
+  return targets;
+}
+
+/**
+ * Walk a crate's real Cargo entry roots (`src/lib.rs`, `src/main.rs`, `src/bin/<name>.rs`,
+ * `tests/<name>.rs`, `tests/<name>/main.rs`, and explicit `Cargo.toml` targets) following
+ * `parseModDecls` to build an ordered full-path index of real test functions.
+ */
+export function buildCrateTestIndexFromSources(crateName, sourceEntries, { manifestText = "" } = {}) {
+  const byPath = new Map();
+  for (const entry of sourceEntries) {
+    byPath.set(entry.relPath.replaceAll("\\", "/"), entry.source);
+  }
+
   const binaries = new Set();
+  const roots = [];
+  const seenRoots = new Set();
+  const manifestClaimed = new Set();
+  let hasExplicitLib = false;
+  const addRoot = (relPath, binary, rootKind, { fromManifest = false } = {}) => {
+    const normalized = relPath.replaceAll("\\", "/");
+    if (!byPath.has(normalized)) return false;
+    const claimKey = `${rootKind}\0${normalized}`;
+    if (!fromManifest && manifestClaimed.has(claimKey)) return false;
+    if (fromManifest) manifestClaimed.add(claimKey);
+    binaries.add(binary);
+    const key = `${rootKind}\0${binary}\0${normalized}`;
+    if (seenRoots.has(key)) return true;
+    seenRoots.add(key);
+    roots.push({ relPath: normalized, binary, rootKind });
+    return true;
+  };
 
-  const testsDir = join(crateDir, "tests");
-  if (existsSync(testsDir)) {
-    for (const entry of readdirSync(testsDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.endsWith(".rs")) {
-        binaries.add(entry.name.replace(/\.rs$/, ""));
-      } else if (entry.isDirectory() && existsSync(join(testsDir, entry.name, "main.rs"))) {
-        binaries.add(entry.name);
-      }
-    }
-  }
-
-  const manifestPath = join(crateDir, "Cargo.toml");
-  if (existsSync(manifestPath)) {
-    const manifestText = readFileSync(manifestPath, "utf8");
-    for (const m of manifestText.matchAll(/^\s*\[\[(?:test|bin)\]\]\s*$([\s\S]*?)(?=^\s*\[|$)/gm)) {
-      const nameMatch = m[1].match(/^\s*name\s*=\s*"([^"]+)"/m);
-      if (nameMatch) binaries.add(nameMatch[1]);
-    }
-  }
-
-  const srcDir = join(crateDir, "src");
-  const srcFiles = rustFiles(srcDir);
-  const buildRs = join(crateDir, "build.rs");
-  const allSrcEntries = (existsSync(buildRs) ? [...srcFiles, buildRs] : srcFiles).map((file) => ({
-    file,
-    relPath: relative(cratesRoot, file).replaceAll("\\", "/"),
-    source: readFileSync(file, "utf8"),
-  }));
-  const testOnlySrc = resolveTestOnlyPaths(crateName, allSrcEntries);
-  const windowsOnlySrc = resolveWindowsOnlyPaths(crateName, allSrcEntries);
-  const pathAliasedFiles = new Set();
-  for (const entry of allSrcEntries) {
-    for (const decl of parseModDecls(entry.relPath, entry.source)) {
-      if (!decl.hasExplicitPath) continue;
-      for (const target of decl.targets) {
-        if (basename(target, ".rs") !== decl.modName) {
-          pathAliasedFiles.add(target);
+  if (manifestText) {
+    for (const target of parseManifestTargets(manifestText)) {
+      if (target.kind === "lib") {
+        hasExplicitLib = true;
+        const targetRel = target.path ? posix.normalize(`${crateName}/${target.path}`) : `${crateName}/src/lib.rs`;
+        addRoot(targetRel, target.name ?? crateName, "lib", { fromManifest: true });
+      } else {
+        if (target.name) binaries.add(target.name);
+        if (target.path) {
+          const targetRel = posix.normalize(`${crateName}/${target.path}`);
+          addRoot(targetRel, target.name ?? basename(targetRel, ".rs"), target.kind, { fromManifest: true });
+        } else if (target.name) {
+          const baseDir = target.kind === "bin" ? `${crateName}/src/bin` : `${crateName}/tests`;
+          const added =
+            addRoot(`${baseDir}/${target.name}.rs`, target.name, target.kind, { fromManifest: true }) ||
+            addRoot(`${baseDir}/${target.name}/main.rs`, target.name, target.kind, { fromManifest: true });
+          if (!added && target.kind === "bin" && target.name === crateName) {
+            addRoot(`${crateName}/src/main.rs`, target.name, "bin", { fromManifest: true });
+          }
         }
       }
     }
   }
 
-  for (const entry of allSrcEntries) {
-    if (entry.file === buildRs) continue;
-    const isTestOnlyFile = testOnlySrc.has(entry.relPath);
-    const isWindowsOnlyFile = windowsOnlySrc.has(entry.relPath);
-    const rel = relative(srcDir, entry.file).replaceAll("\\", "/");
-    const stem = basename(entry.file, ".rs");
-    const baseMods = rel.split("/").slice(0, -1).filter(Boolean);
-    if (stem !== "mod" && stem !== "lib" && stem !== "main" && !pathAliasedFiles.has(entry.relPath)) {
-      baseMods.push(stem);
-    }
-    const extracted = extractTestSymbolsFromSource(entry.source, {
-      isTestOnlyFile,
-      isWindowsOnlyFile,
-      baseMods,
-    });
-    for (const f of extracted.fnNames) fnNames.add(f);
-    for (const t of extracted.windowsTests) windowsTests.push(t);
-    for (const m of extracted.modNames) modNames.add(m);
-    if (isTestOnlyFile || extracted.hasTests) {
-      for (const m of baseMods) modNames.add(m);
+  if (!hasExplicitLib) addRoot(`${crateName}/src/lib.rs`, crateName, "lib");
+  addRoot(`${crateName}/src/main.rs`, crateName, "bin");
+  const srcBinPrefix = `${crateName}/src/bin/`;
+  const testsPrefix = `${crateName}/tests/`;
+  for (const relPath of [...byPath.keys()].sort()) {
+    for (const [prefix, rootKind] of [[srcBinPrefix, "bin"], [testsPrefix, "test"]]) {
+      if (!relPath.startsWith(prefix)) continue;
+      const tail = relPath.slice(prefix.length);
+      if (!tail.includes("/") && tail.endsWith(".rs")) {
+        addRoot(relPath, tail.slice(0, -3), rootKind);
+      } else if (tail.endsWith("/main.rs") && tail.indexOf("/") === tail.length - "/main.rs".length) {
+        addRoot(relPath, tail.slice(0, -"/main.rs".length), rootKind);
+      }
     }
   }
 
-  const testEntries = rustFiles(testsDir).map((file) => ({
-    file,
+  const testsByKey = new Map();
+  const visited = new Set();
+  const maskedCache = new Map();
+  const declsCache = new Map();
+  const getMasked = (relPath, source) => {
+    let masked = maskedCache.get(relPath);
+    if (masked === undefined) {
+      masked = codeOnly(source);
+      maskedCache.set(relPath, masked);
+    }
+    return masked;
+  };
+  const getDecls = (relPath, source, isCrateRoot, viaExplicitPath, masked) => {
+    const key = `${relPath}\0${isCrateRoot ? 1 : 0}\0${viaExplicitPath ? 1 : 0}`;
+    let decls = declsCache.get(key);
+    if (!decls) {
+      decls = parseModDecls(relPath, source, { isCrateRoot, viaExplicitPath, masked });
+      declsCache.set(key, decls);
+    }
+    return decls;
+  };
+
+  const queue = roots.map((r) => ({
+    rootKind: r.rootKind,
+    binary: r.binary,
+    relPath: r.relPath,
+    baseMods: [],
+    isWindowsOnly: false,
+    isCrateRoot: true,
+    viaExplicitPath: false,
+    ancestors: new Set([r.relPath]),
+  }));
+
+  while (queue.length > 0) {
+    const node = queue.shift();
+    const visitKey = `${node.rootKind}\0${node.binary}\0${node.relPath}\0${node.baseMods.join("::")}\0${node.isWindowsOnly ? 1 : 0}\0${node.isCrateRoot ? 1 : 0}\0${node.viaExplicitPath ? 1 : 0}`;
+    if (visited.has(visitKey)) continue;
+    visited.add(visitKey);
+
+    const source = byPath.get(node.relPath);
+    if (source === undefined) continue;
+    const masked = getMasked(node.relPath, source);
+    const { tests, fileHasInnerWindowsCfg } = collectTestAttributedFns(masked, source, {
+      isWindowsOnlyFile: node.isWindowsOnly,
+      baseMods: node.baseMods,
+    });
+    for (const t of tests) {
+      const testKey = `${node.rootKind}\0${node.binary}\0${t.fullPath}`;
+      const existing = testsByKey.get(testKey);
+      if (existing) {
+        existing.isWindowsOnly = existing.isWindowsOnly || t.isWindowsOnly;
+      } else {
+        testsByKey.set(testKey, {
+          crate: crateName,
+          binary: node.binary,
+          fullPath: t.fullPath,
+          isWindowsOnly: t.isWindowsOnly,
+        });
+      }
+    }
+
+    const effectiveWinOnly = node.isWindowsOnly || fileHasInnerWindowsCfg;
+    for (const decl of getDecls(node.relPath, source, node.isCrateRoot, node.viaExplicitPath, masked)) {
+      const target = decl.targets.find((candidate) => byPath.has(candidate));
+      if (!target || node.ancestors.has(target)) continue;
+      const nextAncestors = new Set(node.ancestors);
+      nextAncestors.add(target);
+      queue.push({
+        rootKind: node.rootKind,
+        binary: node.binary,
+        relPath: target,
+        baseMods: [...node.baseMods, ...decl.enclosingMods, decl.modName],
+        isWindowsOnly: effectiveWinOnly || decl.isCfgWindows,
+        isCrateRoot: false,
+        viaExplicitPath: decl.hasExplicitPath,
+        ancestors: nextAncestors,
+      });
+    }
+  }
+
+  return { tests: [...testsByKey.values()], binaries };
+}
+
+function buildCrateTestSymbolIndex(cratesRoot, crateName) {
+  const crateDir = join(cratesRoot, crateName);
+  const manifestPath = join(crateDir, "Cargo.toml");
+  const manifestText = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "";
+  const files = [...rustFiles(join(crateDir, "src")), ...rustFiles(join(crateDir, "tests"))];
+  const sourceEntries = files.map((file) => ({
     relPath: relative(cratesRoot, file).replaceAll("\\", "/"),
     source: readFileSync(file, "utf8"),
   }));
-  const windowsOnlyTests = new Set();
-  for (const entry of testEntries) {
-    for (const decl of parseModDecls(entry.relPath, entry.source)) {
-      if (!decl.isCfgWindows) continue;
-      for (const target of decl.targets) windowsOnlyTests.add(target);
-    }
-  }
-  for (const entry of testEntries) {
-    const rel = relative(testsDir, entry.file).replaceAll("\\", "/");
-    const stem = basename(entry.file, ".rs");
-    const subDirs = rel.split("/").slice(0, -1).filter(Boolean);
-    if (stem !== "mod" && stem !== "lib" && stem !== "main") modNames.add(stem);
-    for (const seg of subDirs) modNames.add(seg);
-    // In cargo-nextest, `test(mod::)` matches Rust module paths inside the
-    // integration-test binary, NOT the top-level integration binary file stem.
-    const innerBaseMods = subDirs.length > 0 && stem !== "main" && stem !== "mod" ? [stem] : [];
-    const extracted = extractTestSymbolsFromSource(entry.source, {
-      isTestOnlyFile: true,
-      isWindowsOnlyFile: windowsOnlyTests.has(entry.relPath),
-      baseMods: innerBaseMods,
-    });
-    for (const f of extracted.fnNames) fnNames.add(f);
-    for (const t of extracted.windowsTests) windowsTests.push(t);
-    for (const m of extracted.modNames) modNames.add(m);
-  }
-
-  return { fnNames, windowsTests, modNames, binaries };
+  return buildCrateTestIndexFromSources(crateName, sourceEntries, { manifestText });
 }
 
 /** Parse balanced `package(...)`, `binary(...)`, and `test(...)` tokens (handling `/.../` regexes containing `)`). */
@@ -870,47 +954,48 @@ function extractFilterTokens(expr) {
         if (ch === "/") inRegex = false;
         continue;
       }
-      if (ch === "/" && i === open + 1) { inRegex = true; continue; }
+      if (ch === "/" && expr.slice(open + 1, i).trim() === "") { inRegex = true; continue; }
       if (ch === "(") depth++;
       else if (ch === ")") {
         depth--;
         if (depth === 0) { close = i; break; }
       }
     }
-    if (close < 0) continue;
-    tokens.push({ kind, val: expr.slice(open + 1, close).trim() });
+    if (close < 0) {
+      tokens.push({ kind, val: expr.slice(open + 1).trim(), malformed: true });
+      continue;
+    }
+    tokens.push({ kind, val: expr.slice(open + 1, close).trim(), malformed: false });
   }
   return tokens;
 }
 
-function testFilterMatchesIndex(pattern, index) {
-  if (!index) return false;
-  if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
-    let re;
-    try {
-      re = new RegExp(pattern.slice(1, -1));
-    } catch {
-      return false;
-    }
-    for (const m of index.modNames) {
-      if (re.test(`${m}::dummy`)) return true;
-    }
-    for (const f of index.fnNames) {
-      if (re.test(f)) return true;
-    }
-    return false;
+function compileTestFilterRegex(pattern) {
+  if (!(pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2)) return null;
+  try {
+    return new RegExp(pattern.slice(1, -1));
+  } catch {
+    return undefined;
   }
-  if (pattern.endsWith("::")) {
-    const segs = pattern.slice(0, -2).split("::").filter(Boolean);
-    return segs.length > 0 && segs.every((seg) => index.modNames.has(seg));
+}
+
+function testFilterMatchesPath(pattern, fullPath, { allowRegex = true } = {}) {
+  if (!pattern) return false;
+  if (allowRegex && pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
+    const re = compileTestFilterRegex(pattern);
+    return Boolean(re && re.test(fullPath));
   }
-  for (const f of index.fnNames) {
-    if (f.includes(pattern)) return true;
+  return fullPath.includes(pattern);
+}
+
+function testFilterMatchesIndex(pattern, index, { allowRegex = true } = {}) {
+  if (!index || !pattern) return false;
+  if (allowRegex && pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
+    const re = compileTestFilterRegex(pattern);
+    if (!re) return false;
+    return index.tests.some((t) => re.test(t.fullPath));
   }
-  for (const m of index.modNames) {
-    if (m.includes(pattern)) return true;
-  }
-  return false;
+  return index.tests.some((t) => t.fullPath.includes(pattern));
 }
 
 const EXPECTED_FILTERED_CARGO_TEST_CRATES = ["flowy-studio", "flowy-app"];
@@ -918,7 +1003,9 @@ const EXPECTED_FILTERED_CARGO_TEST_CRATES = ["flowy-studio", "flowy-app"];
 /**
  * Verify `.config/nextest.toml` binary/test selectors and `.github/workflows/flowy18-ui.yml`
  * Windows PR test filters (`$winAgentFilter`, `flowy-studio`, `flowy-app`) still resolve to
- * real tests/modules/binaries in workspace crates (fail-closed on missing/reformatted rules).
+ * real ordered test paths/binaries in workspace crates (fail-closed on missing/reformatted rules
+ * and reverse-checked against all `#[cfg(windows)]` tests across `flowy-agent`, `flowy-studio`,
+ * and `flowy-app`).
  */
 export function inspectTestFiltersForSources({ nextestTomlText, workflowYmlText, crateIndex }) {
   const issues = [];
@@ -938,7 +1025,11 @@ export function inspectTestFiltersForSources({ nextestTomlText, workflowYmlText,
   for (const expr of nextestFilters) {
     const tokens = extractFilterTokens(expr);
     let currentPkg = null;
-    for (const { kind, val } of tokens) {
+    for (const { kind, val, malformed } of tokens) {
+      if (malformed) {
+        issues.push(`.config/nextest.toml: malformed or unclosed ${kind}(...) token: '${val}'`);
+        continue;
+      }
       if (kind === "package") {
         currentPkg = val;
         if (!crateIndex.has(currentPkg)) {
@@ -956,7 +1047,7 @@ export function inspectTestFiltersForSources({ nextestTomlText, workflowYmlText,
           issues.push(`.config/nextest.toml: binary(${val}) does not exist in crate '${currentPkg}'`);
         }
       } else if (kind === "test") {
-        if (!testFilterMatchesIndex(val, idx)) {
+        if (!testFilterMatchesIndex(val, idx, { allowRegex: true })) {
           issues.push(`.config/nextest.toml: test(${val}) matches no test or module in crate '${currentPkg}'`);
         }
       }
@@ -969,49 +1060,72 @@ export function inspectTestFiltersForSources({ nextestTomlText, workflowYmlText,
     issues.push(".github/workflows/flowy18-ui.yml: missing $winAgentFilter block");
   } else {
     const idx = crateIndex.get("flowy-agent");
-    const winAgentTokens = extractFilterTokens(winAgentMatch[1]).filter((t) => t.kind === "test");
+    const winAgentTokens = extractFilterTokens(winAgentMatch[1]).filter(
+      (t) => t.kind === "test" || t.kind === "binary",
+    );
     if (winAgentTokens.length === 0) {
       issues.push(".github/workflows/flowy18-ui.yml: $winAgentFilter parsed 0 test(...) entries");
     }
-    for (const { val: pattern } of winAgentTokens) {
-      if (!testFilterMatchesIndex(pattern, idx)) {
-        issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter 'test(${pattern})' matches no test or module in flowy-agent`);
+    for (const { kind, val, malformed } of winAgentTokens) {
+      if (malformed) {
+        issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter has malformed or unclosed '${kind}(...)' token: '${val}'`);
+        continue;
+      }
+      if (kind === "binary") {
+        if (!idx?.binaries.has(val)) {
+          issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter 'binary(${val})' does not exist in flowy-agent`);
+        }
+      } else if (!testFilterMatchesIndex(val, idx, { allowRegex: true })) {
+        issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter 'test(${val})' matches no test or module in flowy-agent`);
       }
     }
-    const winTests = idx?.windowsTests ?? [];
-    for (const { name: winFn, mods } of winTests) {
-      const covered = winAgentTokens.some(({ val: pattern }) => {
-        if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) {
-          return new RegExp(pattern.slice(1, -1)).test(winFn);
-        }
-        if (pattern.endsWith("::")) {
-          const segs = pattern.slice(0, -2).split("::").filter(Boolean);
-          return segs.length > 0 && segs.every((seg) => mods.has(seg));
-        }
-        return winFn.includes(pattern);
-      });
+    for (const winTest of (idx?.tests ?? []).filter((t) => t.isWindowsOnly)) {
+      const covered = winAgentTokens.some((tok) =>
+        !tok.malformed &&
+        (tok.kind === "binary"
+          ? winTest.binary === tok.val
+          : testFilterMatchesPath(tok.val, winTest.fullPath, { allowRegex: true })),
+      );
       if (!covered) {
-        issues.push(`.github/workflows/flowy18-ui.yml: $winAgentFilter omits #[cfg(windows)] test '${winFn}' in flowy-agent`);
+        issues.push(
+          `.github/workflows/flowy18-ui.yml: $winAgentFilter omits #[cfg(windows)] test '${winTest.fullPath}' in flowy-agent`,
+        );
       }
     }
   }
 
-  // 3. Parse `Invoke-FilteredCargoTest '<crate>' @(...)` blocks (fail-closed on missing expected crates)
-  const seenFilteredCrates = new Map();
+  // 3. Parse `Invoke-FilteredCargoTest '<crate>' @(...)` blocks (fail-closed + Windows reverse check)
+  const filteredCratePatterns = new Map();
   for (const call of workflowYmlText.matchAll(/Invoke-FilteredCargoTest\s+'(flowy-[a-z0-9-]+)'\s*@\(([\s\S]*?)\)/g)) {
     const crateName = call[1];
     const idx = crateIndex.get(crateName);
     const items = [...call[2].matchAll(/'([^']+)'/g)].map((item) => item[1].trim()).filter(Boolean);
-    seenFilteredCrates.set(crateName, (seenFilteredCrates.get(crateName) ?? 0) + items.length);
+    const existing = filteredCratePatterns.get(crateName) ?? [];
+    existing.push(...items);
+    filteredCratePatterns.set(crateName, existing);
     for (const pattern of items) {
-      if (!testFilterMatchesIndex(pattern, idx)) {
+      if (!testFilterMatchesIndex(pattern, idx, { allowRegex: false })) {
         issues.push(`.github/workflows/flowy18-ui.yml: Invoke-FilteredCargoTest '${crateName}' filter '${pattern}' matches no test or module`);
       }
     }
   }
   for (const expectedCrate of EXPECTED_FILTERED_CARGO_TEST_CRATES) {
-    if ((seenFilteredCrates.get(expectedCrate) ?? 0) === 0) {
+    if ((filteredCratePatterns.get(expectedCrate)?.length ?? 0) === 0) {
       issues.push(`.github/workflows/flowy18-ui.yml: missing or empty Invoke-FilteredCargoTest block for '${expectedCrate}'`);
+    }
+  }
+  for (const [crateName, patterns] of filteredCratePatterns) {
+    if (patterns.length === 0) continue;
+    const idx = crateIndex.get(crateName);
+    for (const winTest of (idx?.tests ?? []).filter((t) => t.isWindowsOnly)) {
+      const covered = patterns.some((pattern) =>
+        testFilterMatchesPath(pattern, winTest.fullPath, { allowRegex: false }),
+      );
+      if (!covered) {
+        issues.push(
+          `.github/workflows/flowy18-ui.yml: Invoke-FilteredCargoTest '${crateName}' omits #[cfg(windows)] test '${winTest.fullPath}' in ${crateName}`,
+        );
+      }
     }
   }
 
@@ -1269,18 +1383,123 @@ export function selfTest() {
   check(() => assert.equal(inspectLocaleNaming("zh-CN.json", { "a11y.scrollDock": "bad" }).length, 1));
 
   // Test filter drift guard (nextest.toml + workflow Windows PR filters)
+  const sampleAgentIndex = buildCrateTestIndexFromSources("flowy-agent", [
+    {
+      relPath: "flowy-agent/src/lib.rs",
+      source: [
+        "mod artifact_source;",
+        "mod handle;",
+        "mod prod_only;",
+        "#[cfg(test)]",
+        '#[path = "lib_tests.rs"]',
+        "mod tests;",
+      ].join("\n"),
+    },
+    {
+      relPath: "flowy-agent/src/artifact_source.rs",
+      source: [
+        "#[cfg(test)]",
+        "mod tests {",
+        "  #[cfg(windows)]",
+        "  #[test]",
+        "  fn windows_path_test() {}",
+        "  #[test]",
+        "  fn rejects_traversal_and_symlinked_sources() {}",
+        "}",
+      ].join("\n"),
+    },
+    {
+      relPath: "flowy-agent/src/handle/mod.rs",
+      source: "#[cfg(test)]\nmod router_tests;\n",
+    },
+    {
+      relPath: "flowy-agent/src/handle/router_tests.rs",
+      source: [
+        "#[test]",
+        "fn handle_router_ok() {}",
+        "mod nested_outer {",
+        "  mod nested_inner {",
+        "    #[tokio::test]",
+        "    async fn deep_inline_test() {}",
+        "  }",
+        "}",
+      ].join("\n"),
+    },
+    {
+      relPath: "flowy-agent/src/lib_tests.rs",
+      source: "#[test]\nfn root_lib_test() {}\n",
+    },
+    {
+      relPath: "flowy-agent/src/prod_only.rs",
+      source: "pub fn prod_helper_only() {}\n",
+    },
+    {
+      relPath: "flowy-agent/src/orphan_unreferenced.rs",
+      source: "#[test]\nfn orphan_test_must_not_match() {}\n",
+    },
+    {
+      relPath: "flowy-agent/tests/fake_model_harness/main.rs",
+      source: "mod contention_matrix;\n",
+    },
+    {
+      relPath: "flowy-agent/tests/fake_model_harness/contention_matrix.rs",
+      source: "#[test]\nfn contention_2_foo() {}\n",
+    },
+    {
+      relPath: "flowy-agent/tests/direct_integration.rs",
+      source: [
+        '#[path = "direct_integration/sub_suite.rs"]',
+        "mod sub_suite;",
+        "#[test]",
+        "fn direct_integration_entry() {}",
+      ].join("\n"),
+    },
+    {
+      relPath: "flowy-agent/tests/direct_integration/sub_suite.rs",
+      source: "#[test]\nfn sub_suite_case() {}\n",
+    },
+    {
+      relPath: "flowy-agent/tests/unused_dir/orphan_integration.rs",
+      source: "#[test]\nfn orphan_integration_case() {}\n",
+    },
+  ]);
+  const sampleStudioIndex = buildCrateTestIndexFromSources("flowy-studio", [
+    { relPath: "flowy-studio/src/lib.rs", source: "mod drawer;\n" },
+    {
+      relPath: "flowy-studio/src/drawer.rs",
+      source: "#[cfg(test)]\nmod tests {\n  #[gpui::test]\n  fn office_loader_test() {}\n}\n",
+    },
+  ]);
+  const sampleAppIndex = buildCrateTestIndexFromSources("flowy-app", [
+    { relPath: "flowy-app/src/lib.rs", source: "mod app;\n" },
+    {
+      relPath: "flowy-app/src/app/mod.rs",
+      source: "mod navigation;\n#[cfg(test)]\nmod artifact_tests;\n",
+    },
+    {
+      relPath: "flowy-app/src/app/navigation.rs",
+      source: '#[cfg(test)]\n#[path = "navigation_tests.rs"]\nmod tests;\n',
+    },
+    {
+      relPath: "flowy-app/src/app/navigation_tests.rs",
+      source: "#[gpui::test]\nfn nav_caption_test() {}\n",
+    },
+    {
+      relPath: "flowy-app/src/app/artifact_tests.rs",
+      source: "#[cfg(windows)]\n#[gpui::test]\nfn save_picker_test() {}\n",
+    },
+  ]);
   const sampleCrateIndex = new Map([
-    ["flowy-automation", { fnNames: new Set(["tick"]), modNames: new Set(["schedule"]), binaries: new Set() }],
     [
-      "flowy-agent",
-      {
-        fnNames: new Set(["contention_2_foo", "windows_path_test", "rejects_traversal_and_symlinked_sources"]),
-        modNames: new Set(["artifact_source", "handle", "tests"]),
-        binaries: new Set(["fake_model_harness"]),
-      },
+      "flowy-automation",
+      buildCrateTestIndexFromSources("flowy-automation", [
+        { relPath: "flowy-automation/src/lib.rs", source: "mod schedule;\n" },
+        { relPath: "flowy-automation/src/schedule.rs", source: "#[cfg(test)]\nmod tests {\n  #[test]\n  fn tick() {}\n}\n" },
+      ]),
     ],
-    ["flowy-studio", { fnNames: new Set(["office_loader_test"]), modNames: new Set(["drawer"]), binaries: new Set() }],
-    ["flowy-app", { fnNames: new Set(["save_picker_test"]), modNames: new Set(["app", "navigation", "tests"]), binaries: new Set() }],
+    ["flowy-agent", sampleAgentIndex],
+    ["flowy-studio", sampleStudioIndex],
+    ["flowy-app", sampleAppIndex],
   ]);
   const sampleNextest = [
     "[[profile.default.overrides]]",
@@ -1295,7 +1514,61 @@ export function selfTest() {
     "Invoke-FilteredCargoTest 'flowy-studio' @('office_loader_test') 1",
     "Invoke-FilteredCargoTest 'flowy-app' @('app::navigation::tests::', 'save_picker_test') 2",
   ].join("\n");
+  for (const bad of ["handle::handle::", "tests::handle::", "handle::artifact_source::", "/^handle::dummy$/"]) {
+    check(() => {
+      const issues = inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest.replace("test(handle::)", "test(handle::) | test(" + bad + ")"),
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      });
+      assert.equal(issues.length, 1, "reject a stale path among valid filters: " + bad);
+      assert.ok(issues[0].includes("test(" + bad + ")"));
+    });
+  }
+  check(() => {
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters.replace("app::navigation::tests::", "navigation::app::tests::"),
+      crateIndex: sampleCrateIndex,
+    });
+    assert.match(issues[0] ?? "", /navigation::app::tests::/);
+  });
   check(() => assert.deepEqual(inspectTestFiltersForSources({ nextestTomlText: sampleNextest, workflowYmlText: sampleWfFilters, crateIndex: sampleCrateIndex }), []));
+  // Ordered nested inline mod, integration test binary (no bogus binary:: prefix), orphan exclusion, production fn exclusion, substring & regex semantics
+  check(() =>
+    assert.deepEqual(
+      inspectTestFiltersForSources({
+        nextestTomlText: [
+          "filter = 'package(flowy-agent) & (test(handle::router_tests::nested_outer::nested_inner::) | test(nested_outer::nested_inner::deep_) | binary(direct_integration) | test(direct_integration_entry) | test(sub_suite::) | test(contention_matrix::))'",
+        ].join("\n"),
+        workflowYmlText: sampleWfFilters.replace("'office_loader_test'", "'office_loader'"),
+        crateIndex: sampleCrateIndex,
+      }),
+      [],
+      "ordered nested inline mod, integration test entry/submod, and substring matching pass",
+    ),
+  );
+  for (const [label, badFilter] of [
+    ["reversed nested inline mod", "nested_inner::nested_outer::"],
+    ["integration test file stem as module prefix", "direct_integration::"],
+    ["subdir integration binary name as module prefix", "fake_model_harness::"],
+    ["orphan src file test", "orphan_test_must_not_match"],
+    ["orphan src module", "orphan_unreferenced::"],
+    ["orphan integration file test", "orphan_integration_case"],
+    ["production helper fn", "prod_helper_only"],
+    ["production-only module", "prod_only::"],
+    ["invalid regex syntax", "/[unclosed/"],
+  ]) {
+    check(() => {
+      const issues = inspectTestFiltersForSources({
+        nextestTomlText: sampleNextest.replace("test(handle::)", `test(handle::) | test(${badFilter})`),
+        workflowYmlText: sampleWfFilters,
+        crateIndex: sampleCrateIndex,
+      });
+      assert.equal(issues.length, 1, `must reject ${label}: ${badFilter}`);
+      assert.ok(issues[0].includes(`test(${badFilter})`));
+    });
+  }
   check(() =>
     assert.match(
       inspectTestFiltersForSources({
@@ -1417,22 +1690,21 @@ export function selfTest() {
         "  fn nested_all_win_test() {}",
         "}",
       ].join("\n"),
-      { isTestOnlyFile: false },
     );
+    const fullPaths = new Set(prodOnly.tests.map((t) => t.fullPath));
+    const winPaths = new Set(prodOnly.windowsTests.map((t) => t.fullPath));
     assert.equal(prodOnly.fnNames.has("deleted_test_name"), false, "production fn cannot mask deleted test");
     assert.equal(prodOnly.fnNames.has("test_helper_only"), false, "non-test helper fn inside #[cfg(test)] cannot mask deleted test");
-    assert.equal(prodOnly.modNames.has("prod_helper"), false, "production mod cannot mask deleted test module");
-    assert.equal(prodOnly.fnNames.has("real_async_test"), true);
-    assert.equal(prodOnly.modNames.has("unit_tests"), true);
-    assert.equal(prodOnly.modNames.has("win_mod_only"), true, "compound #[cfg(all(test, windows))] mod must be extracted");
-    assert.equal(prodOnly.modNames.has("unix_only_mod"), true, "nested #[cfg(all(test, not(windows)))] mod must be extracted");
-    assert.equal(prodOnly.windowsFnNames.has("inherited_win_mod_test"), true, "module-level #[cfg(all(test, windows))] must propagate to enclosed tests");
-    assert.equal(prodOnly.windowsFnNames.has("target_os_win_test"), true, 'target_os = "windows" must be detected');
-    assert.equal(prodOnly.windowsFnNames.has("nested_all_win_test"), true, "nested all(windows, not(...)) must be detected");
-    assert.equal(prodOnly.windowsFnNames.has("unix_only_test"), false, "all(test, not(windows)) must not be treated as Windows-only");
+    assert.equal(prodOnly.tests.some((t) => t.mods.includes("prod_helper")), false, "production mod cannot mask deleted test module");
+    assert.equal(fullPaths.has("unit_tests::real_async_test"), true);
+    assert.equal(fullPaths.has("win_mod_only::inherited_win_mod_test"), true, "compound #[cfg(all(test, windows))] mod must be extracted");
+    assert.equal(fullPaths.has("unix_only_mod::unix_only_test"), true, "nested #[cfg(all(test, not(windows)))] mod must be extracted");
+    assert.equal(winPaths.has("win_mod_only::inherited_win_mod_test"), true, "module-level #[cfg(all(test, windows))] must propagate to enclosed tests");
+    assert.equal(winPaths.has("unit_tests::target_os_win_test"), true, 'target_os = "windows" must be detected');
+    assert.equal(winPaths.has("unit_tests::nested_all_win_test"), true, "nested all(windows, not(...)) must be detected");
+    assert.equal(winPaths.has("unix_only_mod::unix_only_test"), false, "all(test, not(windows)) must not be treated as Windows-only");
     const targetOsEntry = prodOnly.windowsTests.find((t) => t.name === "target_os_win_test");
-    assert.equal(targetOsEntry?.mods.has("unit_tests"), true);
-    assert.equal(targetOsEntry?.mods.has("win_mod_only"), false, "sibling inline mod must not leak into another mod's Windows test");
+    assert.deepEqual(targetOsEntry?.mods, ["unit_tests"]);
     assert.equal(
       stripTestCode('#[cfg(all(test, not(windows)))]\nfn t1() { x.unwrap(); }\n#[cfg(all(not(windows), test))]\nfn t2() { y.unwrap(); }\n#[cfg(all(not(test), windows))]\nfn p1() { keep1(); }\n#[cfg(all(any(test, feature = "x"), windows))]\nfn p2() { keep2(); }\n#[cfg(any(test, target_os = "macos"))]\nfn p3() { keep3(); }').includes("unwrap"),
       false,
@@ -1452,26 +1724,283 @@ export function selfTest() {
       "file stem of #[path = \"navigation_tests.rs\"] mod tests; must not satisfy filter check",
     ),
   );
-  check(() =>
+  // Reverse Windows-only completeness check across flowy-agent, flowy-studio, AND flowy-app (including module/file cfg inheritance)
+  check(() => {
+    const agentWithInheritedWinMod = buildCrateTestIndexFromSources("flowy-agent", [
+      {
+        relPath: "flowy-agent/src/lib.rs",
+        source: [
+          "mod artifact_source;",
+          "mod handle;",
+          "#[cfg(all(test, windows))]",
+          "mod win_scope;",
+          "#[cfg(test)]",
+          '#[path = "lib_tests.rs"]',
+          "mod tests;",
+        ].join("\n"),
+      },
+      {
+        relPath: "flowy-agent/src/artifact_source.rs",
+        source: "#[cfg(test)]\nmod tests {\n  #[cfg(windows)]\n  #[test]\n  fn windows_path_test() {}\n  #[test]\n  fn rejects_traversal_and_symlinked_sources() {}\n}\n",
+      },
+      { relPath: "flowy-agent/src/handle/mod.rs", source: "#[test]\nfn handle_ok() {}\n" },
+      { relPath: "flowy-agent/src/lib_tests.rs", source: "#[test]\nfn root_ok() {}\n" },
+      { relPath: "flowy-agent/src/win_scope/mod.rs", source: "mod child;\n" },
+      { relPath: "flowy-agent/src/win_scope/child.rs", source: "#[test]\nfn uncovered_win32_check() {}\n" },
+      { relPath: "flowy-agent/tests/fake_model_harness/main.rs", source: "#[test]\nfn contention_2_foo() {}\n" },
+    ]);
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters,
+      crateIndex: new Map([...sampleCrateIndex, ["flowy-agent", agentWithInheritedWinMod]]),
+    });
     assert.match(
-      inspectTestFiltersForSources({
-        nextestTomlText: sampleNextest,
-        workflowYmlText: sampleWfFilters,
-        crateIndex: new Map([
-          ...sampleCrateIndex,
-          [
-            "flowy-agent",
-            {
-              ...sampleCrateIndex.get("flowy-agent"),
-              windowsTests: [{ name: "uncovered_win32_check", mods: new Set(["scope"]) }],
-            },
-          ],
-        ]),
-      })[0] ?? "",
-      /omits #\[cfg\(windows\)\] test 'uncovered_win32_check'/,
-      "reverse completeness check must catch omitted #[cfg(windows)] test in flowy-agent",
-    ),
-  );
+      issues[0] ?? "",
+      /\$winAgentFilter omits #\[cfg\(windows\)\] test 'win_scope::child::uncovered_win32_check' in flowy-agent/,
+      "reverse completeness check must catch omitted inherited #[cfg(windows)] test in flowy-agent",
+    );
+  });
+  check(() => {
+    const studioWithWinFile = buildCrateTestIndexFromSources("flowy-studio", [
+      { relPath: "flowy-studio/src/lib.rs", source: "mod drawer;\n#[cfg(windows)]\nmod win_host;\n" },
+      { relPath: "flowy-studio/src/drawer.rs", source: "#[cfg(test)]\nmod tests {\n  #[gpui::test]\n  fn office_loader_test() {}\n}\n" },
+      { relPath: "flowy-studio/src/win_host.rs", source: "#[cfg(test)]\nmod tests {\n  #[gpui::test]\n  fn studio_win_ole_drop() {}\n}\n" },
+    ]);
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters,
+      crateIndex: new Map([...sampleCrateIndex, ["flowy-studio", studioWithWinFile]]),
+    });
+    assert.match(
+      issues[0] ?? "",
+      /Invoke-FilteredCargoTest 'flowy-studio' omits #\[cfg\(windows\)\] test 'win_host::tests::studio_win_ole_drop' in flowy-studio/,
+      "reverse completeness check must catch omitted #[cfg(windows)] test in flowy-studio",
+    );
+  });
+  check(() => {
+    const appWithInnerWinAttr = buildCrateTestIndexFromSources("flowy-app", [
+      { relPath: "flowy-app/src/lib.rs", source: "mod app;\nmod win_shell;\n" },
+      { relPath: "flowy-app/src/app/mod.rs", source: "mod navigation;\n#[cfg(test)]\nmod artifact_tests;\n" },
+      { relPath: "flowy-app/src/app/navigation.rs", source: '#[cfg(test)]\n#[path = "navigation_tests.rs"]\nmod tests;\n' },
+      { relPath: "flowy-app/src/app/navigation_tests.rs", source: "#[gpui::test]\nfn nav_caption_test() {}\n" },
+      { relPath: "flowy-app/src/app/artifact_tests.rs", source: "#[cfg(windows)]\n#[gpui::test]\nfn save_picker_test() {}\n" },
+      { relPath: "flowy-app/src/win_shell.rs", source: "#![cfg(windows)]\n#[gpui::test]\nfn app_win_tray_menu() {}\n" },
+    ]);
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters,
+      crateIndex: new Map([...sampleCrateIndex, ["flowy-app", appWithInnerWinAttr]]),
+    });
+    assert.match(
+      issues[0] ?? "",
+      /Invoke-FilteredCargoTest 'flowy-app' omits #\[cfg\(windows\)\] test 'win_shell::app_win_tray_menu' in flowy-app/,
+      "reverse completeness check must catch omitted #![cfg(windows)] test in flowy-app",
+    );
+  });
+  check(() => {
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters.replace(", 'save_picker_test'", ""),
+      crateIndex: sampleCrateIndex,
+    });
+    assert.match(
+      issues[0] ?? "",
+      /Invoke-FilteredCargoTest 'flowy-app' omits #\[cfg\(windows\)\] test 'app::artifact_tests::save_picker_test' in flowy-app/,
+      "removing a Windows-only test filter from flowy-app must be caught by reverse check",
+    );
+  });
+  check(() => {
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters
+        .replace("'test(windows_)',\n", "")
+        .replace("'test(artifact_source::)',", "'test(tests::artifact_source::)',"),
+      crateIndex: sampleCrateIndex,
+    });
+    assert.ok(
+      issues.some((m) => m.includes("test(tests::artifact_source::)")),
+      "unordered module filter in $winAgentFilter must fail forward check",
+    );
+    assert.ok(
+      issues.some((m) => m.includes("omits #[cfg(windows)] test 'artifact_source::tests::windows_path_test'")),
+      "unordered module filter must NOT falsely satisfy reverse Windows completeness check",
+    );
+  });
+  check(() => {
+    const binAndInlineSub = buildCrateTestIndexFromSources("flowy-demo", [
+      { relPath: "flowy-demo/src/lib.rs", source: "#[cfg(windows)]\nmod inline_wrap {\n  mod out_of_line_child;\n}\n" },
+      { relPath: "flowy-demo/src/inline_wrap/out_of_line_child.rs", source: "#[test]\nfn child_win_test() {}\n" },
+      { relPath: "flowy-demo/src/bin/helper_cli.rs", source: "#[test]\nfn cli_smoke() {}\n" },
+    ]);
+    assert.deepEqual(
+      binAndInlineSub.tests
+        .map((t) => [t.binary, t.fullPath, t.isWindowsOnly])
+        .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1])),
+      [
+        ["flowy-demo", "inline_wrap::out_of_line_child::child_win_test", true],
+        ["helper_cli", "cli_smoke", false],
+      ],
+      "out-of-line mod inside inline #[cfg(windows)] mod and src/bin/<name>.rs root resolve exact ordered paths",
+    );
+    assert.equal(binAndInlineSub.binaries.has("helper_cli"), true);
+  });
+  // L2 audit regressions: nested src/**/tests/*.rs non-root resolution, #[path] + nested inline mod, Cargo.toml overrides, paired windows/unix, unclosed regex, cycles, any(test, windows)
+  check(() => {
+    const nestedTestsEntries = [
+      { relPath: "flowy-demo/src/lib.rs", source: "mod handle;\n" },
+      { relPath: "flowy-demo/src/handle/mod.rs", source: "#[cfg(test)]\nmod tests;\n" },
+      { relPath: "flowy-demo/src/handle/tests/mod.rs", source: "mod background_init;\n" },
+      { relPath: "flowy-demo/src/handle/tests/background_init.rs", source: "mod sub;\n" },
+      { relPath: "flowy-demo/src/handle/tests/background_init/sub.rs", source: "#[test]\nfn nested_sub_case() {}\n" },
+      { relPath: "flowy-demo/src/handle/tests/sub.rs", source: "#[test]\nfn wrong_sibling_case() {}\n" },
+    ];
+    const nestedIdx = buildCrateTestIndexFromSources("flowy-demo", nestedTestsEntries);
+    assert.deepEqual(
+      nestedIdx.tests.map((t) => t.fullPath),
+      ["handle::tests::background_init::sub::nested_sub_case"],
+      "src/**/tests/<file>.rs must NOT be treated as a crate root; mod sub; resolves under <file>/sub.rs",
+    );
+    const testOnlySet = resolveTestOnlyPaths("flowy-demo", nestedTestsEntries);
+    assert.equal(testOnlySet.has("flowy-demo/src/handle/tests/background_init/sub.rs"), true, "resolveTestOnlyPaths must resolve mod sub; inside src/**/tests/<file>.rs under <file>/sub.rs");
+    assert.equal(testOnlySet.has("flowy-demo/src/handle/tests/sub.rs"), false, "resolveTestOnlyPaths must not resolve src/**/tests/<file>.rs mod sub; to sibling tests/sub.rs");
+  });
+  check(() => {
+    const aliasedNested = buildCrateTestIndexFromSources("flowy-demo", [
+      { relPath: "flowy-demo/src/lib.rs", source: '#[path = "aliased.rs"]\nmod real;\n' },
+      { relPath: "flowy-demo/src/aliased.rs", source: "mod inner {\n  mod leaf;\n}\n" },
+      { relPath: "flowy-demo/src/inner/leaf.rs", source: "#[test]\nfn aliased_leaf_test() {}\n" },
+    ]);
+    assert.deepEqual(
+      aliasedNested.tests.map((t) => t.fullPath),
+      ["real::inner::leaf::aliased_leaf_test"],
+      "#[path = \"aliased.rs\"] mod real; with inline mod inner { mod leaf; } resolves to dir/inner/leaf.rs",
+    );
+  });
+  check(() => {
+    const manifestTargetsIdx = buildCrateTestIndexFromSources(
+      "flowy-desktop",
+      [
+        { relPath: "flowy-desktop/src/lib.rs", source: "#[test]\nfn ignored_default_lib() {}\n" },
+        { relPath: "flowy-desktop/src/custom_lib.rs", source: "#[test]\nfn explicit_lib_test() {}\n" },
+        { relPath: "flowy-desktop/src/main.rs", source: "#[test]\nfn desktop_main_test() {}\n" },
+        { relPath: "flowy-desktop/tests/custom/entry.rs", source: "#[test]\nfn explicit_it_test() {}\n" },
+      ],
+      {
+        manifestText: [
+          "[package]",
+          'name = "flowy-desktop"',
+          "[lib] # explicit lib override",
+          'name = "desktop_core"',
+          "path = 'src/custom_lib.rs'",
+          "[[bin]]",
+          'name = "flowy-app" # renames default src/main.rs bin',
+          'path = "src/main.rs"',
+          "[[example]]",
+          'name = "demo_example"',
+          'path = "examples/demo.rs"',
+          "[[test]]",
+          "name = 'custom_it'",
+          'path = "tests/custom/entry.rs"',
+        ].join("\n"),
+      },
+    );
+    assert.deepEqual(
+      manifestTargetsIdx.tests
+        .map((t) => [t.binary, t.fullPath])
+        .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1])),
+      [
+        ["custom_it", "explicit_it_test"],
+        ["desktop_core", "explicit_lib_test"],
+        ["flowy-app", "desktop_main_test"],
+      ],
+      "Cargo.toml [lib], [[bin]] path='src/main.rs' rename, and [[test]] explicit path must override auto-discovery without duplicating binaries",
+    );
+    assert.equal(manifestTargetsIdx.binaries.has("flowy-desktop"), false, "renamed src/main.rs bin must not retain ghost default crate binary");
+  });
+  check(() => {
+    const pairedWinUnix = buildCrateTestIndexFromSources("flowy-app", [
+      {
+        relPath: "flowy-app/src/lib.rs",
+        source: [
+          "mod app;",
+          "#[cfg(windows)]",
+          '#[path = "lock_win.rs"]',
+          "mod lock;",
+          "#[cfg(unix)]",
+          '#[path = "lock_unix.rs"]',
+          "mod lock;",
+          "#[cfg(unix)]",
+          "#[test]",
+          "fn dual_inline_lock() {}",
+          "#[cfg(windows)]",
+          "#[test]",
+          "fn dual_inline_lock() {}",
+          "#[cfg(any(test, windows))]",
+          "#[test]",
+          "fn cross_os_any_test() {}",
+        ].join("\n"),
+      },
+      { relPath: "flowy-app/src/app/mod.rs", source: "mod navigation;\n#[cfg(test)]\nmod artifact_tests;\n" },
+      { relPath: "flowy-app/src/app/navigation.rs", source: '#[cfg(test)]\n#[path = "navigation_tests.rs"]\nmod tests;\n' },
+      { relPath: "flowy-app/src/app/navigation_tests.rs", source: "#[gpui::test]\nfn nav_caption_test() {}\n" },
+      { relPath: "flowy-app/src/app/artifact_tests.rs", source: "#[cfg(windows)]\n#[gpui::test]\nfn save_picker_test() {}\n" },
+      { relPath: "flowy-app/src/lock_win.rs", source: "#[test]\nfn dual_mod_lock() {}\n" },
+      { relPath: "flowy-app/src/lock_unix.rs", source: "#[test]\nfn dual_mod_lock() {}\n" },
+    ]);
+    assert.equal(
+      pairedWinUnix.tests.find((t) => t.fullPath === "cross_os_any_test")?.isWindowsOnly,
+      false,
+      "#[cfg(any(test, windows))] must NOT be treated as Windows-only",
+    );
+    const issues = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters,
+      crateIndex: new Map([...sampleCrateIndex, ["flowy-app", pairedWinUnix]]),
+    });
+    assert.ok(
+      issues.some((m) => m.includes("omits #[cfg(windows)] test 'dual_inline_lock' in flowy-app")),
+      "paired #[cfg(unix)] + #[cfg(windows)] same-name test must fail closed when omitted",
+    );
+    assert.ok(
+      issues.some((m) => m.includes("omits #[cfg(windows)] test 'lock::dual_mod_lock' in flowy-app")),
+      "paired #[cfg(windows)] / #[cfg(unix)] #[path] modules must fail closed when omitted",
+    );
+    assert.equal(
+      issues.some((m) => m.includes("cross_os_any_test")),
+      false,
+      "#[cfg(any(test, windows))] must not trigger Windows omission error",
+    );
+  });
+  check(() => {
+    const nextestMalformed = inspectTestFiltersForSources({
+      nextestTomlText: "filter = 'package(flowy-agent) & (test(handle::) | test(/unclosed))'",
+      workflowYmlText: sampleWfFilters,
+      crateIndex: sampleCrateIndex,
+    });
+    assert.equal(nextestMalformed.length, 1);
+    assert.match(nextestMalformed[0] ?? "", /malformed or unclosed test\(\.\.\.\) token/);
+    const wfMalformed = inspectTestFiltersForSources({
+      nextestTomlText: sampleNextest,
+      workflowYmlText: sampleWfFilters.replace(
+        "'test(rejects_traversal_and_symlinked_sources)'",
+        "'test(rejects_traversal_and_symlinked_sources)',\n  'test(/unclosed)'",
+      ),
+      crateIndex: sampleCrateIndex,
+    });
+    assert.equal(wfMalformed.length, 1);
+    assert.match(wfMalformed[0] ?? "", /\$winAgentFilter has malformed or unclosed 'test\(\.\.\.\)' token/);
+  });
+  check(() => {
+    const cyclic = buildCrateTestIndexFromSources("flowy-cycle", [
+      { relPath: "flowy-cycle/src/lib.rs", source: '#[path = "lib.rs"]\nmod self_loop;\n#[path = "b.rs"]\nmod b;\n#[test]\nfn root_ok() {}\n' },
+      { relPath: "flowy-cycle/src/b.rs", source: '#[path = "lib.rs"]\nmod back_to_root;\n#[test]\nfn b_ok() {}\n' },
+    ]);
+    assert.deepEqual(
+      cyclic.tests.map((t) => t.fullPath).sort(),
+      ["b::b_ok", "root_ok"],
+      "self-cycle and 2-cycle #[path] declarations must terminate cleanly without dropping valid tests",
+    );
+  });
   check(() => assert.match(mdCheck("docs/architecture/flowy-v0/BLOCKED.md", "[bad](../../../crates/flowy-ui/src/ok.rs#L999)\n")[0] ?? "", /out-of-range line anchor/));
 
   console.log(`Flowy 1.8 docs & contract ledger scanner: ${count} fixture assertions passed`);
