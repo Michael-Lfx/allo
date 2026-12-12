@@ -21,7 +21,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -199,7 +199,9 @@ function parseStepYamlSection(stepLines, stepIndent, sectionName) {
       propIndent = indent;
     }
     if (propIndent === null || indent !== propIndent) continue;
-    const secMatch = line.match(new RegExp(`^\\s*${sectionName}:\\s*(?:#.*)?$`));
+    const secMatch = line.match(
+      new RegExp(`^\\s*(?:(["'])${sectionName}\\1|${sectionName})\\s*:\\s*(?:#.*)?$`),
+    );
     if (!secMatch) continue;
 
     let j = i + 1;
@@ -218,13 +220,13 @@ function parseStepYamlSection(stepLines, stepIndent, sectionName) {
         j++;
         continue;
       }
-      const kv = cur.match(/^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
+      const kv = cur.match(/^\s*(?:(["'])([A-Za-z0-9_.-]+)\1|([A-Za-z0-9_.-]+))\s*:\s*(.*)$/);
       if (!kv) {
         j++;
         continue;
       }
-      const key = kv[1];
-      const rawRest = stripYamlInlineComment(kv[2]);
+      const key = kv[2] ?? kv[3];
+      const rawRest = stripYamlInlineComment(kv[4]);
       if (/^[|>][+-]?\d*$/.test(rawRest)) {
         const blockLines = [];
         j++;
@@ -252,19 +254,50 @@ function parseStepYamlSection(stepLines, stepIndent, sectionName) {
   return map;
 }
 
+export const REQUIRED_FLOWY18_MANIFEST_GLOBS = [
+  "flowy18_wip/Cargo.toml",
+  "flowy18_wip/patches/*/Cargo.toml",
+  "flowy18_wip/patches/*/src/**",
+];
+const FLOWY18_WORKSPACES_VALUE = "flowy18_wip -> build.noindex";
+
+function extractHashFilesGlobs(expr) {
+  const m = expr.match(/^\$\{\{\s*hashFiles\(([^)]*)\)\s*\}\}$/);
+  if (!m) return null;
+  const globs = new Set();
+  const argsBody = m[1].trim();
+  if (!argsBody) return globs;
+  for (const part of argsBody.split(",")) {
+    const token = part.trim();
+    const q = token.match(/^(['"])([^'"]+)\1$/);
+    if (!q) return null;
+    globs.add(q[2]);
+  }
+  return globs;
+}
+
 /**
- * Audit every `Swatinem/rust-cache` step block in `flowy18-ui.yml` to enforce:
- *   1. `env.FLOWY18_WORKSPACE_MANIFEST_HASH` hashes virtual root `flowy18_wip/Cargo.toml`
- *      (Swatinem/rust-cache omits virtual workspace root Cargo.toml from its key).
- *   2. `with.env-vars` includes `FLOWY18_WORKSPACE_MANIFEST_HASH` (single-line or block scalar).
- *   3. `with.save-if` restricts cache writes strictly to `refs/heads/main`.
+ * Audit every `Swatinem/rust-cache` step block in a workflow YAML document.
+ *
+ * Two rule layers:
+ *   - Common repo rules (`profile: "common"` and `"flowy18"`):
+ *     1. `with.save-if` restricts cache writes strictly to `refs/heads/main`.
+ *     2. `with.cache-on-failure` must not be enabled (absent or `false`).
+ *   - Flowy 1.8-specific rules (`profile: "flowy18"`, default for backward compat):
+ *     3. `env.FLOWY18_WORKSPACE_MANIFEST_HASH` hashes all 3 required workspace
+ *        and local patch globs via `hashFiles(...)`.
+ *     4. `with.env-vars` includes `FLOWY18_WORKSPACE_MANIFEST_HASH`.
+ *     5. `with.workspaces` equals `"flowy18_wip -> build.noindex"`.
  */
-export function auditWorkflowRustCacheBlocks(workflowYmlText) {
+export function auditWorkflowRustCacheBlocks(workflowYmlText, { profile = "flowy18" } = {}) {
+  if (profile !== "common" && profile !== "flowy18") {
+    throw new Error(`Unsupported rust-cache audit profile: ${profile}`);
+  }
   const lines = workflowYmlText.split(/\r?\n/);
   const blocks = [];
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(
-      /^(\s*)(-\s+)?uses:\s*["']?Swatinem\/rust-cache@[^\s#"']+["']?(?:\s*#.*)?$/i,
+      /^(\s*)(-\s+)?uses:\s*["']?Swatinem\/rust-cache@[^\s#"']+["']?\s*(?:#.*)?$/i,
     );
     if (!m) continue;
     const isListStart = Boolean(m[2]);
@@ -306,27 +339,184 @@ export function auditWorkflowRustCacheBlocks(workflowYmlText) {
     const key = withMap.get("shared-key") ?? `<line ${block.line}>`;
     if (withMap.has("shared-key")) sharedKeys.push(key);
 
-    const manifestHashExpr = envMap.get("FLOWY18_WORKSPACE_MANIFEST_HASH") ?? "";
-    const hasManifestHashEnv =
-      /^\$\{\{\s*hashFiles\([^)]*['"]flowy18_wip\/Cargo\.toml['"][^)]*\)\s*\}\}$/.test(manifestHashExpr);
-    if (!hasManifestHashEnv) {
-      errors.push(`${key}: missing env.FLOWY18_WORKSPACE_MANIFEST_HASH hashing flowy18_wip/Cargo.toml`);
-    }
-
-    const envVarsRaw = withMap.get("env-vars") ?? "";
-    const envVarsTokens = envVarsRaw.split(/[\s,]+/).filter(Boolean);
-    if (!envVarsTokens.includes("FLOWY18_WORKSPACE_MANIFEST_HASH")) {
-      errors.push(`${key}: missing FLOWY18_WORKSPACE_MANIFEST_HASH in with.env-vars`);
-    }
-
+    // Layer 1: Common repo workflow rules.
     const saveIfExpr = withMap.get("save-if") ?? "";
     const hasMainOnlySaveIf =
       /^\$\{\{\s*github\.ref\s*==\s*['"]refs\/heads\/main['"]\s*\}\}$/.test(saveIfExpr);
     if (!hasMainOnlySaveIf) {
       errors.push(`${key}: missing main-only with.save-if guard`);
     }
+
+    const cacheOnFailure = withMap.get("cache-on-failure") ?? "";
+    if (cacheOnFailure !== "" && cacheOnFailure.toLowerCase() !== "false") {
+      errors.push(`${key}: with.cache-on-failure must not be enabled (got ${JSON.stringify(cacheOnFailure)})`);
+    }
+
+    // Layer 2: Flowy 1.8-specific rules.
+    if (profile === "flowy18") {
+      const manifestHashExpr = envMap.get("FLOWY18_WORKSPACE_MANIFEST_HASH") ?? "";
+      const manifestGlobs = extractHashFilesGlobs(manifestHashExpr);
+      if (!manifestGlobs) {
+        errors.push(`${key}: missing env.FLOWY18_WORKSPACE_MANIFEST_HASH hashing Flowy 1.8 workspace/patch globs`);
+      } else {
+        const missingGlobs = REQUIRED_FLOWY18_MANIFEST_GLOBS.filter((g) => !manifestGlobs.has(g));
+        if (missingGlobs.length > 0) {
+          errors.push(
+            `${key}: env.FLOWY18_WORKSPACE_MANIFEST_HASH missing required glob(s): ${missingGlobs.join(", ")}`,
+          );
+        }
+      }
+
+      const envVarsRaw = withMap.get("env-vars") ?? "";
+      const envVarsTokens = envVarsRaw.split(/[\s,]+/).filter(Boolean);
+      if (!envVarsTokens.includes("FLOWY18_WORKSPACE_MANIFEST_HASH")) {
+        errors.push(`${key}: missing FLOWY18_WORKSPACE_MANIFEST_HASH in with.env-vars`);
+      }
+
+      const workspacesVal = withMap.get("workspaces") ?? "";
+      if (workspacesVal !== FLOWY18_WORKSPACES_VALUE) {
+        errors.push(`${key}: with.workspaces must be "${FLOWY18_WORKSPACES_VALUE}"`);
+      }
+    }
   }
   return { count: blocks.length, sharedKeys: sharedKeys.sort(), errors };
+}
+
+const ALLOWED_TAG_ONLY_PUSH_SUBKEYS = new Set(["tags", "paths", "paths-ignore"]);
+
+function hasNonEmptyTagPattern(tagsBlock) {
+  if (!tagsBlock) return false;
+  if (tagsBlock.inline) {
+    if (tagsBlock.items.length > 0) return false;
+    const flow = tagsBlock.inline.match(/^\[(.*)\]$/);
+    if (flow) {
+      const inner = flow[1].trim();
+      if (!inner) return false;
+      const parts = inner.split(",").map((part) => unquoteYamlScalar(part.trim()));
+      return parts.length > 0 && parts.every((p) => p.length > 0 && p !== "null" && p !== "~");
+    }
+    const scalar = unquoteYamlScalar(tagsBlock.inline);
+    return Boolean(
+      scalar &&
+        scalar !== "null" &&
+        scalar !== "~" &&
+        !scalar.startsWith("{") &&
+        !scalar.startsWith("["),
+    );
+  }
+  return (
+    tagsBlock.items.length > 0 &&
+    tagsBlock.items.every((item) => item.length > 0 && item !== "null" && item !== "~")
+  );
+}
+
+/**
+ * Return true ONLY when a workflow's top-level `on:` trigger explicitly runs
+ * solely on non-empty tag pushes (`push.tags` with optional `paths`/`paths-ignore`)
+ * plus optional `workflow_dispatch` (e.g. `release-modelscope.yml`). Any PR/branch,
+ * duplicate `on:` or event key, mis-indented key, unparseable line, unknown `push:`
+ * sub-key, or empty `tags:` fails closed (returns false -> audited).
+ */
+export function isTagOnlyReleaseWorkflow(workflowYmlText) {
+  const lines = workflowYmlText.split(/\r?\n/);
+  let onLineIdx = -1;
+  let onInline = "";
+  let onCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(?:(["'])on\1|on)\s*:\s*(.*)$/);
+    if (m) {
+      onCount++;
+      if (onCount > 1) return false;
+      onLineIdx = i;
+      onInline = stripYamlInlineComment(m[2]);
+    }
+  }
+  if (onCount !== 1 || onLineIdx === -1 || onInline) return false;
+
+  const eventBlocks = new Map();
+  let eventIndent = null;
+  let currentEvent = null;
+  for (let i = onLineIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = line.match(/^(\s*)/)[1].length;
+    if (indent === 0) break;
+    if (eventIndent === null) eventIndent = indent;
+    if (indent < eventIndent) return false;
+    if (indent === eventIndent) {
+      const kv = line.match(/^\s*(?:(["'])([A-Za-z0-9_-]+)\1|([A-Za-z0-9_-]+))\s*:\s*(.*)$/);
+      if (!kv) return false;
+      currentEvent = kv[2] ?? kv[3];
+      if (eventBlocks.has(currentEvent)) return false;
+      eventBlocks.set(currentEvent, { inline: stripYamlInlineComment(kv[4]), subLines: [] });
+      continue;
+    }
+    if (!currentEvent) return false;
+    eventBlocks.get(currentEvent).subLines.push(line);
+  }
+
+  if (eventBlocks.size === 0) return false;
+  for (const eventName of eventBlocks.keys()) {
+    if (eventName !== "push" && eventName !== "workflow_dispatch") return false;
+  }
+  const pushBlock = eventBlocks.get("push");
+  if (!pushBlock || pushBlock.inline) return false;
+
+  const subKeyBlocks = new Map();
+  let subIndent = null;
+  let currentSubKey = null;
+  for (const sub of pushBlock.subLines) {
+    const indent = sub.match(/^(\s*)/)[1].length;
+    const seq = sub.match(/^\s*-\s*(.*)$/);
+    if (seq) {
+      if (!currentSubKey || subIndent === null || indent < subIndent) return false;
+      subKeyBlocks.get(currentSubKey).items.push(unquoteYamlScalar(seq[1]));
+      continue;
+    }
+    if (subIndent === null) subIndent = indent;
+    if (indent !== subIndent) return false;
+    const kv = sub.match(/^\s*(?:(["'])([A-Za-z0-9_-]+)\1|([A-Za-z0-9_-]+))\s*:\s*(.*)$/);
+    if (!kv) return false;
+    const subKey = kv[2] ?? kv[3];
+    if (!ALLOWED_TAG_ONLY_PUSH_SUBKEYS.has(subKey) || subKeyBlocks.has(subKey)) return false;
+    subKeyBlocks.set(subKey, { inline: stripYamlInlineComment(kv[4]), items: [] });
+    currentSubKey = subKey;
+  }
+
+  return hasNonEmptyTagPattern(subKeyBlocks.get("tags"));
+}
+
+/**
+ * Scan every `.github/workflows/*.yml` / `.yaml` file in `rootDir`, enforcing
+ * common rust-cache rules on all non-tag-only workflows (including `ci.yml`)
+ * and both common + Flowy 1.8-specific rules on `flowy18-ui.yml`.
+ */
+export function auditRepoWorkflowRustCaches(rootDir = repoRoot) {
+  const workflowsDir = resolve(rootDir, ".github", "workflows");
+  const files = readdirSync(workflowsDir)
+    .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
+    .sort();
+  const audited = [];
+  const skippedTagOnly = [];
+  const errors = [];
+
+  for (const file of files) {
+    const text = readFileSync(resolve(workflowsDir, file), "utf8");
+    const isFlowy18 = file === "flowy18-ui.yml";
+    if (!isFlowy18 && isTagOnlyReleaseWorkflow(text)) {
+      skippedTagOnly.push(file);
+      continue;
+    }
+    const profile = isFlowy18 ? "flowy18" : "common";
+    const result = auditWorkflowRustCacheBlocks(text, { profile });
+    if (result.count === 0 && !isFlowy18) continue;
+    audited.push({ file, profile, count: result.count, sharedKeys: result.sharedKeys });
+    for (const err of result.errors) {
+      errors.push(`${file}: ${err}`);
+    }
+  }
+  return { audited, skippedTagOnly, errors };
 }
 
 function resolveRepoSlug() {
@@ -490,20 +680,96 @@ function selfTest() {
   const declaredPrefixes = [...FLOWY18_CACHE_PREFIXES].sort();
   check(() => assert.deepEqual(declaredPrefixes, expectedPrefixes, "FLOWY18_CACHE_PREFIXES must match flowy18-ui.yml shared-keys 1-to-1"));
 
-  // 7. Anti-regression contract: every Swatinem/rust-cache block in flowy18-ui.yml
-  //    must bind env.FLOWY18_WORKSPACE_MANIFEST_HASH (virtual workspace root),
-  //    with.env-vars, and main-only with.save-if (covering SHA pins, quotes,
-  //    multiline block scalars, and env-vs-with section confusion).
+  // 7. Anti-regression contract: two-layer Swatinem/rust-cache audit
+  //    (common repo rules vs Flowy 1.8-specific rules) across all real repo workflows.
   const workflowAudit = auditWorkflowRustCacheBlocks(workflowText);
   check(() => assert.equal(workflowAudit.count, FLOWY18_CACHE_PREFIXES.length));
   check(() => assert.deepEqual(workflowAudit.errors, []));
+
+  const repoAudit = auditRepoWorkflowRustCaches(repoRoot);
+  check(() => assert.deepEqual(repoAudit.errors, []));
+  check(() => {
+    const ciEntry = repoAudit.audited.find((a) => a.file === "ci.yml");
+    assert.ok(ciEntry, "real repo audit must cover .github/workflows/ci.yml");
+    assert.equal(ciEntry.profile, "common");
+    assert.ok(ciEntry.count >= 2, "ci.yml should have at least 2 rust-cache blocks");
+  });
+  check(() => {
+    const flowyEntry = repoAudit.audited.find((a) => a.file === "flowy18-ui.yml");
+    assert.ok(flowyEntry, "real repo audit must cover .github/workflows/flowy18-ui.yml");
+    assert.equal(flowyEntry.profile, "flowy18");
+    assert.equal(flowyEntry.count, FLOWY18_CACHE_PREFIXES.length);
+  });
+  check(() => assert.deepEqual(repoAudit.skippedTagOnly, ["release-modelscope.yml"]));
+
+  // 7a. Common repo rules: valid root ci.yml block (WITHOUT Flowy18 manifest hash) PASSES;
+  //     missing save-if: main or enabling cache-on-failure: true FAILS.
+  const validRootCiAudit = auditWorkflowRustCacheBlocks(
+    `
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-check
+          workspaces: ". -> build.noindex"
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
+    `,
+    { profile: "common" },
+  );
+  check(() => assert.equal(validRootCiAudit.count, 1));
+  check(() => assert.deepEqual(validRootCiAudit.errors, []));
+
+  const badRootCiMissingSaveIf = auditWorkflowRustCacheBlocks(
+    `
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-no-save-if
+          workspaces: ". -> build.noindex"
+    `,
+    { profile: "common" },
+  );
+  check(() => assert.equal(badRootCiMissingSaveIf.count, 1));
+  check(() => assert.equal(badRootCiMissingSaveIf.errors.length, 1));
+  check(() => assert.match(badRootCiMissingSaveIf.errors[0], /save-if/));
+
+  const badRootCiCacheOnFailure = auditWorkflowRustCacheBlocks(
+    `
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-cof-bare
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: Swatinem/rust-cache@v2${"   "}
+        with:
+          shared-key: ci-cof-quoted-val
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: "True"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-cof-double-quoted-key
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+          "cache-on-failure": true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-cof-single-quoted-key
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+          'cache-on-failure': true
+    `,
+    { profile: "common" },
+  );
+  check(() => assert.equal(badRootCiCacheOnFailure.count, 4));
+  check(() => assert.equal(badRootCiCacheOnFailure.errors.length, 4));
+  check(() => assert.ok(badRootCiCacheOnFailure.errors.every((e) => e.includes("cache-on-failure"))));
+
+  // 7b. Flowy18-specific rules: valid SHA-pinned multiline block with all 3 globs + workspaces PASSES;
+  //     missing patches/*/Cargo.toml, patches/*/src/**, workspaces, env-vars, save-if, or cache-on-failure: true FAILS.
   const validFancyAudit = auditWorkflowRustCacheBlocks(`
       - name: SHA-pinned multiline rust-cache
         uses: "Swatinem/rust-cache@0123456789abcdef0123456789abcdef01234567" # pinned
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: "\${{ hashFiles('flowy18_wip/Cargo.toml') }}" # quoted
+          FLOWY18_WORKSPACE_MANIFEST_HASH: "\${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}" # quoted
         with:
           shared-key: "flowy18-sha-valid"
+          workspaces: "flowy18_wip -> build.noindex"
           env-vars: |
             OTHER_VAR
             FLOWY18_WORKSPACE_MANIFEST_HASH
@@ -511,22 +777,66 @@ function selfTest() {
   `);
   check(() => assert.equal(validFancyAudit.count, 1));
   check(() => assert.deepEqual(validFancyAudit.errors, []));
+
+  const missingPatchGlobsAudit = auditWorkflowRustCacheBlocks(`
+      - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
+        with:
+          shared-key: flowy18-missing-patch-cargo
+          workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+      - uses: Swatinem/rust-cache@v2
+        env:
+          FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml') }}
+        with:
+          shared-key: flowy18-missing-patch-src
+          workspaces: "flowy18_wip -> build.noindex"
+          env-vars: FLOWY18_WORKSPACE_MANIFEST_HASH
+          save-if: \${{ github.ref == 'refs/heads/main' }}
+  `);
+  check(() => assert.equal(missingPatchGlobsAudit.count, 2));
+  check(() => assert.equal(missingPatchGlobsAudit.errors.length, 2));
+  check(() => assert.match(missingPatchGlobsAudit.errors[0], /patches\/\*\/Cargo\.toml/));
+  check(() => assert.match(missingPatchGlobsAudit.errors[1], /patches\/\*\/src\/\*\*/));
+
   const brokenAudit = auditWorkflowRustCacheBlocks(`
       - uses: Swatinem/rust-cache@0123456789abcdef0123456789abcdef01234567
         with:
           shared-key: flowy18-sha-broken
           FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml') }}
           workspaces: "flowy18_wip -> build.noindex"
-      - name: Named rust-cache missing env-vars
+          cache-on-failure: true
+      - name: Named rust-cache missing env-vars and workspaces
         uses: Swatinem/rust-cache@v2
         env:
-          FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml') }}
+          FLOWY18_WORKSPACE_MANIFEST_HASH: \${{ hashFiles('flowy18_wip/Cargo.toml', 'flowy18_wip/patches/*/Cargo.toml', 'flowy18_wip/patches/*/src/**') }}
         with:
           shared-key: flowy18-missing-envvars
           save-if: \${{ github.ref == 'refs/heads/main' }}
   `);
   check(() => assert.equal(brokenAudit.count, 2));
-  check(() => assert.equal(brokenAudit.errors.length, 4));
+  check(() => assert.equal(brokenAudit.errors.length, 6));
+
+  check(() => assert.throws(() => auditWorkflowRustCacheBlocks("", { profile: "unknown" }), /Unsupported/));
+
+  // 7c. Tag-only release workflow trigger classification fails closed against YAML parser bypasses.
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags:\n      - 'v*'\n  workflow_dispatch:\n"), true));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: ['v*']\n    paths:\n      - 'apps/**'\n"), true));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  workflow_dispatch:\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  pull_request:\n  push:\n    branches: [main]\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: ['v*']\n    branches: [main]\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: ['v*']\n    \"branches\": [main]\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: ['v*']\n  push: { branches: [main] }\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: ['v*']\non:\n  pull_request:\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags:\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: []\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: [\"\"]\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n    push:\n      tags: ['v*']\n  pull_request:\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on:\n  push:\n    tags: ['v*']\n    tags-ignore: ['v*-rc*']\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("on: [push, pull_request]\n"), false));
+  check(() => assert.equal(isTagOnlyReleaseWorkflow("name: No on block\njobs: {}\n"), false));
 
   // 8. Two-wave GC safety: mid-run Unix GC deletes only the 4 superseded Unix caches
   //    while leaving 3 single-entry Windows caches and root ci-linux-check intact.

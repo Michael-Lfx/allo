@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_CONF = 'apps/desktop/tauri.conf.json';
@@ -129,6 +130,6 @@ function main() {
   console.log('PASS: release builds prepare the production voice daemon without rebuilding the UI');
 }
 
-if (import.meta.main) main();
+if (isDirectRun(import.meta)) main();
 
 export { ROOT, BASE_CONF, CI_CONF, RELEASE_WORKFLOW };

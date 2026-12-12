@@ -6,6 +6,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRgTarget } from './ensure-bundled-rg.mjs';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 import { binaryArchs, normalizeArch, REQUIRED_VC_REDIST_DLLS, requiredVcRedistDlls } from './verify-voice-release-package.mjs';
 
 export { REQUIRED_VC_REDIST_DLLS, requiredVcRedistDlls };
@@ -265,7 +266,7 @@ async function main() {
   console.log(`[voice-package] staged ${join(outDir, plan.binary)} with runtime dependencies`);
 }
 
-if (import.meta.main)
+if (isDirectRun(import.meta))
   main().catch((error) => {
     console.error(error);
     process.exit(1);

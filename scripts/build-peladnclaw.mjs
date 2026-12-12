@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -21,7 +22,7 @@ export function buildCommands(platform, args = []) {
   ];
 }
 
-if (import.meta.main) {
+if (isDirectRun(import.meta)) {
   const commands = buildCommands(process.platform, process.argv.slice(2));
   for (const args of commands) {
     const result = spawnSync(process.execPath, args, {

@@ -19,6 +19,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { spawnSync } from "node:child_process";
+import { isDirectRun } from "./lib/is-direct-run.mjs";
 
 const RG_VERSION = "15.2.0";
 const DOWNLOAD_ATTEMPTS = 5;
@@ -339,7 +340,7 @@ async function main() {
   console.log(`[ensure-bundled-rg] installed ${target.triple}: ${dest}`);
 }
 
-if (import.meta.main) {
+if (isDirectRun(import.meta)) {
   main().catch((err) => {
     console.error(`[ensure-bundled-rg] ${err?.stack || err}`);
     process.exit(1);
