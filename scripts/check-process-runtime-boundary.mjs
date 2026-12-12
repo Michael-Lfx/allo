@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDirectRun } from './lib/is-direct-run.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PLATFORM_PREFIX = 'crates/shared/nomi-process-runtime/src/platform/';
@@ -1104,15 +1105,6 @@ function main() {
   console.log('process runtime boundary check passed');
 }
 
-const scriptPath = fileURLToPath(import.meta.url);
-const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
-const isDirectRun =
-  Boolean(import.meta.main) ||
-  (Boolean(invokedPath) &&
-    (process.platform === 'win32'
-      ? invokedPath.toLowerCase() === scriptPath.toLowerCase()
-      : invokedPath === scriptPath));
-
-if (isDirectRun) {
+if (isDirectRun(import.meta)) {
   main();
 }
