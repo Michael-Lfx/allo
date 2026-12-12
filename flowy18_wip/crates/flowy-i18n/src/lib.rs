@@ -300,6 +300,64 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    fn validate_keys(source: &str) -> serde_json::Result<()> {
+        use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, Visitor};
+
+        // Check decoded keys before HashMap deserialization overwrites duplicates.
+        struct UniqueKeys;
+        impl<'de> Visitor<'de> for UniqueKeys {
+            type Value = ();
+
+            fn expecting(
+                &self,
+                f: &mut std::fmt::Formatter<'_>,
+            ) -> std::fmt::Result {
+                f.write_str("a flat locale dictionary")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<(), A::Error> {
+                let mut keys = std::collections::HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if let Some(duplicate) = keys.replace(key) {
+                        return Err(A::Error::custom(format!(
+                            "duplicate locale key {duplicate}"
+                        )));
+                    }
+                    map.next_value::<IgnoredAny>()?;
+                }
+                Ok(())
+            }
+        }
+
+        let mut json = serde_json::Deserializer::from_str(source);
+        json.deserialize_map(UniqueKeys)?;
+        json.end()
+    }
+
+    #[test]
+    fn duplicate_locale_keys_are_rejected_after_unescaping() {
+        for json in [
+            r#"{"auth.invalid_code":"first","auth.invalid_code":"second"}"#,
+            r#"{"auth.invalid_code":"first","\u0061uth.invalid_code":"second"}"#,
+        ] {
+            let error = validate_keys(json).unwrap_err();
+            assert!(error.to_string().contains("auth.invalid_code"), "{error}");
+        }
+        validate_keys(r#"{"a":"same","b":"same"}"#).unwrap();
+    }
+
+    #[test]
+    fn embedded_locale_keys_are_unique() {
+        for locale in Locale::ALL {
+            validate_keys(super::embedded_json(locale)).unwrap_or_else(
+                |error| panic!("locales/{}.json: {error}", locale.code()),
+            );
+        }
+    }
+
     #[test]
     fn every_locale_preserves_english_placeholders() {
         let i18n = I18n::embedded("Flowy");

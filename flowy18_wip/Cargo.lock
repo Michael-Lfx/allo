@@ -2561,6 +2561,7 @@ name = "flowy-i18n"
 version = "1.8.0"
 dependencies = [
  "flowy-core",
+ "serde",
  "serde_json",
 ]
 
