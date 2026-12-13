@@ -4536,3 +4536,310 @@ fn concurrent_external_delete_and_new_file_quarantine_preserve_user_state() {
         "leftover temp/quarantine files: {leftover_tmps:?}"
     );
 }
+
+#[expect(clippy::expect_used, reason = "integration test helper")]
+fn find_ws_paths_containing(
+    ws: &ScratchWorkspace,
+    needle: &str,
+) -> Vec<PathBuf> {
+    flowy_core::fs::read_dir(&ws.0)
+        .expect("read ws dir")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(needle))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+fn wait_for_quarantine_file(ws: &ScratchWorkspace) -> Option<PathBuf> {
+    let start = std::time::Instant::now();
+    while start.elapsed().as_secs() < 12 {
+        if let Some(q) =
+            find_ws_paths_containing(ws, ".flw.q.").into_iter().next()
+        {
+            return Some(q);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    None
+}
+
+#[test]
+#[ignore = "spawned explicitly by real_subprocess_crash_after_quarantine_detach_recovers_all_modes_and_concurrent_recreate"]
+fn crash_after_detach_subprocess_entry() {
+    let ws_dir: PathBuf = std::env::var_os("FLOWY_CRASH_R2_WS")
+        .expect("FLOWY_CRASH_R2_WS")
+        .into();
+    let plan_id =
+        std::env::var("FLOWY_CRASH_R2_PLAN").expect("FLOWY_CRASH_R2_PLAN");
+    let mode =
+        std::env::var("FLOWY_CRASH_R2_MODE").expect("FLOWY_CRASH_R2_MODE");
+    let ws = std::mem::ManuallyDrop::new(ScratchWorkspace(ws_dir));
+    let (_, _, exec) = ws.open_stack("crash-child");
+    let _res = if mode == "ordinary" {
+        exec.execute_plan(&plan_id)
+    } else {
+        exec.execute_plan_preserving_conflicts(&plan_id)
+    };
+}
+
+#[test]
+fn real_subprocess_crash_after_quarantine_detach_recovers_all_modes_and_concurrent_recreate()
+ {
+    // Codex Required A regression: real subprocess killed immediately after
+    // `.flw.q.*` quarantine detach across all 4 `(existing, explicit)` modes
+    // PLUS a 5th case where an external file is created at `target` while dead.
+    let cases = [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+        (false, false, false),
+        (true, true, true),
+    ];
+    for (existing, explicit, recreate_while_dead) in cases {
+        let mut verified = false;
+        for attempt in 0..3 {
+            let ws = ScratchWorkspace::new(&format!(
+                "r2-crash-{existing}-{explicit}-{recreate_while_dead}-{attempt}"
+            ));
+            let path = ws.path("mydoc");
+            if existing {
+                fs::write(&path, b"original bytes").expect("seed base");
+            }
+            let tid = TaskId::new("tid-r2-crash").expect("tid");
+            let payload_byte = if explicit { b'U' } else { b'T' };
+            let payload = vec![payload_byte; 16 * 1024 * 1024];
+            let plan_id = {
+                let (_, _, exec) = ws.open_stack("r2-seed");
+                let entry = exec
+                    .record_prepared_mutation(&tid, &path, None)
+                    .expect("prep");
+                if explicit {
+                    fs::write(&path, b"partial write").expect("partial");
+                    assert!(
+                        exec.abort_prepared_mutation(&tid, entry.wal_seq)
+                            .is_err()
+                    );
+                }
+                fs::write(&path, &payload).expect("write 16MiB");
+                if !explicit {
+                    exec.commit_mutation(
+                        &tid,
+                        entry.wal_seq,
+                        ContentDigest::from_bytes(&payload),
+                    )
+                    .expect("commit");
+                }
+                exec.plan_rollback(&tid, WalSeq::ZERO)
+                    .expect("plan")
+                    .plan_id
+            };
+
+            let mut child = std::process::Command::new(
+                std::env::current_exe().expect("current_exe"),
+            )
+            .args([
+                "--ignored",
+                "--exact",
+                "crash_after_detach_subprocess_entry",
+                "--nocapture",
+            ])
+            .env("FLOWY_CRASH_R2_WS", &ws.0)
+            .env("FLOWY_CRASH_R2_PLAN", &plan_id)
+            .env(
+                "FLOWY_CRASH_R2_MODE",
+                if explicit { "copy" } else { "ordinary" },
+            )
+            .spawn()
+            .expect("spawn child");
+
+            let Some(q) = wait_for_quarantine_file(&ws) else {
+                let _ = child.kill();
+                let _ = child.wait();
+                continue;
+            };
+            let _ = child.kill();
+            let exit = child.wait().expect("wait child");
+            if exit.success()
+                || !flowy_core::fs::is_file(&q)
+                || flowy_core::fs::exists(&path).expect("exists")
+            {
+                continue;
+            }
+
+            if recreate_while_dead {
+                fs::write(&path, b"external new file").expect("recreate");
+            }
+
+            let (store, cas, exec) = ws.open_stack("r2-reopen");
+            let pre =
+                exec.get_plan(&plan_id).expect("get pre").expect("pre plan");
+            assert_eq!(pre.state, RollbackPlanState::InProgress);
+
+            let first =
+                exec.resume_incomplete_plans_report().expect("first resume");
+            let post = exec
+                .get_plan(&plan_id)
+                .expect("get post")
+                .expect("post plan");
+            let wal = store.list_mutation_wal(&tid).expect("wal");
+            let copies = find_ws_paths_containing(&ws, ".flowy-conflict.");
+            let q_left = find_ws_paths_containing(&ws, ".flw.q.").len();
+            let rb_left = find_ws_paths_containing(&ws, ".flw.rb.").len();
+            let cs_left = find_ws_paths_containing(&ws, ".flw.cs.").len();
+
+            assert_eq!(q_left, 0, "quarantine file must be cleaned up");
+            assert_eq!(rb_left, 0, "restore tmp must be cleaned up");
+            assert_eq!(cs_left, 0, "conflict staging tmp must be cleaned up");
+
+            if recreate_while_dead {
+                assert_eq!(first.completed.len(), 0);
+                assert_eq!(first.failed_task_ids, vec![tid]);
+                assert_eq!(post.state, RollbackPlanState::Failed);
+                assert_eq!(
+                    fs::read(&path).expect("recreated file kept"),
+                    b"external new file"
+                );
+                assert_eq!(copies.len(), 1, "conflict copy must be preserved");
+                assert_eq!(fs::read(&copies[0]).expect("copy bytes"), payload);
+            } else {
+                assert_eq!(first.completed.len(), 1);
+                assert_eq!(first.failed_task_ids.len(), 0);
+                assert_eq!(post.state, RollbackPlanState::Completed);
+                assert_eq!(wal[0].intent_state, WalIntentState::RolledBack);
+                assert_eq!(
+                    cas.quota_snapshot().expect("q0").used_rollback_bytes,
+                    0
+                );
+                if existing {
+                    assert_eq!(
+                        fs::read(&path).expect("target restored"),
+                        b"original bytes"
+                    );
+                } else {
+                    assert!(!flowy_core::fs::exists(&path).expect("absent"));
+                }
+                if explicit {
+                    assert_eq!(copies.len(), 1);
+                    assert_eq!(
+                        first.completed[0].preserved_copies.len(),
+                        1,
+                        "resume report must expose preserved conflict copy"
+                    );
+                    assert_eq!(
+                        fs::read(&copies[0]).expect("copy 16MiB"),
+                        payload
+                    );
+                } else {
+                    assert_eq!(copies.len(), 0);
+                }
+            }
+
+            let second = exec
+                .resume_incomplete_plans_report()
+                .expect("second resume");
+            assert_eq!(second.completed.len(), 0);
+            assert_eq!(second.failed_task_ids.len(), 0);
+            verified = true;
+            break;
+        }
+        assert!(
+            verified,
+            "failed to capture real post-detach crash for existing={existing} explicit={explicit} recreate={recreate_while_dead}"
+        );
+    }
+}
+
+#[test]
+fn conflict_copy_is_independent_snapshot_across_hard_link_peer_edits_and_reopen()
+ {
+    // Codex Required C regression: mutating another hard link to the original
+    // file (and reopening DB) MUST NEVER mutate or invalidate the conflict copy!
+    for existing in [true, false] {
+        let ws = ScratchWorkspace::new(&format!(
+            "r2-backup-indep-{}",
+            if existing { "existing" } else { "new" }
+        ));
+        let (store, cas, exec) = ws.open_stack("indep-1");
+        let path = ws.path("mydoc");
+        let peer = ws.path("other-name");
+        let tid = TaskId::new("tid-r2-link").expect("tid");
+        if existing {
+            fs::write(&path, b"original").expect("seed");
+        }
+        exec.record_prepared_mutation(&tid, &path, None)
+            .expect("prep");
+        fs::write(&path, b"my edits").expect("edit");
+        flowy_core::fs::hard_link(&path, &peer).expect("create peer hard link");
+        let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        let result = exec
+            .execute_plan_preserving_conflicts(&plan.plan_id)
+            .expect("explicit undo");
+        assert_eq!(result.preserved_copies.len(), 1);
+        let copy = result.preserved_copies[0].clone();
+        assert_eq!(fs::read(&copy.copy_path).expect("copy"), b"my edits");
+        assert_eq!(
+            ContentDigest::from_bytes(b"my edits"),
+            copy.observed_sha256
+        );
+
+        // Mutate the peer hard link and reopen RuntimeStore.
+        fs::write(&peer, b"changed peer").expect("mutate peer");
+        drop((exec, cas, store));
+        let (_store2, cas2, _exec2) = ws.open_stack("indep-2");
+        let copy_after =
+            fs::read(&copy.copy_path).expect("copy after peer edit");
+        assert_eq!(
+            copy_after, b"my edits",
+            "conflict copy must remain an independent snapshot when peer hard link is modified"
+        );
+        assert_eq!(
+            ContentDigest::from_bytes(&copy_after),
+            copy.observed_sha256
+        );
+        assert_eq!(cas2.quota_snapshot().expect("q0").used_rollback_bytes, 0);
+        assert_eq!(find_ws_paths_containing(&ws, ".flw.").len(), 0);
+    }
+
+    // Active write handle protection on Windows (`SHARE_READ | SHARE_DELETE`).
+    #[cfg(windows)]
+    for existing in [true, false] {
+        let ws = ScratchWorkspace::new(&format!(
+            "r2-active-writer-{}",
+            if existing { "existing" } else { "new" }
+        ));
+        let (store, _, exec) = ws.open_stack("writer");
+        let path = ws.path("mydoc");
+        if existing {
+            fs::write(&path, b"pre").expect("seed");
+        }
+        let tid = TaskId::new("tid-r2-writer").expect("tid");
+        let w = exec
+            .record_prepared_mutation(&tid, &path, None)
+            .expect("prep");
+        fs::write(&path, b"tool").expect("tool");
+        exec.commit_mutation(
+            &tid,
+            w.wal_seq,
+            ContentDigest::from_bytes(b"tool"),
+        )
+        .expect("commit");
+        let plan = exec.plan_rollback(&tid, WalSeq::ZERO).expect("plan");
+        let mut writer = OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open active writer");
+        assert!(
+            exec.execute_plan(&plan.plan_id).is_err(),
+            "active write handle must fail closed"
+        );
+        writer.write_all(b" new save").expect("writer continues");
+        writer.sync_all().expect("sync writer");
+        drop(writer);
+        assert_eq!(fs::read(&path).expect("kept"), b"tool new save");
+        assert_eq!(
+            store.list_mutation_wal(&tid).expect("wal")[0].intent_state,
+            WalIntentState::Committed
+        );
+        assert_eq!(find_ws_paths_containing(&ws, ".flw.q.").len(), 0);
+    }
+}

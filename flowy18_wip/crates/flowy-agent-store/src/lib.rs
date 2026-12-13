@@ -7,6 +7,7 @@ pub mod cas_store;
 pub mod ids;
 mod local_file_io;
 pub mod rollback_executor;
+mod rollback_quarantine;
 pub mod schema;
 pub mod session_jsonl;
 pub mod sqlite_runtime;
